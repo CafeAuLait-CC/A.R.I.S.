@@ -1,9 +1,9 @@
 """The member portal composes public identity, usage and hardware services."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field
+from pydantic import Field
 
 from aris.core.access.directory import AccessDirectoryQueries
 from aris.core.access.directory_schemas import DirectoryPage, DirectoryQuery
@@ -17,6 +17,7 @@ from aris.core.contracts import DomainError
 from aris.interfaces.commands.service import UserCommandSurface
 from aris.interfaces.identity.service import IdentityAdminSurface, IdentityRosterPage
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
+from aris.interfaces.members.general_hardware import GeneralNode, general_node
 from aris.interfaces.usage.service import CalendarWindow, UsageHistorySurface, UTCWindow
 from aris.modules.lyra.general_usage import GeneralUsageService, GeneralUsageTotal
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
@@ -36,27 +37,6 @@ class MemberRoster(AccessContract):
 class GeneralQuery(AccessContract):
     node_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
     window: Annotated[CalendarWindow | UTCWindow, Field(discriminator="kind")]
-
-
-class GeneralGpu(AccessContract):
-    index: int
-    name: str
-    state: Literal["idle", "busy", "unknown"]
-    memory_used_mib: int | None
-    memory_total_mib: int | None
-    utilization_percent: float | None
-    temperature_c: float | None
-
-
-class GeneralNode(AccessContract):
-    node_id: str
-    status: str
-    telemetry_status: str
-    observed_at: AwareDatetime | None = None
-    cpu_percent: float | None = None
-    memory_total_bytes: int | None = None
-    memory_available_bytes: int | None = None
-    gpus: tuple[GeneralGpu, ...] = ()
 
 
 class GeneralOverview(AccessContract):
@@ -149,49 +129,7 @@ class MemberPortalSurface:
             ActorContext(actor_id=actor.user_id, request_id=request_id),
             window,
         )
-        item = next(
-            (
-                item
-                for item in self.hardware.resource_status().nodes
-                if item.node.node_id == query.node_id
-            ),
-            None,
-        )
-        current = GeneralNode(node_id=query.node_id, status="UNKNOWN", telemetry_status="MISSING")
-        if item is not None:
-            node = item.node
-            fresh = node.status == "ONLINE" and node.telemetry_status == "CURRENT"
-            system = (
-                item.system
-                if node.status == "ONLINE" and item.system_freshness == "CURRENT"
-                else None
-            )
-            memory = system.memory if system is not None and system.memory.quality == "ok" else None
-            current = GeneralNode(
-                node_id=node.node_id,
-                status=node.status,
-                telemetry_status=node.telemetry_status,
-                observed_at=node.observed_at,
-                cpu_percent=system.cpu.utilization_percent
-                if system is not None and system.cpu.quality == "ok"
-                else None,
-                memory_total_bytes=memory.total_bytes if memory else None,
-                memory_available_bytes=memory.available_bytes if memory else None,
-                gpus=tuple(
-                    GeneralGpu(
-                        index=gpu.index,
-                        name=gpu.model,
-                        state=gpu.observed_state if fresh and gpu.present else "unknown",
-                        memory_used_mib=gpu.memory_used_mib if fresh and gpu.present else None,
-                        memory_total_mib=gpu.memory_total_mib if fresh and gpu.present else None,
-                        utilization_percent=gpu.utilization_percent
-                        if fresh and gpu.present
-                        else None,
-                        temperature_c=gpu.temperature_c if fresh and gpu.present else None,
-                    )
-                    for gpu in node.gpus
-                ),
-            )
+        current = general_node(self.hardware.resource_status(), query.node_id)
         self.members.access.require_permission(request)
         if self.identity(authorization).user_id != UUID(str(actor.user_id)):
             raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)

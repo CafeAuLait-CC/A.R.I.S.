@@ -13,7 +13,7 @@ from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 
 RoleId = Literal["aris_orchestrator", "vega", "lyra", "nova"]
-ToolName = Literal["lyra.usage.mine", "nova.reservations.mine"]
+ToolName = Literal["vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine"]
 ROLE_NAMES: dict[RoleId, str] = {
     "aris_orchestrator": "Aris",
     "vega": "Vega",
@@ -21,6 +21,7 @@ ROLE_NAMES: dict[RoleId, str] = {
     "nova": "Nova",
 }
 TOOL_ROLES: dict[ToolName, RoleId] = {
+    "vega.hardware.general": "vega",
     "lyra.usage.mine": "lyra",
     "nova.reservations.mine": "nova",
 }

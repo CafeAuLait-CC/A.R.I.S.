@@ -10,15 +10,18 @@ from sqlalchemy import delete, func, select, text, update
 from aris.apps.api.main import create_app
 from aris.apps.composition.functional_reads import build_functional_reads
 from aris.core.access.admin_schemas import IdentityNamespace
-from aris.core.access.models import ExternalIdentity, RoleBinding, User
+from aris.core.access.models import ExternalIdentity, Permission, RoleBinding, RolePermission, User
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.commands.models import CommandIntakeReceipt, CommandJob
 from aris.core.contracts import DomainError
 from aris.intelligence.functional import ReadToolCall
+from aris.interfaces.members.general_hardware import GeneralHardwareQueries
 from aris.interfaces.slack.models import SlackHomeJob, SlackReceipt
 from aris.interfaces.slack.usage import SlackUsageQueries, recorded_duration
 from aris.interfaces.usage.personal import PersonalUsageQueries
 from aris.modules.lyra.models import UsageLedgerEntryRow
+from aris.modules.vega.models import Node
+from aris.modules.vega.service import VegaService
 from tests.test_administration import admin_state
 from tests.test_m2_composition import config
 from tests.test_mapping_history import history_state
@@ -160,6 +163,42 @@ def test_functional_usage_is_bound_to_the_authenticated_role_and_subject(usage_s
     with pytest.raises(DomainError) as revoked:
         separate.invoke(call)
     assert revoked.value.code == "PERMISSION_DENIED"
+
+
+def test_vega_read_tool_reuses_member_hardware_scope_and_preserves_unknown(usage_slack, settings):
+    _, queries, readings, _ = usage_slack
+    _, (_, _, _, ids), _ = readings
+    vega = VegaService(queries.sessions, settings)
+    hardware = GeneralHardwareQueries(vega, queries.namespace, ("node-a", "node-b"))
+    runtime = build_functional_reads(usage=queries, hardware=hardware)
+    session = runtime.open_session("vega", CONTEXT)
+    arguments = {"node_id": "node-a"}
+    call = ReadToolCall(name="vega.hardware.general", arguments=arguments)
+    with pytest.raises(DomainError) as ungranted:
+        session.invoke(call)
+    assert ungranted.value.code == "PERMISSION_DENIED"
+    grant = str(uuid4())
+    with queries.sessions.begin() as db:
+        db.add(Permission(id=grant, name="usage.read_general"))
+        db.flush()
+        db.add(RolePermission(role_id=ids["role"], permission_id=grant))
+        db.execute(
+            update(Node)
+            .where(Node.id == "node-a")
+            .values(
+                observed_at=datetime(2020, 1, 1, tzinfo=UTC),
+            )
+        )
+    result = session.invoke(call)
+    assert result.facts == hardware.read(CONTEXT, "node-a").model_dump(mode="json")
+    assert result.facts["status"] == "OFFLINE" and result.facts["cpu_percent"] is None
+    assert result.facts["gpus"][0]["state"] == "unknown"
+    assert result.facts["gpus"][0]["utilization_percent"] is None
+    for excluded in ("hostname", "gpu_uuid", "linux-user", "reported_processes"):
+        assert excluded not in result.model_dump_json()
+    with pytest.raises(DomainError) as other_node:
+        session.invoke(ReadToolCall(name=call.name, arguments={"node_id": "node-b"}))
+    assert other_node.value.code == "PERMISSION_DENIED"
 
 
 def test_usage_signature_and_workspace_validation_precede_query_and_default_is_disabled(
