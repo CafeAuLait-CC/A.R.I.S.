@@ -9,6 +9,7 @@ from sqlalchemy import delete, event, text, update
 
 from aris.apps.api.main import create_app
 from aris.apps.composition.functional_reads import build_functional_reads
+from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.models import ExternalIdentity, RoleBinding, User
 from aris.core.access.schemas import ExternalSubject
 from aris.core.commands.gateway_schemas import ExternalCommandActor
@@ -16,6 +17,7 @@ from aris.intelligence.functional import ReadToolCall
 from aris.interfaces.commands.auth import BoundSubjectTokens, UserTokenBinding
 from aris.interfaces.reservations.service import PersonalReservationQueries, UserReservationSurface
 from aris.interfaces.slack.config import SlackSettings
+from aris.interfaces.usage.personal import PersonalUsageQueries
 from aris.modules.nova.reservation_schemas import MineQuery
 from aris.modules.vega.models import Node
 from tests.conftest import AGENT_TOKEN, READ_TOKEN
@@ -102,7 +104,17 @@ def test_nova_functional_read_only_returns_the_authenticated_users_reservations(
     _, surface, state = mine_api
     records = seed_personal_reservations(state)
     before = counts(state)
-    tools = build_functional_reads(reservations=surface.queries)
+    queries = surface.queries
+    usage = PersonalUsageQueries(queries.sessions, queries.namespace, ("node-a",))
+    tools = build_functional_reads(reservations=queries, usage=usage)
+    assert tools.manifest("lyra").tools[0].name == "lyra.usage.mine"
+    other_workspace = PersonalUsageQueries(
+        queries.sessions,
+        IdentityNamespace(provider="slack", namespace="another-workspace"),
+        ("node-a",),
+    )
+    with pytest.raises(ValueError, match="identity namespace"):
+        build_functional_reads(reservations=queries, usage=other_workspace)
     actor = ExternalCommandActor(subject=subject("alice"), request_id="nova-functional-test")
     session = tools.open_session("nova", actor)
     call = ReadToolCall(name="nova.reservations.mine", arguments={"limit": 2})

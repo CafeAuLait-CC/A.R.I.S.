@@ -21,6 +21,15 @@ def build_functional_reads(
     usage: PersonalUsageQueries | None = None,
     reservations: PersonalReservationQueries | None = None,
 ) -> FunctionalReadRuntime:
+    if (
+        usage is not None
+        and reservations is not None
+        and (
+            usage.namespace != reservations.namespace
+            or usage.sessions.kw.get("bind") is not reservations.sessions.kw.get("bind")
+        )
+    ):
+        raise ValueError("Functional tools require one configured identity namespace and database")
     tools = []
     if usage is not None:
 
