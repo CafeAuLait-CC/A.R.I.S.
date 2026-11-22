@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select, text, update
 
 from aris.apps.api.main import create_app
-from aris.apps.composition.functional_reads import build_functional_reads
+from aris.apps.composition import functional_reads
+from aris.apps.composition.functional_reads import (
+    BriefUnavailable,
+    MineUsageInput,
+    build_functional_reads,
+    read_workspace_brief,
+)
 from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.models import ExternalIdentity, Permission, RoleBinding, RolePermission, User
 from aris.core.commands.gateway_schemas import ExternalCommandActor
@@ -199,6 +205,43 @@ def test_vega_read_tool_reuses_member_hardware_scope_and_preserves_unknown(usage
     with pytest.raises(DomainError) as other_node:
         session.invoke(ReadToolCall(name=call.name, arguments={"node_id": "node-b"}))
     assert other_node.value.code == "PERMISSION_DENIED"
+
+
+def test_workspace_brief_preserves_per_tool_authority_and_discards_late_results(
+    usage_slack, settings, monkeypatch
+):
+    _, queries, readings, _ = usage_slack
+    state, (_, _, other, _), _ = readings
+    before, queues = counts(state), queue_counts(queries)
+    vega = VegaService(queries.sessions, settings)
+    hardware = GeneralHardwareQueries(vega, queries.namespace, ("node-a", "node-b"))
+    runtime = build_functional_reads(usage=queries, hardware=hardware)
+    query = MineUsageInput(node_id="node-a")
+    brief = read_workspace_brief(runtime, CONTEXT, query)
+    no_hardware, usage, no_reservations = brief.sections
+    assert no_hardware == BriefUnavailable(tool="vega.hardware.general", reason="access_denied")
+    assert usage.facts == queries.mine(CONTEXT, "node-a", "week").model_dump(mode="json")
+    assert usage.request_id == brief.request_id == CONTEXT.request_id
+    assert no_reservations == BriefUnavailable(tool="nova.reservations.mine", reason="not_enabled")
+    assert str(other) not in brief.model_dump_json()
+
+    time_now = [1.0]
+    original = queries.mine
+
+    def late(*args):
+        result = original(*args)
+        time_now[0] += 9
+        return result
+
+    monkeypatch.setattr(functional_reads, "monotonic", lambda: time_now[0])
+    monkeypatch.setattr(queries, "mine", late)
+    late_brief = read_workspace_brief(runtime, CONTEXT, query)
+    assert late_brief.sections == (
+        no_hardware,
+        BriefUnavailable(tool="lyra.usage.mine", reason="deadline"),
+        BriefUnavailable(tool="nova.reservations.mine", reason="deadline"),
+    )
+    assert counts(state) == before and queue_counts(queries) == queues
 
 
 def test_usage_signature_and_workspace_validation_precede_query_and_default_is_disabled(

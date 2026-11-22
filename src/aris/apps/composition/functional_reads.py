@@ -1,10 +1,21 @@
 """Bind role tool schemas to the existing personal query interfaces."""
 
-from pydantic import Field
+from time import monotonic
+from typing import Literal
+
+from pydantic import Field, JsonValue
 
 from aris.core.access.schemas import AccessContract
 from aris.core.commands.gateway_schemas import ExternalCommandActor
-from aris.intelligence.functional import FunctionalReadRuntime, bind_read_tool
+from aris.core.contracts import DomainError
+from aris.intelligence.functional import (
+    TOOL_ROLES,
+    FunctionalReadRuntime,
+    ReadToolCall,
+    ReadToolFact,
+    ToolName,
+    bind_read_tool,
+)
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries, GeneralNode
 from aris.interfaces.reservations.schemas import LabeledMinePage
 from aris.interfaces.reservations.service import PersonalReservationQueries
@@ -18,6 +29,59 @@ class NodeReadInput(AccessContract):
 
 class MineUsageInput(NodeReadInput):
     period: ReportPeriod = "week"
+
+
+class BriefUnavailable(AccessContract):
+    tool: ToolName
+    reason: Literal["not_enabled", "access_denied", "unavailable", "deadline"]
+
+
+class WorkspaceBrief(MineUsageInput):
+    request_id: str
+    sections: tuple[ReadToolFact | BriefUnavailable, ...]
+
+
+def read_workspace_brief(
+    runtime: FunctionalReadRuntime,
+    actor: ExternalCommandActor,
+    query: MineUsageInput,
+) -> WorkspaceBrief:
+    """Read node facts and the actor's reservation page under their original scopes."""
+    actor = ExternalCommandActor.model_validate(actor.model_dump())
+    query = MineUsageInput.model_validate(query.model_dump())
+    deadline = monotonic() + 8
+    plan: tuple[tuple[ToolName, dict[str, JsonValue]], ...] = (
+        ("vega.hardware.general", {"node_id": query.node_id}),
+        ("lyra.usage.mine", query.model_dump(mode="json")),
+        ("nova.reservations.mine", {"limit": 10}),
+    )
+    sections: list[ReadToolFact | BriefUnavailable] = []
+    for tool, arguments in plan:
+        if monotonic() >= deadline:
+            sections.append(BriefUnavailable(tool=tool, reason="deadline"))
+            continue
+        session = runtime.open_session(TOOL_ROLES[tool], actor, max_calls=1)
+        if not any(spec.name == tool for spec in session.manifest.tools):
+            sections.append(BriefUnavailable(tool=tool, reason="not_enabled"))
+            continue
+        try:
+            fact = session.invoke(ReadToolCall(name=tool, arguments=arguments))
+        except DomainError as error:
+            sections.append(
+                BriefUnavailable(
+                    tool=tool, reason="access_denied" if error.status == 403 else "unavailable"
+                )
+            )
+        else:
+            sections.append(
+                fact if monotonic() < deadline else BriefUnavailable(tool=tool, reason="deadline")
+            )
+    return WorkspaceBrief(
+        request_id=actor.request_id,
+        node_id=query.node_id,
+        period=query.period,
+        sections=tuple(sections),
+    )
 
 
 def build_functional_reads(
