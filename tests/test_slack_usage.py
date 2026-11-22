@@ -8,11 +8,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select, text, update
 
 from aris.apps.api.main import create_app
+from aris.apps.composition.functional_reads import build_functional_reads
 from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.models import ExternalIdentity, RoleBinding, User
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.commands.models import CommandIntakeReceipt, CommandJob
 from aris.core.contracts import DomainError
+from aris.intelligence.functional import ReadToolCall
 from aris.interfaces.slack.models import SlackHomeJob, SlackReceipt
 from aris.interfaces.slack.usage import SlackUsageQueries, recorded_duration
 from aris.interfaces.usage.personal import PersonalUsageQueries
@@ -117,6 +119,47 @@ def test_usage_empty_is_distinct_from_unknown_user_revocation_or_unauthorized_no
     with queries.sessions.begin() as session:
         session.execute(delete(ExternalIdentity).where(ExternalIdentity.external_id == "UFIRST"))
     assert "not authorized" in request(client, "usage").text
+
+
+def test_functional_usage_is_bound_to_the_authenticated_role_and_subject(usage_slack):
+    _, queries, readings, _ = usage_slack
+    state, (_, user, other, _), _ = readings
+    initial, queues = counts(state), queue_counts(queries)
+    runtime = build_functional_reads(usage=queries)
+    manifest = runtime.manifest("lyra")
+    assert manifest.display_name == "Lyra"
+    (tool,) = manifest.tools
+    assert tool.name == "lyra.usage.mine" and tool.effect == "read" and tool.schema_version == 1
+    assert tool.input_schema["additionalProperties"] is False
+    assert not runtime.manifest("aris_orchestrator").tools
+    assert not runtime.manifest("vega").tools
+    call = ReadToolCall(name=tool.name, arguments={"node_id": "node-a"})
+    for role in ("nova", "vega", "aris_orchestrator"):
+        with pytest.raises(DomainError) as denied:
+            runtime.open_session(role, CONTEXT).invoke(call)
+        assert denied.value.code == "TOOL_NOT_ALLOWED"
+    session = runtime.open_session("lyra", CONTEXT, max_calls=1)
+    read = session.invoke(call)
+    assert read.facts == queries.mine(CONTEXT, "node-a", "week").model_dump(mode="json")
+    assert read.request_id == CONTEXT.request_id and str(other) not in read.model_dump_json()
+    with pytest.raises(DomainError) as spent:
+        session.invoke(call)
+    assert spent.value.code == "TOOL_BUDGET_EXHAUSTED"
+    separate = runtime.open_session("lyra", CONTEXT)
+    with pytest.raises(DomainError) as changed_subject:
+        separate.invoke(
+            ReadToolCall(name=tool.name, arguments={"node_id": "node-a", "owner_id": str(other)})
+        )
+    assert changed_subject.value.code == "TOOL_INPUT_INVALID"
+    with pytest.raises(DomainError) as wrong_version:
+        separate.invoke(ReadToolCall(name=tool.name, schema_version=2, arguments=call.arguments))
+    assert wrong_version.value.code == "TOOL_SCHEMA_UNSUPPORTED"
+    assert counts(state) == initial and queue_counts(queries) == queues
+    with queries.sessions.begin() as db:
+        db.execute(delete(RoleBinding).where(RoleBinding.user_id == str(user.actor_id)))
+    with pytest.raises(DomainError) as revoked:
+        separate.invoke(call)
+    assert revoked.value.code == "PERMISSION_DENIED"
 
 
 def test_usage_signature_and_workspace_validation_precede_query_and_default_is_disabled(

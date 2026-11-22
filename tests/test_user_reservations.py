@@ -8,8 +8,11 @@ from pydantic import SecretStr
 from sqlalchemy import delete, event, text, update
 
 from aris.apps.api.main import create_app
+from aris.apps.composition.functional_reads import build_functional_reads
 from aris.core.access.models import ExternalIdentity, RoleBinding, User
 from aris.core.access.schemas import ExternalSubject
+from aris.core.commands.gateway_schemas import ExternalCommandActor
+from aris.intelligence.functional import ReadToolCall
 from aris.interfaces.commands.auth import BoundSubjectTokens, UserTokenBinding
 from aris.interfaces.reservations.service import PersonalReservationQueries, UserReservationSurface
 from aris.interfaces.slack.config import SlackSettings
@@ -92,6 +95,23 @@ def test_mine_returns_only_current_owner_and_stable_tied_timestamp_pages(mine_ap
     bob = client.get(PATH, headers=headers(token=BOB_TOKEN))
     assert [item["id"] for item in bob.json()["reservations"]] == [records[1]["id"]]
     assert all(response.headers["Cache-Control"] == "no-store" for response in (first, second, bob))
+    assert counts(state) == before
+
+
+def test_nova_functional_read_only_returns_the_authenticated_users_reservations(mine_api):
+    _, surface, state = mine_api
+    records = seed_personal_reservations(state)
+    before = counts(state)
+    tools = build_functional_reads(reservations=surface.queries)
+    actor = ExternalCommandActor(subject=subject("alice"), request_id="nova-functional-test")
+    session = tools.open_session("nova", actor)
+    call = ReadToolCall(name="nova.reservations.mine", arguments={"limit": 2})
+    result = session.invoke(call)
+    assert result.facts == surface.queries.mine_labeled(actor, MineQuery(limit=2)).model_dump(
+        mode="json"
+    )
+    assert records[1]["id"] not in result.model_dump_json()
+    assert all(value["id"] in result.model_dump_json() for value in (records[0], records[2]))
     assert counts(state) == before
 
 
