@@ -13,6 +13,7 @@ from aris.apps.composition.functional_reads import (
     BriefUnavailable,
     MineUsageInput,
     build_functional_reads,
+    dispatch_functional_read,
     read_workspace_brief,
 )
 from aris.core.access.admin_schemas import IdentityNamespace
@@ -242,6 +243,27 @@ def test_workspace_brief_preserves_per_tool_authority_and_discards_late_results(
         BriefUnavailable(tool="nova.reservations.mine", reason="deadline"),
     )
     assert counts(state) == before and queue_counts(queries) == queues
+
+
+def test_functional_intent_dispatch_keeps_subject_and_tool_selection_server_side(usage_slack):
+    _, queries, _, _ = usage_slack
+    runtime = build_functional_reads(usage=queries)
+    request = {"intent": "personal_usage", "node_id": "node-a", "period": "today"}
+    result = dispatch_functional_read(runtime, CONTEXT, request)
+    assert result.tool == "lyra.usage.mine"
+    assert result.facts == queries.mine(CONTEXT, "node-a", "today").model_dump(mode="json")
+    for invalid in (
+        {**request, "actor_id": "other-member"},
+        {**request, "tool": "nova.reservations.mine"},
+        {**request, "intent": "modify_user"},
+        {**request, "intent": "hardware"},
+    ):
+        with pytest.raises(DomainError) as rejected:
+            dispatch_functional_read(runtime, CONTEXT, invalid)
+        assert rejected.value.code == "FUNCTIONAL_INPUT_INVALID"
+    with pytest.raises(DomainError) as denied:
+        dispatch_functional_read(runtime, CONTEXT, {**request, "node_id": "node-b"})
+    assert denied.value.code == "PERMISSION_DENIED"
 
 
 def test_usage_signature_and_workspace_validation_precede_query_and_default_is_disabled(

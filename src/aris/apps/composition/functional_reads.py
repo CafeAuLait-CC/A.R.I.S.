@@ -1,9 +1,9 @@
 """Bind role tool schemas to the existing personal query interfaces."""
 
 from time import monotonic
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from aris.core.access.schemas import AccessContract
 from aris.core.commands.gateway_schemas import ExternalCommandActor
@@ -39,6 +39,55 @@ class BriefUnavailable(AccessContract):
 class WorkspaceBrief(MineUsageInput):
     request_id: str
     sections: tuple[ReadToolFact | BriefUnavailable, ...]
+
+
+class HardwareIntent(NodeReadInput):
+    intent: Literal["hardware"]
+
+
+class UsageIntent(MineUsageInput):
+    intent: Literal["personal_usage"]
+
+
+class ReservationsIntent(MineQuery):
+    intent: Literal["personal_reservations"]
+
+
+class WorkspaceBriefIntent(MineUsageInput):
+    intent: Literal["workspace_brief"]
+
+
+FunctionalReadIntent = Annotated[
+    HardwareIntent | UsageIntent | ReservationsIntent | WorkspaceBriefIntent,
+    Field(discriminator="intent"),
+]
+_INTENT: TypeAdapter[FunctionalReadIntent] = TypeAdapter(FunctionalReadIntent)
+
+
+def dispatch_functional_read(
+    runtime: FunctionalReadRuntime,
+    actor: ExternalCommandActor,
+    payload: dict[str, JsonValue],
+) -> ReadToolFact | WorkspaceBrief:
+    """Route a structured read request with identity supplied by the trusted gateway."""
+    try:
+        request = _INTENT.validate_python(payload)
+    except ValidationError:
+        raise DomainError("FUNCTIONAL_INPUT_INVALID", "Read intent is invalid", 422) from None
+    if isinstance(request, WorkspaceBriefIntent):
+        query = MineUsageInput(node_id=request.node_id, period=request.period)
+        return read_workspace_brief(runtime, actor, query)
+    tool: ToolName
+    if isinstance(request, HardwareIntent):
+        tool = "vega.hardware.general"
+    elif isinstance(request, UsageIntent):
+        tool = "lyra.usage.mine"
+    else:
+        tool = "nova.reservations.mine"
+    session = runtime.open_session(TOOL_ROLES[tool], actor, max_calls=1)
+    return session.invoke(
+        ReadToolCall(name=tool, arguments=request.model_dump(mode="json", exclude={"intent"}))
+    )
 
 
 def read_workspace_brief(
