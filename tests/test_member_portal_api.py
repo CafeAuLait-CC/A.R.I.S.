@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import select
 
+from aris.apps.api.functional_reads import FUNCTIONAL_READ_PATH
 from aris.apps.api.main import create_app
 from aris.apps.composition.members import MemberRuntimeConfig, build_member_components
 from aris.core.access.admin_schemas import (
@@ -24,6 +25,7 @@ from aris.interfaces.commands.auth import UserTokenBinding
 from aris.interfaces.members.api import COOKIE
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.usage.activity_service import ActivityPreviewConfig
+from aris.interfaces.web_paths import PUBLIC_PATHS
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.vega.models import Node
 from tests.conftest import AGENT_TOKEN
@@ -45,7 +47,7 @@ ORIGIN = "http://testserver"
 
 
 @pytest.fixture
-def portal(members, settings):
+def portal(members, settings, request):
     manager, admin, subject, clock = members
     with manager.sessions.begin() as session:
         for node, agent in (("node-a", "agent-a"), ("node-b", "agent-b")):
@@ -66,6 +68,7 @@ def portal(members, settings):
         origin=ORIGIN,
         user_tokens=(UserTokenBinding(subject=subject, token=SecretStr(ADMIN_TOKEN)),),
         confirmation_key=SecretStr("fixture-member-confirmation-key-123456789"),
+        functional_read_preview=getattr(request, "param", False),
         activity_preview=ActivityPreviewConfig(
             sources=(
                 {"node_id": "node-a", "agent_id": "agent-a"},
@@ -85,6 +88,7 @@ def portal(members, settings):
         user_commands=components.portal.commands,
         usage_history=components.portal.usage,
         member_portal=components.portal,
+        functional_reads=components.functional_reads,
     )
     return app, components, manager, admin
 
@@ -150,6 +154,7 @@ def test_browser_cookie_restores_without_reentering_credential_and_logout_revoke
         "identity.edit_own_profile",
     }
     with TestClient(app) as client:
+        assert client.post(FUNCTIONAL_READ_PATH, headers={"Origin": ORIGIN}).status_code == 404
         response, view = login(client)
         cookie = response.headers["set-cookie"]
         assert "HttpOnly" in cookie and "SameSite=strict" in cookie and "Max-Age=604800" in cookie
@@ -362,6 +367,69 @@ def test_general_response_is_anonymous_while_own_queries_exclude_other_users(por
         assert own.status_code == 200, own.text
         assert own.json()["report"]["recorded_microseconds"] == 30000000
         assert str(admin) not in own.text
+
+
+@pytest.mark.parametrize("portal", [True], indirect=True)
+def test_local_functional_reads_use_only_the_current_member_session(portal, settings):
+    from tests.test_ledger_segments import raw_append
+
+    app, components, manager, admin = portal
+    with pytest.raises(ValueError, match="local development member portal"):
+        create_app(
+            settings,
+            member_portal=components.portal,
+            member_paths=PUBLIC_PATHS,
+            functional_reads=components.functional_reads,
+        )
+    user = register(manager, admin)
+    issue(manager, admin, user)
+    first = measured(owner_id=user)
+    head = raw_append(
+        components.portal.usage.history, first, UsageLedgerHead(node_id="node-a", revision=0)
+    )
+    raw_append(
+        components.portal.usage.history,
+        measured(previous=first, owner_id=admin, start=40, end=100),
+        head,
+    )
+    payload = {"intent": "workspace_brief", "node_id": "node-a", "period": "week"}
+    with TestClient(app) as client:
+        assert (
+            client.post(FUNCTIONAL_READ_PATH, json=payload, headers={"Origin": ORIGIN}).status_code
+            == 401
+        )
+        login(client, MEMBER_TOKEN)
+        assert (
+            client.post(FUNCTIONAL_READ_PATH, json=payload, headers={"Origin": ORIGIN}).status_code
+            == 403
+        )
+        response = post(client, FUNCTIONAL_READ_PATH, payload)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        data = response.json()
+        assert data["request_id"] == response.headers["x-request-id"]
+        hardware, usage, reservations = data["sections"]
+        assert hardware["facts"]["node_id"] == "node-a"
+        assert usage["facts"]["recorded_microseconds"] == 30_000_000
+        assert usage["facts"]["total_usage_microseconds"] is None
+        assert reservations == {"tool": "nova.reservations.mine", "reason": "access_denied"}
+        assert str(admin) not in response.text
+        for invalid in (
+            {**payload, "owner_id": str(admin)},
+            {**payload, "intent": "create_reservation"},
+        ):
+            assert post(client, FUNCTIONAL_READ_PATH, invalid).status_code == 422
+        assert (
+            post(
+                client, FUNCTIONAL_READ_PATH, {"intent": "hardware", "node_id": "elsewhere"}
+            ).status_code
+            == 403
+        )
+        assert post(client, "/internal/members/logout", {}).status_code == 200
+        assert (
+            client.post(FUNCTIONAL_READ_PATH, json=payload, headers={"Origin": ORIGIN}).status_code
+            == 401
+        )
 
 
 def test_member_cannot_use_legacy_read_all_binding_for_any_detail_endpoint(portal):

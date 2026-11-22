@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import Field, SecretStr, model_validator
 from sqlalchemy.orm import Session, sessionmaker
 
+from aris.apps.composition.functional_reads import build_functional_reads
 from aris.core.access.admin_schemas import DefineRole, IdentityNamespace, RegistrationRoleGrant
 from aris.core.access.administration import AccessAdministrationService
 from aris.core.access.directory import AccessDirectoryQueries
@@ -27,15 +28,20 @@ from aris.core.commands.queue_schemas import CommandWorkerLimits, IntakeLimits
 from aris.core.commands.service import CommandService
 from aris.core.commands.worker import CommandWorker
 from aris.core.config import Settings
+from aris.intelligence.functional import FunctionalReadRuntime
 from aris.interfaces.commands.auth import BoundSubjectTokens, UserTokenBinding
 from aris.interfaces.commands.service import UserCommandSurface
 from aris.interfaces.identity.service import IdentityAdminSurface, IdentityQueryLimits
 from aris.interfaces.identity.slack_directory import SlackDirectoryClient, SlackDirectoryProvider
+from aris.interfaces.members.general_hardware import GeneralHardwareQueries
 from aris.interfaces.members.service import MemberPortalSurface
+from aris.interfaces.reservations.schemas import ReservationQueryLimits
+from aris.interfaces.reservations.service import PersonalReservationQueries
 from aris.interfaces.slack.client import SlackClient
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.invitations import SlackInvitationSender
 from aris.interfaces.usage.activity_service import ActivityPreviewAccess, ActivityPreviewConfig
+from aris.interfaces.usage.personal import PersonalUsageQueries
 from aris.interfaces.usage.service import UsageHistorySurface
 from aris.modules.lyra.activity_preview_service import ActivityPreviewService
 from aris.modules.lyra.general_usage import GeneralUsageService
@@ -43,7 +49,9 @@ from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.session_occupancy_service import SessionOccupancyService
 from aris.modules.lyra.weekly_report_service import WeeklyReportReader
 from aris.modules.lyra.window_reader import UsageWindowReader
+from aris.modules.nova.availability import AvailabilityService
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
+from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.nova.weekly_plan_reader import WeeklyPlanReader
 from aris.modules.vega.gpu_hardware_service import VegaGpuHardwareObservations
 from aris.modules.vega.scope_service import VegaNodeScopes
@@ -106,6 +114,7 @@ class MemberRuntimeConfig(AccessContract):
     coverage_plan_ids: tuple[UUID, ...] = Field(default=(), max_length=8)
     personal_node_snapshots: bool = Field(default=False, strict=True)
     session_occupancy: bool = False
+    functional_read_preview: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
@@ -132,6 +141,8 @@ class MemberRuntimeConfig(AccessContract):
             "testserver",
         }:
             raise ValueError("HTTP sessions are restricted to explicit local development")
+        if self.functional_read_preview and parts.scheme != "http":
+            raise ValueError("functional reads require a local development member portal")
         if self.activity_preview and any(
             source.node_id not in self.node_ids for source in self.activity_preview.sources
         ):
@@ -175,6 +186,7 @@ def validate_member_configuration(
 class MemberComponents:
     portal: MemberPortalSurface
     worker: CommandWorker
+    functional_reads: FunctionalReadRuntime | None = None
 
 
 def build_member_components(
@@ -274,12 +286,14 @@ def build_member_components(
         )
         reader.access = ceiling
         activity = ActivityPreviewAccess(reader, config.activity_preview)
+    targets = VegaTargetService(sessions, settings)
+    hardware = VegaService(sessions, settings)
     usage = UsageHistorySurface(
         history,
         authentication,
         config.node_ids,
         saved_windows=windows,
-        gpu_labels=VegaTargetService(sessions, settings),
+        gpu_labels=targets,
         session_occupancy=SessionOccupancyService(
             VegaUsageSpans(), NodeUserHistoryService(sessions)
         )
@@ -306,7 +320,7 @@ def build_member_components(
         surface,
         usage,
         GeneralUsageService(sessions, clock=clock),
-        VegaService(sessions, settings),
+        hardware,
         config.node_ids,
         origin=config.origin,
         roster=roster,
@@ -323,4 +337,22 @@ def build_member_components(
             clock=clock,
         ),
     )
-    return MemberComponents(portal=portal, worker=CommandWorker(intake, config.worker_limits))
+    functional_reads = None
+    if config.functional_read_preview:
+        availability = AvailabilityService(sessions, targets, clock=clock)
+        functional_reads = build_functional_reads(
+            hardware=GeneralHardwareQueries(hardware, config.namespace, config.node_ids),
+            usage=PersonalUsageQueries(sessions, config.namespace, config.node_ids, clock=clock),
+            reservations=PersonalReservationQueries(
+                sessions,
+                ReservationService(sessions, availability),
+                config.namespace,
+                ReservationQueryLimits(),
+                labels=targets,
+            ),
+        )
+    return MemberComponents(
+        portal=portal,
+        worker=CommandWorker(intake, config.worker_limits),
+        functional_reads=functional_reads,
+    )

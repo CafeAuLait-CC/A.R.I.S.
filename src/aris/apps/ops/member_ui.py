@@ -130,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
             usage_history=components.portal.usage,
             member_portal=components.portal,
             member_paths=PUBLIC_PATHS if public else INTERNAL_PATHS,
+            functional_reads=components.functional_reads,
         )
         if public:
             app = PublicPortalBoundary(app, config.members.origin, args.port)

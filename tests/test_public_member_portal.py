@@ -156,6 +156,8 @@ def test_public_boundary_blocks_internal_endpoints_scans_extra_methods_and_bad_i
             ("GET", "/account/login"),
             ("OPTIONS", "/requests"),
             ("POST", "/"),
+            ("POST", "/account/functional-read"),
+            ("POST", "/internal/members/functional-read"),
         ):
             response = client.request(method, path, headers={"Origin": ORIGIN})
             assert response.status_code == 404, (method, path)
