@@ -2,11 +2,12 @@
 
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, exists, func, select, text, update
+from sqlalchemy import and_, delete, exists, func, or_, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from aris.core.contracts import DomainError
@@ -261,6 +262,70 @@ class UsageLedgerRepository:
         )
         if row is None:
             return None
+        return self._verified_operation(
+            self._operation_content(dict(row)), self.head, self.revision, self.entry, duplicate
+        )
+
+    def operations(self, operation_ids: tuple[UUID, ...]) -> dict[UUID, StoredUsageOperation]:
+        """Batch immutable dependencies; each operation keeps the same original checks."""
+        if len(operation_ids) > 128 or len(set(operation_ids)) != len(operation_ids):
+            raise ValueError("ledger evidence requires at most 128 unique operation IDs")
+        if not operation_ids:
+            return {}
+        table = UsageLedgerOperationRow
+        sizes = self.session.execute(
+            select(
+                table.id, func.length(table.canonical_request), func.length(table.canonical_result)
+            ).where(table.id.in_(tuple(str(id) for id in operation_ids)))
+        ).all()
+        if sum(a + b for _, a, b in sizes) > 2 * 1024 * 1024:
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Split ledger operation evidence", 503)
+        rows = self.session.execute(
+            select(*table.__table__.c).where(table.id.in_(tuple(id for id, _, _ in sizes)))
+        ).mappings()
+        fixed = {UUID(row["id"]): self._operation_content(dict(row)) for row in rows}
+        ids: set[UUID] = set()
+        revisions = set()
+        for value in fixed.values():
+            ids.update(value.receipt.entries)
+            revisions.add((value.receipt.head.node_id, value.receipt.head.revision))
+            if isinstance(value.request, UsageReversalRequest):
+                ids.add(value.request.target_id)
+        if len(ids) > 256:
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Split ledger entry dependencies", 503)
+        entries = {}
+        ordered = tuple(sorted(ids, key=str))
+        for offset in range(0, len(ordered), 128):
+            entries.update(self.entries(ordered[offset : offset + 128]))
+        points = {}
+        if revisions:
+            row = UsageLedgerEntryRow
+            scope = or_(
+                *(and_(row.node_id == node, row.revision == rev) for node, rev in revisions)
+            )
+            lengths = self.session.execute(
+                select(row.id, func.length(row.canonical_entry)).where(scope)
+            ).all()
+            if sum(length for _, length in lengths) > 2 * 1024 * 1024:
+                raise DomainError("USAGE_SOURCE_TOO_LARGE", "Split ledger head dependencies", 503)
+            points = {
+                (value.node_id, value.revision): value
+                for value in self.entries(tuple(UUID(id) for id, _ in lengths)).values()
+            }
+        heads = {node: self.head(node) for node in {node for node, _ in revisions}}
+        return {
+            id: self._verified_operation(
+                value,
+                heads.__getitem__,
+                lambda node, rev: points.get((node, rev)),
+                entries.get,
+                True,
+            )
+            for id, value in fixed.items()
+        }
+
+    @staticmethod
+    def _operation_content(row: dict[str, Any]) -> StoredUsageOperation:
         try:
             raw_request, raw_receipt = row["canonical_request"], row["canonical_result"]
             if max(len(raw_request.encode()), len(raw_receipt.encode())) > MAX_LEDGER_BYTES:
@@ -278,8 +343,22 @@ class UsageLedgerRepository:
                 or ledger_fingerprint("result", raw_receipt) != row["result_fingerprint"]
             ):
                 raise ValueError("ledger operation differs from its fixed receipt")
-            head = self.head(receipt.head.node_id)
-            prefix = self.revision(receipt.head.node_id, receipt.head.revision)
+            return fixed
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise inconsistent() from None
+
+    @staticmethod
+    def _verified_operation(
+        fixed: StoredUsageOperation,
+        get_head: Callable[[str], UsageLedgerHead],
+        get_revision: Callable[[str, int], UsageLedgerEntry | None],
+        get_entry: Callable[[UUID], UsageLedgerEntry | None],
+        duplicate: bool,
+    ) -> StoredUsageOperation:
+        try:
+            request, receipt = fixed.request, fixed.receipt
+            head = get_head(receipt.head.node_id)
+            prefix = get_revision(receipt.head.node_id, receipt.head.revision)
             if (
                 head.revision < receipt.head.revision
                 or prefix is None
@@ -289,7 +368,7 @@ class UsageLedgerRepository:
             for entry_id, fingerprint in zip(
                 receipt.entries, receipt.entry_fingerprints, strict=True
             ):
-                entry = self.entry(entry_id)
+                entry = get_entry(entry_id)
                 if (
                     entry is None
                     or (entry.fingerprint, entry.node_id) != (fingerprint, head.node_id)
@@ -315,7 +394,7 @@ class UsageLedgerRepository:
                         entry.details, ReversedMeasurement
                     ):
                         raise ValueError("reversal receipt is not a single explicit adjustment")
-                    target = self.entry(request.target_id)
+                    target = get_entry(request.target_id)
                     if (
                         target is None
                         or not isinstance(target.details, PostedMeasurement)

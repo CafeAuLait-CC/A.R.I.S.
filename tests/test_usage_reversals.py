@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import SecretStr
@@ -115,6 +115,10 @@ def test_confirmation_appends_reversal_and_keeps_original_measurement_and_source
     after = counts(ledger)
     replay = confirm(state, review)
     assert replay.duplicate and replay.result == receipt and counts(ledger) == after
+    with ledger[0].sessions() as db:
+        repo = UsageLedgerRepository(db)
+        ids = (ledger[1].id, UUID(receipt["id"]))
+        assert repo.operations(ids) == {id: repo.operation(id) for id in ids}
 
 
 def test_permissions_and_actual_target_scope_are_required_even_for_the_owner(adjustments):

@@ -5,9 +5,10 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError
 
+from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
 from aris.modules.lyra.coverage_service import ProcessingCoverageService
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
@@ -239,7 +240,7 @@ def test_missing_link_does_not_create_coverage_and_link_failure_is_atomic(
     first = writer.accept_and_record(POST, open_reference(app, closed))
     service = service_for(writer)
     with monkeypatch.context() as patch:
-        patch.setattr(StableWindowRecordingRepository, "for_entry", lambda *a, **kw: None)
+        patch.setattr(StableWindowRecordingRepository, "for_entries", lambda *a, **kw: {})
         assert window_for(service, manifests_for(service)).window.verified_usage_microseconds == 0
     with writer.sessions() as db:
         assert StableWindowRecordingRepository().evidence_for_operation(db, first.id) is not None
@@ -289,8 +290,11 @@ def test_nonempty_schema38_receipts_backfill_without_changing_original_results(
 ):
     writer, closed, (app, _, fixture) = stable_recording
     command.downgrade(Config("alembic.ini"), "0038")
-    # Model only the old schema38 writer: same receipt, no new derived index call.
+    # Model the schema38 writer: no later archive guard or derived index calls.
+    from aris.modules.vega.repo import VegaRepository
+
     with monkeypatch.context() as patch:
+        patch.setattr(VegaRepository, "protect_archive_source", lambda *args: 0)
         patch.setattr(RecordingReceiptOrderRepository, "append", lambda *args: None)
         if legacy_first:
             fixture[0].record(POST, fixture[1])
@@ -314,3 +318,54 @@ def test_nonempty_schema38_receipts_backfill_without_changing_original_results(
         ).window.total_usage_microseconds
         == 135_000_000
     )
+
+
+def test_batched_original_receipts_match_point_reads_and_keep_dependency_checks(
+    stable_recording, monkeypatch
+):
+    writer, closed, (app, _, _) = stable_recording
+    receipts = (
+        writer.accept_and_record(POST, open_reference(app, closed)),
+        *post_remaining(writer, closed),
+    )
+    ids = tuple(receipt.id for receipt in receipts)
+    repo = StableWindowRecordingRepository()
+    engine = writer.sessions.kw["bind"]
+    statements = []
+
+    def queried(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    with writer.sessions() as db:
+        expected = {id: repo.evidence_for_operation(db, id) for id in ids}
+        ledger = UsageLedgerRepository(db)
+        operations = {id: ledger.operation(id) for id in ids}
+        event.listen(engine, "before_cursor_execute", queried)
+        try:
+            assert repo.evidence_for_operations(db, ids) == expected
+        finally:
+            event.remove(engine, "before_cursor_execute", queried)
+        assert sum("FROM usage_stable_window_acceptances" in sql for sql in statements) == 2
+        assert len(statements) <= 14
+        assert ledger.operations(ids) == operations
+        assert repo.evidence_for_operations(db, ()) == {}
+        assert repo.evidence_for_operations(db, (uuid4(),)) == {}
+        assert ledger.operations((uuid4(),)) == {}
+        original = UsageLedgerRepository.entries
+
+        def changed_entry(instance, selected):
+            values = original(instance, selected)
+            return {
+                id: value.model_copy(update={"fingerprint": "0" * 64})
+                for id, value in values.items()
+            }
+
+        with monkeypatch.context() as patch:
+            patch.setattr(UsageLedgerRepository, "entries", changed_entry)
+            with pytest.raises(DomainError) as error:
+                repo.evidence_for_operations(db, ids)
+            assert error.value.code == "DEPENDENCY_UNAVAILABLE"
+        assert repo.evidence_for_operations(db, ids) == expected
+        for selected in ((ids[0], ids[0]), tuple(uuid4() for _ in range(129))):
+            with pytest.raises(ValueError):
+                repo.evidence_for_operations(db, selected)

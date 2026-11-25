@@ -41,6 +41,7 @@ from aris.modules.lyra.processing_coverage import (
     recording_id,
     recording_reference,
 )
+from aris.modules.lyra.stable_window_recording_repo import StableWindowRecordingRepository
 from aris.modules.lyra.trace_attestation_schemas import StoredTraceAttestation
 from aris.modules.lyra.trace_attestation_service import TraceAttestationService
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
@@ -152,8 +153,11 @@ class ProcessingCoverageService:
             )
         else:
             found: list[CoverageRecording] = []
+            stable = StableWindowRecordingRepository().evidence_for_operations(
+                session, tuple(reference.id for reference in previous.recordings)
+            )
             for reference in previous.recordings:
-                value = get_coverage_recording(session, reference.id)
+                value = stable.get(reference.id) or get_coverage_recording(session, reference.id)
                 if (
                     value is None
                     or value.fingerprint != reference.fingerprint
