@@ -3,8 +3,9 @@ import json
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import JSON, Text, case, cast, func, literal, select, text
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import ColumnElement
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
@@ -14,7 +15,6 @@ from aris.modules.lyra.derivation_schemas import (
     StoredUsageDerivation,
     UsageDerivationArtifact,
     UsageDerivationReceipt,
-    UsageDerivationRequest,
     canonical_derivation,
     derivation_fingerprint,
 )
@@ -24,6 +24,18 @@ from aris.modules.lyra.models import UsageDerivation
 class UsageDerivationRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def request_expression(self) -> ColumnElement[str]:
+        """Extract the identical canonical request without loading result bodies into Python."""
+        row = UsageDerivation
+        if self.session.get_bind().dialect.name == "postgresql":
+            nested = func.json_extract_path_text(cast(row.canonical_result, JSON), "request")
+        else:
+            nested = func.json_extract(row.canonical_result, "$.request")
+        return case(
+            (row.input_in_result, func.coalesce(nested, literal(""))),
+            else_=row.canonical_request,
+        ).cast(Text)
 
     def lock(self, record_id: UUID) -> None:
         dialect = self.session.get_bind().dialect.name
@@ -42,18 +54,22 @@ class UsageDerivationRepository:
         try:
             raw_input, raw_result = row["canonical_request"], row["canonical_result"]
             if (
-                len(raw_input.encode()) > MAX_DERIVATION_INPUT_BYTES
-                or len(raw_result.encode()) > MAX_DERIVATION_RESULT_BYTES
-                or derivation_fingerprint(raw_input, result=False) != row["request_fingerprint"]
+                len(raw_result.encode()) > MAX_DERIVATION_RESULT_BYTES
                 or derivation_fingerprint(raw_result, result=True) != row["result_fingerprint"]
             ):
                 raise ValueError("invalid derivation fingerprints or size")
-            request = UsageDerivationRequest.model_validate(json.loads(raw_input))
             artifact = UsageDerivationArtifact.model_validate(json.loads(raw_result))
+            request = artifact.request
+            nested_input = canonical_derivation(request)
+            if row["input_in_result"]:
+                if raw_input != "null":
+                    raise ValueError("reconstructed input has a noncanonical storage marker")
+                raw_input = nested_input
             if (
-                canonical_derivation(request) != raw_input
+                len(raw_input.encode()) > MAX_DERIVATION_INPUT_BYTES
+                or derivation_fingerprint(raw_input, result=False) != row["request_fingerprint"]
+                or nested_input != raw_input
                 or canonical_derivation(artifact) != raw_result
-                or artifact.request != request
                 or str(request.id) != row["id"]
                 or len(request.sources) != row["source_count"]
                 or request.identity_revision != row["identity_revision"]

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.derivation_repo import UsageDerivationRepository
 from aris.modules.lyra.derivation_schemas import (
     MAX_DERIVATION_INPUT_BYTES,
     UsageDerivationRequest,
@@ -151,11 +152,10 @@ class RetentionRepository:
     ) -> tuple[int, int, int | None]:
         """Verify bounded original requests; source age never substitutes for references."""
         row = UsageDerivation
+        original = UsageDerivationRepository(self.session).request_expression()
         selected = (row.agent_id == agent_id, row.node_id == node_id)
         count, characters = self.session.execute(
-            select(
-                func.count(), func.coalesce(func.sum(func.length(row.canonical_request)), 0)
-            ).where(*selected)
+            select(func.count(), func.coalesce(func.sum(func.length(original)), 0)).where(*selected)
         ).one()
         if count > maximum_records or characters > maximum_characters:
             raise DomainError(
@@ -168,7 +168,7 @@ class RetentionRepository:
                 row.identity_revision,
                 row.as_of,
                 row.request_fingerprint,
-                row.canonical_request,
+                original.label("canonical_request"),
             )
             .where(*selected)
             .order_by(row.id)

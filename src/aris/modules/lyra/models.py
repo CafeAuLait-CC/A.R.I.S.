@@ -413,6 +413,11 @@ class UsageDerivation(Base):
             name="ck_usage_derivation_result",
         ),
         CheckConstraint("created_at >= as_of", name="ck_usage_derivation_time"),
+        CheckConstraint(
+            "input_in_result IN (false,true) AND ((input_in_result AND "
+            "canonical_request='null') OR (NOT input_in_result AND canonical_request<>'null'))",
+            name="ck_usage_derivation_input_storage",
+        ),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     event_id: Mapped[str] = mapped_column(ForeignKey("domain_events.event_id"), unique=True)
@@ -426,6 +431,7 @@ class UsageDerivation(Base):
     result_fingerprint: Mapped[str] = mapped_column(String(64))
     canonical_request: Mapped[str] = mapped_column(Text)
     canonical_result: Mapped[str] = mapped_column(Text)
+    input_in_result: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
 
 
 class UsageLedgerEntryRow(Base):

@@ -237,8 +237,9 @@ class UsageDerivationService:
                         created_at=now,
                         request_fingerprint=input_hash,
                         result_fingerprint=result_hash,
-                        canonical_request=raw_input,
+                        canonical_request="null",
                         canonical_result=raw_result,
+                        input_in_result=True,
                     )
                 )
                 session.add(OutboxEntry(event_id=event_id, created_at=now))

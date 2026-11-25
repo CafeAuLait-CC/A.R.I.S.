@@ -282,7 +282,9 @@ def test_pre_recording_derivations_use_verified_original_requests_without_result
                     )
     finally:
         event.remove(engine, "before_cursor_execute", capture)
-    assert not any("canonical_result" in sql for sql in statements)
+    # The result stays in the database; only its identical nested request is projected.
+    assert any("json_extract" in sql and "canonical_result" in sql for sql in statements)
+    assert all("json_extract" in sql for sql in statements if "canonical_result" in sql)
     assert all(sql.lstrip().startswith("select") for sql in statements)
     with sessions.begin() as db:
         original = dict(db.execute(select(*UsageDerivation.__table__.c)).mappings().one())
@@ -292,7 +294,9 @@ def test_pre_recording_derivations_use_verified_original_requests_without_result
             .limit(1)
         )
         assert unused_event is not None
-        original.update(id=str(uuid4()), event_id=unused_event, canonical_request="[]")
+        original.update(
+            id=str(uuid4()), event_id=unused_event, canonical_request="[]", input_in_result=False
+        )
         db.execute(UsageDerivation.__table__.insert().values(**original))
     with sessions() as db:
         with pytest.raises(DomainError, match="sources are inconsistent"):
