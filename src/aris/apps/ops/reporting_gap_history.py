@@ -22,6 +22,8 @@ from aris.modules.lyra.activity_preview import MAX_PREVIEW_MESSAGES
 from aris.modules.lyra.activity_preview_service import ActivityPreviewService
 from aris.modules.lyra.reporting_gap_history_schemas import MAX_SAVED_GAPS
 from aris.modules.lyra.reporting_gap_history_service import ReportingGapHistoryService
+from aris.modules.lyra.sampling_history_service import SamplingHistoryService
+from aris.modules.vega.gpu_hardware_service import VegaGpuHardwareObservations
 from aris.modules.vega.usage_archive_schemas import MAX_ARCHIVE_SEQ, UsageArchiveHeadQuery
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
@@ -45,11 +47,19 @@ class GapHistoryWorkerConfig(GapHistoryDatabaseConfig):
     enabled: bool = Field(default=False, strict=True)
     sources: tuple[ReportingScanBinding, ...] = Field(min_length=1, max_length=8)
     poll_seconds: int = Field(default=60, ge=1, le=300, strict=True)
+    sampling_sources: tuple[ReportingScanBinding, ...] = Field(default=(), max_length=8)
 
     @model_validator(mode="after")
     def distinct_nodes(self) -> "GapHistoryWorkerConfig":
         if len({binding.source.node_id for binding in self.sources}) != len(self.sources):
             raise ValueError("Choose one reporting source for each node")
+        if len({binding.source.node_id for binding in self.sampling_sources}) != len(
+            self.sampling_sources
+        ) or any(
+            binding.source not in tuple(item.source for item in self.sources)
+            for binding in self.sampling_sources
+        ):
+            raise ValueError("GPU health sources must be distinct configured reporting nodes")
         return self
 
 
@@ -58,6 +68,7 @@ def _run_scans(
     actor: ActorContext,
     config: GapHistoryWorkerConfig,
     maximum: int,
+    sampling: SamplingHistoryService | None = None,
 ) -> None:
     stop_requested = False
 
@@ -69,6 +80,10 @@ def _run_scans(
         signal.signal(requested, stop)
     next_scan = dict.fromkeys((binding.source.node_id for binding in config.sources), 0.0)
     previously: dict[str, tuple[str, int | None]] = {}
+    gpu_next = dict.fromkeys((binding.source.node_id for binding in config.sampling_sources), 0.0)
+    gpu_previous: dict[str, tuple[str, int | None]] = {}
+    if config.sampling_sources and sampling is None:
+        raise ValueError("Configured GPU health sources require a scanner")
     while not stop_requested:
         for binding in config.sources:
             if stop_requested:
@@ -98,7 +113,45 @@ def _run_scans(
                 if status.saved or previously.get(node) != state:
                     print(status.model_dump_json(), flush=True)
             previously[node] = state
-        resume = min(next_scan.values())
+        for binding in config.sampling_sources:
+            node = binding.source.node_id
+            if stop_requested or gpu_next[node] > monotonic():
+                continue
+            assert sampling is not None
+            gpu_state: tuple[str, int | None]
+            try:
+                gpu_status = sampling.scan_next(
+                    actor, binding.source, first_seq=binding.first_seq, max_messages=maximum
+                )
+            except DomainError as error:
+                gpu_state = (error.code, None)
+                gpu_next[node] = monotonic() + config.poll_seconds
+                if gpu_previous.get(node) != gpu_state:
+                    print(
+                        json.dumps(
+                            {
+                                "node_id": node,
+                                "component": "gpu_sampling",
+                                "state": "failed",
+                                "error_code": error.code,
+                            }
+                        ),
+                        flush=True,
+                    )
+            else:
+                gpu_state = (gpu_status.state, gpu_status.missing_seq)
+                gpu_next[node] = (
+                    monotonic() if gpu_status.state == "more" else monotonic() + config.poll_seconds
+                )
+                if gpu_status.incidents_changed or gpu_previous.get(node) != gpu_state:
+                    print(
+                        json.dumps(
+                            {"component": "gpu_sampling", **gpu_status.model_dump(mode="json")}
+                        ),
+                        flush=True,
+                    )
+            gpu_previous[node] = gpu_state
+        resume = min((*next_scan.values(), *gpu_next.values()))
         while not stop_requested and monotonic() < resume:
             sleep(max(0.0, min(0.1, resume - monotonic())))
 
@@ -157,7 +210,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         actor = ActorContext(actor_id=config.actor_id, request_id="reporting-gap-history")
         if isinstance(config, GapHistoryWorkerConfig):
-            _run_scans(history, actor, config, args.max_messages or MAX_SAVED_GAPS)
+            sampling = (
+                SamplingHistoryService(
+                    history.preview.source, VegaGpuHardwareObservations(sessions)
+                )
+                if config.sampling_sources
+                else None
+            )
+            _run_scans(history, actor, config, args.max_messages or MAX_SAVED_GAPS, sampling)
         elif args.scan_prefix:
             print(
                 history.scan_prefix(

@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from aris.core.contracts import DomainError
+from aris.core.db import SCHEMA_REVISION
 from aris.modules.lyra.week_retention_work_models import WeekRetentionWorkRow
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
@@ -158,7 +159,7 @@ def test_retention_work_migration_refuses_to_discard_nonempty_progress(work):
     with pytest.raises(RuntimeError, match="Cannot discard durable retention work"):
         command.downgrade(Config("alembic.ini"), "0055")
     with service.sessions() as db:
-        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0056"
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == SCHEMA_REVISION
     assert service.exact(request.id).request == request
 
 

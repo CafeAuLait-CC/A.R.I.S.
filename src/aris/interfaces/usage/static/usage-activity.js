@@ -3,6 +3,7 @@ window.createActivityUsage = ({el:$, request, lock, message, isBusy, selection, 
   let active=false, report=null, offset=0, generation=0, windowEnd=null, historyCeiling=null;
   const size=32;
   let historyCursor=null,historyLoaded=false,historyCount=0;
+  let samplingCursor=null,samplingLoaded=false,samplingCount=0;
   const text=(tag,value,cls)=>{const item=document.createElement(tag);item.textContent=value;if(cls)item.className=cls;return item;};
   const states={reported_busy:'报告有计算进程',reported_idle:'报告无计算进程',unknown:'未知'};
   const reasons={PROCESSES_REPORTED:'有计算进程',NO_COMPUTE_PROCESSES_REPORTED:'无计算进程',COMPONENT_TIME_STALE:'组件采样陈旧',GPU_OBSERVATION_UNAVAILABLE:'GPU 采集不可用',NOT_IN_REPORTED_INVENTORY:'未出现在该次 GPU 清单',COMPUTE_OBSERVATION_UNAVAILABLE:'计算进程采集不可用',SOURCE_CLOCK_REGRESSION:'原采样时钟回拨',SAME_TIME_FACT_CONFLICT:'同一时点事实冲突'};
@@ -10,7 +11,26 @@ window.createActivityUsage = ({el:$, request, lock, message, isBusy, selection, 
   const hardware=window.createHardwarePreview({el:$,text,stamp});
   function stamp(value){return new Intl.DateTimeFormat('zh-CN',{timeZone:timezone(),month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(value));}
   function reset(keepWindow=false){if(!keepWindow){windowEnd=null;historyCeiling=null;}hardware.reset();generation++;resetHistory();report=null;offset=0;$('activity-data').hidden=true;$('activity-rows').replaceChildren();$('activity-gaps').replaceChildren();$('activity-gpu').replaceChildren(new Option('全部 GPU',''));['title','range','quality','rule','fingerprint','page-note','packets','packet-note','frames','cache-note','groups','coverage'].forEach(id=>$(`activity-${id}`).textContent='');$('activity-evidence')?.removeAttribute('open');navigation(false);}
-  function resetHistory(){historyCursor=null;historyLoaded=false;historyCount=0;$('reporting-history').open=false;$('reporting-history-list').replaceChildren();$('reporting-history-note').textContent='展开后查看已保存的异常记录。';$('reporting-history-older').hidden=true;}
+  function resetHistory(){historyCursor=null;historyLoaded=false;historyCount=0;$('reporting-history').open=false;$('reporting-history-list').replaceChildren();$('reporting-history-note').textContent='展开后查看已保存的异常记录。';$('reporting-history-older').hidden=true;resetSampling();}
+  function resetSampling(){samplingCursor=null;samplingLoaded=false;samplingCount=0;$('sampling-history').open=false;$('sampling-history-list').replaceChildren();$('sampling-history-note').textContent='展开后查看已保存的采集故障与恢复。';$('sampling-history-older').hidden=true;}
+  async function loadSampling(more=false){
+    if(isBusy() || !active)return;
+    const ticket=generation,input={view:'gpu_sampling_history',node_id:selection(),limit:16,...(more && samplingCursor ? {before_seq:samplingCursor}:{})};
+    lock(true);message('正在读取采集异常…');
+    try{
+      const result=await(await request('activity/query',input)).json();if(ticket!==generation || !active)return;
+      if(!more){$('sampling-history-list').replaceChildren();samplingCount=0;}
+      const outcomes={ongoing:'尚未确认恢复',recovered:'已确认恢复',observation_gap:'观测中断，恢复时间未知'};
+      const cards=result.items.map(item=>{const card=text('li','');card.append(text('strong',`GPU 采集失败 · ${outcomes[item.outcome] || '状态未知'}`),text('p',`首次异常 ${stamp(item.first_error_at)} · 最后异常 ${stamp(item.last_error_at)}`),text('p',`${item.independent_errors} 次独立异常采样${item.recovered_at ? ` · 恢复 ${stamp(item.recovered_at)}`:''}`,'muted'));return card;});
+      $('sampling-history-list').append(...cards);samplingCount+=cards.length;samplingCursor=result.next_before_seq;samplingLoaded=true;
+      $('sampling-history-older').hidden=!samplingCursor;
+      $('sampling-history-note').textContent=samplingCount ? `${result.node_id} · 已显示 ${samplingCount} 条故障 · 查询于 ${stamp(result.read_at)}`:`${result.node_id} · 暂无已保存的 GPU 采集故障。`;
+      message('');
+    }catch(error){if(ticket===generation){$('sampling-history-list').replaceChildren();samplingCursor=null;samplingLoaded=false;samplingCount=0;$('sampling-history-older').hidden=true;$('sampling-history-note').textContent='采集故障历史未加载。';message(error.message,true);}}finally{if(ticket===generation)lock(false);}
+  }
+  $('sampling-history').addEventListener('toggle',()=>{if($('sampling-history').open && !samplingLoaded)loadSampling();});
+  $('sampling-history-refresh').addEventListener('click',()=>loadSampling());
+  $('sampling-history-older').addEventListener('click',()=>loadSampling(true));
   function interval(start,end){const seconds=(new Date(end)-new Date(start))/1000;if(seconds<0)return '时间顺序异常';if(seconds<60)return `${seconds.toLocaleString('zh-CN',{maximumFractionDigits:1})} 秒`;if(seconds<3600)return `${(seconds/60).toLocaleString('zh-CN',{maximumFractionDigits:1})} 分钟`;return `${(seconds/3600).toLocaleString('zh-CN',{maximumFractionDigits:2})} 小时`;}
   async function loadHistory(more=false){
     if(isBusy() || !active)return;
@@ -52,5 +72,5 @@ window.createActivityUsage = ({el:$, request, lock, message, isBusy, selection, 
   $('activity-newer').addEventListener('click',()=>{if(isBusy() || !report || !historyCeiling)return;const next=BigInt(report.selected_through_seq)+BigInt($('activity-limit').value);windowEnd=String(next>BigInt(historyCeiling)?BigInt(historyCeiling):next);load();});
   $('activity-latest').addEventListener('click',()=>{if(isBusy())return;windowEnd=null;historyCeiling=null;load();});
   $('activity-gpu').addEventListener('change',()=>{offset=0;rows();});$('activity-limit').addEventListener('change',()=>{reset();message('每段数量已改变，点击查询返回最新原包窗口。');});$('activity-previous').addEventListener('click',()=>{offset=Math.max(0,offset-size);rows();});$('activity-next').addEventListener('click',()=>{offset+=size;rows();});
-  return {get active(){return active;},set active(value){if(active!==value)reset();active=value;$('activity-results').hidden=!value;},reset,load,setBusy(value){navigation(value);hardware.setBusy(value);['activity-limit','activity-gpu','activity-previous','activity-next','reporting-history-refresh','reporting-history-older'].forEach(id=>$(id).disabled=value);if(!value)rows();}};
+  return {get active(){return active;},set active(value){if(active!==value)reset();active=value;$('activity-results').hidden=!value;},reset,load,setBusy(value){navigation(value);hardware.setBusy(value);['activity-limit','activity-gpu','activity-previous','activity-next','reporting-history-refresh','reporting-history-older','sampling-history-refresh','sampling-history-older'].forEach(id=>$(id).disabled=value);if(!value)rows();}};
 };

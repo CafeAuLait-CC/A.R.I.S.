@@ -17,17 +17,20 @@ if TYPE_CHECKING:
     from aris.interfaces.usage.service import UsageHistorySurface
 
 
-class ReportingHistoryInput(AccessContract):
-    view: Literal["reporting_history"]
+class NodeHistoryInput(AccessContract):
     node_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
     limit: int = Field(default=16, ge=1, le=32, strict=True)
     before_seq: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,18}$")
 
     @model_validator(mode="after")
-    def bounded_cursor(self) -> "ReportingHistoryInput":
+    def bounded_cursor(self) -> "NodeHistoryInput":
         if self.before_seq is not None and int(self.before_seq) > 9223372036854775807:
             raise ValueError("Reporting history cursor exceeds the supported sequence")
         return self
+
+
+class ReportingHistoryInput(NodeHistoryInput):
+    view: Literal["reporting_history"]
 
 
 class ReportingHistoryItem(AccessContract):

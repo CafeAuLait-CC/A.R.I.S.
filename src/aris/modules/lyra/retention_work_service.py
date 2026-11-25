@@ -13,6 +13,7 @@ from aris.modules.lyra.residency_state import ResidencyRun
 from aris.modules.lyra.retention_repo import RetentionRepository
 from aris.modules.lyra.retention_service import MAX_REVIEWED_BUILDS, _earliest_replay_source
 from aris.modules.lyra.run_recording_schemas import ClosedRunRecordingRequest
+from aris.modules.lyra.sampling_history_repo import SamplingHistoryRepository
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.stable_window_acceptance_repo import StableWindowAcceptanceRepository
 from aris.modules.lyra.stable_window_plan_repo import StableWindowPlanRepository
@@ -64,6 +65,10 @@ def recording_source_requirements_in_transaction(
 
     def run(value: ResidencyRun) -> None:
         consider(value.first.agent_id, value.first.node_id, value.first.seq)
+
+    sampling = SamplingHistoryRepository(db).position(source)
+    if sampling is not None:
+        consider(source.agent_id, source.node_id, sampling.through_seq + 1)
 
     for id in jobs:
         job = RecordingJobRepository(db).get(id)

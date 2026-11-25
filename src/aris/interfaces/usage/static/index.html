@@ -149,6 +149,13 @@
         <p id="reporting-history-note" class="muted" aria-live="polite"></p>
         <ul id="reporting-history-list" class="reporting-history-list"></ul>
       </details>
+      <details id="sampling-history" class="panel reporting-history">
+        <summary>GPU 采集异常历史</summary>
+        <p class="muted">连续采集失败合为一条记录，保留最后异常与确认恢复时间。观测中断时无法确认恢复。</p>
+        <div class="export-actions"><button id="sampling-history-refresh" type="button" class="secondary">刷新采集异常</button><button id="sampling-history-older" type="button" class="secondary" hidden>更早的异常</button></div>
+        <p id="sampling-history-note" class="muted" aria-live="polite"></p>
+        <ul id="sampling-history-list" class="reporting-history-list"></ul>
+      </details>
       <div id="activity-data" hidden>
         <p id="activity-retention" class="muted" hidden></p>
         <div class="summary-grid">

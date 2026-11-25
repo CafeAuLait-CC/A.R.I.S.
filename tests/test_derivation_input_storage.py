@@ -122,13 +122,13 @@ def test_input_storage_migration_keeps_populated_old_rows_and_one_way_protection
     cfg = Config("alembic.ini")
     before = flags(state[1])
     command.downgrade(cfg, "0056")
-    command.upgrade(cfg, "0057")
+    command.upgrade(cfg, "head")
     command.check(cfg)
     assert flags(state[1]) == before
     selection = maintenance.prepare("node-a")
     maintenance.compact(MAINTENANCE, selection)
     command.downgrade(cfg, "0056")
-    command.upgrade(cfg, "0057")
+    command.upgrade(cfg, "head")
     command.check(cfg)
     assert flags(state[1]) == before
     next_operation = maintenance.prepare("node-a")

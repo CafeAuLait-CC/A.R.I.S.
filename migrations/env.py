@@ -14,6 +14,7 @@ from aris.interfaces.slack import models as slack_models  # noqa: F401
 from aris.modules.lyra import (
     daily_rollup_models,  # noqa: F401
     reporting_gap_history_models,  # noqa: F401
+    sampling_history_models,  # noqa: F401
     week_retention_work_models,  # noqa: F401
     weekly_report_models,  # noqa: F401
 )

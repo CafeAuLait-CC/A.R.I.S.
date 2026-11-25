@@ -155,6 +155,11 @@ def pre_recording_retention_in_transaction(
                 raise DomainError("RETRYABLE_DATABASE_ERROR", "Origin inventory timed out", 503)
     excluded = min((item.initial_after_seq for item in origins), default=None)
     bounds = [value - 1 for value in (derived_first, build_first) if value is not None]
+    from aris.modules.lyra.sampling_history_repo import SamplingHistoryRepository
+
+    sampling = SamplingHistoryRepository(db).position(source)
+    if sampling is not None:
+        bounds.append(sampling.through_seq)
     if excluded is not None:
         bounds.append(excluded)
     history = reporting_history_position_in_transaction(db, source)
