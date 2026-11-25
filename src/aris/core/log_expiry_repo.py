@@ -8,7 +8,6 @@ from aris.core.audit import AuditEntry
 from aris.core.contracts import DomainError
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.core.log_expiry_schemas import AuditSnapshot, LogPair, LogScope
-from aris.core.relay.models import EventPublication
 from aris.core.relay.schemas import EventEnvelope
 from aris.core.time import utc
 
@@ -100,14 +99,6 @@ class LogExpiryRepository:
             )
         )
         return outbox, events, audits
-
-    def referenced_publication(self, ids: tuple[str, ...]) -> bool:
-        return (
-            self.session.scalar(
-                select(EventPublication.event_id).where(EventPublication.event_id.in_(ids)).limit(1)
-            )
-            is not None
-        )
 
     def remaining(self, ids: tuple[str, ...], audit_ids: tuple[str, ...]) -> bool:
         return bool(

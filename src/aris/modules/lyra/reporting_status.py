@@ -7,10 +7,12 @@ from pydantic import AwareDatetime, Field
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
+from aris.modules.lyra.build_seal_repo import BuildSealRepository, checked_build_seal
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.lyra.window_schemas import UsageWindowQuery
+from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 
 
 class DailyReportingProgress(IntervalContract):
@@ -47,6 +49,15 @@ def reporting_day_progress(
         or plan.created_at > read_at
     ):
         raise DomainError("CONFLICT", "Report progress differs from its schedule", 409)
+    if BuildSealRepository(session).get(plan_id) is not None:
+        saved = UsageWindowRepository(session).get(plan.window_id)
+        seal = checked_build_seal(session, plan, saved) if saved is not None else None
+        if seal is None:
+            raise DomainError("CONFLICT", "Sealed report result is unavailable", 409)
+        count = plan.target_revision - plan.start_revision
+        return DailyReportingProgress(
+            completed_steps=count, total_steps=count, last_step_at=seal.last_step_at
+        )
     step = repo.latest(plan_id)
     if step is not None and (
         step.plan_id != plan_id

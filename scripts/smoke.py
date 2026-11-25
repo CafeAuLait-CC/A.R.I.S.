@@ -247,14 +247,9 @@ def main() -> None:
                             json.loads(value) if isinstance(value, str) else value
                             for value in db.scalars(text("SELECT payload FROM agent_messages"))
                         ]
-                        expected = 6
-                        for table in (
-                            "agent_messages",
-                            "domain_events",
-                            "event_outbox",
-                            "audit_logs",
-                        ):
-                            assert db.scalar(text("SELECT count(*) FROM " + table)) == expected
+                        assert db.scalar(text("SELECT count(*) FROM agent_messages")) == 6
+                        for table in ("domain_events", "event_outbox", "audit_logs"):
+                            assert db.scalar(text("SELECT count(*) FROM " + table)) == 0
                         resources = [p for p in payloads if p["type"] == "telemetry"]
                         assert len(resources) == 3
                         assert sorted(p["resources"]["gpu"]["quality"] for p in resources) == [

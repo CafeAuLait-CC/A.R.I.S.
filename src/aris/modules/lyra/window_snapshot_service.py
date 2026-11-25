@@ -17,6 +17,7 @@ from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.build_seal_repo import BuildSealRepository
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_ledger import indexed_coverage_ledger
 from aris.modules.lyra.coverage_ledger_service import CoverageLedgerReader
@@ -378,6 +379,12 @@ class UsageWindowSnapshotService:
                 result = UsageWindowRepository(session).get(id)
                 if result is None:
                     raise DomainError("NOT_FOUND", "Window snapshot not found", 404)
+                if BuildSealRepository(session).for_snapshot(id) is not None:
+                    raise DomainError(
+                        "COVERAGE_PROOFS_EXPIRED",
+                        "Working proof retention is finalized; read the saved report",
+                        410,
+                    )
                 if (
                     UsageLedgerRepository(session).head(result.request.query.node_id).revision
                     < result.request.ledger.revision

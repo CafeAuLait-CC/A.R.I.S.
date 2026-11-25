@@ -51,7 +51,13 @@ else:
                 transactional_ddl=True,
                 include_object=lambda obj, name, kind, reflected, compare_to: (
                     not (
-                        sqlite and kind == "index" and name == "ix_agent_receipt_block_message_ids"
+                        sqlite
+                        and kind == "index"
+                        and name
+                        in {
+                            "ix_agent_receipt_block_message_ids",
+                            "ix_completed_build_seal_manifests",
+                        }
                     )
                 ),
             )

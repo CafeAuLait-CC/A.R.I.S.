@@ -1095,6 +1095,9 @@ def test_day_revision_uses_distinct_saved_rollup_and_preserves_published_week(
         else:
             sample["resources"]["compute"].update(reported_processes=0, gpus=[])
         assert put(client, sample).status_code == 200
+    partition_recording[4]["now"] = max(
+        partition_recording[4]["now"], datetime.now(UTC)
+    ) + timedelta(seconds=1)
     for _ in range(8):
         assert not graph.run_once()["failures"]
     held = preview_week_retention(schedules, definition, week)
@@ -1278,6 +1281,9 @@ def test_uncaught_source_waits_before_admission_then_resumes_the_same_week(
             break
     assert step["plans"][0]["state"] == "waiting" and not step["needs_attention"]
     assert schedules.select(CONTEXT, definition, status_only=True).next_week == date(2026, 11, 16)
+    partition_recording[4]["now"] = max(
+        partition_recording[4]["now"], datetime.now(UTC)
+    ) + timedelta(seconds=1)
     for _ in range(3):
         assert not graph.run_once()["failures"]
     assert drain(schedules, config)["coverage"] == "partial"

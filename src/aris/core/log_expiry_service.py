@@ -16,6 +16,7 @@ from aris.core.log_expiry_schemas import (
     LogScope,
     digest,
 )
+from aris.core.relay.service import has_event_publications_in_transaction
 from aris.core.time import utc
 
 ACTION = "core.history.logs_retired"
@@ -87,7 +88,7 @@ class CoreLogMaintenance:
             or len(events) != len(ids)
             or len(audits) != len(ids)
             or any(row.published_at is not None for row in outbox)
-            or repo.referenced_publication(ids)
+            or has_event_publications_in_transaction(db, ids)
         ):
             raise DomainError("CONFLICT", "Log records are missing, published or referenced", 409)
         current_events = {row.event_id: row for row in events}

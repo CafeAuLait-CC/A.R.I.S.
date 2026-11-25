@@ -45,6 +45,16 @@ class EventRelayRepository:
     def publication(self, event_id: str) -> EventPublication | None:
         return self.session.get(EventPublication, event_id, populate_existing=True)
 
+    def has_publications(self, event_ids: tuple[str, ...]) -> bool:
+        return (
+            self.session.scalar(
+                select(EventPublication.event_id)
+                .where(EventPublication.event_id.in_(event_ids))
+                .limit(1)
+            )
+            is not None
+        )
+
     def delivery(self, delivery_id: str, *, lock: bool = False) -> EventDelivery | None:
         statement = select(EventDelivery).where(EventDelivery.id == delivery_id)
         if lock:

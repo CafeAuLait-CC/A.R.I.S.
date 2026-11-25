@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -9,12 +10,13 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import ExcludeConstraint
+from sqlalchemy.dialects.postgresql import JSONB, ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from aris.core.db import Base
@@ -627,6 +629,44 @@ class CoverageBuildStepRow(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     canonical_step: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class CompletedBuildSealRow(Base):
+    __tablename__ = "usage_completed_build_seals"
+    __table_args__ = (
+        CheckConstraint(
+            "first_revision>0 AND through_revision>=first_revision AND "
+            "through_revision-first_revision<4096 AND "
+            "length(packed_proofs)=(through_revision-first_revision+1)*80",
+            name="ck_completed_build_seal_range",
+        ),
+        CheckConstraint(
+            "length(plan_fingerprint)=64 AND length(snapshot_fingerprint)=64 "
+            "AND length(fingerprint)=64 AND sealed_at>=last_step_at",
+            name="ck_completed_build_seal_fingerprints",
+        ),
+        Index(
+            "ix_completed_build_seal_manifests",
+            "manifest_ids",
+            postgresql_using="gin",
+            postgresql_ops={"manifest_ids": "jsonb_path_ops"},
+            postgresql_with={"fastupdate": "off"},
+        ).ddl_if(dialect="postgresql"),
+    )
+    plan_id: Mapped[str] = mapped_column(
+        ForeignKey("usage_coverage_build_plans.id"), primary_key=True
+    )
+    snapshot_id: Mapped[str] = mapped_column(ForeignKey("usage_window_snapshots.id"), unique=True)
+    node_id: Mapped[str] = mapped_column(String(128))
+    plan_fingerprint: Mapped[str] = mapped_column(String(64))
+    snapshot_fingerprint: Mapped[str] = mapped_column(String(64))
+    first_revision: Mapped[int] = mapped_column(BigInteger)
+    through_revision: Mapped[int] = mapped_column(BigInteger)
+    last_step_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    sealed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    packed_proofs: Mapped[bytes] = mapped_column(LargeBinary(327680))
+    manifest_ids: Mapped[list[str]] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    fingerprint: Mapped[str] = mapped_column(String(64))
 
 
 class RecordingReceiptOrderRow(Base):
