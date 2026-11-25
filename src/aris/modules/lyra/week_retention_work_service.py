@@ -154,6 +154,10 @@ class WeekRetentionWorkService:
                 previous = repo.get(claim.request.id)
                 if previous is None or previous.request != claim.request:
                     raise DomainError("CONFLICT", "Retention claim input differs", 409)
+                if failures:
+                    # Failed handlers have no new committed cursor. Keep the
+                    # last successful progress without recounting it in the tick.
+                    outcome = outcome.model_copy(update={"detail": previous.detail})
                 saved = repo.finish(claim, outcome, now, failures)
                 if saved and (
                     outcome.stage != claim.stage or outcome.state in {"completed", "failed"}

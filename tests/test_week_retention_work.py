@@ -105,6 +105,13 @@ def test_retention_work_recovers_expired_claim_and_rejects_old_completion(work):
 def test_retention_work_transient_errors_have_finite_retries_and_pause(work):
     service, request, clock = work
     service.register(request)
+    committed = {"proof_day_index": 7, "action": "checked_completed_day"}
+    assert (
+        service.run_once(
+            lambda _: RetentionStep(state="ready", stage="proofs", detail=committed)
+        ).state
+        == "ready"
+    )
 
     def unavailable(_):
         raise DomainError("DEPENDENCY_UNAVAILABLE", "Fixture temporary failure", 503)
@@ -113,7 +120,9 @@ def test_retention_work_transient_errors_have_finite_retries_and_pause(work):
         result = service.run_once(unavailable)
         assert result.state == ("waiting" if attempt < 3 else "failed")
         current = service.exact(request.id)
-        assert current.consecutive_failures == current.attempts == attempt
+        assert current.consecutive_failures == attempt and current.attempts == attempt + 1
+        assert current.detail == committed and current.stage == "proofs"
+        assert result.detail == {}  # Failed attempts must not recount earlier work.
         clock[0] += timedelta(seconds=60)
     assert service.next_due_at() is None
     assert service.run_once(unavailable).state == "idle"
