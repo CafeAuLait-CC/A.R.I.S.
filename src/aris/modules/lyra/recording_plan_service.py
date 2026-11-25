@@ -29,6 +29,8 @@ from aris.modules.lyra.recording_plan_schemas import (
     recording_plan_fingerprint,
 )
 from aris.modules.lyra.residency_partition_schemas import VerifiedResidencyPartition
+from aris.modules.lyra.retention_capture_service import require_pending_source_in_transaction
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
 
 class RecordingPlanService:
@@ -165,6 +167,12 @@ class RecordingPlanService:
                     1,
                 )
                 session.flush()
+                point = plan.parent_run.first
+                require_pending_source_in_transaction(
+                    session,
+                    UsageArchiveHeadQuery(agent_id=point.agent_id, node_id=point.node_id),
+                    point.seq,
+                )
                 repo.append(plan)
                 session.flush()
                 if self._configuration(request) != config:

@@ -1,0 +1,370 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
+
+from aris.apps.composition.daily_coverage import daily_coverage_step, verify_daily_coverage
+from aris.apps.composition.verified_week_retention import (
+    RetireVerifiedWeek,
+    retire_verified_week_batch,
+)
+from aris.apps.composition.weekly_retention import preview_week_retention
+from aris.apps.ops.weekly_coverage import WeeklyCoverageConfig, main
+from aris.core.commands.schemas import ActorContext
+from aris.core.contracts import DomainError
+from aris.modules.lyra.activity_preview_service import ActivityPreviewService
+from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext, SealCompletedBuild
+from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
+from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
+from aris.modules.lyra.ledger_schemas import UsagePostingContext
+from aris.modules.lyra.reporting_gap_history_service import ReportingGapHistoryService
+from aris.modules.lyra.retention_capture_service import (
+    protect_pending_recording_in_transaction,
+    require_pending_source_in_transaction,
+)
+from aris.modules.lyra.retention_repo import RetentionRepository
+from aris.modules.lyra.source_prefix_schemas import AdvanceSourcePrefix
+from aris.modules.lyra.source_prefix_service import SourcePrefixService
+from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
+from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
+from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
+from aris.modules.nova.report_calendar import weekly_report_period
+from aris.modules.vega import service as vega_service
+from aris.modules.vega.models import AgentArchiveState
+from aris.modules.vega.payload_retirement_schemas import (
+    PayloadRetirementContext,
+    PayloadRetirementRequest,
+)
+from aris.modules.vega.payload_retirement_service import VegaPayloadMaintenance
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery, UsageArchiveQuery
+from aris.modules.vega.usage_archive_service import VegaUsageArchive
+from tests.test_administration import NOW
+from tests.test_heartbeat import beat, heartbeat
+from tests.test_historical_usage_facts import owner, ownership
+from tests.test_resource_telemetry import put, resource_batch
+from tests.test_weekly_coverage_schedule import (
+    CONTEXT,
+    admin_state,
+    derivations,
+    history_state,
+    ledger,
+    on_time_weekly_recording,
+    partition_recording,
+    run_tick,
+    setup,
+)
+
+__all__ = [
+    "admin_state",
+    "derivations",
+    "history_state",
+    "ledger",
+    "partition_recording",
+    "on_time_weekly_recording",
+]
+
+
+@pytest.fixture
+def verified_week(on_time_weekly_recording, settings, monkeypatch):
+    state = on_time_weekly_recording
+
+    class SeedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = NOW + timedelta(seconds=180)
+            return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+    # The shared recording fixture starts at seq 3. Supply its explicitly excluded
+    # two historical heartbeats through ingress, preserving receipt-time ordering.
+    with monkeypatch.context() as patch:
+        patch.setattr(vega_service, "datetime", SeedClock)
+        for seq in (1, 2):
+            observed = (NOW - timedelta(seconds=60 - 15 * seq)).isoformat()
+            response = beat(
+                state[2][4],
+                heartbeat(
+                    seq=seq,
+                    observed_at=observed,
+                    sent_at=(NOW + timedelta(seconds=180)).isoformat(),
+                ),
+            )
+            assert response.status_code == 200, response.json()
+    schedules, config, legacy, clock, graph = setup(state, settings)
+    definition = CoverageScheduleDefinition.model_validate(
+        {**legacy.model_dump(mode="json"), "daily_rollups": True}
+    )
+    config = config.model_copy(update={"plans": (definition,)})
+    for _ in range(64):
+        result = run_tick(config, schedules, clock=schedules.clock)
+        assert not result["needs_attention"], result
+        if result["plans"][0]["state"] == "daily_report_saved":
+            break
+    else:
+        pytest.fail("Weekly fixture did not complete")
+    week = definition.calendar.first_week
+    period = weekly_report_period(definition.calendar, week)
+    for day in schedules.evidence_review(definition, week).pending_days:
+        verify_daily_coverage(schedules, definition, day, record=True, transaction_timeout_ms=30000)
+    # Complete the separate original consumer's exclusion checkpoint as well.
+    for records, proofs in [(state[0].evidence.records, state[0].evidence.attestations)]:
+        service = SourcePrefixService(
+            schedules.sessions, proofs, configuration=records.configuration, clock=schedules.clock
+        )
+        for _ in range(16):
+            progress = service.status(records.configuration, period.end_at)
+            if (
+                progress.latest is not None
+                and progress.latest.through_revision == progress.source_revision
+            ):
+                break
+            service.advance(
+                UsageTraceConsumeContext(request_id="fixture-retirement-prefix"),
+                AdvanceSourcePrefix(
+                    id=uuid4(),
+                    expected_configuration_fingerprint=records.configuration.fingerprint,
+                    previous=progress.latest,
+                    limit=8,
+                ),
+            )
+    maintenance = CompletedBuildMaintenance(schedules.sessions, clock=schedules.clock)
+    with schedules.sessions() as db:
+        ids = RetentionRepository(db).coverage_build_ids("node-a", 128)
+        snapshots = []
+        for id in ids:
+            plan = CoverageBuildRepository(db).get(id)
+            saved = UsageWindowRepository(db).get(plan.window_id)
+            if plan.target_revision > plan.start_revision:
+                snapshots.append((id, saved.fingerprint))
+    for id, fingerprint in snapshots:
+        maintenance.seal(
+            BuildProofMaintenanceContext(request_id="fixture-retirement-seal"),
+            SealCompletedBuild(
+                plan_id=id,
+                expected_snapshot_fingerprint=fingerprint,
+                before=period.end_at,
+                timezone="UTC",
+            ),
+        )
+    source = UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a")
+    archive = VegaUsageArchive(schedules.sessions, clock=schedules.clock)
+    actor = ActorContext(
+        actor_id=definition.calendar.owner_id, request_id="fixture-retirement-health"
+    )
+    history = ReportingGapHistoryService(
+        ActivityPreviewService(schedules.sessions, archive), clock=schedules.clock
+    )
+    assert history.scan_next(actor, source, first_seq=1).state == "caught_up"
+    preview = preview_week_retention(schedules, definition, week)
+    assert preview.payload_prefix is not None and preview.payload_prefix.first_seq is not None, (
+        preview
+    )
+    with schedules.sessions() as db:
+        reports = archive.reporting_page_in_transaction(
+            db,
+            UsageArchiveQuery(
+                **source.model_dump(),
+                after_seq=preview.payload_prefix.first_seq - 1,
+                through_seq=min(
+                    preview.payload_prefix.through_seq, preview.payload_prefix.first_seq + 7
+                ),
+            ),
+        ).reports
+    batch = PayloadRetirementRequest(
+        id=uuid4(),
+        source=source,
+        before=period.end_at,
+        dependency_fingerprint=preview.maintenance_dependency_fingerprint,
+        reports=reports,
+    )
+    incoming = RetireVerifiedWeek(
+        week=week, expected_report_fingerprint=preview.reviewed.report_fingerprint, batch=batch
+    )
+    return schedules, definition, incoming, archive, graph, clock, state[2][4], state[1]
+
+
+def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
+    verified_week, settings, tmp_path, capsys
+):
+    schedules, definition, incoming, archive, graph, clock, client, _ = verified_week
+    original = schedules.verify_daily_week(CONTEXT, definition, incoming.week)
+    ctx = PayloadRetirementContext(request_id="fixture-verified-week-retire")
+    result = retire_verified_week_batch(schedules, definition, ctx, incoming)
+    assert result.retired_payloads == len(incoming.batch.reports) > 2 and not result.duplicate
+    assert incoming.batch.reports[-1].seq > definition.configuration.trace.initial_after_seq
+    assert retire_verified_week_batch(schedules, definition, ctx, incoming).duplicate
+    assert schedules.verify_daily_week(CONTEXT, definition, incoming.week) == original
+    config = WeeklyCoverageConfig(
+        enabled=True, environment="test", database_url=settings.database_url, plans=(definition,)
+    )
+    config_path, request_path = tmp_path / "runtime.json", tmp_path / "reviewed-batch.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                **config.model_dump(mode="json"),
+                "database_url": settings.database_url,
+            }
+        )
+    )
+    request_path.write_text(incoming.model_dump_json())
+    for path in (config_path, request_path):
+        path.chmod(0o600)
+    assert main(["--config", str(config_path), "--retire-batch", str(request_path)]) == 0
+    assert json.loads(capsys.readouterr().out)["duplicate"] is True
+    head = archive.head(incoming.batch.source)
+    start = weekly_report_period(definition.calendar, incoming.week).end_at + timedelta(hours=1)
+    for offset in range(4):
+        payload = ownership(
+            resource_batch(
+                seq=head.highest_committed_seq + 1 + offset,
+                observed_at=start + timedelta(seconds=15 * offset),
+            ),
+            [owner(username="linux-user")],
+        )
+        payload["sent_at"] = datetime.now(UTC).isoformat()
+        response = put(client, payload)
+        assert response.status_code == 200, response.json()
+    clock["now"] = max(clock["now"], datetime.now(UTC)) + timedelta(seconds=1)
+    for _ in range(8):
+        assert not graph.run_once()["failures"]
+    assert schedules.evidence_review(definition, incoming.week).pending_days == ()
+    for _ in range(64):
+        day = daily_coverage_step(
+            schedules.sessions,
+            definition,
+            incoming.week + timedelta(days=7),
+            clock=schedules.clock,
+            status_only=False,
+            prefix_proofs_per_tick=8,
+            transaction_timeout_ms=30000,
+            include_weekly=False,
+        )
+        if day["state"] == "day_saved":
+            break
+    else:
+        pytest.fail("Next reporting day did not finish after the original payloads expired")
+    next_week = incoming.week + timedelta(days=7)
+    clock["now"] = weekly_report_period(definition.calendar, next_week).scheduled_for + timedelta(
+        minutes=1
+    )
+    for _ in range(128):
+        successor = run_tick(config, schedules, clock=schedules.clock)
+        assert not successor["needs_attention"], successor
+        if successor["plans"][0]["state"] == "daily_report_saved":
+            break
+    else:
+        pytest.fail("Next weekly report did not finish after the original payloads expired")
+    later = schedules.verify_daily_week(CONTEXT, definition, next_week)
+    assert later.week == next_week and len(later.report.days) == 7
+    assert schedules.verify_daily_week(CONTEXT, definition, incoming.week) == original
+
+
+def test_verified_week_refuses_a_different_report_or_a_batch_outside_its_binding(verified_week):
+    schedules, definition, incoming, *_ = verified_week
+    ctx = PayloadRetirementContext(request_id="fixture-verified-week-refusal")
+    for changed in (
+        incoming.model_copy(update={"expected_report_fingerprint": "0" * 64}),
+        incoming.model_copy(
+            update={"batch": incoming.batch.model_copy(update={"dependency_fingerprint": "0" * 64})}
+        ),
+    ):
+        with pytest.raises(DomainError) as denied:
+            retire_verified_week_batch(schedules, definition, ctx, changed)
+        assert denied.value.code == "CONFLICT"
+
+
+def test_a_new_pending_recording_protects_its_sources_after_week_verification(verified_week):
+    schedules, definition, incoming, archive, graph, *_, original = verified_week
+    request = original.model_copy(update={"id": uuid4()})
+    graph.pump.jobs.enqueue(UsagePostingContext(request_id="fixture-late-queue"), request)
+    before = preview_week_retention(schedules, definition, incoming.week)
+    assert before.pending_work.inspected_jobs == 1
+    assert before.pending_work.earliest_required_seq <= incoming.batch.reports[-1].seq
+    with pytest.raises(DomainError) as protected:
+        retire_verified_week_batch(
+            schedules,
+            definition,
+            PayloadRetirementContext(request_id="fixture-pending-refusal"),
+            incoming,
+        )
+    assert protected.value.code == "CONFLICT"
+    with schedules.sessions() as db:
+        assert (
+            archive.reporting_page_in_transaction(
+                db,
+                UsageArchiveQuery(
+                    **incoming.batch.source.model_dump(),
+                    after_seq=incoming.batch.reports[0].seq - 1,
+                    through_seq=incoming.batch.reports[-1].seq,
+                ),
+            ).reports
+            == incoming.batch.reports
+        )
+
+
+def test_week_retirement_rollback_keeps_originals_and_has_no_success_receipt(
+    verified_week, monkeypatch
+):
+    schedules, definition, incoming, archive, *_ = verified_week
+    context = PayloadRetirementContext(request_id="fixture-week-rollback")
+    original = VegaPayloadMaintenance.retire_in_transaction
+
+    def interrupted(self, db, ctx, batch):
+        original(self, db, ctx, batch)
+        raise RuntimeError("fixture week retirement interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(VegaPayloadMaintenance, "retire_in_transaction", interrupted)
+        with pytest.raises(RuntimeError, match="retirement interrupted"):
+            retire_verified_week_batch(schedules, definition, context, incoming)
+    with schedules.sessions() as db:
+        assert (
+            VegaPayloadMaintenance(schedules.sessions).completed_in_transaction(
+                db, context, incoming.batch
+            )
+            is None
+        )
+        assert (
+            archive.reporting_page_in_transaction(
+                db,
+                UsageArchiveQuery(
+                    **incoming.batch.source.model_dump(),
+                    after_seq=incoming.batch.reports[0].seq - 1,
+                    through_seq=incoming.batch.reports[-1].seq,
+                ),
+            ).reports
+            == incoming.batch.reports
+        )
+    assert not retire_verified_week_batch(schedules, definition, context, incoming).duplicate
+
+
+def test_postgresql_retirement_serializes_registration_replay_and_stale_capture(verified_week):
+    schedules, definition, incoming, *_ = verified_week
+    if schedules.sessions.kw["bind"].dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL registration gate and RR serialization")
+    context = PayloadRetirementContext(request_id="fixture-week-parallel")
+
+    def retire():
+        return retire_verified_week_batch(schedules, definition, context, incoming)
+
+    with schedules.sessions.begin() as register, ThreadPoolExecutor(max_workers=1) as pool:
+        protect_pending_recording_in_transaction(register)
+        with pytest.raises(DomainError) as busy:
+            pool.submit(retire).result(timeout=5)
+        assert busy.value.code == "RETRYABLE_DATABASE_ERROR"
+    stale = schedules.sessions()
+    try:
+        stale.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+        assert stale.scalar(select(AgentArchiveState.retired_through_seq)) == 0
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: retire(), range(2)))
+        assert sorted(value.duplicate for value in results) == [False, True]
+        with pytest.raises(DBAPIError) as changed:
+            require_pending_source_in_transaction(stale, incoming.batch.source, 3)
+        assert changed.value.orig.sqlstate == "40001"
+    finally:
+        stale.rollback()
+        stale.close()

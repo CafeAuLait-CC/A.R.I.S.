@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
+from time import monotonic
 
 import pytest
 from alembic import command
@@ -12,8 +13,10 @@ from aris.core.contracts import DomainError
 from aris.modules.lyra.models import UsageRecordingJobRow
 from aris.modules.lyra.recording_job_schemas import RecordingJobClaim, RecordingWorkSelection
 from aris.modules.lyra.recording_job_service import RecordingJobService
+from aris.modules.lyra.retention_work_service import recording_source_requirements_in_transaction
 from aris.modules.lyra.stable_window_recording_schemas import StableWindowJobRequest
 from aris.modules.vega.models import AgentMessage
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 from tests.test_recording_jobs import LIMITS
 from tests.test_stable_window_acceptance import counts, open_reference
 from tests.test_stable_window_recording import (
@@ -64,6 +67,16 @@ def test_mixed_queue_skips_unconfigured_or_different_stable_work_and_reuses_exac
     stable_jobs,
 ):
     queue, request, service, app, fixture, selection = stable_jobs
+    original = app.exact(request.key).proof.original
+    source = UsageArchiveHeadQuery(
+        agent_id=original.parent_run.first.agent_id, node_id=original.parent_run.first.node_id
+    )
+    with service.sessions() as db:
+        unposted = recording_source_requirements_in_transaction(
+            db, source, deadline=monotonic() + 5
+        )
+    assert unposted.inspected_acceptances >= 1
+    assert unposted.earliest_required_seq <= original.verified_first_seq
     queue.enqueue(POST, request)
     queue.enqueue(POST, fixture[1])
     before = counts(app)
@@ -90,6 +103,9 @@ def test_mixed_queue_skips_unconfigured_or_different_stable_work_and_reuses_exac
     assert old.id == fixture[1].id
     assert queue.execute(POST, old).state == "completed"
     assert counts(app)[-1] == before[-1] + 1
+    with service.sessions() as db:
+        posted = recording_source_requirements_in_transaction(db, source, deadline=monotonic() + 5)
+    assert posted.inspected_acceptances == unposted.inspected_acceptances - 1
     assert queue.enqueue(POST, request).duplicate
 
 

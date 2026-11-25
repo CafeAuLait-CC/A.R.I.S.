@@ -1,5 +1,6 @@
 """Read the persisted checks and capture what still protects a natural week's packets."""
 
+import json
 from datetime import date, timedelta
 from time import monotonic
 from typing import Literal
@@ -7,6 +8,7 @@ from typing import Literal
 from pydantic import AwareDatetime, Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import Contract, DomainError
@@ -19,7 +21,12 @@ from aris.modules.lyra.retention_service import (
     retained_day_archive_boundary_in_transaction,
     trace_retention_boundaries_in_transaction,
 )
+from aris.modules.lyra.retention_work_service import (
+    RecordingSourceRequirements,
+    recording_source_requirements_in_transaction,
+)
 from aris.modules.lyra.session_occupancy import SessionOccupancyRule
+from aris.modules.lyra.trace_consumer_schemas import trace_fingerprint
 from aris.modules.nova.coverage_schedule_schemas import (
     CoverageScheduleDefinition,
     WeeklyEvidenceReview,
@@ -31,7 +38,7 @@ from aris.modules.vega.storage_schemas import ObservedWindowStorage, RetentionPr
 from aris.modules.vega.usage_archive_schemas import UsageArchiveFreeze, UsageArchiveHeadQuery
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
-READ_SECONDS = 3
+READ_SECONDS = 10
 
 
 class DailyArrivalPreview(Contract):
@@ -53,6 +60,8 @@ class WeeklyRetentionPreview(Contract):
     daily_arrivals: tuple[DailyArrivalPreview, ...] = Field(default=(), max_length=7)
     known_consumers: tuple[TraceRetentionBoundary, ...] = ()
     coverage_builds: CoverageBuildDependencies | None = None
+    pending_work: RecordingSourceRequirements | None = None
+    maintenance_dependency_fingerprint: str | None = None
     reporting_history_start_seq: int | None = None
     reporting_history_through_seq: int | None = None
     payload_prefix: RetentionPrefixPreview | None = None
@@ -63,6 +72,25 @@ class WeeklyRetentionPreview(Contract):
         "other_archive_consumers",
     )
     deletion_enabled: Literal[False] = False
+
+
+def week_retirement_dependency_fingerprint(
+    definition: CoverageScheduleDefinition, week: date, report_fingerprint: str
+) -> str:
+    """Immutable report binding; moving current cursors are rechecked independently."""
+    return trace_fingerprint(
+        "verified_week_retirement",
+        json.dumps(
+            {
+                "schedule_id": str(definition.id),
+                "definition_fingerprint": definition.fingerprint,
+                "week": week.isoformat(),
+                "report_fingerprint": report_fingerprint,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+    )
 
 
 def _health_checked_prefix(
@@ -91,6 +119,27 @@ def _health_checked_prefix(
 def preview_week_retention(
     schedules: CoverageScheduleService, definition: CoverageScheduleDefinition, week: date
 ) -> WeeklyRetentionPreview:
+    try:
+        with schedules.sessions() as db, db.no_autoflush:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            elif db.get_bind().dialect.name == "sqlite":
+                db.execute(text("BEGIN"))
+            transaction_budget(db, 100, 1000, READ_SECONDS * 1000)
+            return week_retention_in_transaction(db, schedules, definition, week)
+    except DBAPIError as error:
+        raise DomainError(
+            database_failure(error), "Retention preview is unavailable", 503
+        ) from None
+
+
+def week_retention_in_transaction(
+    db: Session,
+    schedules: CoverageScheduleService,
+    definition: CoverageScheduleDefinition,
+    week: date,
+) -> WeeklyRetentionPreview:
+    """Capture the same dependencies while the maintenance owner holds the source lock."""
     definition = CoverageScheduleDefinition.model_validate(definition.model_dump(mode="json"))
     if not definition.daily_rollups:
         raise ValueError("Retention preview requires a daily coverage schedule")
@@ -110,145 +159,142 @@ def preview_week_retention(
         return captured.model_copy(update={"blockers": ("week_still_open",)})
     deadline = monotonic() + READ_SECONDS
     try:
-        with schedules.sessions() as db, db.no_autoflush:
-            if db.get_bind().dialect.name == "postgresql":
-                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-            elif db.get_bind().dialect.name == "sqlite":
-                db.execute(text("BEGIN"))
-            transaction_budget(db, 100, 1000, READ_SECONDS * 1000)
-            try:
-                review, report = schedules.evidence_review_in_transaction(db, definition, week)
-            except DomainError as error:
-                if error.code != "NOT_FOUND":
-                    raise
-                return captured.model_copy(update={"blockers": ("week_report_missing",)})
-            boundary = period.end_at
-            if definition.session_occupancy:
-                boundary -= timedelta(seconds=SessionOccupancyRule().maximum_interruption_seconds)
-            consumers = trace_retention_boundaries_in_transaction(db, config, boundary)
-            archive = VegaUsageArchive(schedules.sessions)
-            scope = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
-            observations = archive.observed_window_storage_in_transaction(
-                db, scope, period.start_at, period.end_at
+        review, report = schedules.evidence_review_in_transaction(db, definition, week)
+    except DomainError as error:
+        if error.code != "NOT_FOUND":
+            raise
+        return captured.model_copy(update={"blockers": ("week_report_missing",)})
+    boundary = period.end_at
+    if definition.session_occupancy:
+        boundary -= timedelta(seconds=SessionOccupancyRule().maximum_interruption_seconds)
+    consumers = trace_retention_boundaries_in_transaction(db, config, boundary)
+    archive = VegaUsageArchive(schedules.sessions)
+    scope = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
+    observations = archive.observed_window_storage_in_transaction(
+        db, scope, period.start_at, period.end_at
+    )
+    reporting_history = reporting_history_position_in_transaction(db, scope)
+    builds = coverage_build_dependencies_in_transaction(db, config.node_id)
+    pending_work = recording_source_requirements_in_transaction(db, scope, deadline=deadline)
+    targets = {target.day: target for target in daily_coverage_targets(definition, week)}
+    freezes: dict[date, UsageArchiveFreeze] = {}
+    for day in report.report.days:
+        target = targets.get(day.day)
+        if target is None or target.snapshot_id != day.snapshot_id:
+            raise DomainError("CONFLICT", "Report day differs from its fixed target", 409)
+        freeze = retained_day_archive_boundary_in_transaction(
+            db,
+            target.query,
+            day.snapshot_id,
+            day.snapshot_fingerprint,
+            include_session_context=definition.session_occupancy is True,
+        )
+        if freeze is not None and freeze.source != scope:
+            raise DomainError("CONFLICT", "Day archive binding differs", 409)
+        if freeze is not None:
+            freezes[day.day] = freeze
+        if monotonic() >= deadline:
+            raise DomainError("RETRYABLE_DATABASE_ERROR", "Retention preview timed out", 503)
+    arrival_counts = dict(
+        zip(
+            freezes,
+            archive.arrivals_outside_freezes_in_transaction(db, tuple(freezes.values())),
+            strict=True,
+        )
+    )
+    daily_arrivals = []
+    for day in report.report.days:
+        freeze = freezes.get(day.day)
+        daily_arrivals.append(
+            DailyArrivalPreview(
+                day=day.day,
+                observation_start_at=freeze.start_at if freeze else None,
+                observation_end_at=freeze.end_at if freeze else None,
+                archive_read_at=freeze.read_at if freeze else None,
+                archive_through_seq=freeze.through_seq if freeze else None,
+                outside_freeze=arrival_counts.get(day.day),
             )
-            reporting_history = reporting_history_position_in_transaction(db, scope)
-            builds = coverage_build_dependencies_in_transaction(db, config.node_id)
-            targets = {target.day: target for target in daily_coverage_targets(definition, week)}
-            freezes: dict[date, UsageArchiveFreeze] = {}
-            for day in report.report.days:
-                target = targets.get(day.day)
-                if target is None or target.snapshot_id != day.snapshot_id:
-                    raise DomainError("CONFLICT", "Report day differs from its fixed target", 409)
-                freeze = retained_day_archive_boundary_in_transaction(
-                    db,
-                    target.query,
-                    day.snapshot_id,
-                    day.snapshot_fingerprint,
-                    include_session_context=definition.session_occupancy is True,
-                )
-                if freeze is not None and freeze.source != scope:
-                    raise DomainError("CONFLICT", "Day archive binding differs", 409)
-                if freeze is not None:
-                    freezes[day.day] = freeze
-                if monotonic() >= deadline:
-                    raise DomainError(
-                        "RETRYABLE_DATABASE_ERROR", "Retention preview timed out", 503
-                    )
-            arrival_counts = dict(
-                zip(
-                    freezes,
-                    archive.arrivals_outside_freezes_in_transaction(db, tuple(freezes.values())),
-                    strict=True,
-                )
+        )
+    blockers = []
+    if review.pending_days:
+        blockers.append("unsatisfied_daily_evidence_checks")
+    if all(consumer.consumer_id != config.consumer_id for consumer in consumers):
+        blockers.append("missing_recording_consumer")
+    if observations.late_arrivals:
+        blockers.append("late_arrivals_need_review")
+    if any(day.outside_freeze is None for day in daily_arrivals):
+        blockers.append("daily_archive_boundaries_missing")
+    if any(day.outside_freeze for day in daily_arrivals):
+        blockers.append("packets_outside_daily_freeze")
+    if builds.builds_without_saved_windows:
+        blockers.append("coverage_builds_without_saved_windows")
+    if builds.truncated:
+        blockers.append("coverage_build_check_incomplete")
+    last = observations.last_seq
+    prefix = None
+    if not blockers and last is not None:
+        through = last
+        for consumer in consumers:
+            through = min(
+                through,
+                consumer.processed_through_seq,
+                consumer.checkpoint_through_seq or 0,
             )
-            daily_arrivals = []
-            for day in report.report.days:
-                freeze = freezes.get(day.day)
-                daily_arrivals.append(
-                    DailyArrivalPreview(
-                        day=day.day,
-                        observation_start_at=freeze.start_at if freeze else None,
-                        observation_end_at=freeze.end_at if freeze else None,
-                        archive_read_at=freeze.read_at if freeze else None,
-                        archive_through_seq=freeze.through_seq if freeze else None,
-                        outside_freeze=arrival_counts.get(day.day),
-                    )
-                )
-            blockers = []
-            if review.pending_days:
-                blockers.append("unsatisfied_daily_evidence_checks")
-            if all(consumer.consumer_id != config.consumer_id for consumer in consumers):
-                blockers.append("missing_recording_consumer")
-            if observations.late_arrivals:
-                blockers.append("late_arrivals_need_review")
-            if any(day.outside_freeze is None for day in daily_arrivals):
-                blockers.append("daily_archive_boundaries_missing")
-            if any(day.outside_freeze for day in daily_arrivals):
-                blockers.append("packets_outside_daily_freeze")
-            if builds.builds_without_saved_windows:
-                blockers.append("coverage_builds_without_saved_windows")
-            if builds.truncated:
-                blockers.append("coverage_build_check_incomplete")
-            last = observations.last_seq
-            prefix = None
-            if not blockers and last is not None:
-                through = last
-                for consumer in consumers:
-                    through = min(
-                        through,
-                        consumer.processed_through_seq,
-                        consumer.checkpoint_through_seq or 0,
-                    )
-                    if consumer.earliest_protected_seq is not None:
-                        through = min(through, consumer.earliest_protected_seq - 1)
-                prefix = archive.retention_prefix_in_transaction(
-                    db, scope, start=period.start_at, end=boundary, through_seq=through
-                )
-                checked_prefix = _health_checked_prefix(prefix, reporting_history)
-                if checked_prefix != prefix:
-                    blockers.append("reporting_history_not_scanned")
-                    prefix = checked_prefix
-            if last is not None:
-                if any(last > consumer.processed_through_seq for consumer in consumers):
-                    blockers.append("unprocessed_packets")
-                if any(
-                    consumer.checkpoint_through_seq is None
-                    or last > consumer.checkpoint_through_seq
-                    for consumer in consumers
-                ):
-                    blockers.append("week_overlaps_required_source")
-                if any(
-                    consumer.active_protected_seq is not None
-                    and last >= consumer.active_protected_seq
-                    for consumer in consumers
-                ):
-                    blockers.append("active_trace_or_open_run")
-                if any(
-                    consumer.checkpoint_protected_seq is not None
-                    and last >= consumer.checkpoint_protected_seq
-                    for consumer in consumers
-                ):
-                    blockers.append("checkpoint_replay_anchor")
-            if monotonic() >= deadline:
-                raise DomainError("RETRYABLE_DATABASE_ERROR", "Retention preview timed out", 503)
-            return captured.model_copy(
-                update={
-                    "reviewed": review,
-                    "observations": observations,
-                    "daily_arrivals": tuple(daily_arrivals),
-                    "known_consumers": consumers,
-                    "coverage_builds": builds,
-                    "reporting_history_start_seq": (
-                        reporting_history.first_seq if reporting_history else None
-                    ),
-                    "reporting_history_through_seq": (
-                        int(reporting_history.last_report.seq) if reporting_history else None
-                    ),
-                    "payload_prefix": prefix,
-                    "blockers": tuple(blockers),
-                }
-            )
-    except DBAPIError as error:
-        raise DomainError(
-            database_failure(error), "Retention preview is unavailable", 503
-        ) from None
+            if consumer.earliest_protected_seq is not None:
+                through = min(through, consumer.earliest_protected_seq - 1)
+        if pending_work.earliest_required_seq is not None:
+            through = min(through, pending_work.earliest_required_seq - 1)
+        prefix = archive.retention_prefix_in_transaction(
+            db, scope, start=period.start_at, end=boundary, through_seq=through
+        )
+        checked_prefix = _health_checked_prefix(prefix, reporting_history)
+        if checked_prefix != prefix:
+            blockers.append("reporting_history_not_scanned")
+            prefix = checked_prefix
+    if last is not None:
+        if (
+            pending_work.earliest_required_seq is not None
+            and last >= pending_work.earliest_required_seq
+        ):
+            blockers.append("pending_recording_or_retained_build_source")
+        if any(last > consumer.processed_through_seq for consumer in consumers):
+            blockers.append("unprocessed_packets")
+        if any(
+            consumer.checkpoint_through_seq is None or last > consumer.checkpoint_through_seq
+            for consumer in consumers
+        ):
+            blockers.append("week_overlaps_required_source")
+        if any(
+            consumer.active_protected_seq is not None and last >= consumer.active_protected_seq
+            for consumer in consumers
+        ):
+            blockers.append("active_trace_or_open_run")
+        if any(
+            consumer.checkpoint_protected_seq is not None
+            and last >= consumer.checkpoint_protected_seq
+            for consumer in consumers
+        ):
+            blockers.append("checkpoint_replay_anchor")
+    if monotonic() >= deadline:
+        raise DomainError("RETRYABLE_DATABASE_ERROR", "Retention preview timed out", 503)
+    return captured.model_copy(
+        update={
+            "reviewed": review,
+            "observations": observations,
+            "daily_arrivals": tuple(daily_arrivals),
+            "known_consumers": consumers,
+            "coverage_builds": builds,
+            "pending_work": pending_work,
+            "maintenance_dependency_fingerprint": week_retirement_dependency_fingerprint(
+                definition, week, review.report_fingerprint
+            ),
+            "reporting_history_start_seq": (
+                reporting_history.first_seq if reporting_history else None
+            ),
+            "reporting_history_through_seq": (
+                int(reporting_history.last_report.seq) if reporting_history else None
+            ),
+            "payload_prefix": prefix,
+            "blockers": tuple(blockers),
+        }
+    )

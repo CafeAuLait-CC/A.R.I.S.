@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select, text, union_all
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
@@ -16,8 +16,12 @@ from aris.modules.lyra.derivation_schemas import (
 from aris.modules.lyra.models import (
     CoverageBuildPlanRow,
     CoverageBuildStepRow,
+    StableRecordingLinkRow,
+    StableWindowAcceptanceRow,
+    StableWindowPlanRow,
     UsageDerivation,
     UsageRecordingJobRow,
+    UsageRecordingPlanRow,
     UsageTraceAttestationRow,
     UsageTraceCursorRow,
     UsageTraceRecordRow,
@@ -94,6 +98,53 @@ class RetentionRepository:
                 select(row.state, func.count()).group_by(row.state).order_by(row.state)
             )
         }
+
+    def pending_work_ids(
+        self, limit: int
+    ) -> tuple[tuple[UUID, ...], tuple[UUID, ...], tuple[str, ...], tuple[str, ...]]:
+        """Completed work needs no fresh raw reads; every other state remains protected."""
+        if not 1 <= limit <= 128:
+            raise ValueError("Pending work inventory requires a bounded limit")
+        jobs, partitions, stable = UsageRecordingJobRow, UsageRecordingPlanRow, StableWindowPlanRow
+        accepted, links = StableWindowAcceptanceRow, StableRecordingLinkRow
+        sources = (
+            ("job", jobs.id, jobs.state != "completed"),
+            ("partition", partitions.id, partitions.next_partition < partitions.partition_count),
+            ("stable", stable.key, stable.next_window < stable.planned_windows),
+            (
+                "acceptance",
+                accepted.key,
+                ~select(links.operation_id).where(links.window_key == accepted.key).exists(),
+            ),
+        )
+        # One statement sees an atomic dispatch as either its pending plan or
+        # its newly queued jobs. Separate SELECT snapshots can miss both.
+        queries = [
+            select(literal(kind).label("kind"), key.label("key"))
+            .where(predicate)
+            .order_by(key)
+            .limit(limit)
+            .subquery()
+            for kind, key, predicate in sources
+        ]
+        rows = self.session.execute(union_all(*(select(q.c.kind, q.c.key) for q in queries))).all()
+        return (
+            tuple(UUID(key) for kind, key in rows if kind == "job"),
+            tuple(UUID(key) for kind, key in rows if kind == "partition"),
+            tuple(key for kind, key in rows if kind == "stable"),
+            tuple(key for kind, key in rows if kind == "acceptance"),
+        )
+
+    def lock_pending_sources(self, *, shared: bool) -> None:
+        if self.session.get_bind().dialect.name != "postgresql":
+            return
+        # Source-row lock precedes the maintenance gate. A nonblocking exclusive
+        # attempt avoids a cycle with a registrar waiting for that source row.
+        key = 417185592131185621
+        if shared:
+            self.session.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": key})
+        elif not self.session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}):
+            raise DomainError("RETRYABLE_DATABASE_ERROR", "Recording registration is active", 503)
 
     def derivation_source_bounds(
         self, agent_id: str, node_id: str, *, maximum_records: int, maximum_characters: int

@@ -1,0 +1,172 @@
+"""Bounded original-source requirements of work that can still execute."""
+
+from time import monotonic
+
+from sqlalchemy.orm import Session
+
+from aris.core.contracts import DomainError
+from aris.modules.lyra.build_seal_repo import checked_build_seal
+from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
+from aris.modules.lyra.recording_job_repo import RecordingJobRepository
+from aris.modules.lyra.recording_plan_repo import RecordingPlanRepository
+from aris.modules.lyra.residency_state import ResidencyRun
+from aris.modules.lyra.retention_repo import RetentionRepository
+from aris.modules.lyra.retention_service import MAX_REVIEWED_BUILDS, _earliest_replay_source
+from aris.modules.lyra.run_recording_schemas import ClosedRunRecordingRequest
+from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
+from aris.modules.lyra.stable_window_acceptance_repo import StableWindowAcceptanceRepository
+from aris.modules.lyra.stable_window_plan_repo import StableWindowPlanRepository
+from aris.modules.lyra.stable_window_recording_schemas import StableWindowJobRequest
+from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
+from aris.modules.lyra.usage_intervals import IntervalContract
+from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
+
+MAX_PENDING_WORK = 64
+
+
+class RecordingSourceRequirements(IntervalContract):
+    source: UsageArchiveHeadQuery
+    inspected_jobs: int
+    inspected_partition_plans: int
+    inspected_stable_plans: int
+    inspected_acceptances: int
+    inspected_builds: int
+    sealed_builds: int
+    empty_completed_builds: int
+    earliest_required_seq: int | None
+
+
+def recording_source_requirements_in_transaction(
+    db: Session, source: UsageArchiveHeadQuery, *, deadline: float
+) -> RecordingSourceRequirements:
+    def check_deadline() -> None:
+        if monotonic() >= deadline:
+            raise DomainError("RETRYABLE_DATABASE_ERROR", "Pending source inventory timed out", 503)
+
+    check_deadline()
+    repo = RetentionRepository(db)
+    jobs, partitions, stable, acceptances = repo.pending_work_ids(MAX_PENDING_WORK + 1)
+    if any(len(items) > MAX_PENDING_WORK for items in (jobs, partitions, stable, acceptances)):
+        raise DomainError(
+            "DEPENDENCY_UNAVAILABLE", "Pending source inventory exceeds its budget", 503
+        )
+    earliest: int | None = None
+
+    def consider(agent: str, node: str, seq: int) -> None:
+        nonlocal earliest
+        if seq < 1:
+            raise DomainError("CONFLICT", "Pending work has an invalid source", 409)
+        if (agent, node) == (source.agent_id, source.node_id):
+            earliest = min(earliest, seq) if earliest is not None else seq
+        if monotonic() >= deadline:
+            raise DomainError("RETRYABLE_DATABASE_ERROR", "Pending source inventory timed out", 503)
+
+    def run(value: ResidencyRun) -> None:
+        consider(value.first.agent_id, value.first.node_id, value.first.seq)
+
+    for id in jobs:
+        job = RecordingJobRepository(db).get(id)
+        if job is None:
+            raise DomainError("CONFLICT", "Pending recording job disappeared", 409)
+        request = job.request
+        if isinstance(request, StableWindowJobRequest):
+            accepted = StableWindowAcceptanceRepository(db).get(request.key)
+            if accepted is None or request != StableWindowJobRequest.from_acceptance(accepted):
+                raise DomainError(
+                    "CONFLICT", "Pending stable job differs from accepted evidence", 409
+                )
+            original = accepted.proof.original
+            point = original.parent_run.first
+            consider(point.agent_id, point.node_id, original.verified_first_seq)
+        else:
+            reference = (
+                request.reference
+                if isinstance(request, ClosedRunRecordingRequest)
+                else request.partition.reference
+            )
+            record = UsageTraceRepository(db).get(reference.record_id)
+            if record is None or record.fingerprint != reference.expected_record_fingerprint:
+                raise DomainError("CONFLICT", "Pending recording trace differs", 409)
+            runs = [item.run for item in record.closed_runs]
+            if record.position.residency is not None:
+                runs.extend(record.position.residency.open_runs)
+            selected = [value for value in runs if value.id == reference.run_id]
+            if len(selected) != 1:
+                raise DomainError("CONFLICT", "Pending recording run is unavailable", 409)
+            run(selected[0])
+    for id in partitions:
+        progress = RecordingPlanRepository(db).get(id)
+        if progress is None:
+            raise DomainError("CONFLICT", "Pending partition plan disappeared", 409)
+        run(progress.plan.parent_run)
+    for key in stable:
+        plan = StableWindowPlanRepository(db).get(key)
+        if plan is None:
+            raise DomainError("CONFLICT", "Pending stable plan disappeared", 409)
+        run(plan.witness.parent_run)
+    for key in acceptances:
+        accepted = StableWindowAcceptanceRepository(db).get(key)
+        if accepted is None:
+            raise DomainError("CONFLICT", "Unrecorded acceptance disappeared", 409)
+        original = accepted.proof.original
+        point = original.parent_run.first
+        consider(point.agent_id, point.node_id, original.verified_first_seq)
+    builds = repo.coverage_build_ids(source.node_id, MAX_REVIEWED_BUILDS + 1)
+    if len(builds) > MAX_REVIEWED_BUILDS:
+        raise DomainError(
+            "DEPENDENCY_UNAVAILABLE", "Build source inventory exceeds its budget", 503
+        )
+    sealed = empty = 0
+    for id in builds:
+        check_deadline()
+        build = CoverageBuildRepository(db).get(id)
+        if build is None or build.source.query != source:
+            raise DomainError("CONFLICT", "Coverage build source differs", 409)
+        saved = UsageWindowRepository(db).get(build.window_id)
+        if saved is not None and build.target_revision == build.start_revision:
+            if (
+                saved.request.query != build.request.query
+                or saved.window.source != build.source
+                or saved.window.configuration != build.configuration
+                or saved.request.prefix_checkpoint != build.request.prefix_checkpoint
+                or saved.request.ledger != build.request.ledger
+                or saved.window.identity_revision != build.identity_revision
+            ):
+                raise DomainError("CONFLICT", "Empty saved build binding differs", 409)
+            empty += 1
+            continue
+        if saved is not None and checked_build_seal(db, build, saved) is not None:
+            sealed += 1
+            continue
+        prefix = build.request.prefix_checkpoint
+        first = prefix.last_seq + 1 if prefix else build.configuration.trace.initial_after_seq + 1
+        if prefix is not None:
+            checkpoint = SourcePrefixRepository(db).checked(
+                prefix, build.configuration.trace, build.request.query.start_at
+            )
+            proof = checkpoint.proofs[-1]
+            tail = UsageTraceRepository(db).get(proof.request.record_id)
+            if (
+                tail is None
+                or tail.fingerprint != proof.request.expected_record_fingerprint
+                or tail.position.configuration != build.configuration.trace
+                or (tail.position.revision, tail.position.after_seq)
+                != (prefix.through_revision, prefix.last_seq)
+            ):
+                raise DomainError("CONFLICT", "Build source checkpoint trace differs", 409)
+            anchor = _earliest_replay_source(tail.position)
+            if anchor is not None:
+                first = min(first, anchor)
+        consider(source.agent_id, source.node_id, first)
+    return RecordingSourceRequirements(
+        source=source,
+        inspected_jobs=len(jobs),
+        inspected_partition_plans=len(partitions),
+        inspected_stable_plans=len(stable),
+        inspected_acceptances=len(acceptances),
+        inspected_builds=len(builds),
+        sealed_builds=sealed,
+        empty_completed_builds=empty,
+        earliest_required_seq=earliest,
+    )

@@ -27,6 +27,7 @@ from aris.modules.lyra.residency_layout_verification_schemas import (
     StableResidencyWindowReference,
     VerifiedStableResidencyWindow,
 )
+from aris.modules.lyra.retention_capture_service import require_pending_source_in_transaction
 from aris.modules.lyra.stable_window_acceptance_repo import StableWindowAcceptanceRepository
 from aris.modules.lyra.stable_window_acceptance_schemas import (
     AcceptedStableWindowReceipt,
@@ -34,6 +35,7 @@ from aris.modules.lyra.stable_window_acceptance_schemas import (
     StoredAcceptedStableWindow,
     accepted_window_fingerprint,
 )
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
 
 class StableWindowProofReader(Protocol):
@@ -215,6 +217,12 @@ class StableWindowAcceptanceService:
                 )
                 value = StoredAcceptedStableWindow.model_validate(
                     {**draft.model_dump(), "fingerprint": accepted_window_fingerprint(draft)}
+                )
+                point = proof.original.parent_run.first
+                require_pending_source_in_transaction(
+                    session,
+                    UsageArchiveHeadQuery(agent_id=point.agent_id, node_id=point.node_id),
+                    proof.original.verified_first_seq,
                 )
                 self._emit(session, context, value)
                 repo.append(value)

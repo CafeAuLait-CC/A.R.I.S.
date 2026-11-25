@@ -27,6 +27,10 @@ from aris.apps.composition.lyra_coverage import (
     LyraCoverageRuntimeConfig,
     build_lyra_coverage_components,
 )
+from aris.apps.composition.verified_week_retention import (
+    RetireVerifiedWeek,
+    retire_verified_week_batch,
+)
 from aris.apps.composition.weekly_retention import preview_week_retention
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.weekly_digest import WeeklyDigestConfig, WeeklyDigestRunner, automatic_runner
@@ -41,6 +45,7 @@ from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.report_calendar import weekly_report_period
 from aris.modules.nova.weekly_coverage import weekly_coverage_target
+from aris.modules.vega.payload_retirement_schemas import PayloadRetirementContext
 
 MAX_PLAN_FAILURES = 3
 
@@ -332,6 +337,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Inspect retention dependencies for one Monday week without changing records",
     )
     mode.add_argument(
+        "--retire-batch",
+        type=Path,
+        metavar="PRIVATE_REVIEWED_BATCH",
+        help="Retire one exact batch from a published, fully checked closed week",
+    )
+    mode.add_argument(
         "--combine-week",
         type=date.fromisoformat,
         metavar="YYYY-MM-DD",
@@ -394,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
             args.verify_day,
             args.review_week,
             args.retention_week,
+            args.retire_batch,
             args.combine_week,
             args.day_timeline,
             revision_day,
@@ -453,6 +465,24 @@ def main(argv: list[str] | None = None) -> int:
         engine = build_engine(config.database_url.get_secret_value())
         check_database(engine)
         schedules = CoverageScheduleService(session_factory(engine), enabled=config.enabled)
+        if args.retire_batch is not None:
+            request = read_private(args.retire_batch, RetireVerifiedWeek)
+            selected = tuple(
+                plan
+                for plan in config.plans
+                if (plan.configuration.trace.agent_id, plan.configuration.trace.node_id)
+                == (request.batch.source.agent_id, request.batch.source.node_id)
+            )
+            if len(selected) != 1:
+                raise ValueError("Retirement requires one configured plan for the exact source")
+            receipt = retire_verified_week_batch(
+                schedules,
+                selected[0],
+                PayloadRetirementContext(request_id="weekly-retirement-" + str(request.batch.id)),
+                request,
+            )
+            print(json.dumps(receipt.model_dump(mode="json")))
+            return 0
         if revision_day is not None:
             selected = tuple(
                 plan for plan in config.plans if plan.calendar.scope.id == args.revision_node
