@@ -94,6 +94,11 @@ def main(argv: list[str] | None = None) -> int:
                         "commands": [
                             "identity.manage_members",
                             "identity.edit_own_profile",
+                            *(
+                                ["lyra.retry_week_retention"]
+                                if config.members.retention_retries
+                                else []
+                            ),
                         ],
                         "autostart": False,
                         "cookie_authentication": True,
