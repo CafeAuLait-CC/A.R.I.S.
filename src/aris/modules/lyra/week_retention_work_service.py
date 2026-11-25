@@ -1,0 +1,203 @@
+"""Lease one finite maintenance action, then persist its independently verified outcome."""
+
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from typing import Protocol
+from uuid import UUID, uuid4
+
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+
+from aris.core.audit import AuditEntry
+from aris.core.commands.budgets import database_failure, transaction_budget
+from aris.core.contracts import DomainError
+from aris.core.db import commit_owned_transaction
+from aris.modules.lyra.week_retention_work_repo import RetentionWorkRepository
+from aris.modules.lyra.week_retention_work_schemas import (
+    RetentionStep,
+    RetentionWorkClaim,
+    RetentionWorkTick,
+    WeekRetentionRequest,
+    WeekRetentionWork,
+)
+
+
+class RetentionStepHandler(Protocol):
+    def __call__(self, request: WeekRetentionRequest) -> RetentionStep: ...
+
+
+class WeekRetentionWorkService:
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        plan_ids: tuple[UUID, ...],
+        *,
+        enabled: bool = False,
+        lease_seconds: int = 600,
+        retry_seconds: int = 60,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        if not 1 <= len(plan_ids) <= 8 or len(set(plan_ids)) != len(plan_ids):
+            raise ValueError("Retention work requires explicit unique plans")
+        if type(lease_seconds) is not int or not 60 <= lease_seconds <= 1800:
+            raise ValueError("Retention work lease must be 60 to 1800 seconds")
+        if type(retry_seconds) is not int or not 1 <= retry_seconds <= 3600:
+            raise ValueError("Retention work retry must be 1 to 3600 seconds")
+        self.sessions, self.plan_ids, self.enabled = sessions, plan_ids, enabled
+        self.lease_seconds, self.retry_seconds = lease_seconds, retry_seconds
+        self.clock = clock or (lambda: datetime.now(UTC))
+
+    def _now(self) -> datetime:
+        now = self.clock()
+        if now.utcoffset() is None:
+            raise ValueError("Retention work clock requires a timezone")
+        return now.astimezone(UTC)
+
+    def _active(self) -> None:
+        if not self.enabled:
+            raise DomainError("RETENTION_NOT_CONFIGURED", "Weekly retirement is paused", 503)
+
+    def _begin(self, db: Session, *, write: bool = False) -> None:
+        if write and db.get_bind().dialect.name == "sqlite":
+            db.execute(text("BEGIN IMMEDIATE"))
+        elif not write and db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET TRANSACTION READ ONLY"))
+        transaction_budget(db, 100, 1000, 5000)
+
+    @staticmethod
+    def _database_failure(error: DBAPIError) -> DomainError:
+        return DomainError(database_failure(error), "Retention work database is unavailable", 503)
+
+    def register(self, request: WeekRetentionRequest) -> WeekRetentionWork:
+        self._active()
+        request = WeekRetentionRequest.model_validate(request.model_dump(mode="json"))
+        if request.plan_id not in self.plan_ids:
+            raise DomainError("PERMISSION_DENIED", "Retention plan is outside this worker", 403)
+        try:
+            with self.sessions() as db:
+                self._begin(db, write=True)
+                result = RetentionWorkRepository(db).add(request, self._now())
+                commit_owned_transaction(db)
+                return result
+        except DBAPIError as error:
+            raise self._database_failure(error) from None
+
+    def latest_week(self, plan_id: UUID) -> date | None:
+        if plan_id not in self.plan_ids:
+            raise DomainError("PERMISSION_DENIED", "Retention plan is outside this worker", 403)
+        try:
+            with self.sessions() as db:
+                self._begin(db)
+                return RetentionWorkRepository(db).latest_week(plan_id)
+        except DBAPIError as error:
+            raise self._database_failure(error) from None
+
+    def next_due_at(self) -> datetime | None:
+        try:
+            with self.sessions() as db:
+                self._begin(db)
+                return RetentionWorkRepository(db).next_due_at(self.plan_ids)
+        except DBAPIError as error:
+            raise self._database_failure(error) from None
+
+    def exact(self, id: UUID) -> WeekRetentionWork:
+        try:
+            with self.sessions() as db:
+                self._begin(db)
+                stored = RetentionWorkRepository(db).get(id)
+                if stored is None or stored.request.plan_id not in self.plan_ids:
+                    raise DomainError("NOT_FOUND", "Retention work is unavailable", 404)
+                return stored
+        except DBAPIError as error:
+            raise self._database_failure(error) from None
+
+    def claim(self) -> RetentionWorkClaim | None:
+        self._active()
+        now = self._now()
+        try:
+            with self.sessions() as db:
+                self._begin(db, write=True)
+                claim = RetentionWorkRepository(db).claim(
+                    self.plan_ids, now, now + timedelta(seconds=self.lease_seconds), uuid4()
+                )
+                commit_owned_transaction(db)
+                return claim
+        except DBAPIError as error:
+            raise self._database_failure(error) from None
+
+    def finish(
+        self, claim: RetentionWorkClaim, outcome: RetentionStep, *, failures: int = 0
+    ) -> bool:
+        self._active()
+        claim = RetentionWorkClaim.model_validate(claim.model_dump(mode="json"))
+        outcome = RetentionStep.model_validate(outcome.model_dump(mode="json"))
+        if claim.request.plan_id not in self.plan_ids or not 0 <= failures <= 3:
+            raise DomainError("PERMISSION_DENIED", "Retention claim is outside this worker", 403)
+        now = self._now()
+        if outcome.next_due_at is not None and outcome.next_due_at < now:
+            outcome = outcome.model_copy(update={"next_due_at": now})
+        try:
+            with self.sessions() as db:
+                self._begin(db, write=True)
+                repo = RetentionWorkRepository(db)
+                previous = repo.get(claim.request.id)
+                if previous is None or previous.request != claim.request:
+                    raise DomainError("CONFLICT", "Retention claim input differs", 409)
+                saved = repo.finish(claim, outcome, now, failures)
+                if saved and (
+                    outcome.stage != claim.stage or outcome.state in {"completed", "failed"}
+                ):
+                    db.add(
+                        AuditEntry(
+                            id=str(uuid4()),
+                            actor="system:lyra-maintenance",
+                            action="lyra.retention.work_progressed",
+                            target=claim.request.source.node_id,
+                            request_id="retention-work-" + str(claim.request.id),
+                            recorded_at=now,
+                            changes={
+                                "work_id": str(claim.request.id),
+                                "stage": outcome.stage,
+                                "state": outcome.state,
+                                "reason": outcome.reason,
+                            },
+                        )
+                    )
+                commit_owned_transaction(db)
+                return saved
+        except DBAPIError as error:
+            raise self._database_failure(error) from None
+
+    def run_once(self, handler: RetentionStepHandler) -> RetentionWorkTick:
+        claim = self.claim()
+        if claim is None:
+            return RetentionWorkTick(state="idle", next_due_at=self.next_due_at())
+        failures = 0
+        try:
+            result = handler(claim.request)
+            result = RetentionStep.model_validate(result.model_dump(mode="json"))
+        except (DomainError, SQLAlchemyError) as error:
+            failures = min(3, claim.consecutive_failures + 1)
+            retry = isinstance(error, SQLAlchemyError) or error.status >= 500
+            waiting = retry and failures < 3
+            result = RetentionStep(
+                state="waiting" if waiting else "failed",
+                stage=claim.stage,
+                next_due_at=self._now() + timedelta(seconds=self.retry_seconds)
+                if waiting
+                else None,
+                reason=error.code if isinstance(error, DomainError) else "DEPENDENCY_UNAVAILABLE",
+            )
+        if not self.finish(claim, result, failures=failures):
+            return RetentionWorkTick(
+                state="lost_claim", work_id=claim.request.id, stage=claim.stage
+            )
+        return RetentionWorkTick(
+            state=result.state,
+            work_id=claim.request.id,
+            stage=result.stage,
+            reason=result.reason,
+            detail=result.detail,
+            next_due_at=self.next_due_at(),
+        )

@@ -1,0 +1,71 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from aris.apps.ops.weekly_retention import WeeklyRetentionRunner
+from aris.core.contracts import DomainError
+
+
+def test_retention_runner_sleeps_without_a_deadline_and_wakes_for_real_retry():
+    now = [datetime(2026, 11, 25, tzinfo=UTC)]
+    stop = [False]
+    runner = WeeklyRetentionRunner(
+        SimpleNamespace(work=None, schedules=SimpleNamespace(clock=lambda: now[0]))
+    )
+    calls, waits, emitted = [], [], []
+    states = iter(("idle", "outage", "recovered"))
+
+    def drain(stopping):
+        state = next(states)
+        calls.append(state)
+        if state == "outage":
+            raise DomainError("RETRYABLE_DATABASE_ERROR", "fixture database unavailable", 503)
+        return {"state": "weekly_retention_processed", "needs_attention": False}, None
+
+    class Wake:
+        def clear(self):
+            pass
+
+        def wait(self, timeout):
+            waits.append(timeout)
+            if timeout is not None:
+                now[0] += timedelta(seconds=timeout)
+            elif len(waits) == 3:
+                stop[0] = True
+            # The first indefinite wait models a new report event, not a timer.
+
+    runner.drain = drain
+    runner.wakeup = Wake()
+    runner.run(lambda: stop[0], emitted.append)
+    assert calls == ["idle", "outage", "recovered"]
+    assert waits == [None, 60, None]
+    assert [item["state"] for item in emitted] == [
+        "weekly_retention_processed",
+        "weekly_retention_retry",
+        "weekly_retention_processed",
+    ]
+
+
+def test_retention_runner_waits_until_the_persisted_job_deadline():
+    now = datetime(2026, 11, 25, tzinfo=UTC)
+    stop, waits = [False], []
+    runner = WeeklyRetentionRunner(
+        SimpleNamespace(work=None, schedules=SimpleNamespace(clock=lambda: now))
+    )
+    runner.drain = lambda _: ({"state": "waiting"}, now + timedelta(days=5))
+
+    class Wake:
+        def clear(self):
+            pass
+
+        def wait(self, timeout):
+            waits.append(timeout)
+            stop[0] = True
+
+    runner.wakeup = Wake()
+    runner.run(lambda: stop[0], lambda _: None)
+    assert waits == [5 * 24 * 3600]
+    for invalid in (0, 65, True):
+        with pytest.raises(ValueError):
+            WeeklyRetentionRunner(runner.workflow, max_steps=invalid)

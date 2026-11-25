@@ -100,7 +100,9 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
             )
             assert response.status_code == 200, response.json()
     schedules, config, legacy, clock, graph = setup(state, settings)
-    extra = getattr(request, "param", 0)
+    option = getattr(request, "param", 0)
+    options = option if isinstance(option, dict) else {"extra": option}
+    extra = options.get("extra", 0)
     if extra:
         source = UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a")
         last = VegaUsageArchive(schedules.sessions).head(source).highest_committed_seq
@@ -164,8 +166,11 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
         pytest.fail("Weekly fixture did not complete: " + str(result))
     week = definition.calendar.first_week
     period = weekly_report_period(definition.calendar, week)
-    for day in schedules.evidence_review(definition, week).pending_days:
-        verify_daily_coverage(schedules, definition, day, record=True, transaction_timeout_ms=30000)
+    if options.get("verify", True):
+        for day in schedules.evidence_review(definition, week).pending_days:
+            verify_daily_coverage(
+                schedules, definition, day, record=True, transaction_timeout_ms=30000
+            )
     # Complete the separate original consumer's exclusion checkpoint as well.
     for records, proofs in [(state[0].evidence.records, state[0].evidence.attestations)]:
         service = SourcePrefixService(
@@ -196,7 +201,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
             saved = UsageWindowRepository(db).get(plan.window_id)
             if plan.target_revision > plan.start_revision:
                 snapshots.append((id, saved.fingerprint))
-    for id, fingerprint in snapshots:
+    for id, fingerprint in snapshots if options.get("seal", True) else ():
         maintenance.seal(
             BuildProofMaintenanceContext(request_id="fixture-retirement-seal"),
             SealCompletedBuild(
@@ -220,18 +225,21 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     else:
         pytest.fail("Fixture health scan did not catch up")
     preview = preview_week_retention(schedules, definition, week)
-    assert preview.payload_prefix is not None and preview.payload_prefix.first_seq is not None, (
-        preview
-    )
+    if options.get("verify", True) and options.get("seal", True):
+        assert (
+            preview.payload_prefix is not None and preview.payload_prefix.first_seq is not None
+        ), preview
+    first_seq = preview.payload_prefix.first_seq if preview.payload_prefix else None
+    through_seq = preview.payload_prefix.through_seq if preview.payload_prefix else None
+    first_seq = first_seq or 1
+    through_seq = through_seq or first_seq + 7
     with schedules.sessions() as db:
         reports = archive.reporting_page_in_transaction(
             db,
             UsageArchiveQuery(
                 **source.model_dump(),
-                after_seq=preview.payload_prefix.first_seq - 1,
-                through_seq=min(
-                    preview.payload_prefix.through_seq, preview.payload_prefix.first_seq + 7
-                ),
+                after_seq=first_seq - 1,
+                through_seq=min(through_seq, first_seq + 7),
             ),
         ).reports
     batch = PayloadRetirementRequest(
@@ -320,6 +328,14 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
         pytest.fail("Next weekly report did not finish after the original payloads expired")
     later = schedules.verify_daily_week(CONTEXT, definition, next_week)
     assert later.week == next_week and len(later.report.days) == 7
+    before_checks = preview_week_retention(schedules, definition, incoming.week)
+    assert before_checks.successor_report_fingerprint is None
+    for day in schedules.evidence_review(definition, next_week).pending_days:
+        verify_daily_coverage(schedules, definition, day, record=True, transaction_timeout_ms=30000)
+    after_checks = preview_week_retention(schedules, definition, incoming.week)
+    assert after_checks.successor_report_fingerprint == later.fingerprint
+    assert after_checks.replay_protected_before_at > before_checks.replay_protected_before_at
+    assert after_checks.payload_received_before == after_checks.end_at
     assert schedules.verify_daily_week(CONTEXT, definition, incoming.week) == original
 
 
@@ -513,3 +529,94 @@ def test_preparation_refuses_unclosed_weeks_or_a_paused_maintainer(verified_week
         prepare_verified_week_batch(paused, definition, incoming.week)
     assert disabled.value.code == "WEEKLY_COVERAGE_NOT_CONFIGURED"
     assert retention_state(archive, incoming.batch.source) == before
+
+
+@pytest.mark.parametrize("verified_week", [{"verify": False, "seal": False}], indirect=True)
+def test_automatic_week_retention_verifies_seals_and_resumes_from_domain_commits(verified_week):
+    from aris.apps.composition.weekly_retention_workflow import WeeklyRetentionWorkflow
+    from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+
+    schedules, definition, incoming, archive, *_ = verified_week
+    work = WeekRetentionWorkService(
+        schedules.sessions, (definition.id,), enabled=True, clock=schedules.clock
+    )
+    workflow = WeeklyRetentionWorkflow(schedules, work, (definition,))
+    saved = schedules.verify_daily_week(CONTEXT, definition, incoming.week)
+    assert len(schedules.evidence_review(definition, incoming.week).pending_days) == 7
+    assert workflow.discover() == (1, False)
+    assert workflow.discover() == (0, False)
+    assert schedules.published_daily_results(definition, after_week=incoming.week) == ()
+    actions, retired, compacted = [], 0, 0
+    for _ in range(64):
+        claim = work.claim()
+        assert claim is not None
+        outcome = workflow(claim.request)
+        # Reconstruct the workflow after every independently committed action.
+        # A crash before the cursor receipt must also safely replay that action.
+        workflow = WeeklyRetentionWorkflow(schedules, work, (definition,))
+        if outcome.detail.get("action") == "retired_payloads" and not retired:
+            replayed = workflow(claim.request)
+            assert replayed.detail.get("action") != "retired_payloads"
+            assert work.finish(claim, replayed)
+            retired += outcome.detail["retired_payloads"]
+            compacted += replayed.detail.get("compacted_receipts", 0)
+            continue
+        assert work.finish(claim, outcome)
+        actions.append(outcome.detail.get("action"))
+        retired += outcome.detail.get("retired_payloads", 0)
+        compacted += outcome.detail.get("compacted_receipts", 0)
+        if outcome.state in {"waiting", "completed", "failed"}:
+            break
+    else:
+        pytest.fail("Automatic maintenance did not reach a finite resting point")
+    assert outcome.state in {"waiting", "completed"}, outcome
+    assert "sealed_completed_build" in actions
+    assert "retired_working_proofs" in actions
+    assert retired > 0 and compacted > 0
+    assert not schedules.evidence_review(definition, incoming.week).pending_days
+    assert schedules.verify_daily_week(CONTEXT, definition, incoming.week) == saved
+    position = retention_state(archive, incoming.batch.source)
+    assert position.retired_through_seq > 0
+    assert work.run_once(workflow).state == "idle"
+
+
+def test_week_retention_nested_config_is_validated_without_accessing_database(
+    verified_week, settings, tmp_path, monkeypatch, capsys
+):
+    from aris.apps.ops.weekly_retention import WeeklyRetentionConfig
+
+    _, definition, *_ = verified_week
+    maintenance = WeeklyRetentionConfig(
+        enabled=True, database_url=settings.database_url, plans=(definition,)
+    )
+    path = tmp_path / "maintenance.json"
+    runtime = tmp_path / "weekly.json"
+    reporting = WeeklyCoverageConfig(
+        enabled=True,
+        environment="test",
+        database_url=settings.database_url,
+        plans=(definition,),
+        weekly_retention_config=path,
+    )
+
+    def write_private(target, value):
+        data = value.model_dump(mode="json")
+        data["database_url"] = value.database_url.get_secret_value()
+        target.write_text(json.dumps(data))
+        target.chmod(0o600)
+
+    write_private(runtime, reporting)
+    write_private(path, maintenance)
+
+    def no_database(*args, **kwargs):
+        pytest.fail("Configuration validation must not open a database")
+
+    monkeypatch.setattr("aris.apps.ops.weekly_coverage.build_engine", no_database)
+    assert main(["--config", str(runtime), "--validate"]) == 0
+    assert json.loads(capsys.readouterr().out)["database_accessed"] is False
+    changed = definition.model_copy(
+        update={"calendar": definition.calendar.model_copy(update={"owner_id": uuid4()})}
+    )
+    write_private(path, maintenance.model_copy(update={"plans": (changed,)}))
+    assert main(["--config", str(runtime), "--validate"]) == 2
+    assert "failed" in capsys.readouterr().err

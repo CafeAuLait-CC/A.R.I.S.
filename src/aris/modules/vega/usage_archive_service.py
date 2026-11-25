@@ -191,11 +191,15 @@ class VegaUsageArchive:
         end: datetime,
         through_seq: int,
         limit: int = MAX_ARCHIVE_MESSAGES,
+        received_before: datetime | None = None,
     ) -> RetentionPrefixPreview:
         """Describe the oldest contiguous, unprotected payloads using metadata alone."""
         query = UsageArchiveHeadQuery.model_validate(query.model_dump(mode="json"))
         if start.utcoffset() is None or end.utcoffset() is None or start >= end:
             raise ValueError("Retention preview requires a positive aware interval")
+        received_before = received_before or end
+        if received_before.utcoffset() is None or received_before < end:
+            raise ValueError("Retention receipt cutoff must cover the observation window")
         if (
             type(through_seq) is not int
             or not 0 <= through_seq <= MAX_ARCHIVE_SEQ
@@ -230,7 +234,7 @@ class VegaUsageArchive:
                 reason = "source_binding_differs"
             elif not start <= observed < end:
                 reason = "outside_observation_window"
-            elif received >= end:
+            elif received >= received_before:
                 reason = "received_after_cutoff"
             elif seq > through_seq:
                 reason = "protected_sequence"

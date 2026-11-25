@@ -4,12 +4,14 @@ from datetime import date
 from time import monotonic
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from aris.apps.composition.weekly_retention import (
     READ_SECONDS,
+    WeeklyRetentionPreview,
     week_retention_in_transaction,
     week_retirement_dependency_fingerprint,
 )
@@ -69,51 +71,10 @@ def prepare_verified_week_batch(
                 db.execute(text("BEGIN"))
             transaction_budget(db, 100, 1000, READ_SECONDS * 1000)
             captured = week_retention_in_transaction(db, schedules, definition, week)
-            prefix, reviewed = captured.payload_prefix, captured.reviewed
-            dependency = captured.maintenance_dependency_fingerprint
-            if (
-                reviewed is None
-                or reviewed.pending_days
-                or dependency is None
-                or set(captured.blockers) - PREFIX_LIMITS
-                or prefix is None
-                or prefix.first_seq is None
-                or prefix.through_seq is None
-            ):
-                raise DomainError(
-                    "CONFLICT", "No verified consecutive payload batch is currently eligible", 409
-                )
-            config = definition.configuration.trace
-            source = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
-            page = VegaUsageArchive(
-                schedules.sessions, clock=schedules.clock
-            ).reporting_page_in_transaction(
-                db,
-                UsageArchiveQuery(
-                    **source.model_dump(),
-                    after_seq=prefix.first_seq - 1,
-                    through_seq=prefix.through_seq,
-                ),
-            )
-            if not page.reports or page.missing_seq is not None:
-                raise DomainError("CONFLICT", "The selected source prefix is incomplete", 409)
-            batch = PayloadRetirementRequest(
-                id=UUID(int=0),
-                source=source,
-                before=captured.end_at,
-                dependency_fingerprint=dependency,
-                reports=page.reports,
-            )
-            batch = batch.model_copy(
-                update={
-                    "id": uuid5(NAMESPACE_URL, "aris:verified-week-retirement:" + batch.fingerprint)
-                }
-            )
+            result = _request_from_capture(db, schedules, definition, week, captured)
             if monotonic() >= deadline:
                 raise DomainError("RETRYABLE_DATABASE_ERROR", "Batch preparation timed out", 503)
-            return RetireVerifiedWeek(
-                week=week, expected_report_fingerprint=reviewed.report_fingerprint, batch=batch
-            )
+            return result
     except DBAPIError as error:
         raise DomainError(
             database_failure(error), "Verified week batch preparation is unavailable", 503
@@ -139,10 +100,10 @@ def retire_verified_week_batch(
         definition, request.week, request.expected_report_fingerprint
     )
     batch = request.batch
-    if (batch.source, batch.before, batch.dependency_fingerprint) != (
-        source,
-        period.end_at,
-        dependency,
+    if (
+        batch.source != source
+        or batch.before < period.end_at
+        or batch.dependency_fingerprint != dependency
     ):
         raise DomainError("CONFLICT", "Retirement batch differs from the selected week", 409)
     maintenance = VegaPayloadMaintenance(schedules.sessions)
@@ -165,6 +126,7 @@ def retire_verified_week_batch(
                 or reviewed.report_fingerprint != request.expected_report_fingerprint
                 or reviewed.pending_days
                 or captured.maintenance_dependency_fingerprint != dependency
+                or batch.before != (captured.payload_received_before or captured.end_at)
                 or set(captured.blockers) - PREFIX_LIMITS
                 or prefix is None
                 or prefix.first_seq != batch.reports[0].seq
@@ -182,4 +144,112 @@ def retire_verified_week_batch(
     except DBAPIError as error:
         raise DomainError(
             database_failure(error), "Verified week maintenance is unavailable", 503
+        ) from None
+
+
+def _request_from_capture(
+    db: Session,
+    schedules: CoverageScheduleService,
+    definition: CoverageScheduleDefinition,
+    week: date,
+    captured: WeeklyRetentionPreview,
+) -> RetireVerifiedWeek:
+    prefix, reviewed = captured.payload_prefix, captured.reviewed
+    dependency = captured.maintenance_dependency_fingerprint
+    if (
+        reviewed is None
+        or reviewed.pending_days
+        or dependency is None
+        or set(captured.blockers) - PREFIX_LIMITS
+        or prefix is None
+        or prefix.first_seq is None
+        or prefix.through_seq is None
+    ):
+        raise DomainError(
+            "CONFLICT", "No verified consecutive payload batch is currently eligible", 409
+        )
+    config = definition.configuration.trace
+    source = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
+    page = VegaUsageArchive(
+        schedules.sessions, clock=schedules.clock
+    ).reporting_page_in_transaction(
+        db,
+        UsageArchiveQuery(
+            **source.model_dump(),
+            after_seq=prefix.first_seq - 1,
+            through_seq=prefix.through_seq,
+        ),
+    )
+    if not page.reports or page.missing_seq is not None:
+        raise DomainError("CONFLICT", "The selected source prefix is incomplete", 409)
+    batch = PayloadRetirementRequest(
+        id=UUID(int=0),
+        source=source,
+        before=captured.payload_received_before or captured.end_at,
+        dependency_fingerprint=dependency,
+        reports=page.reports,
+    )
+    batch = batch.model_copy(
+        update={"id": uuid5(NAMESPACE_URL, "aris:verified-week-retirement:" + batch.fingerprint)}
+    )
+    return RetireVerifiedWeek(
+        week=week, expected_report_fingerprint=reviewed.report_fingerprint, batch=batch
+    )
+
+
+class NextVerifiedWeekRetirement(Contract):
+    state: str = Field(pattern=r"^(retired|waiting|complete)$")
+    preview: WeeklyRetentionPreview
+    receipt: PayloadRetirementReceipt | None = None
+
+    @model_validator(mode="after")
+    def actual_retirement(self) -> "NextVerifiedWeekRetirement":
+        if (self.state == "retired") != (self.receipt is not None):
+            raise ValueError("Next-batch outcome differs from its receipt")
+        return self
+
+
+def retire_next_verified_week_batch(
+    schedules: CoverageScheduleService,
+    definition: CoverageScheduleDefinition,
+    context: PayloadRetirementContext,
+    *,
+    week: date,
+    expected_report_fingerprint: str,
+) -> NextVerifiedWeekRetirement:
+    """Trusted automatic step: select and retire one current prefix under the same locks."""
+    definition = CoverageScheduleDefinition.model_validate(definition.model_dump(mode="json"))
+    context = PayloadRetirementContext.model_validate(context.model_dump(mode="json"))
+    if not schedules.enabled or not definition.daily_rollups:
+        raise DomainError("WEEKLY_COVERAGE_NOT_CONFIGURED", "Weekly maintenance is paused", 503)
+    config = definition.configuration.trace
+    source = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
+    try:
+        with schedules.sessions() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL READ COMMITTED"))
+            elif db.get_bind().dialect.name == "sqlite":
+                db.execute(text("BEGIN IMMEDIATE"))
+            transaction_budget(db, 1000, 3000, 30000)
+            lock_archive_retirement_in_transaction(db, source)
+            lock_pending_recording_retirement_in_transaction(db)
+            captured = week_retention_in_transaction(db, schedules, definition, week)
+            reviewed, prefix = captured.reviewed, captured.payload_prefix
+            if reviewed is None or reviewed.report_fingerprint != expected_report_fingerprint:
+                raise DomainError("CONFLICT", "Automatic retirement report binding differs", 409)
+            if reviewed.pending_days or set(captured.blockers) - PREFIX_LIMITS:
+                return NextVerifiedWeekRetirement(state="waiting", preview=captured)
+            if captured.observations is not None and captured.observations.messages == 0:
+                return NextVerifiedWeekRetirement(state="complete", preview=captured)
+            if prefix is None or prefix.first_seq is None or prefix.through_seq is None:
+                return NextVerifiedWeekRetirement(state="waiting", preview=captured)
+            request = _request_from_capture(db, schedules, definition, week, captured)
+            receipt = VegaPayloadMaintenance(schedules.sessions).retire_in_transaction(
+                db, context, request.batch
+            )
+            commit_owned_transaction(db)
+            return NextVerifiedWeekRetirement(state="retired", preview=captured, receipt=receipt)
+    except DBAPIError as error:
+        raise DomainError(
+            database_failure(error), "Automatic week retirement is unavailable", 503
         ) from None

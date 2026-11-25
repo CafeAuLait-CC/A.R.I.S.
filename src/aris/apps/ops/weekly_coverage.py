@@ -36,6 +36,11 @@ from aris.apps.composition.verified_week_retention import (
 from aris.apps.composition.weekly_retention import preview_week_retention
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.weekly_digest import WeeklyDigestConfig, WeeklyDigestRunner, automatic_runner
+from aris.apps.ops.weekly_retention import (
+    WeeklyRetentionConfig,
+    WeeklyRetentionRunner,
+    automatic_retention_runner,
+)
 from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
@@ -61,6 +66,7 @@ class WeeklyCoverageConfig(AccessContract):
     prefix_proofs_per_tick: int = Field(default=1, ge=1, le=8, strict=True)
     transaction_timeout_ms: int = Field(default=300000, ge=1000, le=300000, strict=True)
     weekly_digest_config: Path | None = None
+    weekly_retention_config: Path | None = None
 
     @model_validator(mode="after")
     def explicit_target(self) -> "WeeklyCoverageConfig":
@@ -245,12 +251,17 @@ def run_periodic(
     stop_requested: Callable[[], bool],
     emit: Callable[[dict[str, JsonValue]], None],
     digests: WeeklyDigestRunner | None = None,
+    retentions: WeeklyRetentionRunner | None = None,
 ) -> int:
     shutdown = Event()
     output_lock = Lock()
 
     def stopping() -> bool:
         return stop_requested() or shutdown.is_set()
+
+    def emit_side_effect(result: dict[str, JsonValue]) -> None:
+        with output_lock:
+            emit(result)
 
     def run_plan(definition: CoverageScheduleDefinition) -> bool:
         plan_config = config.model_copy(update={"plans": (definition,)})
@@ -271,14 +282,17 @@ def run_periodic(
                     )
             plans = result.get("plans")
             if (
-                digests is not None
+                (digests is not None or retentions is not None)
                 and isinstance(plans, list)
                 and any(
                     isinstance(item, dict) and item.get("state") == "daily_report_saved"
                     for item in plans
                 )
             ):
-                digests.notify()
+                if digests is not None:
+                    digests.notify()
+                if retentions is not None:
+                    retentions.notify()
             if failures >= MAX_PLAN_FAILURES:
                 return True
             if result.get("made_progress") and not failures:
@@ -287,12 +301,26 @@ def run_periodic(
         return bool(failures)
 
     needs_attention = False
-    with ThreadPoolExecutor(max_workers=len(config.plans) + (digests is not None)) as pool:
+    with ThreadPoolExecutor(
+        max_workers=len(config.plans) + (digests is not None) + (retentions is not None)
+    ) as pool:
         workers = [pool.submit(run_plan, plan) for plan in config.plans]
-        digest_worker = pool.submit(digests.run, stopping, emit) if digests is not None else None
+        digest_worker = (
+            pool.submit(digests.run, stopping, emit_side_effect) if digests is not None else None
+        )
+        retention_worker = (
+            pool.submit(retentions.run, stopping, emit_side_effect)
+            if retentions is not None
+            else None
+        )
         pending = set(workers)
         try:
             while pending and not stop_requested():
+                for companion in (digest_worker, retention_worker):
+                    if companion is not None and companion.done():
+                        # A failed companion must not remain unnoticed while
+                        # the report threads sleep until the next calendar day.
+                        companion.result()
                 # The signal handler only sets a flag. Wake waiting plans from normal code.
                 completed, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
                 for worker in completed:
@@ -301,8 +329,12 @@ def run_periodic(
             shutdown.set()
             if digests is not None:
                 digests.notify()
+            if retentions is not None:
+                retentions.notify()
         if digest_worker is not None:
             digest_worker.result()
+        if retention_worker is not None:
+            retention_worker.result()
     for worker in pending:
         needs_attention |= worker.result()
     return int(needs_attention)
@@ -455,6 +487,24 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = read_private(args.config, WeeklyCoverageConfig)
+        retention_config = None
+        if config.weekly_retention_config is not None:
+            retention_config = read_private(config.weekly_retention_config, WeeklyRetentionConfig)
+
+            def retention_scope(plan: CoverageScheduleDefinition) -> tuple[object, ...]:
+                return (
+                    plan.configuration.fingerprint,
+                    plan.calendar.timezone,
+                    plan.calendar.owner_id,
+                    plan.calendar.scope.type,
+                    plan.calendar.scope.id,
+                    plan.session_occupancy,
+                )
+
+            if retention_config.database_url != config.database_url or not {
+                retention_scope(plan) for plan in retention_config.plans
+            }.issubset({retention_scope(plan) for plan in config.plans}):
+                raise ValueError("Weekly retention differs from the reporting source scope")
         if args.from_daily_week is not None:
             for plan in config.plans:
                 daily_coverage_targets(plan, args.from_daily_week)
@@ -648,6 +698,11 @@ def main(argv: list[str] | None = None) -> int:
                 signal.signal(value, request_stop)
             if args.from_daily_week is None:
                 digests = None
+                retentions = (
+                    automatic_retention_runner(retention_config, schedules.sessions)
+                    if retention_config is not None and retention_config.enabled
+                    else None
+                )
                 if config.weekly_digest_config is not None:
                     delivery = read_private(config.weekly_digest_config, WeeklyDigestConfig)
                     if (
@@ -664,6 +719,7 @@ def main(argv: list[str] | None = None) -> int:
                     lambda: stop_requested,
                     lambda result: print(json.dumps(result), flush=True),
                     digests,
+                    retentions,
                 )
         while True:
             result = run_tick(

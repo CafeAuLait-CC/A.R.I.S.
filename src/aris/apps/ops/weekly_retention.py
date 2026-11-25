@@ -1,0 +1,258 @@
+"""Explicitly enabled, event-driven verified-week maintenance; no OS autostart."""
+
+import argparse
+import json
+import signal
+import sys
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from threading import Event
+
+from pydantic import Field, JsonValue, SecretStr, model_validator
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+
+from aris.apps.composition.weekly_retention_workflow import WeeklyRetentionWorkflow
+from aris.apps.ops.identity import read_private
+from aris.core.access.schemas import AccessContract
+from aris.core.contracts import DomainError
+from aris.core.db import build_engine, check_database, session_factory
+from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
+from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
+
+
+class WeeklyRetentionConfig(AccessContract):
+    enabled: bool = Field(default=False, strict=True)
+    database_url: SecretStr = Field(min_length=1, repr=False)
+    plans: tuple[CoverageScheduleDefinition, ...] = Field(min_length=1, max_length=8)
+    lease_seconds: int = Field(default=600, ge=60, le=1800, strict=True)
+    retry_seconds: int = Field(default=60, ge=1, le=3600, strict=True)
+    transaction_timeout_ms: int = Field(default=30000, ge=1000, le=300000, strict=True)
+    max_steps_per_tick: int = Field(default=8, ge=1, le=64, strict=True)
+
+    @model_validator(mode="after")
+    def explicit_maintenance_scope(self) -> "WeeklyRetentionConfig":
+        try:
+            url = make_url(self.database_url.get_secret_value())
+        except ArgumentError:
+            raise ValueError("Weekly retention database URL is invalid") from None
+        if (
+            url.drivername not in {"postgresql+psycopg", "sqlite+pysqlite"}
+            or not url.database
+            or url.database == ":memory:"
+            or len({plan.id for plan in self.plans}) != len(self.plans)
+            or any(not plan.daily_rollups for plan in self.plans)
+            or self.lease_seconds * 1000 <= self.transaction_timeout_ms + 45000
+        ):
+            raise ValueError("Weekly retention requires bounded explicit published-day plans")
+        return self
+
+
+class WeeklyRetentionRunner:
+    def __init__(self, workflow: WeeklyRetentionWorkflow, *, max_steps: int = 8) -> None:
+        if type(max_steps) is not int or not 1 <= max_steps <= 64:
+            raise ValueError("Retention drain requires a bounded step count")
+        self.workflow, self.max_steps = workflow, max_steps
+        self.work, self.clock = workflow.work, workflow.schedules.clock
+        self.wakeup = Event()
+
+    def notify(self) -> None:
+        self.wakeup.set()
+
+    def drain(
+        self, stopping: Callable[[], bool] = lambda: False
+    ) -> tuple[dict[str, JsonValue], datetime | None]:
+        discovered, more = self.workflow.discover()
+        progressed = completed = failed = retired = compacted = proofs = 0
+        waiting: set[str] = set()
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            result = self.work.run_once(self.workflow)
+            if result.state == "idle":
+                break
+            progressed += result.state in {"ready", "completed"}
+            completed += result.state == "completed"
+            failed += result.state in {"failed", "lost_claim"}
+            if result.state == "waiting" and result.reason is not None:
+                waiting.add(result.reason)
+            values = tuple(
+                result.detail.get(key)
+                for key in ("retired_payloads", "compacted_receipts", "retired_steps")
+            )
+            retired += values[0] if type(values[0]) is int else 0
+            compacted += values[1] if type(values[1]) is int else 0
+            proofs += values[2] if type(values[2]) is int else 0
+        else:
+            more = True
+        due = self.work.next_due_at()
+        if more and (due is None or due > self.clock()):
+            due = self.clock()
+        return {
+            "state": "weekly_retention_processed",
+            "discovered": discovered,
+            "progressed_steps": progressed,
+            "completed": completed,
+            "failed": failed,
+            "retired_payloads": retired,
+            "compacted_receipts": compacted,
+            "retired_working_proofs": proofs,
+            "waiting_reasons": [str(reason) for reason in sorted(waiting)],
+            "needs_attention": bool(failed),
+            "next_due_at": due.isoformat() if due is not None else None,
+        }, due
+
+    def run(
+        self, stopping: Callable[[], bool], emit: Callable[[dict[str, JsonValue]], None]
+    ) -> None:
+        failures = 0
+        signature: object = None
+        while not stopping():
+            self.wakeup.clear()
+            try:
+                result, due = self.drain(stopping)
+                failures = 0
+            except (DomainError, SQLAlchemyError) as error:
+                failures += 1
+                due = self.clock() + timedelta(seconds=min(900, 60 * 2 ** min(4, failures - 1)))
+                result = {
+                    "state": "weekly_retention_retry",
+                    "needs_attention": True,
+                    "error_code": error.code
+                    if isinstance(error, DomainError)
+                    else "DEPENDENCY_UNAVAILABLE",
+                }
+            current = (
+                result["state"],
+                result.get("error_code"),
+                result.get("waiting_reasons"),
+                result.get("needs_attention"),
+            )
+            if current != signature or result.get("progressed_steps") or result.get("discovered"):
+                emit(result)
+                signature = current
+            if stopping():
+                break
+            self.wakeup.wait(max(0.0, (due - self.clock()).total_seconds()) if due else None)
+
+
+def automatic_retention_runner(
+    config: WeeklyRetentionConfig,
+    sessions: sessionmaker[Session],
+    *,
+    clock: Callable[[], datetime] | None = None,
+) -> WeeklyRetentionRunner:
+    if not config.enabled:
+        raise ValueError("Weekly retention is not enabled")
+    clock = clock or (lambda: datetime.now(UTC))
+    work = WeekRetentionWorkService(
+        sessions,
+        tuple(plan.id for plan in config.plans),
+        enabled=True,
+        lease_seconds=config.lease_seconds,
+        retry_seconds=config.retry_seconds,
+        clock=clock,
+    )
+    workflow = WeeklyRetentionWorkflow(
+        CoverageScheduleService(sessions, enabled=True, clock=clock),
+        work,
+        config.plans,
+        transaction_timeout_ms=config.transaction_timeout_ms,
+    )
+    return WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
+
+
+def main(argv: list[str] | None = None) -> int:
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    operation = parser.add_mutually_exclusive_group(required=True)
+    for flag in ("validate", "status", "once", "run"):
+        operation.add_argument("--" + flag, action="store_true")
+    args = parser.parse_args(argv)
+    engine = None
+    stopping = False
+
+    def request_stop(_signal: int, _frame: object) -> None:
+        nonlocal stopping
+        stopping = True
+
+    try:
+        config = read_private(args.config, WeeklyRetentionConfig)
+        if args.validate or not config.enabled:
+            print(
+                json.dumps(
+                    {"state": "valid" if args.validate else "paused", "database_accessed": False}
+                )
+            )
+            return 0
+        engine = build_engine(config.database_url.get_secret_value())
+        check_database(engine)
+        runner = automatic_retention_runner(config, session_factory(engine))
+        if args.status:
+            due = runner.work.next_due_at()
+            print(
+                json.dumps(
+                    {
+                        "state": "status",
+                        "next_due_at": due.isoformat() if due else None,
+                        "registered_through": {
+                            str(plan.id): (
+                                week.isoformat()
+                                if (week := runner.work.latest_week(plan.id))
+                                else None
+                            )
+                            for plan in config.plans
+                        },
+                    }
+                )
+            )
+            return 0
+        if args.once:
+            result, _ = runner.drain()
+            print(json.dumps(result))
+            return int(bool(result["needs_attention"]))
+        for value in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(value, request_stop)
+        # The callback remains lock-free; short waits only supervise stop flags.
+        import threading
+
+        def wake_on_stop() -> None:
+            while not stopping:
+                stop_wait.wait(0.1)
+            runner.notify()
+
+        stop_wait = Event()
+        watcher = threading.Thread(target=wake_on_stop, daemon=True)
+        watcher.start()
+        try:
+            runner.run(lambda: stopping, lambda result: print(json.dumps(result), flush=True))
+        finally:
+            stopping = True
+            stop_wait.set()
+            runner.notify()
+            watcher.join(timeout=1)
+        return 0
+    except (ValueError, OSError, DomainError, SQLAlchemyError) as error:
+        print(
+            json.dumps(
+                {
+                    "state": "failed",
+                    "error_code": error.code
+                    if isinstance(error, DomainError)
+                    else "DEPENDENCY_UNAVAILABLE",
+                }
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

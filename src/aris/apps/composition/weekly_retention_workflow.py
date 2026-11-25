@@ -1,0 +1,239 @@
+"""One reversible cursor step around the domains' existing bounded maintenance actions."""
+
+from datetime import timedelta
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from aris.apps.composition.daily_coverage import verify_daily_coverage
+from aris.apps.composition.verified_week_retention import (
+    PREFIX_LIMITS,
+    retire_next_verified_week_batch,
+)
+from aris.core.contracts import DomainError
+from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext, SealCompletedBuild
+from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
+from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
+from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
+from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
+from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
+from aris.modules.nova.report_calendar import weekly_report_period
+from aris.modules.vega.payload_retirement_schemas import PayloadRetirementContext
+from aris.modules.vega.receipt_compaction_service import VegaReceiptMaintenance
+
+
+class WeeklyRetentionWorkflow:
+    def __init__(
+        self,
+        schedules: CoverageScheduleService,
+        work: WeekRetentionWorkService,
+        plans: tuple[CoverageScheduleDefinition, ...],
+        *,
+        transaction_timeout_ms: int = 30000,
+    ) -> None:
+        if (
+            {plan.id for plan in plans} != set(work.plan_ids)
+            or len(plans) != len(work.plan_ids)
+            or schedules.sessions.kw.get("bind") is not work.sessions.kw.get("bind")
+            or any(not plan.daily_rollups for plan in plans)
+        ):
+            raise ValueError(
+                "Retention workflow requires the same explicit daily plans and database"
+            )
+        if type(transaction_timeout_ms) is not int or not 1000 <= transaction_timeout_ms <= 300000:
+            raise ValueError("Retention verification requires a bounded transaction budget")
+        if work.lease_seconds * 1000 <= transaction_timeout_ms + 45000:
+            raise ValueError("Retention lease must outlive verification and maintenance budgets")
+        self.schedules, self.work = schedules, work
+        self.plans = {plan.id: plan for plan in plans}
+        self.transaction_timeout_ms = transaction_timeout_ms
+        self.builds = CompletedBuildMaintenance(work.sessions, clock=schedules.clock)
+        self.receipts = VegaReceiptMaintenance(work.sessions)
+
+    def discover(self) -> tuple[int, bool]:
+        seen = 0
+        more = False
+        for definition in self.plans.values():
+            after = self.work.latest_week(definition.id)
+            reports = self.schedules.published_daily_results(definition, after_week=after)
+            for report in reports:
+                trace = definition.configuration.trace
+                self.work.register(
+                    WeekRetentionRequest(
+                        plan_id=definition.id,
+                        definition_fingerprint=definition.fingerprint,
+                        source={"agent_id": trace.agent_id, "node_id": trace.node_id},
+                        week=report.week,
+                        report_fingerprint=report.fingerprint,
+                    )
+                )
+                seen += 1
+            more |= len(reports) == 8
+        return seen, more
+
+    def __call__(self, request: WeekRetentionRequest) -> RetentionStep:
+        definition = self.plans.get(request.plan_id)
+        if definition is None or (
+            request.definition_fingerprint != definition.fingerprint
+            or request.source.agent_id != definition.configuration.trace.agent_id
+            or request.source.node_id != definition.configuration.trace.node_id
+        ):
+            raise DomainError("CONFLICT", "Retention work differs from configured source", 409)
+        reviewed = self.schedules.evidence_review(definition, request.week)
+        if reviewed.report_fingerprint != request.report_fingerprint:
+            raise DomainError("CONFLICT", "Published retention report changed", 409)
+        if reviewed.pending_days:
+            day = reviewed.pending_days[0]
+            verify_daily_coverage(
+                self.schedules,
+                definition,
+                day,
+                record=True,
+                transaction_timeout_ms=self.transaction_timeout_ms,
+            )
+            return RetentionStep(
+                state="ready", stage="verify", detail={"verified_day": day.isoformat()}
+            )
+        period = weekly_report_period(definition.calendar, request.week)
+        targets = daily_coverage_targets(definition, request.week)
+        stored = self.work.exact(request.id)
+        cursor = stored.detail.get("proof_day_index", 0)
+        if type(cursor) is not int or not 0 <= cursor <= len(targets):
+            raise DomainError("CONFLICT", "Retention proof cursor is inconsistent", 409)
+        if cursor < len(targets):
+            target = targets[cursor]
+            check = next(
+                (check for check in reviewed.checked_days if check.day == target.day), None
+            )
+            if check is None:
+                raise DomainError("CONFLICT", "Retained reporting day is not checked", 409)
+            selection = SealCompletedBuild(
+                plan_id=target.plan_id,
+                expected_snapshot_fingerprint=check.snapshot_fingerprint,
+                before=period.end_at,
+                timezone=definition.calendar.timezone,
+            )
+            status = self.builds.inspect(selection)
+            build_context = BuildProofMaintenanceContext(
+                request_id="weekly-work-" + str(request.id)
+            )
+            if status.state == "needs_seal":
+                self.builds.seal(build_context, selection)
+                return RetentionStep(
+                    state="ready",
+                    stage="proofs",
+                    detail={"proof_day_index": cursor, "action": "sealed_completed_build"},
+                )
+            if status.next_batch is not None:
+                proof_receipt = self.builds.retire(build_context, status.next_batch)
+                return RetentionStep(
+                    state="ready",
+                    stage="proofs",
+                    detail={
+                        "proof_day_index": cursor,
+                        "action": "retired_working_proofs",
+                        "retired_steps": 0
+                        if proof_receipt.duplicate
+                        else proof_receipt.retired_steps,
+                    },
+                )
+            return RetentionStep(
+                state="ready",
+                stage="proofs",
+                detail={"proof_day_index": cursor + 1, "action": "checked_completed_day"},
+            )
+        payload_context = PayloadRetirementContext(request_id="weekly-work-" + str(request.id))
+        pending = self.receipts.prepare(request.source, UUID(int=0))
+        if pending is not None:
+            operation = uuid5(
+                NAMESPACE_URL,
+                f"aris.receipt-compaction/{request.source.agent_id}/{request.source.node_id}/"
+                f"{pending.first_seq}/{pending.through_seq}/{pending.block_fingerprint}",
+            )
+            pending = pending.model_copy(update={"id": operation})
+            compaction_receipt = self.receipts.compact(payload_context, pending)
+            return RetentionStep(
+                state="ready",
+                stage="payloads",
+                detail={
+                    "proof_day_index": cursor,
+                    "action": "compacted_receipts",
+                    "compacted_receipts": 0
+                    if compaction_receipt.duplicate
+                    else compaction_receipt.compacted_receipts,
+                },
+            )
+        result = retire_next_verified_week_batch(
+            self.schedules,
+            definition,
+            payload_context,
+            week=request.week,
+            expected_report_fingerprint=request.report_fingerprint,
+        )
+        if result.receipt is not None:
+            return RetentionStep(
+                state="ready",
+                stage="payloads",
+                detail={
+                    "proof_day_index": cursor,
+                    "action": "retired_payloads",
+                    "retired_payloads": result.receipt.retired_payloads,
+                    "through_seq": result.receipt.through_seq,
+                },
+            )
+        if result.state == "complete":
+            return RetentionStep(
+                state="completed",
+                stage="done",
+                detail={"action": "verified_week_payloads_and_receipts_complete"},
+            )
+        preview = result.preview
+        fatal = set(preview.blockers) - PREFIX_LIMITS
+        if fatal & {
+            "packets_outside_daily_freeze",
+            "daily_archive_boundaries_missing",
+            "late_arrivals_need_review",
+        }:
+            return RetentionStep(
+                state="failed",
+                stage="payloads",
+                reason="WEEK_EVIDENCE_REVIEW_REQUIRED",
+                detail={"proof_day_index": cursor, "blockers": list(preview.blockers)},
+            )
+        if "coverage_build_check_incomplete" in fatal:
+            return RetentionStep(
+                state="failed",
+                stage="payloads",
+                reason="RETENTION_INVENTORY_INCOMPLETE",
+                detail={"proof_day_index": cursor},
+            )
+        now = self.schedules.clock()
+        due = now + timedelta(seconds=self.work.retry_seconds)
+        reason = "WAITING_SOURCE_PROGRESS"
+        prefix, observations = preview.payload_prefix, preview.observations
+        if preview.successor_report_fingerprint is None and (
+            "checkpoint_replay_anchor" in preview.blockers
+            or "week_overlaps_required_source" in preview.blockers
+        ):
+            following = weekly_report_period(definition.calendar, request.week + timedelta(days=7))
+            due = max(due, following.scheduled_for)
+            reason = "WAITING_SUCCESSOR_CHECKPOINT"
+        if prefix is not None and prefix.stop_reason == "outside_observation_window":
+            reason = "WAITING_EARLIER_WEEK"
+            if (
+                definition.session_occupancy
+                and preview.successor_report_fingerprint is None
+                and observations is not None
+                and observations.first_seq == prefix.stopped_before_seq
+            ):
+                following = weekly_report_period(
+                    definition.calendar, request.week + timedelta(days=7)
+                )
+                due = max(due, following.scheduled_for)
+                reason = "WAITING_SUCCESSOR_CONTEXT"
+        return RetentionStep(
+            state="waiting",
+            stage="payloads",
+            reason=reason,
+            next_due_at=due,
+            detail={"proof_day_index": cursor, "blockers": list(preview.blockers)},
+        )

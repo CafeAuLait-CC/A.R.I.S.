@@ -109,3 +109,17 @@ class SealCompletedBuild(IntervalContract):
     expected_snapshot_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     before: AwareDatetime
     timezone: str = Field(min_length=1, max_length=128)
+
+
+class CompletedBuildMaintenanceStatus(IntervalContract):
+    plan_id: UUID
+    state: Literal["needs_seal", "pending", "complete", "empty"]
+    next_batch: RetireBuildProofs | None = None
+
+    @model_validator(mode="after")
+    def exact_action(self) -> "CompletedBuildMaintenanceStatus":
+        if (self.state == "pending") != (self.next_batch is not None) or (
+            self.next_batch is not None and self.next_batch.plan_id != self.plan_id
+        ):
+            raise ValueError("Completed build maintenance action differs")
+        return self

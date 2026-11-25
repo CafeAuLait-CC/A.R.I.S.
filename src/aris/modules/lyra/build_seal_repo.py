@@ -110,6 +110,30 @@ class BuildSealRepository:
             )
         }
 
+    def remaining_revisions(self, plan_id: UUID) -> tuple[int, ...]:
+        row = CoverageBuildStepRow
+        return tuple(
+            self.session.scalars(
+                select(row.revision)
+                .where(row.plan_id == str(plan_id))
+                .order_by(row.revision)
+                .limit(128)
+            )
+        )
+
+    def has_manifest(self, proofs: tuple[SealedBuildProof, ...]) -> bool:
+        if not 1 <= len(proofs) <= 128:
+            raise ValueError("Manifest presence requires a bounded seal slice")
+        row = UsageCoverageManifestRow
+        return (
+            self.session.scalar(
+                select(row.id)
+                .where(row.id.in_(tuple(str(proof.manifest_id) for proof in proofs)))
+                .limit(1)
+            )
+            is not None
+        )
+
     def remove(self, seal: CompletedBuildSeal, first: int, last: int) -> None:
         step = cast(Table, CoverageBuildStepRow.__table__)
         removed = self.session.scalars(

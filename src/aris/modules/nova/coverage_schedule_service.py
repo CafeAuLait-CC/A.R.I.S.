@@ -84,6 +84,41 @@ class CoverageScheduleService:
                 "WEEKLY_COVERAGE_NOT_CONFIGURED", "Coverage scheduling is paused", 503
             )
 
+    def published_daily_results(
+        self,
+        definition: CoverageScheduleDefinition,
+        *,
+        after_week: date | None = None,
+        limit: int = 8,
+    ) -> tuple[DailyCoveragePeriodResult, ...]:
+        """Bounded internal discovery of already published reports under their original owner."""
+        definition = CoverageScheduleDefinition.model_validate(definition.model_dump(mode="json"))
+        if not definition.daily_rollups or type(limit) is not int or not 1 <= limit <= 8:
+            raise ValueError("Published daily report discovery requires a bounded daily plan")
+        after = after_week or definition.calendar.first_week - timedelta(days=7)
+        if after.weekday() != 0 or after < definition.calendar.first_week - timedelta(days=7):
+            raise ValueError("Published daily cursor differs from the configured calendar")
+        try:
+            with self.sessions() as db:
+                if db.get_bind().dialect.name == "postgresql":
+                    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                transaction_budget(db, 100, 1000, 5000)
+                self._require(db, definition)
+                repo = CoverageScheduleRepository(db)
+                status = repo.get(definition.id)
+                if status is None:
+                    return ()
+                if status.definition != definition:
+                    raise DomainError("CONFLICT", "Published coverage plan differs", 409)
+                weeks = repo.published_daily_weeks(definition.id, after, status.next_week, limit)
+                result = tuple(
+                    repo.published_daily_week(definition, week, status=status) for week in weeks
+                )
+                self._require(db, definition)
+                return result
+        except DBAPIError as error:
+            raise self._failure(error) from None
+
     @staticmethod
     def _failure(error: DBAPIError) -> DomainError:
         code = database_failure(error)

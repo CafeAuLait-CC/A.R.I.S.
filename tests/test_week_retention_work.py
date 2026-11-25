@@ -1,0 +1,175 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+from uuid import uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
+
+from aris.core.contracts import DomainError
+from aris.modules.lyra.week_retention_work_models import WeekRetentionWorkRow
+from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
+from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+from tests.test_administration import NOW
+
+
+@pytest.fixture
+def work(client):
+    sessions = sessionmaker(client.app.state.engine, expire_on_commit=False)
+    plan = uuid4()
+    clock = [NOW]
+    service = WeekRetentionWorkService(sessions, (plan,), enabled=True, clock=lambda: clock[0])
+    request = WeekRetentionRequest(
+        plan_id=plan,
+        definition_fingerprint="1" * 64,
+        source={"agent_id": "agent-a", "node_id": "node-a"},
+        week=NOW.date(),
+        report_fingerprint="2" * 64,
+    )
+    return service, request, clock
+
+
+def test_retention_work_registers_once_and_scopes_queries_and_claims(work):
+    service, request, _ = work
+    first = service.register(request)
+    assert service.register(request) == first
+    assert service.latest_week(request.plan_id) == request.week
+    with service.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(WeekRetentionWorkRow)) == 1
+    foreign = WeekRetentionWorkService(service.sessions, (uuid4(),), enabled=True)
+    assert foreign.claim() is None and foreign.next_due_at() is None
+    with pytest.raises(DomainError) as hidden:
+        foreign.exact(request.id)
+    assert hidden.value.code == "NOT_FOUND"
+    with pytest.raises(DomainError) as refused:
+        service.register(request.model_copy(update={"report_fingerprint": "3" * 64}))
+    assert refused.value.code == "CONFLICT"
+    assert service.exact(request.id) == first
+
+
+def test_retention_work_steps_wait_only_until_their_deadline_and_stop_when_done(work):
+    service, request, clock = work
+    service.register(request)
+    calls = []
+
+    def wait_for_source(incoming):
+        calls.append(incoming)
+        return RetentionStep(
+            state="waiting",
+            stage="payloads",
+            reason="WAITING_SOURCE_PROGRESS",
+            next_due_at=clock[0] + timedelta(seconds=60),
+        )
+
+    waiting = service.run_once(wait_for_source)
+    assert waiting.state == "waiting" and calls == [request]
+    assert service.run_once(wait_for_source).state == "idle"
+    assert calls == [request]
+    clock[0] += timedelta(seconds=60)
+    assert (
+        service.run_once(lambda _: RetentionStep(state="completed", stage="done")).state
+        == "completed"
+    )
+    assert service.next_due_at() is None
+    assert service.run_once(wait_for_source).state == "idle"
+    assert calls == [request]
+    assert service.exact(request.id).attempts == 2
+
+
+def test_retention_work_recovers_expired_claim_and_rejects_old_completion(work):
+    service, request, clock = work
+    service.register(request)
+    original = service.claim()
+    assert original is not None and service.claim() is None
+    clock[0] = original.expires_at + timedelta(microseconds=1)
+    recovered = service.claim()
+    assert recovered is not None and recovered.attempt == original.attempt + 1
+    assert recovered.request == original.request and recovered.lease_token != original.lease_token
+    outcome = RetentionStep(state="completed", stage="done")
+    assert service.finish(original, outcome) is False
+    assert service.finish(recovered.model_copy(update={"attempt": 99}), outcome) is False
+    assert service.finish(recovered, outcome) is True
+    assert service.finish(recovered, outcome) is False
+    assert service.next_due_at() is None
+
+
+def test_retention_work_transient_errors_have_finite_retries_and_pause(work):
+    service, request, clock = work
+    service.register(request)
+
+    def unavailable(_):
+        raise DomainError("DEPENDENCY_UNAVAILABLE", "Fixture temporary failure", 503)
+
+    for attempt in range(1, 4):
+        result = service.run_once(unavailable)
+        assert result.state == ("waiting" if attempt < 3 else "failed")
+        current = service.exact(request.id)
+        assert current.consecutive_failures == current.attempts == attempt
+        clock[0] += timedelta(seconds=60)
+    assert service.next_due_at() is None
+    assert service.run_once(unavailable).state == "idle"
+    with service.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(WeekRetentionWorkRow)) == 1
+
+
+def test_retention_work_paused_or_interrupted_worker_does_not_claim_fake_success(work):
+    service, request, _ = work
+    paused = WeekRetentionWorkService(service.sessions, service.plan_ids, enabled=False)
+    with pytest.raises(DomainError) as refused:
+        paused.register(request)
+    assert refused.value.code == "RETENTION_NOT_CONFIGURED"
+    service.register(request)
+
+    def stopped(_):
+        raise SystemExit("Fixture process stopped after claiming")
+
+    with pytest.raises(SystemExit):
+        service.run_once(stopped)
+    stored = service.exact(request.id)
+    assert stored.state == "running" and stored.stage != "done"
+    assert service.next_due_at() == stored.lease_expires_at
+
+
+def test_retention_work_input_and_completed_results_are_immutable(work):
+    service, request, _ = work
+    service.register(request)
+    with pytest.raises(IntegrityError), service.sessions.begin() as db:
+        db.execute(update(WeekRetentionWorkRow).values(fingerprint="9" * 64))
+    assert (
+        service.run_once(lambda _: RetentionStep(state="completed", stage="done")).state
+        == "completed"
+    )
+    with pytest.raises(IntegrityError), service.sessions.begin() as db:
+        db.execute(update(WeekRetentionWorkRow).values(attempts=99))
+    assert service.exact(request.id).attempts == 1
+
+
+def test_retention_work_migration_refuses_to_discard_nonempty_progress(work):
+    service, request, _ = work
+    service.register(request)
+    with pytest.raises(RuntimeError, match="Cannot discard durable retention work"):
+        command.downgrade(Config("alembic.ini"), "0055")
+    with service.sessions() as db:
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0056"
+    assert service.exact(request.id).request == request
+
+
+def test_postgresql_retention_work_has_one_claim_winner(work):
+    service, request, _ = work
+    if service.sessions.kw["bind"].dialect.name != "postgresql":
+        pytest.skip("requires independent PostgreSQL row-locking connections")
+    service.register(request)
+    barrier = Barrier(2)
+
+    def claim():
+        barrier.wait(timeout=5)
+        return service.claim()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(lambda _: claim(), range(2)))
+    assert sum(claim is not None for claim in claims) == 1
+    assert service.exact(request.id).attempts == 1

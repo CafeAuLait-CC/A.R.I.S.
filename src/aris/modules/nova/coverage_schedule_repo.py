@@ -199,6 +199,23 @@ class CoverageScheduleRepository:
         except (ValueError, TypeError, KeyError, RecursionError):
             raise inconsistent() from None
 
+    def published_daily_weeks(
+        self, schedule_id: UUID, after_week: date, before_week: date, limit: int
+    ) -> tuple[date, ...]:
+        row = DailyCoveragePeriodResultRow
+        return tuple(
+            self.session.scalars(
+                select(row.week)
+                .where(
+                    row.schedule_id == str(schedule_id),
+                    row.week > after_week,
+                    row.week < before_week,
+                )
+                .order_by(row.week)
+                .limit(limit)
+            )
+        )
+
     def evidence_checks(self, report_id: UUID) -> tuple[DailyCoverageEvidenceCheck, ...]:
         row = DailyCoverageEvidenceCheckRow
         rows = self.session.scalars(

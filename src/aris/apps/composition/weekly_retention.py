@@ -62,6 +62,9 @@ class WeeklyRetentionPreview(Contract):
     coverage_builds: CoverageBuildDependencies | None = None
     pending_work: RecordingSourceRequirements | None = None
     maintenance_dependency_fingerprint: str | None = None
+    payload_received_before: AwareDatetime | None = None
+    successor_report_fingerprint: str | None = None
+    replay_protected_before_at: AwareDatetime | None = None
     reporting_history_start_seq: int | None = None
     reporting_history_through_seq: int | None = None
     payload_prefix: RetentionPrefixPreview | None = None
@@ -167,7 +170,35 @@ def week_retention_in_transaction(
     boundary = period.end_at
     if definition.session_occupancy:
         boundary -= timedelta(seconds=SessionOccupancyRule().maximum_interruption_seconds)
-    consumers = trace_retention_boundaries_in_transaction(db, config, boundary)
+    replay_before = boundary
+    successor_fingerprint = None
+    # Once the next complete week is checked, earlier raw material is no
+    # longer needed for rebuilding that week. Preserve its immutable report
+    # and move the replay checkpoint boundary forward independently.
+    following_week = week + timedelta(days=7)
+    following_period = weekly_report_period(definition.calendar, following_week)
+    if following_period.end_at <= now:
+        try:
+            following, following_report = schedules.evidence_review_in_transaction(
+                db, definition, following_week
+            )
+        except DomainError as error:
+            if error.code != "NOT_FOUND":
+                raise
+        else:
+            if (
+                not following.pending_days
+                and all(check.checked_at <= now for check in following.checked_days)
+                and following_report.created_at <= now
+            ):
+                boundary = period.end_at
+                replay_before = following_period.end_at
+                if definition.session_occupancy:
+                    replay_before -= timedelta(
+                        seconds=SessionOccupancyRule().maximum_interruption_seconds
+                    )
+                successor_fingerprint = following.report_fingerprint
+    consumers = trace_retention_boundaries_in_transaction(db, config, replay_before)
     archive = VegaUsageArchive(schedules.sessions)
     scope = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
     observations = archive.observed_window_storage_in_transaction(
@@ -218,14 +249,15 @@ def week_retention_in_transaction(
     blockers = []
     if review.pending_days:
         blockers.append("unsatisfied_daily_evidence_checks")
-    if all(consumer.consumer_id != config.consumer_id for consumer in consumers):
-        blockers.append("missing_recording_consumer")
     if observations.late_arrivals:
         blockers.append("late_arrivals_need_review")
+    if all(consumer.consumer_id != config.consumer_id for consumer in consumers):
+        blockers.append("missing_recording_consumer")
     if any(day.outside_freeze is None for day in daily_arrivals):
         blockers.append("daily_archive_boundaries_missing")
     if any(day.outside_freeze for day in daily_arrivals):
         blockers.append("packets_outside_daily_freeze")
+    received_before = period.end_at
     if builds.builds_without_saved_windows:
         blockers.append("coverage_builds_without_saved_windows")
     if builds.truncated:
@@ -245,7 +277,12 @@ def week_retention_in_transaction(
         if pending_work.earliest_required_seq is not None:
             through = min(through, pending_work.earliest_required_seq - 1)
         prefix = archive.retention_prefix_in_transaction(
-            db, scope, start=period.start_at, end=boundary, through_seq=through
+            db,
+            scope,
+            start=period.start_at,
+            end=boundary,
+            through_seq=through,
+            received_before=received_before,
         )
         checked_prefix = _health_checked_prefix(prefix, reporting_history)
         if checked_prefix != prefix:
@@ -288,6 +325,9 @@ def week_retention_in_transaction(
             "maintenance_dependency_fingerprint": week_retirement_dependency_fingerprint(
                 definition, week, review.report_fingerprint
             ),
+            "payload_received_before": received_before,
+            "successor_report_fingerprint": successor_fingerprint,
+            "replay_protected_before_at": replay_before,
             "reporting_history_start_seq": (
                 reporting_history.first_seq if reporting_history else None
             ),

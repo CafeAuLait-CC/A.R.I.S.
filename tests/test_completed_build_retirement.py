@@ -137,11 +137,14 @@ def test_completed_proof_exit_keeps_fixed_result_progress_and_later_build(stable
         )
     saved = drain(build, plan).snapshot
     request = seal_request(plan, saved, cutoff)
+    assert maintenance.inspect(request).state == "needs_seal"
     with pytest.raises(DomainError, match="scope"):
         maintenance.seal(
             CONTEXT, request.model_copy(update={"expected_snapshot_fingerprint": "a" * 64})
         )
     seal = maintenance.seal(CONTEXT, request)
+    pending = maintenance.inspect(request)
+    assert pending.state == "pending" and pending == maintenance.inspect(request)
     assert len(seal.proofs) >= 2 and maintenance.seal(CONTEXT, request) == seal
     original = counts(build)
     first = batch(seal, last=seal.first_revision)
@@ -150,6 +153,7 @@ def test_completed_proof_exit_keeps_fixed_result_progress_and_later_build(stable
     remaining = batch(seal, first=seal.first_revision + 1)
     maintenance.retire(CONTEXT, remaining)
     assert counts(build)[1:3] == (0, 0)
+    assert maintenance.inspect(request).state == "complete"
     assert counts(build)[3:6] == original[3:6]
     assert build.windows.exact(plan.window_id) == saved
     assert build.finish(POST, plan.request.id).duplicate

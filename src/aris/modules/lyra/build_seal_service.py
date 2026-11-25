@@ -3,9 +3,11 @@
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from itertools import batched
-from uuid import uuid4
+from time import monotonic
+from uuid import uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -18,6 +20,7 @@ from aris.modules.lyra.build_seal_repo import BuildSealRepository, checked_build
 from aris.modules.lyra.build_seal_schemas import (
     BuildProofMaintenanceContext,
     BuildProofRetirementReceipt,
+    CompletedBuildMaintenanceStatus,
     CompletedBuildSeal,
     RetireBuildProofs,
     SealCompletedBuild,
@@ -36,6 +39,89 @@ class CompletedBuildMaintenance:
     ) -> None:
         self.sessions = sessions
         self.clock = clock or (lambda: datetime.now(UTC))
+
+    def inspect(self, request: SealCompletedBuild) -> CompletedBuildMaintenanceStatus:
+        """Read the next finite action; existing immutable seals avoid reloading full snapshots."""
+        request = SealCompletedBuild.model_validate(request.model_dump(mode="json"))
+        deadline = monotonic() + 10
+        try:
+            with self.sessions() as db:
+                if db.get_bind().dialect.name == "postgresql":
+                    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                transaction_budget(db, 100, 1000, 10000)
+                plan = CoverageBuildRepository(db).get(request.plan_id)
+                if plan is None or plan.request.query.end_at > request.before:
+                    raise DomainError(
+                        "CONFLICT", "Completed build is outside the selected cutoff", 409
+                    )
+                fingerprints = UsageWindowRepository(db).node_fingerprints(
+                    plan.configuration.trace.node_id, (plan.window_id,)
+                )
+                if fingerprints.get(plan.window_id) != request.expected_snapshot_fingerprint:
+                    raise DomainError("CONFLICT", "Saved build fingerprint differs", 409)
+                repo = BuildSealRepository(db)
+                seal = repo.get(request.plan_id)
+                if seal is None:
+                    if plan.target_revision == plan.start_revision:
+                        # The existing dependency reader independently verifies empty builds.
+                        saved = UsageWindowRepository(db).get(plan.window_id)
+                        if saved is None or (
+                            saved.window.configuration != plan.configuration
+                            or saved.window.source != plan.source
+                            or saved.request.ledger != plan.request.ledger
+                            or saved.window.identity_revision != plan.identity_revision
+                            or saved.request.prefix_checkpoint != plan.request.prefix_checkpoint
+                            or saved.request.query != plan.request.query
+                        ):
+                            raise DomainError("CONFLICT", "Empty saved build differs", 409)
+                        return CompletedBuildMaintenanceStatus(
+                            plan_id=request.plan_id, state="empty"
+                        )
+                    return CompletedBuildMaintenanceStatus(
+                        plan_id=request.plan_id, state="needs_seal"
+                    )
+                if (
+                    seal.plan_fingerprint != plan.fingerprint
+                    or seal.snapshot_id != plan.window_id
+                    or seal.snapshot_fingerprint != request.expected_snapshot_fingerprint
+                    or seal.node_id != plan.configuration.trace.node_id
+                    or (seal.first_revision, seal.through_revision)
+                    != (plan.start_revision + 1, plan.target_revision)
+                ):
+                    raise DomainError("CONFLICT", "Completed build seal binding differs", 409)
+                revisions = repo.remaining_revisions(request.plan_id)
+                if revisions:
+                    first = last = revisions[0]
+                    for revision in revisions[1:]:
+                        if revision != last + 1:
+                            break
+                        last = revision
+                    if not seal.first_revision <= first <= last <= seal.through_revision:
+                        raise DomainError("CONFLICT", "Remaining proof range differs", 409)
+                    return CompletedBuildMaintenanceStatus(
+                        plan_id=request.plan_id,
+                        state="pending",
+                        next_batch=RetireBuildProofs(
+                            id=uuid5(
+                                request.plan_id,
+                                f"working-proof-retirement/{seal.fingerprint}/{first}/{last}",
+                            ),
+                            plan_id=request.plan_id,
+                            expected_seal_fingerprint=seal.fingerprint,
+                            first_revision=first,
+                            through_revision=last,
+                        ),
+                    )
+                for group in batched(seal.proofs, 128):
+                    if repo.has_manifest(group):
+                        raise DomainError("CONFLICT", "Unpaired working manifests remain", 409)
+                    if monotonic() >= deadline:
+                        raise DomainError(
+                            "RETRYABLE_DATABASE_ERROR", "Build inspection timed out", 503
+                        )
+                return CompletedBuildMaintenanceStatus(plan_id=request.plan_id, state="complete")
+        except DBAPIError as error:
+            raise self._failure(error) from None
 
     def seal(
         self, context: BuildProofMaintenanceContext, request: SealCompletedBuild
