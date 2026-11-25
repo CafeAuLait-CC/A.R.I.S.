@@ -14,8 +14,10 @@ from aris.core.time import utc
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.week_retention_work_models import WeekRetentionWorkRow
 from aris.modules.lyra.week_retention_work_schemas import (
+    RETRYABLE_RETENTION_REASONS,
     RetentionStep,
     RetentionWorkClaim,
+    RetryWeekRetention,
     WeekRetentionRequest,
     WeekRetentionWork,
 )
@@ -126,6 +128,25 @@ class RetentionWorkRepository:
             )
         )
         return utc(due) if due else None
+
+    def retry_failed(self, request: RetryWeekRetention, now: datetime) -> bool:
+        row = WeekRetentionWorkRow
+        changed = self.session.scalar(
+            update(row)
+            .where(
+                row.id == str(request.work_id),
+                row.state == "failed",
+                row.reason.in_(RETRYABLE_RETENTION_REASONS),
+                row.updated_at == request.expected_updated_at,
+                row.attempts == request.expected_attempt,
+                row.updated_at <= now,
+            )
+            .values(
+                state="ready", reason=None, consecutive_failures=0, available_at=now, updated_at=now
+            )
+            .returning(row.id)
+        )
+        return changed is not None
 
     def claim(
         self, plan_ids: tuple[UUID, ...], now: datetime, expires: datetime, token: UUID

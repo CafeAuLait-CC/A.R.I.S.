@@ -528,7 +528,7 @@
     state.intent={command,parameters:structuredClone(parameters),selected:[...selected],users:new Set([...selected].map(id=>state.rows.get(id)?.user).filter(Boolean)),key:crypto.randomUUID(),confirmKey:crypto.randomUUID(),withdrawKey:crypto.randomUUID(),commandId:null,proof:null,busy:false,terminal:false,needsRefresh:false,successApplied:false,pollCount:0,confirmedAt:null,pendingOperation:null,uncertain:false,awaitingUser:true,requestedSave:false};
     state.intent.reviewParameters=structuredClone(parameters);
     const content=$('review-content');content.replaceChildren();describeReview(content,state.intent,parameters);
-    reviewView('confirmation','Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
+    reviewView('confirmation',command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
     $('review-dialog').showModal();controls();
   }
   function reviewMemberChanges(selected,values) {
@@ -550,7 +550,7 @@
     const delay=immediate?250:Math.min(5000,500*2**Math.min(intent.pollCount++,4));
     reviewTimer=setTimeout(()=>{reviewTimer=null;advanceReview();},delay);
   }
-  function savingText(intent) {return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
+  function savingText(intent) {if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
   function safeTarget(change,intent) {
     if(change.type==='register_identity')return change.subject.provider==='slack' && change.subject.namespace===state.session.workspace_namespace && intent.selected.includes(change.subject.external_id) && change.mappings.every(link=>state.session.nodes.includes(link.node_id));
     if(change.type==='remove_node_user')return intent.users.has(change.expected_user_id) && state.session.nodes.includes(change.node_id);
@@ -569,7 +569,9 @@
     return JSON.stringify(ordered(copy));
   }
   function describeReview(content,intent,parameters) {
-    if(intent.command==='identity.edit_own_profile') {
+    if(intent.command==='lyra.retry_week_retention') {
+      content.append(el('h3','重试数据整理'),el('p',parameters.node_id+' · '+parameters.week+' 起自然周'),el('p','从已保存的进度继续；所有来源与保留条件会重新检查。'));
+    } else if(intent.command==='identity.edit_own_profile') {
       content.append(el('h3','Your profile'),el('p','Display name: '+parameters.profile.display_name),el('p','Email: '+(parameters.profile.email || 'Not set')));
     } else {
       const groups=new Map();
@@ -605,6 +607,11 @@
   }
   async function applySavedChanges(intent) {
     intent.needsRefresh=true;
+    if(intent.command==='lyra.retry_week_retention') {
+      await refreshOverview();
+      intent.needsRefresh=false;intent.successApplied=true;notice('已恢复整理任务，保留上次进度。');
+      return;
+    }
     if(!intent.successApplied) {
       for(const id of intent.selected){state.edits.delete(id);state.selected.delete(id);}
       intent.successApplied=true;
@@ -618,7 +625,8 @@
     } else if(!$('members-panel').hidden) {tab('profile');}
     intent.needsRefresh=false;notice('Changes saved.');
   }
-  function failedMessage(code) {
+  function failedMessage(code,intent) {
+    if(intent?.command==='lyra.retry_week_retention')return code==='CONFLICT'?'整理状态已变化，请刷新后再试。':code==='PERMISSION_DENIED'?'当前账号无权恢复这项整理任务。':'暂时无法恢复整理任务，请稍后再试。';
     const known={CONFLICT:'The member directory changed. Reload the selected members before trying again.',PERMISSION_DENIED:'Your permission changed. Sign in with an authorized account.',VALIDATION_ERROR:'Some member details were rejected. Check the entries before trying again.',DEPENDENCY_UNAVAILABLE:'A required service was unavailable.'};
     return 'Changes were not saved. '+(known[code] || 'Please check your entries and try again.')+' Your edits are kept.';
   }
@@ -644,9 +652,9 @@
       if(['succeeded','failed','expired','cancelled'].includes(outcome.state)) {
         intent.terminal=true;intent.pendingOperation=null;
         if(outcome.state==='succeeded') {
-          try {await applySavedChanges(intent);reviewView('terminal','Changes saved.');}
+          try {await applySavedChanges(intent);reviewView('terminal',intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
           catch(error){reviewView('terminal',error.message || 'Changes saved. Retrying the page update automatically.',true,true);}
-        } else if(outcome.state==='failed')reviewView('terminal',failedMessage(outcome.code),true);
+        } else if(outcome.state==='failed')reviewView('terminal',failedMessage(outcome.code,intent),true);
         else if(outcome.state==='expired')reviewView('terminal','These changes expired before they could be saved. Your edits are kept.',true);
         else reviewView('terminal','Changes cancelled. Nothing was saved. Your edits are kept.');
         return;
@@ -1068,6 +1076,14 @@
         }
         if(job.reason)row.append(el('p',reasons[job.reason] || '本次整理尚未完成，原始数据继续保留。','muted small'));
         if(job.state==='waiting' && job.next_due_at)row.append(el('p','下次检查 '+stamp(job.next_due_at),'muted small'));
+        if(job.can_retry===true && typeof job.work_id==='string' && Number.isSafeInteger(job.attempts) && job.attempts>0){
+          const retry=el('button','重试整理','secondary');retry.type='button';
+          retry.addEventListener('click',()=>begin('lyra.retry_week_retention',{
+            work_id:job.work_id,node_id:hardware.node_id,week:job.week,
+            expected_updated_at:job.updated_at,expected_attempt:job.attempts,
+          },new Set()));
+          row.append(retry);
+        }
         list.append(row);
       }
       node.append(list);return node;

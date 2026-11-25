@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.audit import AuditEntry
 from aris.core.commands.budgets import database_failure, transaction_budget
+from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.modules.lyra.week_retention_work_repo import RetentionWorkRepository
@@ -18,6 +19,7 @@ from aris.modules.lyra.week_retention_work_schemas import (
     RetentionStep,
     RetentionWorkClaim,
     RetentionWorkTick,
+    RetryWeekRetention,
     WeekRetentionRequest,
     WeekRetentionWork,
 )
@@ -121,6 +123,42 @@ class WeekRetentionWorkService:
                 return stored
         except DBAPIError as error:
             raise self._database_failure(error) from None
+
+    def retry_in_transaction(
+        self, db: Session, actor: ActorContext, request: RetryWeekRetention
+    ) -> WeekRetentionWork:
+        self._active()
+        request = RetryWeekRetention.model_validate(request.model_dump(mode="json"))
+        repo = RetentionWorkRepository(db)
+        previous = repo.get(request.work_id)
+        if previous is None or previous.request.plan_id not in self.plan_ids:
+            raise DomainError("NOT_FOUND", "Retention work is unavailable", 404)
+        if (previous.request.source.node_id, previous.request.week) != (
+            request.node_id,
+            request.week,
+        ) or not repo.retry_failed(request, self._now()):
+            raise DomainError("CONFLICT", "Cleanup status changed; refresh before retrying", 409)
+        db.add(
+            AuditEntry(
+                id=str(uuid4()),
+                actor=str(actor.actor_id),
+                action="lyra.retention.retry_requested",
+                target=request.node_id,
+                request_id=actor.request_id,
+                recorded_at=self._now(),
+                changes={
+                    "work_id": str(request.work_id),
+                    "previous_reason": previous.reason,
+                    "preserved_attempts": previous.attempts,
+                    "week": str(request.week),
+                },
+            )
+        )
+        db.flush()
+        current = repo.get(request.work_id)
+        if current is None:
+            raise DomainError("CONFLICT", "Retention work disappeared", 409)
+        return current
 
     def claim(self) -> RetentionWorkClaim | None:
         self._active()

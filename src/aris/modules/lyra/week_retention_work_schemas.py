@@ -12,6 +12,21 @@ from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
 WorkState = Literal["ready", "running", "waiting", "completed", "failed"]
 WorkStage = Literal["verify", "proofs", "payloads", "receipts", "done"]
+RETRYABLE_RETENTION_REASONS = frozenset({"RETRYABLE_DATABASE_ERROR", "DEPENDENCY_UNAVAILABLE"})
+
+
+class RetryWeekRetention(IntervalContract):
+    work_id: UUID
+    node_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
+    week: date
+    expected_updated_at: AwareDatetime
+    expected_attempt: int = Field(ge=1, le=2147483647, strict=True)
+
+    @model_validator(mode="after")
+    def monday_week(self) -> "RetryWeekRetention":
+        if self.week.weekday() != 0:
+            raise ValueError("Retention retry requires a Monday week")
+        return self
 
 
 class RetentionStatusBinding(IntervalContract):

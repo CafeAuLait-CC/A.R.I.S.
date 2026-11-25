@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import AwareDatetime, Field
 from sqlalchemy.orm import Session, sessionmaker
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
 from aris.modules.lyra.week_retention_work_schemas import (
+    RETRYABLE_RETENTION_REASONS,
     RetentionStatusBinding,
     WorkStage,
     WorkState,
@@ -20,6 +22,8 @@ from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
 
 class RetentionJobView(AccessContract):
+    work_id: UUID
+    attempts: int = Field(ge=0)
     week: date
     state: WorkState
     stage: WorkStage
@@ -27,6 +31,7 @@ class RetentionJobView(AccessContract):
     next_due_at: AwareDatetime | None
     reason: str | None
     proof_days_completed: int | None = Field(default=None, ge=0, le=7)
+    can_retry: bool = False
 
 
 class RetentionStorageView(AccessContract):
@@ -50,12 +55,14 @@ class RetentionStatusReader:
         bindings: tuple[RetentionStatusBinding, ...],
         *,
         clock: Callable[[], datetime] | None = None,
+        retry_enabled: bool = False,
     ) -> None:
         if len({item.source.node_id for item in bindings}) != len(bindings):
             raise ValueError("Retention status requires one binding per node")
         self.bindings = {item.source.node_id: item for item in bindings}
         self.sessions, self.clock = sessions, clock or (lambda: datetime.now(UTC))
         self.archive = VegaUsageArchive(sessions)
+        self.retry_enabled = retry_enabled
 
     def _storage(self, source: UsageArchiveHeadQuery) -> RetentionStorageView | None:
         try:
@@ -86,12 +93,17 @@ class RetentionStatusReader:
                 update={
                     "jobs": tuple(
                         RetentionJobView(
+                            work_id=row.request.id,
+                            attempts=row.attempts,
                             week=row.request.week,
                             state=row.state,
                             stage=row.stage,
                             updated_at=row.updated_at,
                             next_due_at=row.available_at,
                             reason=row.reason,
+                            can_retry=self.retry_enabled
+                            and row.state == "failed"
+                            and row.reason in RETRYABLE_RETENTION_REASONS,
                             proof_days_completed=cursor
                             if type(cursor := row.detail.get("proof_day_index")) is int
                             and 0 <= cursor <= 7

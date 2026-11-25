@@ -67,7 +67,8 @@ def portal(members, settings, request):
         origin=ORIGIN,
         user_tokens=(UserTokenBinding(subject=subject, token=SecretStr(ADMIN_TOKEN)),),
         confirmation_key=SecretStr("fixture-member-confirmation-key-123456789"),
-        workspace_overview=getattr(request, "param", False),
+        workspace_overview=getattr(request, "param", False) is True,
+        **(request.param if isinstance(getattr(request, "param", False), dict) else {}),
         activity_preview=ActivityPreviewConfig(
             sources=(
                 {"node_id": "node-a", "agent_id": "agent-a"},

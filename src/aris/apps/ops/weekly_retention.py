@@ -5,19 +5,22 @@ import json
 import signal
 import sys
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from threading import Event
+from threading import Event, Lock
 
 from pydantic import Field, JsonValue, SecretStr, model_validator
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
 from aris.apps.composition.weekly_retention_workflow import WeeklyRetentionWorkflow
 from aris.apps.ops.identity import read_private
 from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
+from aris.core.db_wakeup import DatabaseWorkListener
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
@@ -57,6 +60,7 @@ class WeeklyRetentionRunner:
         self.workflow, self.max_steps = workflow, max_steps
         self.work, self.clock = workflow.work, workflow.schedules.clock
         self.wakeup = Event()
+        self.listener: DatabaseWorkListener | None = None
 
     def notify(self) -> None:
         self.wakeup.set()
@@ -105,6 +109,35 @@ class WeeklyRetentionRunner:
         }, due
 
     def run(
+        self, stopping: Callable[[], bool], emit: Callable[[dict[str, JsonValue]], None]
+    ) -> None:
+        if self.listener is None:
+            self._run(stopping, emit)
+            return
+        shutdown, output = Event(), Lock()
+
+        def report(value: dict[str, JsonValue]) -> None:
+            with output:
+                emit(value)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(self.listener.run, lambda: stopping() or shutdown.is_set(), report)
+            worker.add_done_callback(lambda _: self.notify())
+
+            def done() -> bool:
+                if worker.done():
+                    worker.result()
+                    return True
+                return stopping() or shutdown.is_set()
+
+            try:
+                self._run(done, report)
+            finally:
+                shutdown.set()
+                self.notify()
+            worker.result()
+
+    def _run(
         self, stopping: Callable[[], bool], emit: Callable[[dict[str, JsonValue]], None]
     ) -> None:
         failures = 0
@@ -161,7 +194,15 @@ def automatic_retention_runner(
         config.plans,
         transaction_timeout_ms=config.transaction_timeout_ms,
     )
-    return WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
+    runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
+    if sessions.kw["bind"].dialect.name == "postgresql":
+        runner.listener = DatabaseWorkListener(
+            config.database_url.get_secret_value(),
+            RETENTION_WAKE_CHANNEL,
+            frozenset(str(plan.id) for plan in config.plans),
+            runner.notify,
+        )
+    return runner
 
 
 def main(argv: list[str] | None = None) -> int:

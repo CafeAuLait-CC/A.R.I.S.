@@ -11,6 +11,7 @@ from pydantic import Field, SecretStr, model_validator
 from sqlalchemy.orm import Session, sessionmaker
 
 from aris.apps.composition.functional_reads import build_functional_reads
+from aris.apps.composition.retention_retry import RetryRetentionCommand
 from aris.core.access.admin_schemas import DefineRole, IdentityNamespace, RegistrationRoleGrant
 from aris.core.access.administration import AccessAdministrationService
 from aris.core.access.directory import AccessDirectoryQueries
@@ -50,6 +51,7 @@ from aris.modules.lyra.general_usage import GeneralUsageService
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.session_occupancy_service import SessionOccupancyService
 from aris.modules.lyra.week_retention_work_schemas import RetentionStatusBinding
+from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from aris.modules.lyra.weekly_report_service import WeeklyReportReader
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.nova.availability import AvailabilityService
@@ -121,11 +123,18 @@ class MemberRuntimeConfig(AccessContract):
     session_occupancy: bool = False
     workspace_overview: bool = Field(default=False, strict=True)
     retention_status: tuple[RetentionStatusBinding, ...] = Field(default=(), max_length=8)
+    retention_retries: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
         if (
-            len({item.source.node_id for item in self.retention_status})
+            (self.retention_retries and not self.retention_status)
+            or (
+                self.retention_retries
+                and any(not v.automatic_configured for v in self.retention_status)
+            )
+            or (self.retention_retries and sum(len(v.plan_ids) for v in self.retention_status) > 8)
+            or len({item.source.node_id for item in self.retention_status})
             != len(self.retention_status)
             or any(item.source.node_id not in self.node_ids for item in self.retention_status)
             or len({id for item in self.retention_status for id in item.plan_ids})
@@ -259,6 +268,18 @@ def build_member_components(
         ManageMembersCommand(manager),
         EditOwnProfileCommand(manager),
     ]
+    if config.retention_retries:
+        definitions.append(
+            RetryRetentionCommand(
+                WeekRetentionWorkService(
+                    sessions,
+                    tuple(id for binding in config.retention_status for id in binding.plan_ids),
+                    enabled=True,
+                    clock=clock,
+                ),
+                config.retention_status,
+            )
+        )
     commands = CommandService(
         sessions,
         definitions,
@@ -351,7 +372,9 @@ def build_member_components(
         origin=config.origin,
         roster=roster,
         live_preview_origin=live_preview_origin,
-        retention_status=RetentionStatusReader(sessions, config.retention_status, clock=clock)
+        retention_status=RetentionStatusReader(
+            sessions, config.retention_status, clock=clock, retry_enabled=config.retention_retries
+        )
         if config.retention_status
         else None,
         accounts=PasswordAccountService(

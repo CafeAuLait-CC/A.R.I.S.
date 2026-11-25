@@ -20,7 +20,7 @@ server = [
   "uvicorn>=0.38,<1",
   "sqlalchemy>=2.0.44,<2.1",
   "alembic>=1.17,<2",
-  "psycopg[binary]>=3.2,<4",
+  "psycopg[binary]>=3.2.4,<4",
   "argon2-cffi>=25.1,<26",
 ]
 

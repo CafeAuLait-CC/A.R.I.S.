@@ -69,3 +69,19 @@ def test_retention_runner_waits_until_the_persisted_job_deadline():
     for invalid in (0, 65, True):
         with pytest.raises(ValueError):
             WeeklyRetentionRunner(runner.workflow, max_steps=invalid)
+
+
+def test_retention_listener_failure_wakes_an_indefinitely_waiting_runner():
+    now = datetime(2026, 11, 25, tzinfo=UTC)
+    runner = WeeklyRetentionRunner(
+        SimpleNamespace(work=None, schedules=SimpleNamespace(clock=lambda: now))
+    )
+    runner.drain = lambda _: ({"state": "idle"}, None)
+
+    class BrokenListener:
+        def run(self, stopping, emit):
+            raise RuntimeError("Fixture listener failed")
+
+    runner.listener = BrokenListener()
+    with pytest.raises(RuntimeError, match="Fixture listener failed"):
+        runner.run(lambda: False, lambda _: None)

@@ -129,7 +129,7 @@ requires-dist = [
     { name = "argon2-cffi", marker = "extra == 'server'", specifier = ">=25.1,<26" },
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.121,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
-    { name = "psycopg", extras = ["binary"], marker = "extra == 'server'", specifier = ">=3.2,<4" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'server'", specifier = ">=3.2.4,<4" },
     { name = "pydantic", specifier = ">=2.11,<3" },
     { name = "pydantic-settings", specifier = ">=2.11,<3" },
     { name = "sqlalchemy", marker = "extra == 'server'", specifier = ">=2.0.44,<2.1" },
