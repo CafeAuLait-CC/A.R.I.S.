@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response
 
 from aris import __version__
-from aris.apps.api.functional_reads import build_router as build_functional_read_router
+from aris.apps.api.functional_reads import build_reader as build_functional_read_reader
 from aris.apps.composition.m2 import (
     M2RuntimeConfig,
     build_m2_components,
@@ -252,16 +252,14 @@ def create_app(
             raise ValueError("member portal requires matching explicit development surfaces")
         app.include_router(
             build_member_router(
-                member_portal, member_paths, workspace_available=functional_reads is not None
+                member_portal,
+                member_paths,
+                workspace_reader=build_functional_read_reader(functional_reads, member_portal.login)
+                if functional_reads is not None
+                else None,
             )
         )
         install_session_transport(app, member_portal, member_paths)
-        if functional_reads is not None:
-            app.include_router(
-                build_functional_read_router(
-                    functional_reads, member_portal.login, member_paths.workspace
-                )
-            )
 
     @app.middleware("http")
     async def request_context(
@@ -294,7 +292,6 @@ def create_app(
             or private_command
             or private_identity
             or private_notification
-            or (functional_reads is not None and request.url.path == member_paths.workspace)
             or request.url.path == "/slack/commands"
         ):
             response.headers["Cache-Control"] = "no-store"

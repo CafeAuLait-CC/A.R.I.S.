@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import select
 
-from aris.apps.api.functional_reads import WORKSPACE_READ_PATH
 from aris.apps.api.main import create_app
 from aris.apps.composition.members import MemberRuntimeConfig, build_member_components
 from aris.core.access.admin_schemas import (
@@ -23,6 +22,7 @@ from aris.core.access.sessions import secret_digest
 from aris.core.contracts import DomainError
 from aris.interfaces.commands.auth import UserTokenBinding
 from aris.interfaces.members.api import COOKIE
+from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.usage.activity_service import ActivityPreviewConfig
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
@@ -43,6 +43,7 @@ from tests.test_recorded_usage import measured
 from tests.test_resource_telemetry import put, resource_batch
 
 ORIGIN = "http://testserver"
+WORKSPACE_READ_PATH = "/internal/members/general"
 
 
 @pytest.fixture
@@ -154,8 +155,21 @@ def test_browser_cookie_restores_without_reentering_credential_and_logout_revoke
         "identity.edit_own_profile",
     }
     with TestClient(app) as client:
-        assert client.post(WORKSPACE_READ_PATH, headers={"Origin": ORIGIN}).status_code == 404
+        assert (
+            client.post("/internal/members/workspace", headers={"Origin": ORIGIN}).status_code
+            == 404
+        )
         response, view = login(client)
+        assert not view["workspace_overview_available"]
+        assert (
+            post(
+                client,
+                WORKSPACE_READ_PATH,
+                {"intent": "workspace_brief", "node_id": "node-a"},
+                accept=WORKSPACE_MEDIA_TYPE,
+            ).status_code
+            == 404
+        )
         cookie = response.headers["set-cookie"]
         assert "HttpOnly" in cookie and "SameSite=strict" in cookie and "Max-Age=604800" in cookie
         token = client.cookies[COOKIE]
@@ -512,16 +526,30 @@ def test_workspace_reads_use_only_the_current_member_session(portal):
     payload = {"intent": "workspace_brief", "node_id": "node-a", "period": "week"}
     with TestClient(app) as client:
         assert (
-            client.post(WORKSPACE_READ_PATH, json=payload, headers={"Origin": ORIGIN}).status_code
+            client.post(
+                WORKSPACE_READ_PATH,
+                json=payload,
+                headers={"Origin": ORIGIN, "Accept": WORKSPACE_MEDIA_TYPE},
+            ).status_code
             == 401
         )
         login(client, MEMBER_TOKEN)
         assert (
-            client.post(WORKSPACE_READ_PATH, json=payload, headers={"Origin": ORIGIN}).status_code
+            client.post(
+                WORKSPACE_READ_PATH,
+                json=payload,
+                headers={"Origin": ORIGIN, "Accept": WORKSPACE_MEDIA_TYPE},
+            ).status_code
             == 403
         )
-        response = post(client, WORKSPACE_READ_PATH, payload)
+        assert post(client, WORKSPACE_READ_PATH, payload).status_code == 422
+        ordinary = post(client, WORKSPACE_READ_PATH, {"node_id": "node-a", "window": window()})
+        assert ordinary.status_code == 200 and "sections" not in ordinary.json()
+        assert str(admin) not in ordinary.text
+        response = post(client, WORKSPACE_READ_PATH, payload, accept=WORKSPACE_MEDIA_TYPE)
         assert response.status_code == 200, response.text
+        assert response.headers["content-type"].startswith(WORKSPACE_MEDIA_TYPE)
+        assert response.headers["vary"] == "Accept"
         assert response.headers["cache-control"] == "no-store"
         data = response.json()
         assert data["request_id"] == response.headers["x-request-id"]
@@ -535,16 +563,26 @@ def test_workspace_reads_use_only_the_current_member_session(portal):
             {**payload, "owner_id": str(admin)},
             {**payload, "intent": "create_reservation"},
         ):
-            assert post(client, WORKSPACE_READ_PATH, invalid).status_code == 422
+            assert (
+                post(client, WORKSPACE_READ_PATH, invalid, accept=WORKSPACE_MEDIA_TYPE).status_code
+                == 422
+            )
         assert (
             post(
-                client, WORKSPACE_READ_PATH, {"intent": "hardware", "node_id": "elsewhere"}
+                client,
+                WORKSPACE_READ_PATH,
+                {"intent": "hardware", "node_id": "elsewhere"},
+                accept=WORKSPACE_MEDIA_TYPE,
             ).status_code
             == 403
         )
         assert post(client, "/internal/members/logout", {}).status_code == 200
         assert (
-            client.post(WORKSPACE_READ_PATH, json=payload, headers={"Origin": ORIGIN}).status_code
+            client.post(
+                WORKSPACE_READ_PATH,
+                json=payload,
+                headers={"Origin": ORIGIN, "Accept": WORKSPACE_MEDIA_TYPE},
+            ).status_code
             == 401
         )
 

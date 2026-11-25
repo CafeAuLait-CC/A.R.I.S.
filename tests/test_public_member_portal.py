@@ -7,6 +7,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from aris.apps.api.main import create_app
 from aris.interfaces.members.public import PUBLIC_GET_PATHS, PublicPortalBoundary
+from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.web_paths import PUBLIC_PATHS
 from tests.test_member_portal_api import portal as portal
@@ -218,50 +219,74 @@ def test_public_workspace_uses_cookie_csrf_and_current_member_authority(public_p
         assert post(client, "/account/logout", {}).status_code == 200
         payload = {"intent": "workspace_brief", "node_id": "node-a", "period": "week"}
         assert (
-            client.post("/workspace/query", json=payload, headers={"Origin": ORIGIN}).status_code
-            == 401
-        )
-        assert (
             client.post(
-                "/workspace/query",
+                "/account/general",
                 json=payload,
-                headers={"Authorization": "Bearer " + MEMBER_TOKEN, "Origin": ORIGIN},
+                headers={"Origin": ORIGIN, "Accept": WORKSPACE_MEDIA_TYPE},
             ).status_code
             == 401
         )
         assert (
             client.post(
-                "/account/login", json={"credential": MEMBER_TOKEN}, headers={"Origin": ORIGIN}
+                "/account/general",
+                json=payload,
+                headers={
+                    "Authorization": "Bearer " + MEMBER_TOKEN,
+                    "Origin": ORIGIN,
+                    "Accept": WORKSPACE_MEDIA_TYPE,
+                },
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/account/login",
+                json={"credential": MEMBER_TOKEN},
+                headers={"Origin": ORIGIN, "Accept": WORKSPACE_MEDIA_TYPE},
             ).status_code
             == 200
         )
         session = client.get("/account/session").json()
         assert session["workspace_overview_available"] is True
         assert (
-            client.post("/workspace/query", json=payload, headers={"Origin": ORIGIN}).status_code
+            client.post(
+                "/account/general",
+                json=payload,
+                headers={"Origin": ORIGIN, "Accept": WORKSPACE_MEDIA_TYPE},
+            ).status_code
             == 403
         )
-        response = post(client, "/workspace/query", payload)
+        response = post(client, "/account/general", payload, accept=WORKSPACE_MEDIA_TYPE)
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "no-store"
         assert response.json()["sections"][1]["facts"]["total_usage_microseconds"] is None
         for key in ("owner_id", "subject", "role", "tool"):
-            assert post(client, "/workspace/query", {**payload, key: admin}).status_code == 422
-        assert client.get("/workspace/query").status_code == 404
+            assert (
+                post(
+                    client, "/account/general", {**payload, key: admin}, accept=WORKSPACE_MEDIA_TYPE
+                ).status_code
+                == 422
+            )
+        assert client.get("/account/general").status_code == 404
         assert post(client, "/internal/members/workspace", payload).status_code == 404
         assert (
             client.post(
-                "/workspace/query",
+                "/account/general",
                 json=payload,
                 headers={
                     "Origin": "https://other.example.test",
                     "X-CSRF-Token": session["csrf_token"],
+                    "Accept": WORKSPACE_MEDIA_TYPE,
                 },
             ).status_code
             == 403
         )
         assert post(client, "/account/logout", {}).status_code == 200
         assert (
-            client.post("/workspace/query", json=payload, headers={"Origin": ORIGIN}).status_code
+            client.post(
+                "/account/general",
+                json=payload,
+                headers={"Origin": ORIGIN, "Accept": WORKSPACE_MEDIA_TYPE},
+            ).status_code
             == 401
         )

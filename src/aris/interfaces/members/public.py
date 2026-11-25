@@ -37,7 +37,6 @@ PUBLIC_POST_PATHS = frozenset(
         "/account/directory",
         "/account/slack-members",
         "/account/general",
-        "/workspace/query",
         "/requests",
         "/usage/session",
         "/usage/query",

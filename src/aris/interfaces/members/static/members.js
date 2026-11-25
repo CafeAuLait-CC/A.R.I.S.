@@ -34,10 +34,10 @@
     $('select-visible').indeterminate=count>0 && count<visible.length;
     $('select-visible').disabled=disabled || !visible.length;
   }
-  async function request(path, body, method='POST', key=null) {
+  async function request(path, body, method='POST', key=null, accept=null) {
     const epoch=state.epoch, controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),12000);
     try {
-      const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'X-CSRF-Token':state.csrf,'X-Request-ID':crypto.randomUUID(),...(body!==undefined?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:controller.signal});
+      const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'X-CSRF-Token':state.csrf,'X-Request-ID':crypto.randomUUID(),...(body!==undefined?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{}),...(accept?{Accept:accept}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:controller.signal});
       if(epoch!==state.epoch)throw new Error('The session changed.');
       const data=await response.json();if(epoch!==state.epoch)throw new Error('The session changed.');
       if(!response.ok){const error=new Error(data.error?.message || 'The request could not be verified.');error.status=response.status;throw error;}
@@ -822,7 +822,7 @@
     $('workspace-facts').setAttribute('aria-busy','true');
     $('workspace-refresh').disabled=true;
     try {
-      const data=await request('/internal/members/workspace',{intent:'workspace_brief',node_id:node,period});
+      const data=await request('/internal/members/general',{intent:'workspace_brief',node_id:node,period},'POST',null,'application/vnd.aris.workspace+json');
       if(!current())return;
       const sections=new Map(data.sections.map(section=>[section.tool,section]));
       $('workspace-facts').replaceChildren(workspaceHardware(sections.get('vega.hardware.general')),workspaceUsage(sections.get('lyra.usage.mine')),workspaceReservations(sections.get('nova.reservations.mine')));

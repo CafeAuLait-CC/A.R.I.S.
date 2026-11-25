@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, FastAPI, Request
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, JsonValue, RootModel, SecretStr, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
@@ -17,12 +17,13 @@ from aris.core.access.password_schemas import (
     normalize_username,
 )
 from aris.core.access.schemas import AccessContract
-from aris.core.access.sessions import SessionGrant
+from aris.core.access.sessions import SessionGrant, authentication_required
 from aris.core.contracts import DomainError, ErrorDetail, ErrorResponse
 from aris.interfaces.commands.api import authorization, bounded_input
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.live import PREVIEW_MEDIA_TYPE, PreviewQuery, preview_stream
 from aris.interfaces.members.service import GeneralQuery, MemberPortalSurface
+from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE, WorkspaceReader
 from aris.interfaces.web_paths import INTERNAL_PATHS, BrowserPaths
 from aris.interfaces.workbench import page_shell, script, stylesheet
 
@@ -100,7 +101,7 @@ def install_session_transport(
     ) -> Response:
         if not any(
             request.url.path == prefix or request.url.path.startswith(prefix + "/")
-            for prefix in (paths.account, paths.commands, paths.usage, paths.workspace)
+            for prefix in (paths.account, paths.commands, paths.usage)
         ):
             return await call_next(request)
         try:
@@ -141,7 +142,7 @@ def build_router(
     surface: MemberPortalSurface,
     paths: BrowserPaths = INTERNAL_PATHS,
     *,
-    workspace_available: bool = False,
+    workspace_reader: WorkspaceReader | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["member-portal"])
 
@@ -250,7 +251,7 @@ def build_router(
                 "workspace_namespace": surface.members.administration.namespace.namespace,
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
-                "workspace_overview_available": workspace_available,
+                "workspace_overview_available": workspace_reader is not None,
                 "retention_status_available": surface.retention_status is not None
                 and identity.role == "admin",
                 "account": (
@@ -309,6 +310,23 @@ def build_router(
                 preview_stream(surface, source, token, csrf, query, actor),
                 media_type=PREVIEW_MEDIA_TYPE,
                 headers={**PAGE_HEADERS, "X-Accel-Buffering": "no"},
+            )
+        if request.headers.getlist("accept") == [WORKSPACE_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if workspace_reader is None:
+                raise DomainError("NOT_FOUND", "Workspace overview is not enabled", 404)
+            if request.query_params:
+                raise DomainError("FUNCTIONAL_INPUT_INVALID", "Unexpected query parameters", 422)
+            payload = await bounded_input(request, RootModel[dict[str, JsonValue]])
+            result = await run_in_threadpool(
+                workspace_reader, raw, request.state.request_id, payload.root
+            )
+            return JSONResponse(
+                result.model_dump(mode="json"),
+                media_type=WORKSPACE_MEDIA_TYPE,
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
             )
         data = await bounded_input(request, GeneralQuery)
         result = await run_in_threadpool(
