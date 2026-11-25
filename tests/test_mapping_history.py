@@ -129,6 +129,77 @@ def test_current_reassignment_does_not_rewrite_historical_users_and_boundaries_a
     assert crossing.reason == "MAPPING_CHANGED_DURING_INTERVAL" and len(crossing.evidence) == 2
 
 
+def test_readonly_snapshot_reuses_identity_rows_with_identical_cutoffs_and_bounded_fallback(
+    history_state, monkeypatch
+):
+    from aris.core.access import history_repo
+
+    _, sessions, engine, _, users, clock, history = history_state
+    if engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL read-only repeatable snapshot")
+    assign(history_state, 10)
+    assign(history_state, 20, 1, expected=users[0])
+    remove(history_state, 30, user=1)
+    assign(history_state, 40)
+    clock["now"] = NOW + timedelta(seconds=200)
+    queries = tuple(
+        query(a, b) for a, b in ((0, 9), (10, 20), (19, 21), (20, 30), (30, 40), (40, 50))
+    )
+    expected = tuple(history.resolve(q) for q in queries)
+    statements = []
+
+    def count(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        with sessions() as db:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            with history.snapshot_read_scope(db):
+                assert tuple(history.resolve_in_transaction(db, q) for q in queries) == expected
+                first_queries = len(statements)
+                for _ in range(3):
+                    assert tuple(history.resolve_in_transaction(db, q) for q in queries) == expected
+                assert len(statements) == first_queries
+        # An over-budget history must use the original queries, preserving every
+        # boundary and never treating a truncated history as complete.
+        monkeypatch.setattr(history_repo, "MAX_SNAPSHOT_USER_HISTORY", 1)
+        with sessions() as db:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            with history.snapshot_read_scope(db):
+                assert tuple(history.resolve_in_transaction(db, q) for q in queries) == expected
+                assert len(statements) > first_queries + 5
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+
+
+def test_identity_snapshot_scope_refuses_mutable_modes_and_does_not_survive_rollback(history_state):
+    _, sessions, engine, _, users, clock, history = history_state
+    if engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL MVCC snapshot lifecycle")
+    assign(history_state, 10)
+    clock["now"] = NOW + timedelta(seconds=200)
+    with sessions() as db:
+        with pytest.raises(ValueError, match="read-only repeatable"):
+            with history.snapshot_read_scope(db):
+                raise AssertionError("Mutable identity cache was admitted")
+    with sessions() as db:
+        db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+        with history.snapshot_read_scope(db):
+            before = history.resolve_in_transaction(db, query(20, 25))
+            assert str(before.user_id) == users[0]
+            assign(history_state, 20, 1, expected=users[0])
+            clock["now"] = NOW + timedelta(seconds=200)
+            assert history.resolve_in_transaction(db, query(20, 25)) == before
+            db.rollback()
+            after = history.resolve_in_transaction(db, query(20, 25))
+            assert (
+                str(after.user_id) == users[1]
+                and after.directory_revision != before.directory_revision
+            )
+        assert not any(key.startswith("aris.identity.mapping_snapshot") for key in db.info)
+
+
 def test_removal_is_explicitly_unmapped_without_erasing_past_mapping(history_state):
     *_, users, clock, history = history_state
     assign(history_state, 10)

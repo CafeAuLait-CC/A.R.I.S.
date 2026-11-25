@@ -1,5 +1,6 @@
 """An admitted fixed boundary and bounded immutable coverage build progress."""
 
+from typing import Literal
 from uuid import UUID, uuid5
 
 from pydantic import AwareDatetime, Field, model_validator
@@ -30,6 +31,10 @@ class CreateCoverageBuild(SourcePrefixSelection):
     ledger: UsageLedgerHead
 
 
+class CreateUnrecordedCoverageBuild(CreateCoverageBuild):
+    unrecorded_period: Literal[True]
+
+
 class AdmitCoverageWindow(SourcePrefixSelection):
     id: UUID
     query: UsageWindowQuery
@@ -37,7 +42,7 @@ class AdmitCoverageWindow(SourcePrefixSelection):
 
 
 class StoredCoverageBuild(IntervalContract):
-    request: CreateCoverageBuild
+    request: CreateCoverageBuild | CreateUnrecordedCoverageBuild
     configuration: ProcessingCoverageConfiguration
     source: UsageArchiveHead
     tail: StoredTraceAttestation | None
@@ -84,8 +89,20 @@ class StoredCoverageBuild(IntervalContract):
                 read_at=self.read_at,
             )
             or not 0 <= self.target_revision - self.start_revision <= MAX_WINDOW_MANIFESTS
-            or (self.tail is None)
-            != (self.source.highest_committed_seq == config.trace.initial_after_seq)
+            or (
+                isinstance(request, CreateUnrecordedCoverageBuild)
+                and (
+                    request.query.owner_id is not None
+                    or request.query.end_at > config.recording.recording_start_at
+                    or request.prefix_checkpoint is not None
+                    or self.tail is not None
+                )
+            )
+            or (
+                not isinstance(request, CreateUnrecordedCoverageBuild)
+                and (self.tail is None)
+                != (self.source.highest_committed_seq == config.trace.initial_after_seq)
+            )
             or (
                 self.tail is not None
                 and (

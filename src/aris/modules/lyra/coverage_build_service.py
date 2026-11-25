@@ -21,6 +21,7 @@ from aris.modules.lyra.coverage_build_schemas import (
     AdvanceCoverageBuild,
     CoverageBuildProgress,
     CreateCoverageBuild,
+    CreateUnrecordedCoverageBuild,
     StoredCoverageBuild,
     StoredCoverageBuildStep,
     coverage_build_fingerprint,
@@ -151,16 +152,31 @@ class CoverageBuildService:
                     expected_source_fingerprint=source.fingerprint,
                     ledger=head,
                 )
+                if (
+                    target.query.owner_id is None
+                    and target.query.end_at <= config.recording.recording_start_at
+                    and target.prefix_checkpoint is None
+                ):
+                    request = CreateUnrecordedCoverageBuild.model_validate(
+                        {**request.model_dump(mode="json"), "unrecorded_period": True}
+                    )
             return self.create(context, request)
         except DBAPIError as error:
             raise self._failure(error) from None
 
     def create(
-        self, context: UsageTraceConsumeContext, request: CreateCoverageBuild
+        self,
+        context: UsageTraceConsumeContext,
+        request: CreateCoverageBuild | CreateUnrecordedCoverageBuild,
     ) -> StoredCoverageBuild:
         config = self._active()
         context = UsageTraceConsumeContext.model_validate(context.model_dump(mode="json"))
-        request = CreateCoverageBuild.model_validate(request.model_dump(mode="json"))
+        model = (
+            CreateUnrecordedCoverageBuild
+            if isinstance(request, CreateUnrecordedCoverageBuild)
+            else CreateCoverageBuild
+        )
+        request = model.model_validate(request.model_dump(mode="json"))
         deadline = monotonic() + self.timeout_ms / 1000
         try:
             with self.sessions() as db:
@@ -196,30 +212,43 @@ class CoverageBuildService:
                     or UsageLedgerRepository(db).head(config.trace.node_id) != request.ledger
                 ):
                     raise DomainError("CONFLICT", "Coverage build current boundaries changed", 409)
-                position = UsageTraceRepository(db).position(config.trace)
-                if position.after_seq != source.highest_committed_seq:
-                    raise DomainError(
-                        "COVERAGE_SOURCE_NOT_CAUGHT_UP", "Coverage source has not caught up", 409
-                    )
-                tail = (
-                    TraceAttestationRepository(db).get(position.record_id, by_record=True)
-                    if position.record_id is not None
-                    else None
-                )
-                if (tail is None) != (position.revision == 0) or (
-                    tail is not None and tail.revision != position.revision
-                ):
-                    raise DomainError("CONFLICT", "Coverage source tail proof differs", 409)
-                if request.prefix_checkpoint is not None:
-                    prefix = SourcePrefixRepository(db).checked(
-                        request.prefix_checkpoint,
-                        config.trace,
-                        request.query.start_at,
-                    )
-                    if prefix.proofs[-1].revision > position.revision:
+                tail = None
+                if isinstance(request, CreateUnrecordedCoverageBuild):
+                    if (
+                        request.query.owner_id is not None
+                        or request.query.end_at > config.recording.recording_start_at
+                        or request.prefix_checkpoint is not None
+                    ):
                         raise DomainError(
-                            "CONFLICT", "Source prefix exceeds the admitted source", 409
+                            "CONFLICT", "Unrecorded build is outside the configured floor", 409
                         )
+                else:
+                    position = UsageTraceRepository(db).position(config.trace)
+                    if position.after_seq != source.highest_committed_seq:
+                        raise DomainError(
+                            "COVERAGE_SOURCE_NOT_CAUGHT_UP",
+                            "Coverage source has not caught up",
+                            409,
+                        )
+                    tail = (
+                        TraceAttestationRepository(db).get(position.record_id, by_record=True)
+                        if position.record_id is not None
+                        else None
+                    )
+                    if (tail is None) != (position.revision == 0) or (
+                        tail is not None and tail.revision != position.revision
+                    ):
+                        raise DomainError("CONFLICT", "Coverage source tail proof differs", 409)
+                    if request.prefix_checkpoint is not None:
+                        prefix = SourcePrefixRepository(db).checked(
+                            request.prefix_checkpoint,
+                            config.trace,
+                            request.query.start_at,
+                        )
+                        if prefix.proofs[-1].revision > position.revision:
+                            raise DomainError(
+                                "CONFLICT", "Source prefix exceeds the admitted source", 409
+                            )
                 revision = self.coverage.identities.revision_in_transaction(db)
                 if revision is None:
                     raise DomainError(

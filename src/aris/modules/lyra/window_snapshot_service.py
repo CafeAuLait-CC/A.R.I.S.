@@ -1,6 +1,7 @@
 """Capture consistent historical metrics and read saved results under current permissions."""
 
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Protocol
@@ -17,8 +18,10 @@ from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra import window_source_verification
 from aris.modules.lyra.build_seal_repo import BuildSealRepository
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
+from aris.modules.lyra.coverage_build_schemas import CreateUnrecordedCoverageBuild
 from aris.modules.lyra.coverage_ledger import indexed_coverage_ledger
 from aris.modules.lyra.coverage_ledger_service import CoverageLedgerReader
 from aris.modules.lyra.coverage_schemas import (
@@ -31,6 +34,7 @@ from aris.modules.lyra.ledger_segment_decode import segment_decoding_scope
 from aris.modules.lyra.ledger_window_read import LedgerWindowQuery
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
+from aris.modules.lyra.unrecorded_window import is_unrecorded_window
 from aris.modules.lyra.window_coverage import SAMPLED_IDLE, sampled_usage_window
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.lyra.window_reader_schemas import SavedWindowView
@@ -336,7 +340,12 @@ class UsageWindowSnapshotService:
             deadline,
             committed=committed,
         )
-        if not result.source_prefix_complete:
+        if isinstance(plan.request, CreateUnrecordedCoverageBuild):
+            if not is_unrecorded_window(result):
+                raise DomainError(
+                    "CONFLICT", "Unrecorded build contains positive usage evidence", 409
+                )
+        elif not result.source_prefix_complete:
             raise DomainError("CONFLICT", "Coverage build source prefix is incomplete", 409)
         draft = StoredUsageWindow.model_construct(
             request=request,
@@ -374,8 +383,9 @@ class UsageWindowSnapshotService:
     def reverify(self, id: UUID) -> StoredUsageWindow:
         deadline = monotonic() + self.timeout_ms / 1000
         try:
-            with self.sessions() as session, session.no_autoflush:
+            with self.sessions() as session, session.no_autoflush, ExitStack() as reads:
                 self._begin(session, read_only=True)
+                reads.enter_context(self.coverage.identities.snapshot_read_scope(session))
                 result = UsageWindowRepository(session).get(id)
                 if result is None:
                     raise DomainError("NOT_FOUND", "Window snapshot not found", 404)
@@ -392,6 +402,15 @@ class UsageWindowSnapshotService:
                     raise DomainError(
                         "CONFLICT", "Window ledger prefix is no longer available", 409
                     )
+                committed = None
+                if (
+                    session.get_bind().dialect.name == "postgresql"
+                    and len(result.request.manifests)
+                    >= window_source_verification.PARALLEL_MANIFEST_THRESHOLD
+                ):
+                    committed = window_source_verification.parallel_window_manifests(
+                        session, self.sessions, self.coverage, result.request.manifests, deadline
+                    )
                 window = self._build(
                     session,
                     result.request,
@@ -400,6 +419,7 @@ class UsageWindowSnapshotService:
                     result.window.identity_revision,
                     result.window.read_at,
                     deadline,
+                    committed=committed,
                     # A window with no sampled-idle cell is identical under either rule.
                     sampled_boundaries=any(
                         cell.reason == SAMPLED_IDLE for cell in result.window.cells
@@ -407,6 +427,20 @@ class UsageWindowSnapshotService:
                 )
                 if window != result.window:
                     raise DomainError("CONFLICT", "Captured window evidence changed", 409)
+                return result
+        except DBAPIError as error:
+            raise self._failure(error) from None
+
+    def reverify_unrecorded(self, id: UUID) -> StoredUsageWindow:
+        """Validate the configured lack of coverage, without claiming original raw replay."""
+        try:
+            with self.sessions() as db:
+                self._begin(db, read_only=True)
+                result = UsageWindowRepository(db).get(id)
+                if result is None:
+                    raise DomainError("NOT_FOUND", "Window snapshot not found", 404)
+                if not is_unrecorded_window(result.window):
+                    raise DomainError("CONFLICT", "Window is not wholly before recording", 409)
                 return result
         except DBAPIError as error:
             raise self._failure(error) from None

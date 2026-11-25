@@ -3,6 +3,12 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from aris.core.access.history_read_scope import (
+    MAX_SNAPSHOT_MAPPING_KEYS,
+    MAX_SNAPSHOT_MAPPING_ROWS,
+    MAX_SNAPSHOT_USER_HISTORY,
+    mapping_snapshot_reads,
+)
 from aris.core.access.history_schemas import (
     MAX_MAPPING_HISTORY_CHANGES,
     HistoricalMappingValue,
@@ -20,26 +26,72 @@ class MappingHistoryRepository:
         self.session = session
 
     def revision(self) -> int | None:
-        return self.session.scalar(
+        scope = mapping_snapshot_reads(self.session)
+        if scope is not None and scope.revision_read:
+            return scope.revision
+        revision = self.session.scalar(
             select(AccessDirectoryState.revision).where(
                 AccessDirectoryState.id == "primary", AccessDirectoryState.completed_at.is_not(None)
             )
         )
+        if scope is not None:
+            scope.revision, scope.revision_read = revision, True
+        return revision
 
     def current(self, node_id: str, username: str) -> HistoricalMappingValue | None:
+        scope = mapping_snapshot_reads(self.session)
+        key = (node_id, username)
+        if scope is not None and key in scope.current:
+            return scope.current[key]
         row = self.session.execute(
             select(
                 NodeUserMapping.user_id, NodeUserMapping.confidence, NodeUserMapping.source
             ).where(NodeUserMapping.node_id == node_id, NodeUserMapping.os_username == username)
         ).one_or_none()
-        if row is None:
-            return None
         try:
-            return HistoricalMappingValue(user_id=row[0], confidence=row[1], source=row[2])
+            value = (
+                HistoricalMappingValue(user_id=row[0], confidence=row[1], source=row[2])
+                if row is not None
+                else None
+            )
         except ValueError:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Current mapping metadata is invalid", 503
             ) from None
+        if scope is not None and len(scope.current) < MAX_SNAPSHOT_MAPPING_KEYS:
+            scope.current[key] = value
+        return value
+
+    def _snapshot_history(self, node_id: str, username: str) -> tuple[dict[str, Any], ...] | None:
+        scope = mapping_snapshot_reads(self.session)
+        if scope is None:
+            return None
+        key = (node_id, username)
+        if key in scope.history:
+            return scope.history[key]
+        if len(scope.history) >= MAX_SNAPSHOT_MAPPING_KEYS:
+            return None
+        limit = min(MAX_SNAPSHOT_USER_HISTORY, MAX_SNAPSHOT_MAPPING_ROWS - scope.rows)
+        if limit <= 0:
+            return None
+        rows = tuple(
+            dict(row)
+            for row in self.session.execute(
+                select(*NodeUserMappingHistory.__table__.c)
+                .where(
+                    NodeUserMappingHistory.node_id == node_id,
+                    NodeUserMappingHistory.os_username == username,
+                )
+                .order_by(NodeUserMappingHistory.revision)
+                .limit(limit + 1)
+            ).mappings()
+        )
+        # Large histories fall back to the original bounded SQL queries, never
+        # to a truncated local history. Only selected rows undergo fingerprint validation.
+        scope.history[key] = rows if len(rows) <= limit else None
+        if len(rows) <= limit:
+            scope.rows += len(rows)
+        return scope.history[key]
 
     @staticmethod
     def _entry(row: dict[str, Any]) -> MappingHistoryEntry:
@@ -83,6 +135,16 @@ class MappingHistoryRepository:
             ) from None
 
     def latest(self, node_id: str, username: str) -> MappingHistoryEntry | None:
+        scope = mapping_snapshot_reads(self.session)
+        key = (node_id, username)
+        if scope is not None and key in scope.latest:
+            return scope.latest[key]
+        cached = self._snapshot_history(node_id, username)
+        if cached is not None:
+            value = self._entry(cached[-1]) if cached else None
+            assert scope is not None
+            scope.latest[key] = value
+            return value
         row = (
             self.session.execute(
                 select(*NodeUserMappingHistory.__table__.c)
@@ -101,6 +163,21 @@ class MappingHistoryRepository:
     def covering(
         self, query: HistoricalNodeUserQuery, through_revision: int
     ) -> MappingHistoryEntry | None:
+        cached = self._snapshot_history(query.node_id, query.os_username)
+        if cached is not None:
+            eligible = tuple(
+                row
+                for row in cached
+                if utc(row["effective_at"]) <= min(query.start_at, query.as_of)
+                and row["revision"] <= through_revision
+            )
+            return (
+                self._entry(
+                    max(eligible, key=lambda row: (utc(row["effective_at"]), row["revision"]))
+                )
+                if eligible
+                else None
+            )
         row = (
             self.session.execute(
                 select(*NodeUserMappingHistory.__table__.c)
@@ -125,6 +202,23 @@ class MappingHistoryRepository:
     def changes(
         self, query: HistoricalNodeUserQuery, through_revision: int
     ) -> tuple[MappingHistoryEntry, ...]:
+        cached = self._snapshot_history(query.node_id, query.os_username)
+        if cached is not None:
+            selected = sorted(
+                (
+                    row
+                    for row in cached
+                    if query.start_at < utc(row["effective_at"]) < query.end_at
+                    and utc(row["effective_at"]) <= query.as_of
+                    and row["revision"] <= through_revision
+                ),
+                key=lambda row: (utc(row["effective_at"]), row["revision"]),
+            )
+            if len(selected) > MAX_MAPPING_HISTORY_CHANGES:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Mapping history window exceeds its budget", 503
+                )
+            return tuple(self._entry(row) for row in selected)
         rows = self.session.execute(
             select(*NodeUserMappingHistory.__table__.c)
             .where(

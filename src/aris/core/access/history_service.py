@@ -1,12 +1,14 @@
 """Temporal identity facts; current mappings and active principals are separate contracts."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.access.admin_schemas import AdministrationContext
+from aris.core.access.history_read_scope import mapping_snapshot_scope
 from aris.core.access.history_repo import MappingHistoryRepository
 from aris.core.access.history_schemas import (
     HistoricalMappingValue,
@@ -30,6 +32,12 @@ class NodeUserHistoryService:
     ) -> None:
         self.sessions = sessions
         self.clock = clock or (lambda: datetime.now(UTC))
+
+    @contextmanager
+    def snapshot_read_scope(self, session: Session) -> Iterator[None]:
+        """Optional row reuse for one PostgreSQL read-only repeatable snapshot."""
+        with mapping_snapshot_scope(session):
+            yield
 
     def _now(self) -> datetime:
         value = self.clock()

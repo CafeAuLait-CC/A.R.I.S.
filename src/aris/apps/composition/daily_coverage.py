@@ -372,7 +372,11 @@ def verify_daily_coverage(
         "week": week.isoformat(),
         **evidence.model_dump(mode="json"),
         "coverage": rollup.coverage,
-        "original_evidence_reverified": True,
+        "original_evidence_reverified": target.query.end_at
+        > definition.configuration.recording.recording_start_at,
+        "verification_basis": "unrecorded_configuration"
+        if target.query.end_at <= definition.configuration.recording.recording_start_at
+        else "original_sources",
         "deletion_enabled": False,
         "checked_at": saved.checked_at.isoformat() if saved else None,
     }
@@ -399,11 +403,16 @@ def _reverify_daily_rollup(
     )
     assert graph.service is not None
     windows = graph.service.windows
-    snapshot = windows.reverify(source.snapshot_id)
+    snapshot = (
+        windows.reverify_unrecorded(source.snapshot_id)
+        if target.query.end_at <= definition.configuration.recording.recording_start_at
+        else windows.reverify(source.snapshot_id)
+    )
     reports = _daily_report_reader(schedules.sessions, definition, schedules.clock)
     rollup = reports.project_day(actor, source.snapshot_id, node_id=target.query.node_id)
     if (
         snapshot.fingerprint != source.snapshot_fingerprint
+        or snapshot.window.configuration != definition.configuration
         or snapshot.request.query != target.query
         or snapshot.request.id != target.snapshot_id
         or rollup.fingerprint != source.rollup_fingerprint

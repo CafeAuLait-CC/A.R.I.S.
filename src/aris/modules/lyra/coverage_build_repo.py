@@ -11,6 +11,7 @@ from aris.core.time import utc
 from aris.modules.lyra.coverage_build_schemas import (
     MAX_BUILD_PLAN_BYTES,
     MAX_BUILD_STEP_BYTES,
+    CreateUnrecordedCoverageBuild,
     StoredCoverageBuild,
     StoredCoverageBuildStep,
 )
@@ -172,7 +173,10 @@ class CoverageBuildRepository:
                     raise inconsistent_build()
                 result.append(step)
                 previous, after = step.fingerprint, step.last_seq
-        if after != plan.source.highest_committed_seq or (
+        if (
+            not isinstance(plan.request, CreateUnrecordedCoverageBuild)
+            and after != plan.source.highest_committed_seq
+        ) or (
             plan.tail is not None and result and result[-1].attestation_id != plan.tail.request.id
         ):
             raise inconsistent_build()
