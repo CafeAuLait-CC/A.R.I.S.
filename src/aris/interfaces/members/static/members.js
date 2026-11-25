@@ -835,10 +835,12 @@
     $('previous-reservations').disabled=reservationBusy || !reservationBack.length;
     $('next-reservations').disabled=reservationBusy || !reservationNext;
     $('refresh-reservations').disabled=reservationBusy;
+    $('reservation-filter').disabled=reservationBusy;
     $('reservation-records').setAttribute('aria-busy',String(reservationBusy));
   }
   function resetReservationBrowser() {
     reservationVersion++;reservationCursor=null;reservationNext=null;reservationBack=[];reservationBusy=false;
+    $('reservation-filter').value='all';
     $('reservation-records').replaceChildren();$('reservation-message').textContent='';
     if($('reservation-dialog').open)$('reservation-dialog').close();
     reservationControls();
@@ -873,13 +875,13 @@
     reservationBusy=true;reservationNext=null;reservationControls();
     $('reservation-records').replaceChildren();$('reservation-message').textContent='正在读取预约…';
     try {
-      const data=await request('/internal/members/general',{intent:'personal_reservations',limit:10,cursor:reservationCursor},'POST',null,'application/vnd.aris.workspace+json');
+      const data=await request('/internal/members/general',{intent:'personal_reservations',limit:10,cursor:reservationCursor,upcoming_only:$('reservation-filter').value==='upcoming'},'POST',null,'application/vnd.aris.workspace+json');
       if(!current())return;
       const facts=data.facts,labels=new Map(facts.labels.map(label=>[label.gpu_uuid,label]));
       const records=facts.page.reservations.map(row=>reservationRecord(row,labels.get(row.gpu_uuid)));
       $('reservation-records').replaceChildren(...records);
       reservationNext=facts.page.next_cursor;
-      $('reservation-message').textContent=records.length?'第 '+(reservationBack.length+1)+' 页 · '+records.length+' 条记录 · '+timezoneLabel(state.session.actor.timezone):'没有更多预约记录。';
+      $('reservation-message').textContent=records.length?'第 '+(reservationBack.length+1)+' 页 · '+records.length+' 条记录 · '+timezoneLabel(state.session.actor.timezone):$('reservation-filter').value==='upcoming' && !reservationBack.length?'当前没有未结束的预约。':'没有更多预约记录。';
     } catch(error) {
       if(current())$('reservation-message').textContent=error.status===401?'登录已过期，请重新登录。':error.status===403?'当前账号没有本人预约查看权限。':'暂时无法读取预约，请刷新重试。';
     } finally {if(current()){reservationBusy=false;reservationControls();}}
@@ -890,6 +892,7 @@
   $('close-reservations').addEventListener('click',()=>$('reservation-dialog').close());
   $('reservation-dialog').addEventListener('close',()=>{if(!$('reservation-dialog').open)resetReservationBrowser();});
   $('refresh-reservations').addEventListener('click',()=>{reservationCursor=null;reservationBack=[];loadReservationPage();});
+  $('reservation-filter').addEventListener('change',()=>{reservationCursor=null;reservationBack=[];loadReservationPage();});
   $('next-reservations').addEventListener('click',()=>{if(reservationBusy || !reservationNext)return;reservationBack.push(reservationCursor);reservationCursor=reservationNext;loadReservationPage();});
   $('previous-reservations').addEventListener('click',()=>{if(reservationBusy || !reservationBack.length)return;reservationCursor=reservationBack.pop();loadReservationPage();});
   async function refreshPersonalWorkspace() {

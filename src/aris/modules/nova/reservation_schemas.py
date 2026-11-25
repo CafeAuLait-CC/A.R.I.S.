@@ -185,6 +185,7 @@ class MineCursor(AvailabilityContract):
 class MineQuery(AvailabilityContract):
     limit: int = Field(default=20, ge=1, le=50, strict=True)
     cursor: MineCursor | None = None
+    upcoming_only: bool = Field(default=False, strict=True)
 
 
 class MineResult(AvailabilityContract):

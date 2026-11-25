@@ -40,10 +40,12 @@ def seed(manager, user, other):
             )
         )
         ids = []
-        for index, owner in enumerate((user, user, other, user)):
+        for index, owner in enumerate((user, user, other, user, user)):
             rid = str(uuid4())
             ids.append(rid)
             start = NOW + timedelta(hours=1) if index != 1 else NOW - timedelta(hours=1)
+            if index == 4:
+                start = NOW - timedelta(hours=3)
             db.add(
                 Reservation(
                     id=rid,
@@ -125,6 +127,26 @@ def test_portal_changes_use_original_confirmed_nova_commands_without_new_grants(
             accept=WORKSPACE_MEDIA_TYPE,
         )
         assert page.status_code == 200 and ids[2] not in page.text
+        cursor, upcoming = None, set()
+        for _ in range(4):
+            filtered = post(
+                client,
+                WORKSPACE_READ_PATH,
+                {
+                    "intent": "personal_reservations",
+                    "limit": 1,
+                    "cursor": cursor,
+                    "upcoming_only": True,
+                },
+                accept=WORKSPACE_MEDIA_TYPE,
+            )
+            assert filtered.status_code == 200, filtered.text
+            result = filtered.json()["facts"]["page"]
+            upcoming.update(row["id"] for row in result["reservations"])
+            cursor = result["next_cursor"]
+            if cursor is None:
+                break
+        assert cursor is None and upcoming == {ids[0], ids[1], ids[3]}
         for rid, action, expected in (
             (ids[0], "cancel", "cancelled"),
             (ids[1], "release", "completed"),
@@ -204,6 +226,15 @@ def test_portal_changes_use_original_confirmed_nova_commands_without_new_grants(
                     == 2
                 )
 
+        remaining = post(
+            client,
+            WORKSPACE_READ_PATH,
+            {"intent": "personal_reservations", "limit": 10, "upcoming_only": True},
+            accept=WORKSPACE_MEDIA_TYPE,
+        )
+        assert remaining.status_code == 200
+        assert [row["id"] for row in remaining.json()["facts"]["page"]["reservations"]] == [ids[3]]
+
 
 @pytest.mark.parametrize("portal", [{"own_reservation_changes": True}], indirect=True)
 def test_portal_reservation_confirmation_cannot_bypass_owner_version_or_current_grants(portal):
@@ -255,4 +286,4 @@ def test_portal_reservation_confirmation_cannot_bypass_owner_version_or_current_
         assert components.worker.run_once().state == "failed"
         with manager.sessions() as db:
             assert all(db.get(Reservation, rid).status == "confirmed" for rid in ids)
-            assert db.scalar(select(func.count()).select_from(ReservationEvent)) == 4
+            assert db.scalar(select(func.count()).select_from(ReservationEvent)) == 5

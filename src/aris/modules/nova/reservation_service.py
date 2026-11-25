@@ -273,7 +273,9 @@ class ReservationService:
                     scope=AccessScope(type="global", id="*"),
                 ),
             )
-            records = ReservationRepository(session).mine(str(actor.actor_id), query)
+            records = ReservationRepository(session).mine(
+                str(actor.actor_id), query, as_of=self._now() if query.upcoming_only else None
+            )
         page = records[: query.limit]
         cursor = (
             MineCursor(created_at=page[-1].created_at, reservation_id=page[-1].id)

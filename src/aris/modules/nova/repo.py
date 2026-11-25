@@ -175,15 +175,22 @@ class ReservationRepository:
         ).one_or_none()
         return (row[0], row[1]) if row is not None else None
 
-    def mine(self, owner_id: str, query: MineQuery) -> tuple[ReservationView, ...]:
-        return self._owned_views(owner_id, query=query)
+    def mine(
+        self, owner_id: str, query: MineQuery, *, as_of: datetime | None = None
+    ) -> tuple[ReservationView, ...]:
+        return self._owned_views(owner_id, query=query, as_of=as_of)
 
     def owned_view(self, owner_id: str, reservation_id: str) -> ReservationView | None:
         rows = self._owned_views(owner_id, reservation_id=reservation_id)
         return rows[0] if rows else None
 
     def _owned_views(
-        self, owner_id: str, *, query: MineQuery | None = None, reservation_id: str | None = None
+        self,
+        owner_id: str,
+        *,
+        query: MineQuery | None = None,
+        reservation_id: str | None = None,
+        as_of: datetime | None = None,
     ) -> tuple[ReservationView, ...]:
         version = (
             select(func.max(ReservationEvent.version))
@@ -205,6 +212,13 @@ class ReservationRepository:
         ).where(Reservation.owner_id == owner_id)
         if reservation_id is not None:
             statement = statement.where(Reservation.id == reservation_id)
+        if query is not None and query.upcoming_only:
+            if as_of is None:
+                raise ValueError("Upcoming reservations require the service's current time")
+            statement = statement.where(
+                Reservation.end_at > utc(as_of),
+                Reservation.status.in_(("pending", "confirmed", "active", "reclaiming")),
+            )
         if query is not None and query.cursor is not None:
             statement = statement.where(
                 or_(
