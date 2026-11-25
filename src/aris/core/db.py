@@ -24,7 +24,13 @@ def build_engine(url: str) -> Engine:
             connection.execute("PRAGMA foreign_keys=ON")
 
         return engine
-    return create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 5})
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=1,
+        max_overflow=14,
+        connect_args={"connect_timeout": 5},
+    )
 
 
 def session_factory(engine: Engine) -> sessionmaker[Session]:
