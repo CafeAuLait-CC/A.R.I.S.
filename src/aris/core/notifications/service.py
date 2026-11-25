@@ -81,6 +81,29 @@ class NotificationService:
         except ValueError:
             return False
 
+    def delivered_in_transaction(
+        self, session: Session, event_id: UUID, recipient_user_id: UUID
+    ) -> bool:
+        """A scoped receipt fact for consumers; never permission to send a new notice."""
+        if not self.permits_recipient(str(recipient_user_id)):
+            raise DomainError("PERMISSION_DENIED", "Recipient is outside this delivery scope", 403)
+        records = NotificationRepository(session).event_deliveries(
+            str(event_id), str(recipient_user_id), self.namespace, tuple(self.templates)
+        )
+        if not records:
+            return False
+        target = self.target(session, str(recipient_user_id))
+        for record in records:
+            definition, _ = self.templates[record.template_id]
+            if (
+                self.record_fingerprint(record) != record.fingerprint
+                or record.template_fingerprint != fingerprint(definition.model_dump())
+                or (record.provider, record.namespace, record.external_id)
+                != (target.provider, target.namespace, target.external_id)
+            ):
+                raise DomainError("RECIPIENT_CHANGED", "Delivery receipt binding changed", 409)
+        return any(record.state == "delivered" for record in records)
+
     def target(self, session: Session, recipient_user_id: str) -> ExternalSubject:
         if not self.permits_recipient(recipient_user_id):
             raise DomainError("PERMISSION_DENIED", "Recipient is outside this delivery scope", 403)

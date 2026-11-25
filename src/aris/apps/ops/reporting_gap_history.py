@@ -7,13 +7,19 @@ import sys
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import Field, SecretStr, model_validator
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
+from aris.apps.composition.reporting_notices import (
+    ReportingNoticeConfig,
+    ReportingNoticeRunner,
+    build_reporting_notice_runner,
+)
 from aris.apps.ops.identity import read_private
+from aris.apps.ops.identity_ui import LocalSlackSettings
 from aris.core.access.schemas import AccessContract
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
@@ -49,9 +55,12 @@ class GapHistoryWorkerConfig(GapHistoryDatabaseConfig):
     poll_seconds: int = Field(default=60, ge=1, le=300, strict=True)
     sampling_sources: tuple[ReportingScanBinding, ...] = Field(default=(), max_length=8)
     detect_report_silence: bool = Field(default=False, strict=True)
+    notice_config: Path | None = None
 
     @model_validator(mode="after")
     def distinct_nodes(self) -> "GapHistoryWorkerConfig":
+        if self.notice_config is not None and not self.detect_report_silence:
+            raise ValueError("Reception notices require explicit silence detection")
         if len({binding.source.node_id for binding in self.sources}) != len(self.sources):
             raise ValueError("Choose one reporting source for each node")
         if len({binding.source.node_id for binding in self.sampling_sources}) != len(
@@ -70,6 +79,7 @@ def _run_scans(
     config: GapHistoryWorkerConfig,
     maximum: int,
     sampling: SamplingHistoryService | None = None,
+    notices: ReportingNoticeRunner | None = None,
 ) -> None:
     stop_requested = False
 
@@ -83,6 +93,8 @@ def _run_scans(
     previously: dict[str, tuple[str, int | None, bool]] = {}
     gpu_next = dict.fromkeys((binding.source.node_id for binding in config.sampling_sources), 0.0)
     gpu_previous: dict[str, tuple[str, int | None]] = {}
+    notice_errors: dict[str, str | None] = {}
+    dispatch_error: str | None = None
     if config.sampling_sources and sampling is None:
         raise ValueError("Configured GPU health sources require a scanner")
     while not stop_requested:
@@ -122,6 +134,36 @@ def _run_scans(
                 )
                 if status.saved or previously.get(node) != state:
                     print(status.model_dump_json(), flush=True)
+                if notices is not None and not stop_requested:
+                    try:
+                        queued = notices.capture(status)
+                    except DomainError as error:
+                        if notice_errors.get(node) != error.code:
+                            print(
+                                json.dumps(
+                                    {
+                                        "node_id": node,
+                                        "component": "reception_notice",
+                                        "state": "failed",
+                                        "error_code": error.code,
+                                    }
+                                ),
+                                flush=True,
+                            )
+                        notice_errors[node] = error.code
+                    else:
+                        notice_errors[node] = None
+                        if queued:
+                            print(
+                                json.dumps(
+                                    {
+                                        "node_id": node,
+                                        "component": "reception_notice",
+                                        "queued": queued,
+                                    }
+                                ),
+                                flush=True,
+                            )
             previously[node] = state
         for binding in config.sampling_sources:
             node = binding.source.node_id
@@ -161,7 +203,32 @@ def _run_scans(
                         flush=True,
                     )
             gpu_previous[node] = gpu_state
+        if notices is not None and not stop_requested:
+            try:
+                delivered = notices.dispatch_due(lambda: stop_requested)
+            except DomainError as error:
+                if dispatch_error != error.code:
+                    print(
+                        json.dumps(
+                            {
+                                "component": "reception_notice",
+                                "state": "failed",
+                                "error_code": error.code,
+                            }
+                        ),
+                        flush=True,
+                    )
+                dispatch_error = error.code
+            else:
+                dispatch_error = None
+                if delivered is not None and any(delivered.values()):
+                    print(json.dumps({"component": "reception_notice", **delivered}), flush=True)
         resume = min((*next_scan.values(), *gpu_next.values()))
+        if notices is not None and notices.next_due_at is not None:
+            resume = min(
+                resume,
+                monotonic() + max(0.0, (notices.next_due_at - notices.clock()).total_seconds()),
+            )
         while not stop_requested and monotonic() < resume:
             sleep(max(0.0, min(0.1, resume - monotonic())))
 
@@ -175,11 +242,16 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--scan-prefix", action="store_true")
     mode.add_argument("--run", action="store_true")
     mode.add_argument("--list", action="store_true")
+    mode.add_argument("--validate-worker", action="store_true")
+    mode.add_argument("--test-notice", metavar="NODE")
+    parser.add_argument("--test-id", type=UUID)
     parser.add_argument("--first-seq", type=int)
     parser.add_argument("--max-messages", type=int)
     parser.add_argument("--before-seq", type=int)
     parser.add_argument("--limit", type=int)
     args = parser.parse_args(argv)
+    if args.test_id is not None and not args.test_notice:
+        parser.error("--test-id requires --test-notice")
     if args.list and args.max_messages is not None:
         parser.error("--max-messages requires a scan or capture mode")
     if not args.list and (args.before_seq is not None or args.limit is not None):
@@ -201,9 +273,36 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = (
             read_private(args.config, GapHistoryWorkerConfig)
-            if args.run
+            if args.run or args.validate_worker or args.test_notice
             else read_private(args.config, GapHistoryConfig)
         )
+        notice_config = (
+            read_private(config.notice_config, ReportingNoticeConfig)
+            if isinstance(config, GapHistoryWorkerConfig) and config.notice_config is not None
+            else None
+        )
+        notice_settings = None
+        if notice_config is not None and notice_config.enabled:
+            notice_settings = read_private(
+                notice_config.slack_settings, LocalSlackSettings
+            ).settings()
+            if (
+                not notice_settings.configured
+                or notice_settings.team_id != notice_config.namespace.namespace
+            ):
+                raise ValueError("Reception notice workspace differs from Slack settings")
+        if args.validate_worker:
+            assert isinstance(config, GapHistoryWorkerConfig)
+            print(
+                json.dumps(
+                    {
+                        "state": "configuration_valid",
+                        "enabled": config.enabled,
+                        "notices_configured": notice_config is not None,
+                    }
+                )
+            )
+            return 0
         if isinstance(config, GapHistoryWorkerConfig) and not config.enabled:
             print(json.dumps({"state": "paused", "database_accessed": False}))
             return 0
@@ -220,6 +319,37 @@ def main(argv: list[str] | None = None) -> int:
         )
         actor = ActorContext(actor_id=config.actor_id, request_id="reporting-gap-history")
         if isinstance(config, GapHistoryWorkerConfig):
+            notices = None
+            if notice_config is not None and notice_config.enabled:
+                assert notice_settings is not None
+                notices = build_reporting_notice_runner(
+                    history,
+                    notice_config,
+                    sources=tuple(binding.source for binding in config.sources),
+                    slack=notice_settings,
+                )
+            if args.test_notice:
+                if notices is None:
+                    raise DomainError("NOT_CONFIGURED", "Reception notices are paused", 503)
+                source = next(
+                    (b.source for b in config.sources if b.source.node_id == args.test_notice), None
+                )
+                if source is None:
+                    raise DomainError("PERMISSION_DENIED", "Node is outside the notice scope", 403)
+                handles = notices.service.delivery_test(source, args.test_id or uuid4())
+                queued = notices.queue(handles)
+                result = notices.dispatch_due()
+                print(
+                    json.dumps(
+                        {
+                            "state": "delivery_test",
+                            "queued": queued,
+                            "delivery": result,
+                            "outage_reported": False,
+                        }
+                    )
+                )
+                return int(bool(result and result["needs_attention"]))
             sampling = (
                 SamplingHistoryService(
                     history.preview.source, VegaGpuHardwareObservations(sessions)
@@ -227,7 +357,9 @@ def main(argv: list[str] | None = None) -> int:
                 if config.sampling_sources
                 else None
             )
-            _run_scans(history, actor, config, args.max_messages or MAX_SAVED_GAPS, sampling)
+            _run_scans(
+                history, actor, config, args.max_messages or MAX_SAVED_GAPS, sampling, notices
+            )
         elif args.scan_prefix:
             print(
                 history.scan_prefix(

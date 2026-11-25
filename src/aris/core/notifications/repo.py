@@ -15,6 +15,26 @@ class NotificationRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def event_deliveries(
+        self,
+        event_id: str,
+        recipient_user_id: str,
+        namespace: IdentityNamespace,
+        template_ids: tuple[str, ...],
+    ) -> tuple[NotificationOutbox, ...]:
+        row = NotificationOutbox
+        return tuple(
+            self.session.scalars(
+                select(row).where(
+                    row.event_id == event_id,
+                    row.recipient_user_id == recipient_user_id,
+                    row.provider == namespace.provider,
+                    row.namespace == namespace.namespace,
+                    row.template_id.in_(template_ids),
+                )
+            )
+        )
+
     def next_due_at(
         self,
         *,

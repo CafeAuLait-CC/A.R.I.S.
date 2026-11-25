@@ -54,6 +54,14 @@ def test_reporting_worker_paused_config_does_not_open_a_database(tmp_path, monke
     monkeypatch.setattr(reporting_gap_history, "build_engine", unexpected_connection)
     assert reporting_gap_history.main(["--config", str(config), "--run"]) == 0
     assert json.loads(capsys.readouterr().out) == {"state": "paused", "database_accessed": False}
+    assert reporting_gap_history.main(["--config", str(config), "--validate-worker"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "state": "configuration_valid",
+        "enabled": False,
+        "notices_configured": False,
+    }
+    assert reporting_gap_history.main(["--config", str(config), "--test-notice", "node-a"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"state": "paused", "database_accessed": False}
 
 
 @pytest.fixture
