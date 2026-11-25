@@ -118,25 +118,31 @@ class NotificationRepository:
         return self.session.scalar(statement.execution_options(populate_existing=True))
 
     def next_notification(
-        self, now: datetime, *, namespace: IdentityNamespace, template_ids: tuple[str, ...]
+        self,
+        now: datetime,
+        *,
+        namespace: IdentityNamespace,
+        template_ids: tuple[str, ...],
+        recipient_user_ids: tuple[str, ...] | None = None,
     ) -> NotificationOutbox | None:
-        return self.session.scalar(
-            select(NotificationOutbox)
-            .where(
-                NotificationOutbox.provider == namespace.provider,
-                NotificationOutbox.namespace == namespace.namespace,
-                NotificationOutbox.template_id.in_(template_ids),
-                or_(
-                    and_(
-                        NotificationOutbox.state == "queued", NotificationOutbox.available_at <= now
-                    ),
-                    and_(
-                        NotificationOutbox.state == "running",
-                        NotificationOutbox.lease_expires_at <= now,
-                    ),
+        statement = select(NotificationOutbox).where(
+            NotificationOutbox.provider == namespace.provider,
+            NotificationOutbox.namespace == namespace.namespace,
+            NotificationOutbox.template_id.in_(template_ids),
+            or_(
+                and_(NotificationOutbox.state == "queued", NotificationOutbox.available_at <= now),
+                and_(
+                    NotificationOutbox.state == "running",
+                    NotificationOutbox.lease_expires_at <= now,
                 ),
+            ),
+        )
+        if recipient_user_ids is not None:
+            statement = statement.where(
+                NotificationOutbox.recipient_user_id.in_(recipient_user_ids)
             )
-            .order_by(
+        return self.session.scalar(
+            statement.order_by(
                 NotificationOutbox.available_at,
                 NotificationOutbox.created_at,
                 NotificationOutbox.id,

@@ -50,11 +50,12 @@ def foreign_dispatcher(state, change):
         namespace,
         [] if change == "template" else [FixtureTemplate()],
         clock=lambda: clock["now"],
+        recipient_user_ids=frozenset() if change == "recipient" else None,
     )
     return NotificationDispatcher(service, LIMITS, FixtureTransport(sessions))
 
 
-@pytest.mark.parametrize("change", ["workspace", "provider", "template"])
+@pytest.mark.parametrize("change", ["workspace", "provider", "template", "recipient"])
 @pytest.mark.parametrize("phase", ["queued", "claimed", "sending", "expired_sending"])
 def test_wrong_notification_worker_cannot_claim_prepare_or_complete_foreign_work(
     notification_state, change, phase

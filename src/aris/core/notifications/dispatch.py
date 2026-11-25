@@ -70,6 +70,7 @@ class NotificationDispatcher:
             record.provider == self.service.namespace.provider
             and record.namespace == self.service.namespace.namespace
             and record.template_id in self.service.templates
+            and self.service.permits_recipient(record.recipient_user_id)
         )
 
     def claim(self) -> NotificationClaim | NotificationResult | None:
@@ -81,6 +82,11 @@ class NotificationDispatcher:
                     self.service.now(),
                     namespace=self.service.namespace,
                     template_ids=tuple(self.service.templates),
+                    recipient_user_ids=(
+                        tuple(str(id) for id in self.service.recipient_user_ids)
+                        if self.service.recipient_user_ids is not None
+                        else None
+                    ),
                 )
                 if record is None:
                     return None

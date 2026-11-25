@@ -3,7 +3,7 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import JsonValue, ValidationError
 from sqlalchemy.orm import Session, sessionmaker
@@ -49,7 +49,11 @@ class NotificationService:
         templates: Sequence[NotificationTemplate],
         *,
         clock: Callable[[], datetime] | None = None,
+        recipient_user_ids: frozenset[UUID] | None = None,
     ) -> None:
+        if recipient_user_ids is not None and len(recipient_user_ids) > 64:
+            raise ValueError("notification recipient scope exceeds its explicit budget")
+        self.recipient_user_ids = recipient_user_ids
         self.sessions, self.namespace = sessions, namespace
         self.access = AccessService(sessions)
         self.clock = clock or (lambda: datetime.now(UTC))
@@ -67,7 +71,17 @@ class NotificationService:
     def now(self) -> datetime:
         return utc(self.clock())
 
+    def permits_recipient(self, recipient_user_id: str) -> bool:
+        if self.recipient_user_ids is None:
+            return True
+        try:
+            return UUID(recipient_user_id) in self.recipient_user_ids
+        except ValueError:
+            return False
+
     def target(self, session: Session, recipient_user_id: str) -> ExternalSubject:
+        if not self.permits_recipient(recipient_user_id):
+            raise DomainError("PERMISSION_DENIED", "Recipient is outside this delivery scope", 403)
         target = self.access.external_target_in_transaction(
             session,
             ExternalUserLookup(
