@@ -16,6 +16,7 @@ from aris.intelligence.functional import (
     ToolName,
     bind_read_tool,
 )
+from aris.intelligence.read_plan import ReadPlan, ReadTask, execute_read_plan
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries, GeneralNode
 from aris.interfaces.reservations.schemas import LabeledMinePage
 from aris.interfaces.reservations.service import PersonalReservationQueries
@@ -98,33 +99,39 @@ def read_workspace_brief(
     """Read node facts and the actor's reservation page under their original scopes."""
     actor = ExternalCommandActor.model_validate(actor.model_dump())
     query = MineUsageInput.model_validate(query.model_dump())
-    deadline = monotonic() + 8
     plan: tuple[tuple[ToolName, dict[str, JsonValue]], ...] = (
         ("vega.hardware.general", {"node_id": query.node_id}),
         ("lyra.usage.mine", query.model_dump(mode="json")),
         ("nova.reservations.mine", {"limit": 10}),
     )
-    sections: list[ReadToolFact | BriefUnavailable] = []
-    for tool, arguments in plan:
-        if monotonic() >= deadline:
-            sections.append(BriefUnavailable(tool=tool, reason="deadline"))
-            continue
-        session = runtime.open_session(TOOL_ROLES[tool], actor, max_calls=1)
-        if not any(spec.name == tool for spec in session.manifest.tools):
-            sections.append(BriefUnavailable(tool=tool, reason="not_enabled"))
-            continue
-        try:
-            fact = session.invoke(ReadToolCall(name=tool, arguments=arguments))
-        except DomainError as error:
-            sections.append(
-                BriefUnavailable(
-                    tool=tool, reason="access_denied" if error.status == 403 else "unavailable"
+    result = execute_read_plan(
+        runtime,
+        actor,
+        ReadPlan(
+            tasks=tuple(
+                ReadTask(
+                    task_id=TOOL_ROLES[tool],
+                    role_id=TOOL_ROLES[tool],
+                    call=ReadToolCall(name=tool, arguments=arguments),
                 )
-            )
+                for tool, arguments in plan
+            ),
+            max_calls=3,
+        ),
+        clock=monotonic,
+    )
+    sections: list[ReadToolFact | BriefUnavailable] = []
+    for task in result.tasks:
+        if task.fact is not None:
+            sections.append(task.fact)
         else:
-            sections.append(
-                fact if monotonic() < deadline else BriefUnavailable(tool=tool, reason="deadline")
-            )
+            reason: Literal["not_enabled", "access_denied", "unavailable", "deadline"]
+            match task.state:
+                case "not_enabled" | "access_denied" | "deadline":
+                    reason = task.state
+                case _:
+                    reason = "unavailable"
+            sections.append(BriefUnavailable(tool=task.tool, reason=reason))
     return WorkspaceBrief(
         request_id=actor.request_id,
         node_id=query.node_id,
