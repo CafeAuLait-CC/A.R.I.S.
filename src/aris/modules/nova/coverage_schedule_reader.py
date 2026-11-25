@@ -70,6 +70,16 @@ class CoveragePlanView(AccessContract):
 class CoveragePlanPage(AccessContract):
     items: tuple[CoveragePlanView, ...]
     read_at: AwareDatetime
+    historical_results: tuple["HistoricalCoverageResultView", ...] = Field(default=(), max_length=8)
+
+
+class HistoricalCoverageResultView(AccessContract):
+    node_id: str
+    report_id: UUID
+    week: date
+    timezone: str
+    coverage: Literal["complete", "partial", "unknown"]
+    saved_at: AwareDatetime
 
 
 class WeeklyCoverageDate(AccessContract):
@@ -103,10 +113,14 @@ class CoverageScheduleReader:
         *,
         clock: Callable[[], datetime] | None = None,
         include_node_for_personal: bool = False,
+        historical_plan_ids: tuple[UUID, ...] = (),
     ) -> None:
-        if not 1 <= len(plan_ids) <= 8 or len(set(plan_ids)) != len(plan_ids):
+        readable = (*plan_ids, *historical_plan_ids)
+        if not plan_ids or not 1 <= len(readable) <= 8 or len(set(readable)) != len(readable):
             raise ValueError("coverage status requires at most eight unique configured IDs")
         self.sessions, self.plan_ids = sessions, plan_ids
+        self.historical_plan_ids = historical_plan_ids
+        self.readable_plan_ids = readable
         self.clock = clock or (lambda: datetime.now(UTC))
         self.access = AccessService(sessions)
         self.include_node_for_personal = include_node_for_personal
@@ -143,7 +157,7 @@ class CoverageScheduleReader:
         result = repo.daily_result(id)
         if (
             result is None
-            or result.schedule_id not in self.plan_ids
+            or result.schedule_id not in self.readable_plan_ids
             or result.report.query.node_id != node_id
         ):
             raise DomainError("NOT_FOUND", "Weekly coverage report not found", 404)
@@ -224,6 +238,29 @@ class CoverageScheduleReader:
         for node, status in plans.items():
             definition = status.definition
             if week < definition.calendar.first_week:
+                history = tuple(
+                    prior
+                    for prior in self._historical_plans(repo, status)
+                    if prior.definition.calendar.first_week <= week
+                )
+                if history:
+                    latest_start = max(item.definition.calendar.first_week for item in history)
+                    selected = tuple(
+                        item
+                        for item in history
+                        if item.definition.calendar.first_week == latest_start
+                    )
+                    if len(selected) != 1:
+                        raise DomainError("CONFLICT", "Historical report calendars overlap", 409)
+                    try:
+                        reports[node] = repo.published_daily_week(
+                            selected[0].definition, week, status=selected[0]
+                        )
+                    except DomainError as error:
+                        if error.code != "NOT_FOUND":
+                            raise
+                    if reports[node] is not None:
+                        continue
                 # The original snapshot plan shares the calendar identity, including the node.
                 predecessor = definition.model_copy(
                     update={"daily_rollups": None, "session_occupancy": None}
@@ -249,6 +286,33 @@ class CoverageScheduleReader:
                 "CONFLICT", "Saved node reports differ from the calendar", 409
             ) from None
 
+    def _historical_plans(
+        self, repo: CoverageScheduleRepository, active: CoverageScheduleStatus
+    ) -> tuple[CoverageScheduleStatus, ...]:
+        current = active.definition
+        result = []
+        for id in self.historical_plan_ids:
+            prior = repo.get(id)
+            if prior is None or prior.definition.calendar.scope != current.calendar.scope:
+                continue
+            definition = prior.definition
+            calendar = definition.calendar.model_copy(
+                update={
+                    "namespace": current.calendar.namespace,
+                    "first_week": current.calendar.first_week,
+                }
+            )
+            if (
+                not definition.daily_rollups
+                or calendar != current.calendar
+                or definition.calendar.first_week >= current.calendar.first_week
+                or (definition.configuration.trace.agent_id, definition.configuration.trace.node_id)
+                != (current.configuration.trace.agent_id, current.configuration.trace.node_id)
+            ):
+                raise DomainError("CONFLICT", "Historical node report calendar differs", 409)
+            result.append(prior)
+        return tuple(result)
+
     def read_in_transaction(
         self, session: Session, actor: ActorContext, *, node_id: str, mode: Literal["mine", "node"]
     ) -> CoveragePlanPage:
@@ -264,6 +328,7 @@ class CoverageScheduleReader:
             self.access.require_in_transaction(session, request)
             repo = CoverageScheduleRepository(session)
             items = []
+            historical = []
             for id in self.plan_ids:
                 if monotonic() >= deadline:
                     raise DomainError(
@@ -317,12 +382,34 @@ class CoverageScheduleReader:
                         else None,
                     )
                 )
+                for history_status in self._historical_plans(repo, status):
+                    result = repo.last_result(history_status)
+                    if not isinstance(result, DailyCoveragePeriodResult):
+                        continue
+                    if result.week >= plan.first_week:
+                        raise DomainError(
+                            "CONFLICT", "Historical report overlaps current calendar", 409
+                        )
+                    historical.append(
+                        HistoricalCoverageResultView(
+                            node_id=node_id,
+                            report_id=result.id,
+                            week=result.week,
+                            timezone=plan.timezone,
+                            coverage=result.report.coverage,
+                            saved_at=result.created_at,
+                        )
+                    )
                 if monotonic() >= deadline:
                     raise DomainError(
                         "RETRYABLE_DATABASE_ERROR", "Coverage status budget exceeded", 503
                     )
             self.access.require_in_transaction(session, request)
-            return CoveragePlanPage(items=tuple(items), read_at=now)
+            if len({item.report_id for item in historical}) != len(historical):
+                raise DomainError("CONFLICT", "Historical weekly reports are ambiguous", 409)
+            return CoveragePlanPage(
+                items=tuple(items), read_at=now, historical_results=tuple(historical)
+            )
         except DBAPIError:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Coverage plan status is unavailable", 503

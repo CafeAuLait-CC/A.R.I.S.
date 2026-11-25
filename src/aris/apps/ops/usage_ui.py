@@ -46,6 +46,7 @@ class LocalUsageConfig(AccessContract):
     personal_node_snapshots: bool = Field(default=False, strict=True)
     weekly_reports: bool = False
     coverage_plan_ids: tuple[UUID, ...] = Field(default=(), max_length=8)
+    historical_coverage_plan_ids: tuple[UUID, ...] = Field(default=(), max_length=8)
     activity_preview: ActivityPreviewConfig | None = None
     session_occupancy: bool = False
 
@@ -53,8 +54,11 @@ class LocalUsageConfig(AccessContract):
     def configured_activity_nodes(self) -> "LocalUsageConfig":
         if self.personal_node_snapshots and not self.saved_snapshots:
             raise ValueError("personal node projections require saved statistics")
-        if len(set(self.coverage_plan_ids)) != len(self.coverage_plan_ids) or (
-            self.coverage_plan_ids and not self.saved_snapshots
+        readable = (*self.coverage_plan_ids, *self.historical_coverage_plan_ids)
+        if (
+            len(set(readable)) != len(readable)
+            or len(readable) > 8
+            or (readable and (not self.saved_snapshots or not self.coverage_plan_ids))
         ):
             raise ValueError("coverage plan IDs require unique IDs and saved statistics")
         if self.activity_preview is not None and any(
@@ -142,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             coverage_plans=CoverageScheduleReader(
                 sessions,
                 config.coverage_plan_ids,
+                historical_plan_ids=config.historical_coverage_plan_ids,
                 include_node_for_personal=config.personal_node_snapshots,
             )
             if config.coverage_plan_ids

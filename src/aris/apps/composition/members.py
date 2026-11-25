@@ -115,6 +115,7 @@ class MemberRuntimeConfig(AccessContract):
     poll_seconds: float = Field(default=1, ge=0.1, le=60)
     activity_preview: ActivityPreviewConfig | None = None
     coverage_plan_ids: tuple[UUID, ...] = Field(default=(), max_length=8)
+    historical_coverage_plan_ids: tuple[UUID, ...] = Field(default=(), max_length=8)
     combined_weekly_reports: bool = Field(default=False, strict=True)
     personal_node_snapshots: bool = Field(default=False, strict=True)
     session_occupancy: bool = False
@@ -131,7 +132,12 @@ class MemberRuntimeConfig(AccessContract):
             != sum(len(item.plan_ids) for item in self.retention_status)
         ):
             raise ValueError("Retention status requires distinct plans inside portal nodes")
-        if len(set(self.coverage_plan_ids)) != len(self.coverage_plan_ids):
+        readable = (*self.coverage_plan_ids, *self.historical_coverage_plan_ids)
+        if (
+            len(set(readable)) != len(readable)
+            or len(readable) > 8
+            or (self.historical_coverage_plan_ids and not self.coverage_plan_ids)
+        ):
             raise ValueError("coverage plan IDs must be unique")
         if self.combined_weekly_reports and not 2 <= len(self.node_ids) == len(
             self.coverage_plan_ids
@@ -287,6 +293,7 @@ def build_member_components(
             config.coverage_plan_ids,
             clock=clock,
             include_node_for_personal=config.personal_node_snapshots,
+            historical_plan_ids=config.historical_coverage_plan_ids,
         )
         if config.coverage_plan_ids
         else None

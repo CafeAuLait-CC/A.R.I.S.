@@ -56,6 +56,19 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
       }
       return card;
     });
+    for(const item of page.historical_results || []) {
+      const card=node('article','','weekly-plan-card'),head=node('div','','weekly-plan-head');
+      head.append(node('h3',`${item.node_id} · 历史周报`),badge(item.coverage));
+      card.append(head,node('p',`${item.week} 当周 · ${item.timezone}`),node('p',`保存于 ${stamp(item.saved_at,item.timezone)}`,'muted'));
+      const actions=node('div','','export-actions');
+      const query={node_id:item.node_id,mode:input.mode,id:item.report_id,source:'daily_rollups'};
+      for(const [label,route,extension] of [['导出周报','report','html'],['周报 CSV','csv','csv']]) {
+        const button=node('button',label,'secondary');button.type='button';
+        button.addEventListener('click',()=>downloadFile(`weekly/${route}`,query,`aris-weekly-usage-${item.week}.${extension}`,extension));
+        actions.append(button);
+      }
+      card.append(actions);cards.push(card);
+    }
     el('saved-plan-list').replaceChildren(...cards);el('saved-plans').hidden=false;
     el('saved-plan-note').textContent=cards.length ? `${page.items.some(item=>item.daily) ? '点击已保存的日期查看日报。':''}日期筛选仅影响下方快照列表。` : '当前节点和视图没有已登记的自动统计计划。';
   }

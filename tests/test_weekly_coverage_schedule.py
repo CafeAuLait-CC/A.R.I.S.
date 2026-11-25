@@ -905,6 +905,21 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
     )
     second = CoverageScheduleDefinition.model_validate(second_input)
     assert schedules.select(CONTEXT, second) is not None
+    current_plans = tuple(
+        prior.model_copy(
+            update={
+                "calendar": prior.calendar.model_copy(
+                    update={
+                        "namespace": prior.calendar.namespace + "-current",
+                        "first_week": week + timedelta(days=7),
+                    }
+                )
+            }
+        )
+        for prior in (definition, second)
+    )
+    for current_plan in current_plans:
+        assert schedules.select(CONTEXT, current_plan) is not None
     token_admin, token_member = str(uuid4()), str(uuid4())
     auth = BoundSubjectTokens(
         [
@@ -919,7 +934,10 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
         ("node-a", "node-b"),
         saved_windows=UsageWindowReader(schedules.sessions),
         coverage_plans=CoverageScheduleReader(
-            schedules.sessions, (definition.id, second.id), include_node_for_personal=True
+            schedules.sessions,
+            tuple(plan.id for plan in current_plans),
+            historical_plan_ids=(definition.id, second.id),
+            include_node_for_personal=True,
         ),
         combined_weekly_reports=True,
     )
@@ -935,6 +953,36 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
             assert table not in sql
 
     engine = schedules.sessions.kw["bind"]
+    historical_reader = surface.coverage_plans
+    assert historical_reader is not None
+    with schedules.sessions() as db:
+        actor = ActorContext(actor_id=owner, request_id="historical-portal-read")
+        page = historical_reader.read_in_transaction(db, actor, node_id="node-a", mode="node")
+        assert [item.id for item in page.items] == [current_plans[0].id]
+        assert [str(item.report_id) for item in page.historical_results] == [result["id"]]
+        assert page.historical_results[0].week == week
+    overlapping = definition.model_copy(
+        update={"calendar": definition.calendar.model_copy(update={"namespace": "history-overlap"})}
+    )
+    wrong_calendar = definition.model_copy(
+        update={
+            "calendar": definition.calendar.model_copy(
+                update={"namespace": "history-wrong-zone", "timezone": "America/Vancouver"}
+            )
+        }
+    )
+    for invalid in (overlapping, wrong_calendar):
+        schedules.select(CONTEXT, invalid)
+        bad_reader = CoverageScheduleReader(
+            schedules.sessions,
+            tuple(plan.id for plan in current_plans),
+            historical_plan_ids=(definition.id, invalid.id),
+        )
+        with schedules.sessions() as db, pytest.raises(DomainError) as ambiguous:
+            bad_reader.combined_report_in_transaction(
+                db, actor, node_ids=("node-a", "node-b"), week=week
+            )
+        assert ambiguous.value.code == "CONFLICT"
     event.listen(engine, "before_cursor_execute", only_report)
     payload = {"id": result["id"], "source": "daily_rollups", "node_id": "node-a"}
     try:
@@ -943,6 +991,17 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
             combined.verified_usage_microseconds == result["report"]["verified_usage_microseconds"]
         )
         original = DailyCoveragePeriodResult.model_validate(result)
+        with schedules.sessions() as db:
+            actor = ActorContext(actor_id=owner, request_id="historical-portal-read")
+            # Merely existing in the database cannot make an unconfigured history visible.
+            unconfigured = CoverageScheduleReader(
+                schedules.sessions, tuple(plan.id for plan in current_plans)
+            )
+            with pytest.raises(DomainError) as hidden_history:
+                unconfigured.report_in_transaction(
+                    db, actor, original.id, node_id="node-a", mode="node"
+                )
+            assert hidden_history.value.code == "NOT_FOUND"
         partial = combine_coverage_week(
             week, definition.calendar.timezone, {"node-b": None, "node-a": original}
         )
