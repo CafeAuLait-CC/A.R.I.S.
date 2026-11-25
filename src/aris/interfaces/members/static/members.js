@@ -46,6 +46,7 @@
   }
   function clear() {
     resetPersonalWorkspace();
+    resetRetentionStatus();
     stopLivePreview(false);
     overviewSnapshot=[];renderedHardware='';openGpu=null;
     clearTimeout(reviewTimer);reviewTimer=null;
@@ -108,6 +109,8 @@
     $('workspace-feedback').append($('notice'));
     $('general-node').replaceChildren(new Option('全部授权节点',''),...state.session.nodes.map(node=>new Option(node,node)));
     resetPersonalWorkspace();
+    resetRetentionStatus();
+    $('retention-panel').hidden=!state.session.retention_status_available;
     $('personal-workspace').hidden=!state.session.workspace_overview_available;
     $('workspace-node').replaceChildren(...state.session.nodes.map(node=>new Option(node,node)));
     setOverviewRange(overviewPreset);
@@ -1016,7 +1019,56 @@
     renderedHardware='';
     renderHardware(results);
     renderOverviewTrend(results);
+    renderRetentionStatus(results);
   }
+  function resetRetentionStatus() {
+    $('retention-panel').hidden=true;
+    $('retention-detail').hidden=true;
+    $('retention-toggle').setAttribute('aria-expanded','false');
+    $('retention-toggle-hint').textContent='展开查看';
+    $('retention-jobs').replaceChildren();
+  }
+  function renderRetentionStatus(results) {
+    const holder=$('retention-jobs');
+    if(!state.session?.retention_status_available || $('retention-detail').hidden){holder.replaceChildren();return;}
+    const states={ready:'待继续',running:'整理中',waiting:'等待条件满足',failed:'需要检查',completed:'已完成'};
+    const stages={verify:'核对日报',proofs:'整理报表构建数据',payloads:'退出原始采样',receipts:'合并去重凭据',done:'整理完成'};
+    const reasons={
+      WAITING_SUCCESSOR_CHECKPOINT:'保留恢复所需采样，等待后续一周核对完成。',
+      WAITING_SUCCESSOR_CONTEXT:'保留跨周采样，等待后续一周核对完成。',
+      WAITING_EARLIER_WEEK:'更早一周尚未整理，当前原始采样继续保留。',
+      WAITING_SOURCE_PROGRESS:'仍有正在使用这些采样的任务，原始数据继续保留。',
+      WEEK_EVIDENCE_REVIEW_REQUIRED:'发现需要复核的原始采样，暂不继续清理。',
+      RETENTION_INVENTORY_INCOMPLETE:'尚未完整核对关联数据，暂不继续清理。',
+    };
+    holder.replaceChildren(...results.map(({hardware,retention})=>{
+      const node=el('section',undefined,'retention-node');
+      node.append(el('h3',hardware.node_id));
+      if(!retention || retention.state!=='available'){
+        node.append(el('p','暂时无法读取整理进度，请刷新重试。','muted small'));return node;
+      }
+      node.append(el('p',(retention.automatic_configured?'自动留存已配置':'只读整理记录')+' · 读取于 '+stamp(retention.read_at),'muted small'));
+      if(!retention.jobs.length){node.append(el('p','暂无已闭合周的整理任务。当前周原始采样继续保留。','muted small'));return node;}
+      const list=el('ol',undefined,'retention-list');
+      for(const job of retention.jobs){
+        const row=el('li'),heading=el('div',undefined,'retention-job-heading');
+        heading.append(el('strong',job.week+' 起自然周'),el('span',states[job.state] || '状态待确认'));
+        row.append(heading,el('p',(stages[job.stage] || '整理进度待确认')+' · 更新于 '+stamp(job.updated_at),'muted small'));
+        if(job.reason)row.append(el('p',reasons[job.reason] || '本次整理尚未完成，原始数据继续保留。','muted small'));
+        if(job.state==='waiting' && job.next_due_at)row.append(el('p','下次检查 '+stamp(job.next_due_at),'muted small'));
+        list.append(row);
+      }
+      node.append(list);return node;
+    }));
+  }
+  $('retention-toggle').addEventListener('click',()=>{
+    const open=$('retention-detail').hidden;
+    $('retention-detail').hidden=!open;
+    $('retention-toggle').setAttribute('aria-expanded',String(open));
+    $('retention-toggle-hint').textContent=open?'收起':'展开查看';
+    if(open){$('retention-jobs').replaceChildren(el('p','正在读取整理进度…','muted small'));refreshOverview();}
+    else $('retention-jobs').replaceChildren();
+  });
   function renderOverviewTrend(results) {
     const days=new Map();
     for(const {recorded_usage} of results) {
@@ -1219,7 +1271,7 @@
     previewStatus('');
     const startDate=start.value,endDate=end.value,epoch=state.epoch,version=++overviewVersion;
     overviewBusy=true;
-    const controls=[$('refresh-general'),$('general-node'),...document.querySelectorAll('#general-range button, #overview-custom button')];
+    const controls=[$('refresh-general'),$('general-node'),$('retention-toggle'),...document.querySelectorAll('#general-range button, #overview-custom button')];
     controls.forEach(control=>control.disabled=true);
     $('overview-live-toggle').disabled=true;
     const sameYear=startDate.slice(0,4)===endDate.slice(0,4);
@@ -1231,7 +1283,7 @@
     try {
       const windowRange={kind:'calendar',start_date:startDate,end_date:endDate,timezone:state.session.actor.timezone};
       const settled=await Promise.allSettled(nodes.map(node_id=>request(
-        '/internal/members/general',{node_id,window:windowRange,include_days:true},
+        '/internal/members/general',{node_id,window:windowRange,include_days:true,include_retention:Boolean(state.session.retention_status_available && !$('retention-detail').hidden)},
       )));
       if(epoch!==state.epoch)return;
       const results=settled.filter(result=>result.status==='fulfilled').map(result=>result.value);
@@ -1247,6 +1299,7 @@
         overviewSnapshot=[];renderedHardware='';
         $('overview-stats').replaceChildren();$('general-data').replaceChildren();$('overview-sample').textContent='';
         $('welcome-note').textContent='节点状态暂不可用。';
+        $('retention-jobs').replaceChildren(el('p','暂时无法读取整理进度，请刷新重试。','muted small'));
         $('overview-trend').replaceChildren(el('p','暂时无法读取已记录用量。','overview-report-empty muted'));
         snapshotState([el('p','暂时无法读取快照计划。','muted small')],'状态未知','offline');
         overviewMessage(error.message,true);

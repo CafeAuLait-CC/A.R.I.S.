@@ -1,0 +1,83 @@
+"""Administrator status projection; never a cleanup action or worker health assertion."""
+
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+from typing import Literal
+
+from pydantic import AwareDatetime, Field
+from sqlalchemy.orm import Session, sessionmaker
+
+from aris.core.access.schemas import AccessContract
+from aris.core.contracts import DomainError
+from aris.modules.lyra.week_retention_work_schemas import (
+    RetentionStatusBinding,
+    WorkStage,
+    WorkState,
+)
+from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+
+
+class RetentionJobView(AccessContract):
+    week: date
+    state: WorkState
+    stage: WorkStage
+    updated_at: AwareDatetime
+    next_due_at: AwareDatetime | None
+    reason: str | None
+
+
+class RetentionStatusView(AccessContract):
+    node_id: str
+    state: Literal["available", "unavailable"]
+    automatic_configured: bool
+    read_at: AwareDatetime
+    jobs: tuple[RetentionJobView, ...] = Field(default=(), max_length=8)
+
+
+class RetentionStatusReader:
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        bindings: tuple[RetentionStatusBinding, ...],
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        if len({item.source.node_id for item in bindings}) != len(bindings):
+            raise ValueError("Retention status requires one binding per node")
+        self.bindings = {item.source.node_id: item for item in bindings}
+        self.sessions, self.clock = sessions, clock or (lambda: datetime.now(UTC))
+
+    def read(self, node_id: str) -> RetentionStatusView | None:
+        binding = self.bindings.get(node_id)
+        if binding is None:
+            return None
+        base = RetentionStatusView(
+            node_id=node_id,
+            state="available",
+            automatic_configured=binding.automatic_configured,
+            read_at=self.clock(),
+        )
+        try:
+            work = WeekRetentionWorkService(self.sessions, binding.plan_ids, clock=self.clock)
+            rows = work.recent()
+            if any(row.request.source != binding.source for row in rows):
+                raise DomainError("DEPENDENCY_UNAVAILABLE", "Retention source binding differs", 503)
+            return base.model_copy(
+                update={
+                    "jobs": tuple(
+                        RetentionJobView(
+                            week=row.request.week,
+                            state=row.state,
+                            stage=row.stage,
+                            updated_at=row.updated_at,
+                            next_due_at=row.available_at,
+                            reason=row.reason,
+                        )
+                        for row in rows
+                    )
+                }
+            )
+        except DomainError as error:
+            if error.status < 500:
+                raise
+            return base.model_copy(update={"state": "unavailable"})

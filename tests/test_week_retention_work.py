@@ -42,6 +42,10 @@ def test_retention_work_registers_once_and_scopes_queries_and_claims(work):
         assert db.scalar(select(func.count()).select_from(WeekRetentionWorkRow)) == 1
     foreign = WeekRetentionWorkService(service.sessions, (uuid4(),), enabled=True)
     assert foreign.claim() is None and foreign.next_due_at() is None
+    assert foreign.recent() == ()
+    assert service.recent() == (first,)
+    with pytest.raises(ValueError):
+        service.recent(limit=9)
     with pytest.raises(DomainError) as hidden:
         foreign.exact(request.id)
     assert hidden.value.code == "NOT_FOUND"

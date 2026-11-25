@@ -251,6 +251,8 @@ def build_router(
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
                 "workspace_overview_available": workspace_available,
+                "retention_status_available": surface.retention_status is not None
+                and identity.role == "admin",
                 "account": (
                     await run_in_threadpool(surface.accounts.summary, identity.user_id)
                 ).model_dump(mode="json"),

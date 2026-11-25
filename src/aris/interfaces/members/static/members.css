@@ -326,6 +326,13 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
   .member-directory td:last-child { background: var(--aris-surface); }
 }
 .personal-workspace { margin-block: 16px; padding: 16px 20px; }
+.retention-jobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 20px; }
+.retention-node { min-width: 0; }
+.retention-node h3 { font-size: 1rem; margin: 10px 0; }
+.retention-node p { margin: 6px 0; overflow-wrap: anywhere; }
+.retention-list { list-style: none; padding: 0; margin: 12px 0 0; }
+.retention-list li { padding: 12px 0; border-top: 1px solid var(--aris-border); }
+.retention-job-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
 .workspace-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 0; border: 0; background: transparent; color: var(--aris-text); text-align: left; }
 .workspace-toggle:hover:not(:disabled) { background: var(--aris-canvas); }
 .workspace-toggle > span:first-child { font-size: 1rem; font-weight: 650; }

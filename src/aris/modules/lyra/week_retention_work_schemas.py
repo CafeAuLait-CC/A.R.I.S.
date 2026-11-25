@@ -14,6 +14,18 @@ WorkState = Literal["ready", "running", "waiting", "completed", "failed"]
 WorkStage = Literal["verify", "proofs", "payloads", "receipts", "done"]
 
 
+class RetentionStatusBinding(IntervalContract):
+    source: UsageArchiveHeadQuery
+    plan_ids: tuple[UUID, ...] = Field(min_length=1, max_length=8)
+    automatic_configured: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def unique_plans(self) -> "RetentionStatusBinding":
+        if len(set(self.plan_ids)) != len(self.plan_ids):
+            raise ValueError("Retention status requires distinct configured plans")
+        return self
+
+
 class WeekRetentionRequest(IntervalContract):
     plan_id: UUID
     definition_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")

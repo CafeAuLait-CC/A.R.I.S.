@@ -380,6 +380,102 @@ def test_general_response_is_anonymous_while_own_queries_exclude_other_users(por
         assert str(admin) not in own.text
 
 
+def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_health(
+    portal, monkeypatch
+):
+    from aris.interfaces.members.retention_status import RetentionStatusReader
+    from aris.modules.lyra.week_retention_work_schemas import (
+        RetentionStatusBinding,
+        RetentionStep,
+        WeekRetentionRequest,
+    )
+    from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+
+    app, components, manager, admin = portal
+    user = register(manager, admin)
+    issue(manager, admin, user)
+    plan = uuid4()
+    source = {"node_id": "node-a", "agent_id": "agent-a"}
+    bindings = (RetentionStatusBinding(source=source, plan_ids=(plan,), automatic_configured=True),)
+    reader = RetentionStatusReader(manager.sessions, bindings, clock=lambda: NOW)
+    components.portal.retention_status = reader
+    work = WeekRetentionWorkService(manager.sessions, (plan,), enabled=True, clock=lambda: NOW)
+    request = WeekRetentionRequest(
+        plan_id=plan,
+        source=source,
+        week=NOW.date() - timedelta(days=NOW.weekday()),
+        definition_fingerprint="a" * 64,
+        report_fingerprint="b" * 64,
+    )
+    work.register(request)
+    claim = work.claim()
+    assert work.finish(
+        claim,
+        RetentionStep(
+            state="waiting",
+            stage="payloads",
+            next_due_at=NOW + timedelta(days=7),
+            reason="WAITING_SUCCESSOR_CONTEXT",
+        ),
+    )
+    query = {"node_id": "node-a", "window": window()}
+    with TestClient(app) as client:
+        login(client)
+        assert client.get("/internal/members/session").json()["retention_status_available"]
+        with monkeypatch.context() as patch:
+            patch.setattr(reader, "read", lambda _: pytest.fail("Collapsed status must not read"))
+            assert post(client, "/internal/members/general", query).json()["retention"] is None
+        response = post(client, "/internal/members/general", {**query, "include_retention": True})
+        assert response.status_code == 200, response.text
+        status = response.json()["retention"]
+        assert status["automatic_configured"] is True and status["state"] == "available"
+        assert status["jobs"][0]["reason"] == "WAITING_SUCCESSOR_CONTEXT"
+        assert not any(value in response.text for value in (str(plan), "aaaaaa", "bbbbbb"))
+        empty = post(
+            client,
+            "/internal/members/general",
+            {**query, "node_id": "node-b", "include_retention": True},
+        )
+        assert empty.status_code == 200 and empty.json()["retention"] is None
+        login(client, MEMBER_TOKEN)
+        assert not client.get("/internal/members/session").json()["retention_status_available"]
+        denied = post(client, "/internal/members/general", {**query, "include_retention": True})
+        assert denied.status_code == 403
+        assert post(client, "/internal/members/general", query).status_code == 200
+
+
+def test_retention_status_source_mismatch_is_unavailable_without_exposing_other_work(portal):
+    from aris.interfaces.members.retention_status import RetentionStatusReader
+    from aris.modules.lyra.week_retention_work_schemas import (
+        RetentionStatusBinding,
+        WeekRetentionRequest,
+    )
+    from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+
+    _, _, manager, _ = portal
+    plan = uuid4()
+    binding = RetentionStatusBinding(
+        source={"node_id": "node-a", "agent_id": "agent-a"}, plan_ids=(plan,)
+    )
+    reader = RetentionStatusReader(manager.sessions, (binding,), clock=lambda: NOW)
+    empty = reader.read("node-a")
+    assert empty.state == "available" and empty.jobs == ()
+    assert not empty.automatic_configured
+    work = WeekRetentionWorkService(manager.sessions, (plan,), enabled=True, clock=lambda: NOW)
+    work.register(
+        WeekRetentionRequest(
+            plan_id=plan,
+            source={"node_id": "node-b", "agent_id": "agent-b"},
+            week=NOW.date() - timedelta(days=NOW.weekday()),
+            definition_fingerprint="a" * 64,
+            report_fingerprint="b" * 64,
+        )
+    )
+    result = reader.read("node-a")
+    assert result.state == "unavailable" and result.jobs == ()
+    assert reader.read("not-configured") is None
+
+
 @pytest.mark.parametrize("portal", [True], indirect=True)
 def test_workspace_reads_use_only_the_current_member_session(portal):
     from tests.test_ledger_segments import raw_append

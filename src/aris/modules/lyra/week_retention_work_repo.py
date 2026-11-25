@@ -105,6 +105,18 @@ class RetentionWorkRepository:
         row = WeekRetentionWorkRow
         return self.session.scalar(select(func.max(row.week)).where(row.plan_id == str(plan_id)))
 
+    def recent(self, plan_ids: tuple[UUID, ...], limit: int) -> tuple[WeekRetentionWork, ...]:
+        row = WeekRetentionWorkRow
+        return tuple(
+            self.decode(value)
+            for value in self.session.scalars(
+                select(row)
+                .where(row.plan_id.in_(tuple(map(str, plan_ids))))
+                .order_by(row.week.desc(), row.updated_at.desc(), row.id)
+                .limit(limit)
+            )
+        )
+
     def next_due_at(self, plan_ids: tuple[UUID, ...]) -> datetime | None:
         row = WeekRetentionWorkRow
         due = self.session.scalar(

@@ -35,6 +35,7 @@ from aris.interfaces.identity.service import IdentityAdminSurface, IdentityQuery
 from aris.interfaces.identity.slack_directory import SlackDirectoryClient, SlackDirectoryProvider
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries
 from aris.interfaces.members.live import dashboard_origin
+from aris.interfaces.members.retention_status import RetentionStatusReader
 from aris.interfaces.members.service import MemberPortalSurface
 from aris.interfaces.reservations.schemas import ReservationQueryLimits
 from aris.interfaces.reservations.service import PersonalReservationQueries
@@ -48,6 +49,7 @@ from aris.modules.lyra.activity_preview_service import ActivityPreviewService
 from aris.modules.lyra.general_usage import GeneralUsageService
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.session_occupancy_service import SessionOccupancyService
+from aris.modules.lyra.week_retention_work_schemas import RetentionStatusBinding
 from aris.modules.lyra.weekly_report_service import WeeklyReportReader
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.nova.availability import AvailabilityService
@@ -117,9 +119,18 @@ class MemberRuntimeConfig(AccessContract):
     personal_node_snapshots: bool = Field(default=False, strict=True)
     session_occupancy: bool = False
     workspace_overview: bool = Field(default=False, strict=True)
+    retention_status: tuple[RetentionStatusBinding, ...] = Field(default=(), max_length=8)
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
+        if (
+            len({item.source.node_id for item in self.retention_status})
+            != len(self.retention_status)
+            or any(item.source.node_id not in self.node_ids for item in self.retention_status)
+            or len({id for item in self.retention_status for id in item.plan_ids})
+            != sum(len(item.plan_ids) for item in self.retention_status)
+        ):
+            raise ValueError("Retention status requires distinct plans inside portal nodes")
         if len(set(self.coverage_plan_ids)) != len(self.coverage_plan_ids):
             raise ValueError("coverage plan IDs must be unique")
         if self.combined_weekly_reports and not 2 <= len(self.node_ids) == len(
@@ -333,6 +344,9 @@ def build_member_components(
         origin=config.origin,
         roster=roster,
         live_preview_origin=live_preview_origin,
+        retention_status=RetentionStatusReader(sessions, config.retention_status, clock=clock)
+        if config.retention_status
+        else None,
         accounts=PasswordAccountService(
             sessions,
             login,

@@ -101,6 +101,16 @@ class WeekRetentionWorkService:
         except DBAPIError as error:
             raise self._database_failure(error) from None
 
+    def recent(self, *, limit: int = 8) -> tuple[WeekRetentionWork, ...]:
+        if type(limit) is not int or not 1 <= limit <= 8:
+            raise ValueError("Retention status requires at most eight recent work items")
+        try:
+            with self.sessions() as db:
+                self._begin(db)
+                return RetentionWorkRepository(db).recent(self.plan_ids, limit)
+        except DBAPIError as error:
+            raise self._database_failure(error) from None
+
     def exact(self, id: UUID) -> WeekRetentionWork:
         try:
             with self.sessions() as db:

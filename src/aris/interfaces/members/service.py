@@ -19,6 +19,7 @@ from aris.interfaces.commands.service import UserCommandSurface
 from aris.interfaces.identity.service import IdentityAdminSurface, IdentityRosterPage
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.general_hardware import GeneralNode, general_node
+from aris.interfaces.members.retention_status import RetentionStatusReader, RetentionStatusView
 from aris.interfaces.usage.service import CalendarWindow, UsageHistorySurface, UTCWindow
 from aris.modules.lyra.general_usage import GeneralUsageService, GeneralUsageTotal
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
@@ -39,11 +40,13 @@ class GeneralQuery(AccessContract):
     node_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
     window: Annotated[CalendarWindow | UTCWindow, Field(discriminator="kind")]
     include_days: bool = Field(default=False, strict=True)
+    include_retention: bool = Field(default=False, strict=True)
 
 
 class GeneralOverview(AccessContract):
     hardware: GeneralNode
     recorded_usage: GeneralUsageTotal
+    retention: RetentionStatusView | None = None
 
 
 class MemberPortalSurface:
@@ -61,6 +64,7 @@ class MemberPortalSurface:
         accounts: PasswordAccountService,
         roster: IdentityAdminSurface | None = None,
         live_preview_origin: str | None = None,
+        retention_status: RetentionStatusReader | None = None,
     ) -> None:
         self.members, self.authenticator, self.commands = members, authenticator, commands
         self.accounts = accounts
@@ -69,6 +73,7 @@ class MemberPortalSurface:
         self.usage, self.general_usage, self.hardware = usage, general_usage, hardware
         self.node_ids, self.origin, self.roster_source = node_ids, origin, roster
         self.live_preview_origin = live_preview_origin
+        self.retention_status = retention_status
 
     def identity(self, authorization: str | None) -> PortalIdentity:
         return self.members.identity(self.authenticator.authenticate(authorization))
@@ -128,6 +133,13 @@ class MemberPortalSurface:
         if query.node_id not in self.node_ids:
             raise DomainError("PERMISSION_DENIED", "Node is outside this portal", 403)
         actor = self.identity(authorization)
+        maintenance_access = AccessRequest(
+            user_id=actor.user_id,
+            permission="identity.manage",
+            scope=AccessScope(type="global", id="*"),
+        )
+        if query.include_retention:
+            self.members.access.require_permission(maintenance_access)
         request = AccessRequest(
             user_id=actor.user_id,
             permission="usage.read_general",
@@ -153,7 +165,14 @@ class MemberPortalSurface:
             include_days=query.include_days,
         )
         current = general_node(self.hardware.resource_status(), query.node_id)
+        retention = (
+            self.retention_status.read(query.node_id)
+            if query.include_retention and self.retention_status is not None
+            else None
+        )
         self.members.access.require_permission(request)
+        if query.include_retention:
+            self.members.access.require_permission(maintenance_access)
         if self.identity(authorization).user_id != UUID(str(actor.user_id)):
             raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
-        return GeneralOverview(hardware=current, recorded_usage=total)
+        return GeneralOverview(hardware=current, recorded_usage=total, retention=retention)
