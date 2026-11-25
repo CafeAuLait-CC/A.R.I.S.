@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import signal
 import sys
 from collections.abc import Callable
@@ -29,6 +30,7 @@ from aris.apps.composition.lyra_coverage import (
 )
 from aris.apps.composition.verified_week_retention import (
     RetireVerifiedWeek,
+    prepare_verified_week_batch,
     retire_verified_week_batch,
 )
 from aris.apps.composition.weekly_retention import preview_week_retention
@@ -337,6 +339,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Inspect retention dependencies for one Monday week without changing records",
     )
     mode.add_argument(
+        "--prepare-retirement",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Save the next exact eligible payload batch without changing the database",
+    )
+    parser.add_argument("--retirement-node", help="Explicit node for batch preparation")
+    parser.add_argument(
+        "--retirement-output", type=Path, help="New private batch file; never overwritten"
+    )
+    mode.add_argument(
         "--retire-batch",
         type=Path,
         metavar="PRIVATE_REVIEWED_BATCH",
@@ -406,6 +418,7 @@ def main(argv: list[str] | None = None) -> int:
             args.review_week,
             args.retention_week,
             args.retire_batch,
+            args.prepare_retirement,
             args.combine_week,
             args.day_timeline,
             revision_day,
@@ -413,6 +426,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     if review and args.from_daily_week is not None:
         parser.error("Choose one operation on a saved natural week")
+    if args.prepare_retirement is not None:
+        if args.retirement_node is None or args.retirement_output is None:
+            parser.error("Batch preparation requires --retirement-node and --retirement-output")
+    elif args.retirement_node is not None or args.retirement_output is not None:
+        parser.error("Retirement node and output require --prepare-retirement")
     if args.record_verification and args.verify_day is None:
         parser.error("--record-verification requires --verify-day")
     if args.record_revision_verification and args.verify_day_revision is None:
@@ -465,6 +483,39 @@ def main(argv: list[str] | None = None) -> int:
         engine = build_engine(config.database_url.get_secret_value())
         check_database(engine)
         schedules = CoverageScheduleService(session_factory(engine), enabled=config.enabled)
+        if args.prepare_retirement is not None:
+            selected = tuple(
+                plan for plan in config.plans if plan.calendar.scope.id == args.retirement_node
+            )
+            if len(selected) != 1:
+                raise ValueError(
+                    "Batch preparation requires one configured plan for the selected node"
+                )
+            request = prepare_verified_week_batch(schedules, selected[0], args.prepare_retirement)
+            body = request.model_dump_json() + "\n"
+            if len(body.encode("utf-8")) > 65536:
+                raise ValueError("Prepared batch exceeds the private operator document budget")
+            assert args.retirement_output is not None
+            descriptor = os.open(
+                args.retirement_output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+            )
+            with os.fdopen(descriptor, "w") as document:
+                document.write(body)
+            print(
+                json.dumps(
+                    {
+                        "state": "prepared",
+                        "id": str(request.batch.id),
+                        "node_id": request.batch.source.node_id,
+                        "first_seq": request.batch.reports[0].seq,
+                        "through_seq": request.batch.reports[-1].seq,
+                        "payloads": len(request.batch.reports),
+                        "database_changed": False,
+                        "deletion_enabled": False,
+                    }
+                )
+            )
+            return 0
         if args.retire_batch is not None:
             request = read_private(args.retire_batch, RetireVerifiedWeek)
             selected = tuple(

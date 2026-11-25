@@ -1,12 +1,15 @@
 """One exact batch from a verified closed week; never blanket age-based deletion."""
 
 from datetime import date
+from time import monotonic
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from aris.apps.composition.weekly_retention import (
+    READ_SECONDS,
     week_retention_in_transaction,
     week_retirement_dependency_fingerprint,
 )
@@ -26,7 +29,8 @@ from aris.modules.vega.payload_retirement_schemas import (
     PayloadRetirementRequest,
 )
 from aris.modules.vega.payload_retirement_service import VegaPayloadMaintenance
-from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery, UsageArchiveQuery
+from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
 # These limit a safe prefix; they are not permission to discard the rest of a week.
 PREFIX_LIMITS = frozenset(
@@ -45,6 +49,75 @@ class RetireVerifiedWeek(Contract):
     week: date
     expected_report_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     batch: PayloadRetirementRequest
+
+
+def prepare_verified_week_batch(
+    schedules: CoverageScheduleService,
+    definition: CoverageScheduleDefinition,
+    week: date,
+) -> RetireVerifiedWeek:
+    """Capture one exact original prefix; execution rechecks every current dependency."""
+    definition = CoverageScheduleDefinition.model_validate(definition.model_dump(mode="json"))
+    if not schedules.enabled or not definition.daily_rollups:
+        raise DomainError("WEEKLY_COVERAGE_NOT_CONFIGURED", "Weekly maintenance is paused", 503)
+    deadline = monotonic() + READ_SECONDS
+    try:
+        with schedules.sessions() as db, db.no_autoflush:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            elif db.get_bind().dialect.name == "sqlite":
+                db.execute(text("BEGIN"))
+            transaction_budget(db, 100, 1000, READ_SECONDS * 1000)
+            captured = week_retention_in_transaction(db, schedules, definition, week)
+            prefix, reviewed = captured.payload_prefix, captured.reviewed
+            dependency = captured.maintenance_dependency_fingerprint
+            if (
+                reviewed is None
+                or reviewed.pending_days
+                or dependency is None
+                or set(captured.blockers) - PREFIX_LIMITS
+                or prefix is None
+                or prefix.first_seq is None
+                or prefix.through_seq is None
+            ):
+                raise DomainError(
+                    "CONFLICT", "No verified consecutive payload batch is currently eligible", 409
+                )
+            config = definition.configuration.trace
+            source = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
+            page = VegaUsageArchive(
+                schedules.sessions, clock=schedules.clock
+            ).reporting_page_in_transaction(
+                db,
+                UsageArchiveQuery(
+                    **source.model_dump(),
+                    after_seq=prefix.first_seq - 1,
+                    through_seq=prefix.through_seq,
+                ),
+            )
+            if not page.reports or page.missing_seq is not None:
+                raise DomainError("CONFLICT", "The selected source prefix is incomplete", 409)
+            batch = PayloadRetirementRequest(
+                id=UUID(int=0),
+                source=source,
+                before=captured.end_at,
+                dependency_fingerprint=dependency,
+                reports=page.reports,
+            )
+            batch = batch.model_copy(
+                update={
+                    "id": uuid5(NAMESPACE_URL, "aris:verified-week-retirement:" + batch.fingerprint)
+                }
+            )
+            if monotonic() >= deadline:
+                raise DomainError("RETRYABLE_DATABASE_ERROR", "Batch preparation timed out", 503)
+            return RetireVerifiedWeek(
+                week=week, expected_report_fingerprint=reviewed.report_fingerprint, batch=batch
+            )
+    except DBAPIError as error:
+        raise DomainError(
+            database_failure(error), "Verified week batch preparation is unavailable", 503
+        ) from None
 
 
 def retire_verified_week_batch(

@@ -10,6 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from aris.apps.composition.daily_coverage import daily_coverage_step, verify_daily_coverage
 from aris.apps.composition.verified_week_retention import (
     RetireVerifiedWeek,
+    prepare_verified_week_batch,
     retire_verified_week_batch,
 )
 from aris.apps.composition.weekly_retention import preview_week_retention
@@ -29,9 +30,14 @@ from aris.modules.lyra.retention_capture_service import (
 from aris.modules.lyra.retention_repo import RetentionRepository
 from aris.modules.lyra.source_prefix_schemas import AdvanceSourcePrefix
 from aris.modules.lyra.source_prefix_service import SourcePrefixService
-from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
+from aris.modules.lyra.trace_attestation_schemas import TraceAttestationRequest
+from aris.modules.lyra.trace_consumer_schemas import (
+    UsageTraceConsumeContext,
+    UsageTraceConsumeRequest,
+)
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
+from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
 from aris.modules.nova.report_calendar import weekly_report_period
 from aris.modules.vega import service as vega_service
 from aris.modules.vega.models import AgentArchiveState
@@ -69,7 +75,7 @@ __all__ = [
 
 
 @pytest.fixture
-def verified_week(on_time_weekly_recording, settings, monkeypatch):
+def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     state = on_time_weekly_recording
 
     class SeedClock(datetime):
@@ -94,6 +100,57 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch):
             )
             assert response.status_code == 200, response.json()
     schedules, config, legacy, clock, graph = setup(state, settings)
+    extra = getattr(request, "param", 0)
+    if extra:
+        source = UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a")
+        last = VegaUsageArchive(schedules.sessions).head(source).highest_committed_seq
+        with monkeypatch.context() as patch:
+            patch.setattr(vega_service, "datetime", SeedClock)
+            for offset in range(extra):
+                response = beat(
+                    state[2][4],
+                    heartbeat(
+                        seq=last + 1 + offset,
+                        observed_at=(NOW + timedelta(seconds=170, microseconds=offset)).isoformat(),
+                        sent_at=(NOW + timedelta(seconds=180)).isoformat(),
+                    ),
+                )
+                assert response.status_code == 200, response.json()
+            # Heartbeats alone do not move the last compute replay anchor.
+            idle = resource_batch(seq=last + extra + 1, observed_at=NOW + timedelta(seconds=175))
+            idle["resources"]["compute"].update(reported_processes=0, gpus=[])
+            idle["sent_at"] = (NOW + timedelta(seconds=180)).isoformat()
+            response = put(state[2][4], idle)
+            assert response.status_code == 200, response.json()
+            extra += 1
+        records, proofs = state[0].evidence.records, state[0].evidence.attestations
+        for _ in range(3):
+            if records.position().after_seq >= last + extra:
+                break
+            receipt = records.consume(
+                UsageTraceConsumeContext(request_id="fixture-added-heartbeats"),
+                UsageTraceConsumeRequest(
+                    id=uuid4(),
+                    expected_configuration_fingerprint=records.configuration.fingerprint,
+                    expected_revision=records.position().revision,
+                    through_seq=last + extra,
+                    limit=128,
+                ),
+            )
+            stored = records.exact(receipt.id)
+            proofs.record(
+                UsageTraceConsumeContext(request_id="fixture-added-heartbeat-proof"),
+                TraceAttestationRequest(
+                    id=uuid4(),
+                    record_id=receipt.id,
+                    expected_record_fingerprint=stored.fingerprint,
+                    source_cutoff=schedules.clock(),
+                ),
+            )
+        else:
+            pytest.fail("Fixture original consumer did not catch up")
+        for _ in range(32):
+            assert not graph.run_once()["failures"]
     definition = CoverageScheduleDefinition.model_validate(
         {**legacy.model_dump(mode="json"), "daily_rollups": True}
     )
@@ -104,7 +161,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch):
         if result["plans"][0]["state"] == "daily_report_saved":
             break
     else:
-        pytest.fail("Weekly fixture did not complete")
+        pytest.fail("Weekly fixture did not complete: " + str(result))
     week = definition.calendar.first_week
     period = weekly_report_period(definition.calendar, week)
     for day in schedules.evidence_review(definition, week).pending_days:
@@ -114,7 +171,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch):
         service = SourcePrefixService(
             schedules.sessions, proofs, configuration=records.configuration, clock=schedules.clock
         )
-        for _ in range(16):
+        for _ in range(32):
             progress = service.status(records.configuration, period.end_at)
             if (
                 progress.latest is not None
@@ -157,7 +214,11 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch):
     history = ReportingGapHistoryService(
         ActivityPreviewService(schedules.sessions, archive), clock=schedules.clock
     )
-    assert history.scan_next(actor, source, first_seq=1).state == "caught_up"
+    for _ in range(4):
+        if history.scan_next(actor, source, first_seq=1).state == "caught_up":
+            break
+    else:
+        pytest.fail("Fixture health scan did not catch up")
     preview = preview_week_retention(schedules, definition, week)
     assert preview.payload_prefix is not None and preview.payload_prefix.first_seq is not None, (
         preview
@@ -278,6 +339,7 @@ def test_verified_week_refuses_a_different_report_or_a_batch_outside_its_binding
 
 def test_a_new_pending_recording_protects_its_sources_after_week_verification(verified_week):
     schedules, definition, incoming, archive, graph, *_, original = verified_week
+    incoming = prepare_verified_week_batch(schedules, definition, incoming.week)
     request = original.model_copy(update={"id": uuid4()})
     graph.pump.jobs.enqueue(UsagePostingContext(request_id="fixture-late-queue"), request)
     before = preview_week_retention(schedules, definition, incoming.week)
@@ -368,3 +430,86 @@ def test_postgresql_retirement_serializes_registration_replay_and_stale_capture(
     finally:
         stale.rollback()
         stale.close()
+
+
+def retention_state(archive, source):
+    with archive.sessions() as db:
+        return archive.retention_state_in_transaction(db, source)
+
+
+@pytest.mark.parametrize("verified_week", [140], indirect=True)
+def test_prepared_batches_are_read_only_bounded_private_and_resumable(
+    verified_week, settings, tmp_path, capsys
+):
+    from aris.apps.ops.identity import read_private
+
+    schedules, definition, incoming, archive, *_ = verified_week
+    source = incoming.batch.source
+    before = retention_state(archive, source)
+    original = schedules.verify_daily_week(CONTEXT, definition, incoming.week)
+    prepared = prepare_verified_week_batch(schedules, definition, incoming.week)
+    assert prepared == prepare_verified_week_batch(schedules, definition, incoming.week)
+    assert len(prepared.batch.reports) == 128
+    assert prepared.batch.reports[0].seq == incoming.batch.reports[0].seq
+    assert retention_state(archive, source) == before
+    config = WeeklyCoverageConfig(
+        enabled=True, environment="test", database_url=settings.database_url, plans=(definition,)
+    )
+    config_path, output = tmp_path / "runtime.json", tmp_path / "next-batch.json"
+    config_path.write_text(
+        json.dumps({**config.model_dump(mode="json"), "database_url": settings.database_url})
+    )
+    config_path.chmod(0o600)
+    args = [
+        "--config",
+        str(config_path),
+        "--prepare-retirement",
+        incoming.week.isoformat(),
+        "--retirement-node",
+        source.node_id,
+        "--retirement-output",
+        str(output),
+    ]
+    assert main(args) == 0
+    captured = json.loads(capsys.readouterr().out)
+    assert captured["payloads"] == 128 and captured["database_changed"] is False
+    assert output.stat().st_mode & 0o777 == 0o600
+    assert read_private(output, RetireVerifiedWeek) == prepared
+    content = output.read_bytes()
+    assert main(args) == 2
+    assert output.read_bytes() == content
+    symlink = tmp_path / "linked-batch.json"
+    symlink.symlink_to(output)
+    assert main([*args[:-1], str(symlink)]) == 2
+    assert output.read_bytes() == content
+    assert len(content) <= 65536
+    assert retention_state(archive, source) == before
+    assert main(["--config", str(config_path), "--retire-batch", str(output)]) == 0
+    first = retention_state(archive, source)
+    assert first.retired_through_seq == prepared.batch.reports[-1].seq
+    following = prepare_verified_week_batch(schedules, definition, incoming.week)
+    assert following.batch.id != prepared.batch.id
+    assert following.batch.reports[0].seq == first.retired_through_seq + 1
+    assert 1 <= len(following.batch.reports) <= 128
+    retired = retire_verified_week_batch(
+        schedules,
+        definition,
+        PayloadRetirementContext(request_id="fixture-second-prepared"),
+        following,
+    )
+    assert retired.first_seq == following.batch.reports[0].seq
+    assert retired.through_seq == following.batch.reports[-1].seq
+    assert schedules.verify_daily_week(CONTEXT, definition, incoming.week) == original
+
+
+def test_preparation_refuses_unclosed_weeks_or_a_paused_maintainer(verified_week):
+    schedules, definition, incoming, archive, *_ = verified_week
+    before = retention_state(archive, incoming.batch.source)
+    with pytest.raises(DomainError) as future:
+        prepare_verified_week_batch(schedules, definition, incoming.week + timedelta(days=7))
+    assert future.value.code == "CONFLICT"
+    paused = CoverageScheduleService(schedules.sessions, enabled=False)
+    with pytest.raises(DomainError) as disabled:
+        prepare_verified_week_batch(paused, definition, incoming.week)
+    assert disabled.value.code == "WEEKLY_COVERAGE_NOT_CONFIGURED"
+    assert retention_state(archive, incoming.batch.source) == before

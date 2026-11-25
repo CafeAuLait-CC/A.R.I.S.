@@ -39,17 +39,21 @@ class PayloadRetirementRepository:
 
     def lock_source(self, source: UsageArchiveHeadQuery) -> RetirementSourceBoundary:
         retired = lock_archive_retirement_in_transaction(self.session, source)
-        row = self.session.execute(
-            select(Node.last_seq, Node.telemetry_seq, Node.heartbeat_seq, Node.collector_health_seq)
-            .where(Node.id == source.node_id, Node.agent_id == source.agent_id)
-            .with_for_update()
-        ).one_or_none()
+        return RetirementSourceBoundary(self.current_fact_source(source, lock=True), retired)
+
+    def current_fact_source(self, source: UsageArchiveHeadQuery, *, lock: bool = False) -> int:
+        statement = select(
+            Node.last_seq, Node.telemetry_seq, Node.heartbeat_seq, Node.collector_health_seq
+        ).where(Node.id == source.node_id, Node.agent_id == source.agent_id)
+        if lock:
+            statement = statement.with_for_update()
+        row = self.session.execute(statement).one_or_none()
         if row is None:
             raise DomainError("CONFLICT", "Retirement source binding differs", 409)
         resource = self.session.scalar(
             select(NodeResource.seq).where(NodeResource.node_id == source.node_id)
         )
-        protected = min(
+        return min(
             (
                 value
                 for value in (
@@ -63,7 +67,6 @@ class PayloadRetirementRepository:
             ),
             default=0,
         )
-        return RetirementSourceBoundary(protected, retired)
 
     def original_rows(
         self, source: UsageArchiveHeadQuery, first: int, last: int

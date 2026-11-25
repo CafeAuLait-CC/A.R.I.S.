@@ -14,6 +14,7 @@ from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.modules.vega.archive_guard_service import protect_archive_sources_in_transaction
+from aris.modules.vega.payload_retirement_repo import PayloadRetirementRepository
 from aris.modules.vega.repo import StoredUsageMessage, VegaRepository
 from aris.modules.vega.resource_schemas import ResourceTelemetryBatch
 from aris.modules.vega.storage_schemas import (
@@ -206,6 +207,10 @@ class VegaUsageArchive:
             repo = VegaRepository(session)
             if repo.usage_source_node(query.agent_id) != query.node_id:
                 raise DomainError("CONFLICT", "Archived usage source binding differs", 409)
+            through_seq = min(
+                through_seq,
+                max(0, PayloadRetirementRepository(session).current_fact_source(query) - 1),
+            )
             rows = repo.oldest_payload_metadata(query.agent_id, limit + 1)
             if not rows:
                 return RetentionPrefixPreview(stop_reason="payload_end")
