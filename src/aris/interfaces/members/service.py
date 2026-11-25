@@ -1,6 +1,6 @@
 """The member portal composes public identity, usage and hardware services."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field
@@ -65,6 +65,7 @@ class MemberPortalSurface:
         roster: IdentityAdminSurface | None = None,
         live_preview_origin: str | None = None,
         retention_status: RetentionStatusReader | None = None,
+        own_reservation_changes: bool = False,
     ) -> None:
         self.members, self.authenticator, self.commands = members, authenticator, commands
         self.accounts = accounts
@@ -74,6 +75,38 @@ class MemberPortalSurface:
         self.node_ids, self.origin, self.roster_source = node_ids, origin, roster
         self.live_preview_origin = live_preview_origin
         self.retention_status = retention_status
+        self.own_reservation_changes = own_reservation_changes
+
+    def reservation_actions(self, user_id: UUID) -> tuple[Literal["cancel", "release"], ...]:
+        """UI hints only; Nova checks owner, version and grants again when writing."""
+        if not self.own_reservation_changes:
+            return ()
+        actions: list[Literal["cancel", "release"]] = []
+        access = self.members.access
+        with access.sessions() as session:
+            transaction_budget(session, 100, 1000, 3000)
+            for action, permission in (
+                ("cancel", "reservation.cancel_own"),
+                ("release", "reservation.release_own"),
+            ):
+                try:
+                    access.require_in_transaction(
+                        session,
+                        AccessRequest(
+                            user_id=user_id,
+                            permission=permission,
+                            scope=AccessScope(type="global", id="*"),
+                        ),
+                    )
+                except DomainError as error:
+                    if error.code != "PERMISSION_DENIED":
+                        raise
+                else:
+                    if action == "cancel":
+                        actions.append("cancel")
+                    else:
+                        actions.append("release")
+        return tuple(actions)
 
     def identity(self, authorization: str | None) -> PortalIdentity:
         return self.members.identity(self.authenticator.authenticate(authorization))

@@ -252,6 +252,9 @@ def build_router(
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
                 "workspace_overview_available": workspace_reader is not None,
+                "reservation_actions": await run_in_threadpool(
+                    surface.reservation_actions, identity.user_id
+                ),
                 "retention_status_available": surface.retention_status is not None
                 and identity.role == "admin",
                 "account": (

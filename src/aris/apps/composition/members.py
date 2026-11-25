@@ -55,6 +55,7 @@ from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkServi
 from aris.modules.lyra.weekly_report_service import WeeklyReportReader
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.nova.availability import AvailabilityService
+from aris.modules.nova.commands import CancelReservationCommand, ReleaseReservationCommand
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.nova.weekly_plan_reader import WeeklyPlanReader
@@ -122,11 +123,14 @@ class MemberRuntimeConfig(AccessContract):
     personal_node_snapshots: bool = Field(default=False, strict=True)
     session_occupancy: bool = False
     workspace_overview: bool = Field(default=False, strict=True)
+    own_reservation_changes: bool = Field(default=False, strict=True)
     retention_status: tuple[RetentionStatusBinding, ...] = Field(default=(), max_length=8)
     retention_retries: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
+        if self.own_reservation_changes and not self.workspace_overview:
+            raise ValueError("Reservation changes require the personal workspace overview")
         if (
             (self.retention_retries and not self.retention_status)
             or (
@@ -264,6 +268,10 @@ def build_member_components(
     )
     authentication = SessionBearerAuthenticator(login)
     manager = MemberAdministrationService(administration, login, PORTAL_ROLES)
+    targets = VegaTargetService(sessions, settings)
+    reservations = ReservationService(
+        sessions, AvailabilityService(sessions, targets, clock=clock), clock=clock
+    )
     definitions = [
         ManageMembersCommand(manager),
         EditOwnProfileCommand(manager),
@@ -279,6 +287,10 @@ def build_member_components(
                 ),
                 config.retention_status,
             )
+        )
+    if config.own_reservation_changes:
+        definitions.extend(
+            (CancelReservationCommand(reservations), ReleaseReservationCommand(reservations))
         )
     commands = CommandService(
         sessions,
@@ -332,7 +344,6 @@ def build_member_components(
         )
         reader.access = ceiling
         activity = ActivityPreviewAccess(reader, config.activity_preview)
-    targets = VegaTargetService(sessions, settings)
     hardware = VegaService(sessions, settings)
     usage = UsageHistorySurface(
         history,
@@ -377,6 +388,7 @@ def build_member_components(
         )
         if config.retention_status
         else None,
+        own_reservation_changes=config.own_reservation_changes,
         accounts=PasswordAccountService(
             sessions,
             login,
@@ -392,13 +404,12 @@ def build_member_components(
     )
     functional_reads = None
     if config.workspace_overview:
-        availability = AvailabilityService(sessions, targets, clock=clock)
         functional_reads = build_functional_reads(
             hardware=GeneralHardwareQueries(hardware, config.namespace, config.node_ids),
             usage=PersonalUsageQueries(sessions, config.namespace, config.node_ids, clock=clock),
             reservations=PersonalReservationQueries(
                 sessions,
-                ReservationService(sessions, availability),
+                reservations,
                 config.namespace,
                 ReservationQueryLimits(),
                 labels=targets,

@@ -99,6 +99,11 @@ def main(argv: list[str] | None = None) -> int:
                                 if config.members.retention_retries
                                 else []
                             ),
+                            *(
+                                ["reservation.cancel", "reservation.release"]
+                                if config.members.own_reservation_changes
+                                else []
+                            ),
                         ],
                         "autostart": False,
                         "cookie_authentication": True,

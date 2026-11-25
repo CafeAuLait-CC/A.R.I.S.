@@ -523,13 +523,19 @@
     if(result.length>30)throw new Error('This selection is too large. Split it into smaller batches.');
     return result;
   }
-  function begin(command,parameters,selected) {
+  function begin(command,parameters,selected,reservation=null) {
     if(state.busy || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
     clearTimeout(reviewTimer);reviewTimer=null;
     state.intent={command,parameters:structuredClone(parameters),selected:[...selected],users:new Set([...selected].map(id=>state.rows.get(id)?.user).filter(Boolean)),key:crypto.randomUUID(),confirmKey:crypto.randomUUID(),withdrawKey:crypto.randomUUID(),commandId:null,proof:null,busy:false,terminal:false,needsRefresh:false,successApplied:false,pollCount:0,confirmedAt:null,pendingOperation:null,uncertain:false,awaitingUser:true,requestedSave:false};
     state.intent.reviewParameters=structuredClone(parameters);
+    state.intent.reservation=reservation;
+    const reservationChange=command.startsWith('reservation.');
+    $('review-dialog').lang=reservationChange?'zh-CN':'en';
+    $('review-title').textContent=reservationChange?'确认预约变更':'Confirm changes';
+    $('confirm-review').textContent=reservationChange?'确认变更':'Confirm changes';
+    $('withdraw-review').textContent=reservationChange?'取消':'Cancel';
     const content=$('review-content');content.replaceChildren();describeReview(content,state.intent,parameters);
-    reviewView('confirmation',command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
+    reviewView('confirmation',reservationChange?'核对这笔预约后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
     $('review-dialog').showModal();controls();
   }
   function reviewMemberChanges(selected,values) {
@@ -551,7 +557,7 @@
     const delay=immediate?250:Math.min(5000,500*2**Math.min(intent.pollCount++,4));
     reviewTimer=setTimeout(()=>{reviewTimer=null;advanceReview();},delay);
   }
-  function savingText(intent) {if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
+  function savingText(intent) {if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
   function safeTarget(change,intent) {
     if(change.type==='register_identity')return change.subject.provider==='slack' && change.subject.namespace===state.session.workspace_namespace && intent.selected.includes(change.subject.external_id) && change.mappings.every(link=>state.session.nodes.includes(link.node_id));
     if(change.type==='remove_node_user')return intent.users.has(change.expected_user_id) && state.session.nodes.includes(change.node_id);
@@ -570,7 +576,9 @@
     return JSON.stringify(ordered(copy));
   }
   function describeReview(content,intent,parameters) {
-    if(intent.command==='lyra.retry_week_retention') {
+    if(intent.command.startsWith('reservation.')) {
+      content.append(el('h3',intent.command==='reservation.cancel'?'取消预约':'释放预约'),el('p',intent.reservation?.label || '本人的预约'),el('p',intent.reservation?.window || '请核对原预约时段。'),el('p',intent.command==='reservation.cancel'?'取消后，这个预约时段将不再保留。':'释放剩余预约时段；不会停止 GPU 上的程序。'));
+    } else if(intent.command==='lyra.retry_week_retention') {
       content.append(el('h3','重试数据整理'),el('p',parameters.node_id+' · '+parameters.week+' 起自然周'),el('p','从已保存的进度继续；所有来源与保留条件会重新检查。'));
     } else if(intent.command==='identity.edit_own_profile') {
       content.append(el('h3','Your profile'),el('p','Display name: '+parameters.profile.display_name),el('p','Email: '+(parameters.profile.email || 'Not set')));
@@ -608,6 +616,11 @@
   }
   async function applySavedChanges(intent) {
     intent.needsRefresh=true;
+    if(intent.command.startsWith('reservation.')) {
+      await loadReservationPage();await refreshPersonalWorkspace();
+      intent.needsRefresh=false;intent.successApplied=true;
+      notice(intent.command==='reservation.cancel'?'预约已取消。':'预约已释放。');return;
+    }
     if(intent.command==='lyra.retry_week_retention') {
       await refreshOverview();
       intent.needsRefresh=false;intent.successApplied=true;notice('已恢复整理任务，保留上次进度。');
@@ -627,6 +640,7 @@
     intent.needsRefresh=false;notice('Changes saved.');
   }
   function failedMessage(code,intent) {
+    if(intent?.command.startsWith('reservation.'))return code==='CONFLICT'?'预约状态或版本已变化，请刷新后重新核对。':code==='PERMISSION_DENIED'?'当前账号无权修改这笔预约。':code==='NOT_FOUND'?'这笔本人预约已不可用。':'预约未能保存，请刷新记录后重试。';
     if(intent?.command==='lyra.retry_week_retention')return code==='CONFLICT'?'整理状态已变化，请刷新后再试。':code==='PERMISSION_DENIED'?'当前账号无权恢复这项整理任务。':'暂时无法恢复整理任务，请稍后再试。';
     const known={CONFLICT:'The member directory changed. Reload the selected members before trying again.',PERMISSION_DENIED:'Your permission changed. Sign in with an authorized account.',VALIDATION_ERROR:'Some member details were rejected. Check the entries before trying again.',DEPENDENCY_UNAVAILABLE:'A required service was unavailable.'};
     return 'Changes were not saved. '+(known[code] || 'Please check your entries and try again.')+' Your edits are kept.';
@@ -645,6 +659,7 @@
       const data=await request('/internal/commands/'+encodeURIComponent(intent.commandId)+'/review',undefined,'GET');
       if(data.command_id!==intent.commandId || data.outcome.command_id!==intent.commandId || data.request.command!==intent.command || data.request.scope.type!=='global' || data.request.scope.id!=='*')throw new Error('The canonical request target differs. Confirmation is blocked.');
       const parameters=data.request.parameters;
+      if(intent.command.startsWith('reservation.') && reviewFingerprint(parameters)!==reviewFingerprint(intent.parameters)){const error=new Error('预约目标已变化，已阻止确认。请关闭窗口并刷新预约记录。');error.localTerminal=true;throw error;}
       intent.reviewParameters=structuredClone(parameters);
       if(intent.command==='identity.manage_members' && !parameters.changes.every(change=>safeTarget(change,intent)))throw new Error('The canonical member selection differs. Confirmation is blocked.');
       const signature=JSON.stringify(parameters);
@@ -653,7 +668,7 @@
       if(['succeeded','failed','expired','cancelled'].includes(outcome.state)) {
         intent.terminal=true;intent.pendingOperation=null;
         if(outcome.state==='succeeded') {
-          try {await applySavedChanges(intent);reviewView('terminal',intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
+          try {await applySavedChanges(intent);reviewView('terminal',intent.command==='reservation.cancel'?'预约已取消。':intent.command==='reservation.release'?'预约已释放。':intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
           catch(error){reviewView('terminal',error.message || 'Changes saved. Retrying the page update automatically.',true,true);}
         } else if(outcome.state==='failed')reviewView('terminal',failedMessage(outcome.code,intent),true);
         else if(outcome.state==='expired')reviewView('terminal','These changes expired before they could be saved. Your edits are kept.',true);
@@ -694,6 +709,7 @@
       } else throw new Error('The request state is not yet verified.');
     } catch(error) {
       if(state.intent!==intent)return;
+      if(error.localTerminal){intent.terminal=true;reviewView('terminal',error.message,true);return;}
       if(!intent.commandId && !intent.uncertain && [400,401,403,409,422].includes(error.status)) {
         intent.terminal=true;
         reviewView('terminal','Changes were not saved. '+error.message+' Your edits are kept.',true);
@@ -835,7 +851,20 @@
     summary.append(el('strong',label?label.node_id+' · GPU '+label.index:'设备编号暂不可用'),el('span',statuses[row.status] || '状态待确认','muted small'),el('small',format(row.start_at)+' – '+format(row.end_at),'muted'));
     const fields=el('dl',undefined,'reservation-fields');
     for(const [name,value] of [['设备',label?.model || '设备型号暂不可用'],['开始',format(row.start_at)],['结束',format(row.end_at)],['时长',number.format((new Date(row.end_at)-new Date(row.start_at))/60000)+' 分钟'],['用途',row.purpose]])fields.append(el('dt',name),el('dd',value));
-    record.append(summary,fields);return record;
+    record.append(summary,fields);
+    const actions=el('div',undefined,'dialog-actions'),now=Date.now();
+    const start=new Date(row.start_at).getTime(),end=new Date(row.end_at).getTime();
+    if(Number.isSafeInteger(row.version) && row.version>0) {
+      for(const action of state.session.reservation_actions || []) {
+        const allowed=action==='cancel'?row.status==='confirmed' && now<start:action==='release' && ['confirmed','active'].includes(row.status) && start<=now && now<end;
+        if(!allowed)continue;
+        const button=el('button',action==='cancel'?'取消预约':'释放预约','quiet');button.type='button';button.dataset.reservationAction=action;
+        button.addEventListener('click',()=>begin('reservation.'+action,{reservation_id:row.id,expected_version:row.version,reason:action==='cancel'?'Cancelled by owner from member portal.':'Released by owner from member portal.'},[],{label:label?label.node_id+' · GPU '+label.index:'本人的预约',window:format(row.start_at)+' – '+format(row.end_at)}));
+        actions.append(button);
+      }
+    }
+    if(actions.childElementCount)record.append(actions);
+    return record;
   }
   async function loadReservationPage() {
     if(!state.session?.workspace_overview_available || !$('reservation-dialog').open || reservationBusy)return;
