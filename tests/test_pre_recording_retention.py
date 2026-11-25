@@ -111,9 +111,14 @@ def test_group_retirement_captures_dependencies_once_and_rolls_back_all_batches(
     finally:
         event.remove(engine, "before_cursor_execute", fail_second)
     assert captures == 1 and counts(state) == before
+    storage_before = state.archive.retention_storage(SOURCE)
+    assert storage_before.retired_payloads == 0
     results = retire_pre_recording_group(state.sessions, context, values, timezone="UTC")
     assert captures == 2 and tuple(value.retired_payloads for value in results) == (2, 2)
     assert all(not value.duplicate for value in results)
+    storage_after = state.archive.retention_storage(SOURCE)
+    assert storage_after.retired_payloads == 4
+    assert storage_after.retained_payloads == storage_before.retained_payloads - 4
     assert all(
         value.duplicate
         for value in retire_pre_recording_group(state.sessions, context, values, timezone="UTC")

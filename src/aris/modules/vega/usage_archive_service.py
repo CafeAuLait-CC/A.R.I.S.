@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from time import monotonic
 from typing import Literal
 
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -30,6 +31,7 @@ from aris.modules.vega.usage_archive_schemas import (
     ArchivedUsageItem,
     ArchivedUsageReference,
     ArchiveRetentionState,
+    ArchiveRetentionStorage,
     UsageArchiveFreeze,
     UsageArchiveHead,
     UsageArchiveHeadQuery,
@@ -129,6 +131,27 @@ class VegaUsageArchive:
         self.sessions = sessions
         self.clock = clock or (lambda: datetime.now(UTC))
         self.timeout_ms = timeout_ms
+
+    def retention_storage(self, source: UsageArchiveHeadQuery) -> ArchiveRetentionStorage:
+        """Count retained originals and the verified retired prefix, without bodies."""
+        source = UsageArchiveHeadQuery.model_validate(source.model_dump(mode="json"))
+        try:
+            with self.sessions() as db:
+                if db.get_bind().dialect.name == "postgresql":
+                    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                elif db.get_bind().dialect.name == "sqlite":
+                    db.execute(text("BEGIN"))
+                transaction_budget(db, 100, self.timeout_ms, self.timeout_ms)
+                state = self.retention_state_in_transaction(db, source)
+                return ArchiveRetentionStorage(
+                    source=source,
+                    retained_payloads=VegaRepository(db).retained_payload_count(source),
+                    retired_payloads=state.retired_through_seq,
+                )
+        except DBAPIError as error:
+            raise DomainError(
+                database_failure(error), "Archive storage count is unavailable", 503
+            ) from None
 
     def retention_state_in_transaction(
         self, session: Session, source: UsageArchiveHeadQuery

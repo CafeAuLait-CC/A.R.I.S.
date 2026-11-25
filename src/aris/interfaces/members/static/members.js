@@ -1048,12 +1048,24 @@
         node.append(el('p','暂时无法读取整理进度，请刷新重试。','muted small'));return node;
       }
       node.append(el('p',(retention.automatic_configured?'自动留存已配置':'只读整理记录')+' · 读取于 '+stamp(retention.read_at),'muted small'));
+      if(retention.storage){
+        const counts=el('dl',undefined,'retention-storage');
+        for(const [label,value] of [['当前保留原包',retention.storage.retained_payloads],['累计退出原包',retention.storage.retired_payloads]]){
+          const item=el('div');
+          const count=typeof value==='string' && /^(0|[1-9][0-9]{0,18})$/.test(value)?BigInt(value).toLocaleString('zh-CN'):'未知';
+          item.append(el('dt',label,'muted small'),el('dd',count));counts.append(item);
+        }
+        node.append(counts);
+      } else node.append(el('p','原包数量暂时无法读取。','muted small'));
       if(!retention.jobs.length){node.append(el('p','暂无已闭合周的整理任务。当前周原始采样继续保留。','muted small'));return node;}
       const list=el('ol',undefined,'retention-list');
       for(const job of retention.jobs){
         const row=el('li'),heading=el('div',undefined,'retention-job-heading');
         heading.append(el('strong',job.week+' 起自然周'),el('span',states[job.state] || '状态待确认'));
         row.append(heading,el('p',(stages[job.stage] || '整理进度待确认')+' · 更新于 '+stamp(job.updated_at),'muted small'));
+        if(Number.isInteger(job.proof_days_completed) && job.proof_days_completed>=0 && job.proof_days_completed<=7){
+          row.append(el('p','日报构建已整理 '+job.proof_days_completed+' / 7 天','muted small'));
+        }
         if(job.reason)row.append(el('p',reasons[job.reason] || '本次整理尚未完成，原始数据继续保留。','muted small'));
         if(job.state==='waiting' && job.next_due_at)row.append(el('p','下次检查 '+stamp(job.next_due_at),'muted small'));
         list.append(row);

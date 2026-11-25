@@ -416,10 +416,12 @@ def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_healt
             stage="payloads",
             next_due_at=NOW + timedelta(days=7),
             reason="WAITING_SUCCESSOR_CONTEXT",
+            detail={"proof_day_index": 7},
         ),
     )
     query = {"node_id": "node-a", "window": window()}
     with TestClient(app) as client:
+        assert put(client, resource_batch()).status_code == 200
         login(client)
         assert client.get("/internal/members/session").json()["retention_status_available"]
         with monkeypatch.context() as patch:
@@ -430,7 +432,21 @@ def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_healt
         status = response.json()["retention"]
         assert status["automatic_configured"] is True and status["state"] == "available"
         assert status["jobs"][0]["reason"] == "WAITING_SUCCESSOR_CONTEXT"
+        assert status["jobs"][0]["proof_days_completed"] == 7
+        assert status["storage"] == {"retained_payloads": "1", "retired_payloads": "0"}
         assert not any(value in response.text for value in (str(plan), "aaaaaa", "bbbbbb"))
+        with monkeypatch.context() as patch:
+
+            def unavailable(_):
+                raise DomainError("DEPENDENCY_UNAVAILABLE", "Fixture metadata unavailable", 503)
+
+            patch.setattr(reader.archive, "retention_storage", unavailable)
+            partial = post(
+                client, "/internal/members/general", {**query, "include_retention": True}
+            )
+            assert partial.status_code == 200
+            assert partial.json()["retention"]["storage"] is None
+            assert partial.json()["retention"]["jobs"] == status["jobs"]
         empty = post(
             client,
             "/internal/members/general",

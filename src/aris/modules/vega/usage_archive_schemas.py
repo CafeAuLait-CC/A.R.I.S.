@@ -39,6 +39,12 @@ class ArchiveRetentionState(UsageFactContract):
         return self
 
 
+class ArchiveRetentionStorage(UsageFactContract):
+    source: UsageArchiveHeadQuery
+    retained_payloads: int = Field(ge=0, le=MAX_ARCHIVE_SEQ, strict=True)
+    retired_payloads: int = Field(ge=0, le=MAX_ARCHIVE_SEQ, strict=True)
+
+
 class UsageArchiveHead(UsageFactContract):
     assessment_scope: Literal["archive_source_ceiling"] = "archive_source_ceiling"
     sequence_coverage: Literal["not_assessed"] = "not_assessed"

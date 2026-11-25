@@ -15,6 +15,8 @@ from aris.modules.lyra.week_retention_work_schemas import (
     WorkState,
 )
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
+from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
 
 class RetentionJobView(AccessContract):
@@ -24,6 +26,12 @@ class RetentionJobView(AccessContract):
     updated_at: AwareDatetime
     next_due_at: AwareDatetime | None
     reason: str | None
+    proof_days_completed: int | None = Field(default=None, ge=0, le=7)
+
+
+class RetentionStorageView(AccessContract):
+    retained_payloads: str = Field(pattern=r"^(0|[1-9][0-9]{0,18})$")
+    retired_payloads: str = Field(pattern=r"^(0|[1-9][0-9]{0,18})$")
 
 
 class RetentionStatusView(AccessContract):
@@ -32,6 +40,7 @@ class RetentionStatusView(AccessContract):
     automatic_configured: bool
     read_at: AwareDatetime
     jobs: tuple[RetentionJobView, ...] = Field(default=(), max_length=8)
+    storage: RetentionStorageView | None = None
 
 
 class RetentionStatusReader:
@@ -46,6 +55,17 @@ class RetentionStatusReader:
             raise ValueError("Retention status requires one binding per node")
         self.bindings = {item.source.node_id: item for item in bindings}
         self.sessions, self.clock = sessions, clock or (lambda: datetime.now(UTC))
+        self.archive = VegaUsageArchive(sessions)
+
+    def _storage(self, source: UsageArchiveHeadQuery) -> RetentionStorageView | None:
+        try:
+            saved = self.archive.retention_storage(source)
+        except DomainError:
+            return None
+        return RetentionStorageView(
+            retained_payloads=str(saved.retained_payloads),
+            retired_payloads=str(saved.retired_payloads),
+        )
 
     def read(self, node_id: str) -> RetentionStatusView | None:
         binding = self.bindings.get(node_id)
@@ -72,9 +92,14 @@ class RetentionStatusReader:
                             updated_at=row.updated_at,
                             next_due_at=row.available_at,
                             reason=row.reason,
+                            proof_days_completed=cursor
+                            if type(cursor := row.detail.get("proof_day_index")) is int
+                            and 0 <= cursor <= 7
+                            else None,
                         )
                         for row in rows
-                    )
+                    ),
+                    "storage": self._storage(binding.source),
                 }
             )
         except DomainError as error:

@@ -23,7 +23,11 @@ from aris.modules.vega.receipt_block_repo import ReceiptBlockRepository
 from aris.modules.vega.reports import AgentReport
 from aris.modules.vega.storage_schemas import MessageStorage, ObservedWindowStorage
 from aris.modules.vega.target_schemas import GpuInventoryLabel
-from aris.modules.vega.usage_archive_schemas import MAX_ARCHIVE_MESSAGES, UsageArchiveFreeze
+from aris.modules.vega.usage_archive_schemas import (
+    MAX_ARCHIVE_MESSAGES,
+    UsageArchiveFreeze,
+    UsageArchiveHeadQuery,
+)
 
 
 @dataclass(frozen=True)
@@ -234,6 +238,13 @@ class VegaRepository:
         if row is not None and row[4] is not None and row[4] != row[0]:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Archive retention binding differs", 503)
         return (row[0], row[1], row[2], row[3]) if row is not None else None
+
+    def retained_payload_count(self, source: UsageArchiveHeadQuery) -> int:
+        return self.session.execute(
+            select(func.count())
+            .select_from(AgentMessage)
+            .where(AgentMessage.agent_id == source.agent_id, AgentMessage.node_id == source.node_id)
+        ).scalar_one()
 
     def usage_source_ceiling(self, agent_id: str) -> tuple[str, int, int | None] | None:
         archived = (
