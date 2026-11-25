@@ -116,7 +116,7 @@ class MemberRuntimeConfig(AccessContract):
     combined_weekly_reports: bool = Field(default=False, strict=True)
     personal_node_snapshots: bool = Field(default=False, strict=True)
     session_occupancy: bool = False
-    functional_read_preview: bool = Field(default=False, strict=True)
+    workspace_overview: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
@@ -147,8 +147,6 @@ class MemberRuntimeConfig(AccessContract):
             "testserver",
         }:
             raise ValueError("HTTP sessions are restricted to explicit local development")
-        if self.functional_read_preview and parts.scheme != "http":
-            raise ValueError("functional reads require a local development member portal")
         if self.activity_preview and any(
             source.node_id not in self.node_ids for source in self.activity_preview.sources
         ):
@@ -349,7 +347,7 @@ def build_member_components(
         ),
     )
     functional_reads = None
-    if config.functional_read_preview:
+    if config.workspace_overview:
         availability = AvailabilityService(sessions, targets, clock=clock)
         functional_reads = build_functional_reads(
             hardware=GeneralHardwareQueries(hardware, config.namespace, config.node_ids),

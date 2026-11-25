@@ -1,4 +1,4 @@
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,6 +28,7 @@ def public_portal(portal, settings):
         usage_history=components.portal.usage,
         member_portal=components.portal,
         member_paths=PUBLIC_PATHS,
+        functional_reads=components.functional_reads,
     )
     return PublicPortalBoundary(app, ORIGIN, 53387), components
 
@@ -163,6 +164,7 @@ def test_public_boundary_blocks_internal_endpoints_scans_extra_methods_and_bad_i
             ("GET", "/account/login"),
             ("OPTIONS", "/requests"),
             ("POST", "/"),
+            ("POST", "/workspace/query"),
             ("POST", "/account/functional-read"),
             ("POST", "/internal/members/functional-read"),
         ):
@@ -199,3 +201,67 @@ def test_https_origin_is_exact_and_proxy_headers_are_only_trusted_from_loopback(
     ) as client:
         assert client.get("/health/ready").status_code == 200
         assert client.get("/").status_code == 403
+
+
+@pytest.mark.parametrize("portal", [True], indirect=True)
+def test_public_workspace_uses_cookie_csrf_and_current_member_authority(public_portal):
+    from tests.test_member_portal_core import MEMBER_TOKEN, issue, register
+
+    app, components = public_portal
+    manager = components.portal.members
+    with TestClient(app, base_url=ORIGIN) as client:
+        login(client)
+        session = client.get("/account/session").json()
+        admin = session["actor"]["user_id"]
+        user = register(manager, UUID(admin))
+        issue(manager, UUID(admin), user)
+        assert post(client, "/account/logout", {}).status_code == 200
+        payload = {"intent": "workspace_brief", "node_id": "node-a", "period": "week"}
+        assert (
+            client.post("/workspace/query", json=payload, headers={"Origin": ORIGIN}).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/workspace/query",
+                json=payload,
+                headers={"Authorization": "Bearer " + MEMBER_TOKEN, "Origin": ORIGIN},
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/account/login", json={"credential": MEMBER_TOKEN}, headers={"Origin": ORIGIN}
+            ).status_code
+            == 200
+        )
+        session = client.get("/account/session").json()
+        assert session["workspace_overview_available"] is True
+        assert (
+            client.post("/workspace/query", json=payload, headers={"Origin": ORIGIN}).status_code
+            == 403
+        )
+        response = post(client, "/workspace/query", payload)
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["sections"][1]["facts"]["total_usage_microseconds"] is None
+        for key in ("owner_id", "subject", "role", "tool"):
+            assert post(client, "/workspace/query", {**payload, key: admin}).status_code == 422
+        assert client.get("/workspace/query").status_code == 404
+        assert post(client, "/internal/members/workspace", payload).status_code == 404
+        assert (
+            client.post(
+                "/workspace/query",
+                json=payload,
+                headers={
+                    "Origin": "https://other.example.test",
+                    "X-CSRF-Token": session["csrf_token"],
+                },
+            ).status_code
+            == 403
+        )
+        assert post(client, "/account/logout", {}).status_code == 200
+        assert (
+            client.post("/workspace/query", json=payload, headers={"Origin": ORIGIN}).status_code
+            == 401
+        )

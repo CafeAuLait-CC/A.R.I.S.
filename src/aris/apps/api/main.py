@@ -15,7 +15,6 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response
 
 from aris import __version__
-from aris.apps.api.functional_reads import FUNCTIONAL_READ_PATH
 from aris.apps.api.functional_reads import build_router as build_functional_read_router
 from aris.apps.composition.m2 import (
     M2RuntimeConfig,
@@ -94,14 +93,15 @@ def create_app(
 ) -> FastAPI:
     config = settings or Settings()
     slack_config = slack_settings or SlackSettings()
-    if functional_reads is not None and (
-        member_portal is None
-        or member_paths != INTERNAL_PATHS
-        or urlsplit(member_portal.origin).scheme != "http"
-        or urlsplit(member_portal.origin).hostname
-        not in {"127.0.0.1", "::1", "localhost", "testserver"}
-    ):
-        raise ValueError("functional reads require a local development member portal")
+    if functional_reads is not None:
+        if member_portal is None:
+            raise ValueError("workspace reads require an explicit member portal")
+        parts = urlsplit(member_portal.origin)
+        if parts.scheme != "https" and not (
+            parts.scheme == "http"
+            and parts.hostname in {"127.0.0.1", "::1", "localhost", "testserver"}
+        ):
+            raise ValueError("workspace reads require HTTPS or a local development origin")
     if usage_history is not None:
         if config.environment not in {"development", "test"}:
             raise ValueError("bound usage credentials are development-only")
@@ -250,10 +250,18 @@ def create_app(
             or member_portal.usage is not usage_history
         ):
             raise ValueError("member portal requires matching explicit development surfaces")
-        app.include_router(build_member_router(member_portal, member_paths))
+        app.include_router(
+            build_member_router(
+                member_portal, member_paths, workspace_available=functional_reads is not None
+            )
+        )
         install_session_transport(app, member_portal, member_paths)
         if functional_reads is not None:
-            app.include_router(build_functional_read_router(functional_reads, member_portal.login))
+            app.include_router(
+                build_functional_read_router(
+                    functional_reads, member_portal.login, member_paths.workspace
+                )
+            )
 
     @app.middleware("http")
     async def request_context(
@@ -286,7 +294,7 @@ def create_app(
             or private_command
             or private_identity
             or private_notification
-            or (functional_reads is not None and request.url.path == FUNCTIONAL_READ_PATH)
+            or (functional_reads is not None and request.url.path == member_paths.workspace)
             or request.url.path == "/slack/commands"
         ):
             response.headers["Cache-Control"] = "no-store"

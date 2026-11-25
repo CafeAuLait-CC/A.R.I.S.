@@ -1,4 +1,4 @@
-"""Local trial of structured reads under the member portal session."""
+"""Bounded structured reads under the current member portal session."""
 
 from fastapi import APIRouter, Request
 from pydantic import JsonValue, RootModel
@@ -13,10 +13,12 @@ from aris.intelligence.functional import FunctionalReadRuntime, ReadToolFact
 from aris.interfaces.commands.api import bounded_input
 from aris.interfaces.members.api import PAGE_HEADERS, cookie
 
-FUNCTIONAL_READ_PATH = "/internal/members/functional-read"
+WORKSPACE_READ_PATH = "/internal/members/workspace"
 
 
-def build_router(runtime: FunctionalReadRuntime, login: LoginSessionService) -> APIRouter:
+def build_router(
+    runtime: FunctionalReadRuntime, login: LoginSessionService, path: str = WORKSPACE_READ_PATH
+) -> APIRouter:
     router = APIRouter(include_in_schema=False)
 
     def read(
@@ -33,7 +35,7 @@ def build_router(runtime: FunctionalReadRuntime, login: LoginSessionService) -> 
             raise authentication_required()
         return result
 
-    @router.post(FUNCTIONAL_READ_PATH)
+    @router.post(path)
     async def functional_read(request: Request) -> JSONResponse:
         token = cookie(request)
         if token is None:

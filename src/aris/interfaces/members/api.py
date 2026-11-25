@@ -100,7 +100,7 @@ def install_session_transport(
     ) -> Response:
         if not any(
             request.url.path == prefix or request.url.path.startswith(prefix + "/")
-            for prefix in (paths.account, paths.commands, paths.usage)
+            for prefix in (paths.account, paths.commands, paths.usage, paths.workspace)
         ):
             return await call_next(request)
         try:
@@ -137,7 +137,12 @@ def install_session_transport(
             )
 
 
-def build_router(surface: MemberPortalSurface, paths: BrowserPaths = INTERNAL_PATHS) -> APIRouter:
+def build_router(
+    surface: MemberPortalSurface,
+    paths: BrowserPaths = INTERNAL_PATHS,
+    *,
+    workspace_available: bool = False,
+) -> APIRouter:
     router = APIRouter(tags=["member-portal"])
 
     def signed_in(grant: SessionGrant) -> JSONResponse:
@@ -245,6 +250,7 @@ def build_router(surface: MemberPortalSurface, paths: BrowserPaths = INTERNAL_PA
                 "workspace_namespace": surface.members.administration.namespace.namespace,
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
+                "workspace_overview_available": workspace_available,
                 "account": (
                     await run_in_threadpool(surface.accounts.summary, identity.user_id)
                 ).model_dump(mode="json"),

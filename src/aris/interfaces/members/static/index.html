@@ -98,6 +98,20 @@
         <p id="overview-live-status" class="live-preview-status" role="status" aria-live="polite" hidden></p>
         <div id="general-data" aria-busy="false"></div>
       </section>
+      <section id="personal-workspace" class="panel personal-workspace" hidden>
+        <button id="workspace-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="workspace-detail">
+          <span>我的用量与预约</span><span id="workspace-toggle-hint" class="muted small">展开查看</span>
+        </button>
+        <div id="workspace-detail" hidden>
+          <form id="workspace-filters" class="workspace-filters">
+            <label for="workspace-node">用量节点<select id="workspace-node" required></select></label>
+            <label for="workspace-period">时间范围<select id="workspace-period"><option value="week">本周</option><option value="today">今天</option></select></label>
+            <button id="workspace-refresh" type="submit" class="secondary">刷新</button>
+          </form>
+          <p id="workspace-status" class="muted small" role="status" aria-live="polite"></p>
+          <div id="workspace-facts" class="workspace-facts" aria-busy="false"></div>
+        </div>
+      </section>
       <div class="overview-bottom">
         <section class="panel overview-report">
           <header><h2>匿名每日用量</h2><a href="/internal/usage/ui">查看个人用量</a></header>

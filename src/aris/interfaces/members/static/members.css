@@ -325,7 +325,23 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
   .member-directory th:last-child, .member-directory td:last-child { position: sticky; right: 0; box-shadow: -1px 0 var(--aris-border); }
   .member-directory td:last-child { background: var(--aris-surface); }
 }
+.personal-workspace { margin-block: 16px; padding: 16px 20px; }
+.workspace-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 0; border: 0; background: transparent; color: var(--aris-text); text-align: left; }
+.workspace-toggle:hover:not(:disabled) { background: var(--aris-canvas); }
+.workspace-toggle > span:first-child { font-size: 1rem; font-weight: 650; }
+.workspace-filters { display: flex; align-items: end; gap: 12px; margin-top: 16px; }
+.workspace-filters label { min-width: 130px; }
+.workspace-facts { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr) minmax(0, 1.5fr); gap: 20px; }
+.workspace-fact { min-width: 0; }
+.workspace-fact h3 { font-size: .875rem; margin: 8px 0; }
+.workspace-value { font-size: 1.125rem; }
+.workspace-fact p { margin: 6px 0; }
+.workspace-reservations { list-style: none; padding: 0; margin: 0; max-height: 220px; overflow: auto; }
+.workspace-reservations li { display: grid; gap: 3px; padding: 6px 0; border-bottom: 1px solid var(--aris-border); overflow-wrap: anywhere; }
+@media (max-width: 800px) { .workspace-facts { grid-template-columns: minmax(0, 1fr); gap: 8px; } }
 @media (max-width: 625px) {
+  .workspace-filters { flex-wrap: wrap; }
+  .workspace-filters label { flex: 1; min-width: 110px; }
   .login-panel { grid-template-columns: minmax(0, 1fr); }
   .auth-art { display: none; }
   .auth-main { padding-block: 22px; }

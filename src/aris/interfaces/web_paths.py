@@ -14,9 +14,11 @@ class BrowserPaths:
     usage_page: str = "/internal/usage/ui"
     usage_assets: str = "/internal/usage/ui/assets"
     cookie: str = "/internal"
+    workspace: str = "/internal/members/workspace"
 
     def render(self, text: str) -> str:
         replacements = (
+            ("/internal/members/workspace", self.workspace),
             ("/internal/members/ui/assets", self.member_assets),
             ("/internal/usage/ui/assets", self.usage_assets),
             ("/internal/members/ui", self.home),
@@ -41,4 +43,5 @@ PUBLIC_PATHS = BrowserPaths(
     usage_page="/usage",
     usage_assets="/assets/usage",
     cookie="/",
+    workspace="/workspace/query",
 )

@@ -8,6 +8,7 @@
   let overviewBusy = false, overviewVersion = 0, overviewPreset = 'week', archiveNodes = [];
   let usageAccess = Promise.resolve(null);
   let overviewSnapshot = [], renderedHardware = '', livePreview = null, openGpu = null;
+  let workspaceVersion = 0;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryVisited:false, directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
@@ -44,6 +45,7 @@
     } finally {clearTimeout(timeout);}
   }
   function clear() {
+    resetPersonalWorkspace();
     stopLivePreview(false);
     overviewSnapshot=[];renderedHardware='';openGpu=null;
     clearTimeout(reviewTimer);reviewTimer=null;
@@ -105,6 +107,9 @@
     $('workspace').hidden=false;$('login-panel').hidden=true;
     $('workspace-feedback').append($('notice'));
     $('general-node').replaceChildren(new Option('全部授权节点',''),...state.session.nodes.map(node=>new Option(node,node)));
+    resetPersonalWorkspace();
+    $('personal-workspace').hidden=!state.session.workspace_overview_available;
+    $('workspace-node').replaceChildren(...state.session.nodes.map(node=>new Option(node,node)));
     setOverviewRange(overviewPreset);
     tab(currentView());controls();
   }
@@ -737,6 +742,96 @@
   const memory=(used,total,units)=>used===null || total===null?'—':number.format(used/units)+' / '+number.format(total/units)+' GiB';
   const gpuHours=value=>new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(value/3600000000);
   const timezoneLabel=zone=>zone==='America/Vancouver'?'温哥华时间':zone;
+  function resetPersonalWorkspace() {
+    workspaceVersion++;
+    $('personal-workspace').hidden=true;
+    $('workspace-toggle').setAttribute('aria-expanded','false');
+    $('workspace-toggle-hint').textContent='展开查看';
+    $('workspace-detail').hidden=true;
+    $('workspace-period').value='week';
+    $('workspace-facts').replaceChildren();
+    $('workspace-facts').setAttribute('aria-busy','false');
+    $('workspace-status').textContent='';
+    $('workspace-refresh').disabled=false;
+  }
+  function workspaceCard(title) {
+    const card=el('section',undefined,'workspace-fact');
+    card.append(el('h3',title));
+    return card;
+  }
+  function workspaceUnavailable(card,section) {
+    const messages={access_denied:'当前账号没有此项查看权限。',not_enabled:'此项暂未启用。',deadline:'读取超时，请重试。',unavailable:'暂时无法读取，请重试。'};
+    card.append(el('p',messages[section?.reason] || messages.unavailable,'muted small'));
+    return card;
+  }
+  function workspaceHardware(section) {
+    const card=workspaceCard('节点观测');
+    if(!section?.facts)return workspaceUnavailable(card,section);
+    const facts=section.facts, fresh=facts.status==='ONLINE' && facts.telemetry_status==='CURRENT';
+    card.append(el('strong',facts.status==='ONLINE'?'在线':facts.status==='OFFLINE'?'离线':'状态待确认','workspace-value'));
+    card.append(el('p',fresh ? facts.gpus.filter(gpu=>gpu.state==='idle').length+' 张观测空闲 · '+facts.gpus.filter(gpu=>gpu.state==='busy').length+' 张观测占用' : '采样不新鲜，GPU 状态未知。','muted small'));
+    return card;
+  }
+  function workspaceUsage(section) {
+    const card=workspaceCard('我的已记录用量');
+    if(!section?.facts)return workspaceUnavailable(card,section);
+    const facts=section.facts;
+    card.append(el('strong',gpuHours(facts.recorded_microseconds)+' GPU 小时','workspace-value'));
+    card.append(el('p',(facts.period==='today'?'今天':'本周')+' · '+timezoneLabel(facts.timezone),'muted small'));
+    card.append(el('p','仅包含已记录用量；完整用量未知，尚未扣减配额。','muted small'));
+    const link=el('a','查看个人用量');link.href='/internal/usage/ui';card.append(link);
+    return card;
+  }
+  function workspaceReservations(section) {
+    const card=workspaceCard('我的最近预约（全部节点）');
+    if(!section?.facts)return workspaceUnavailable(card,section);
+    const facts=section.facts, rows=facts.page.reservations;
+    if(!rows.length){card.append(el('p','还没有预约记录。','muted small'));return card;}
+    const labels=new Map(facts.labels.map(label=>[label.gpu_uuid,label]));
+    const statuses={pending:'待确认',confirmed:'已预约',active:'使用时段内',cancelled:'已取消',completed:'已结束',rejected:'未获批准',reclaiming:'回收处理中'};
+    const list=el('ul',undefined,'workspace-reservations');
+    for(const row of rows) {
+      const label=labels.get(row.gpu_uuid), item=el('li');
+      item.append(el('strong',label?label.node_id+' · GPU '+label.index:'设备编号暂不可用'));
+      const start=new Date(row.start_at), end=new Date(row.end_at);
+      const options={month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'};
+      item.append(el('span',start.toLocaleString('zh-CN',options)+' – '+end.toLocaleString('zh-CN',options)+' · '+(statuses[row.status] || '状态待确认'),'muted small'));
+      list.append(item);
+    }
+    card.append(list,el('p','在 Slack 使用 /gpu mine 管理预约。'+(facts.page.next_cursor?'这里只显示最近 10 条。':''),'muted small'));
+    return card;
+  }
+  async function refreshPersonalWorkspace() {
+    if(!state.session?.workspace_overview_available || $('workspace-detail').hidden)return;
+    const epoch=state.epoch, version=++workspaceVersion, node=$('workspace-node').value, period=$('workspace-period').value;
+    if(!node)return;
+    const current=()=>epoch===state.epoch && version===workspaceVersion && !$('workspace-detail').hidden;
+    $('workspace-status').textContent='正在读取…';
+    $('workspace-facts').replaceChildren();
+    $('workspace-facts').setAttribute('aria-busy','true');
+    $('workspace-refresh').disabled=true;
+    try {
+      const data=await request('/internal/members/workspace',{intent:'workspace_brief',node_id:node,period});
+      if(!current())return;
+      const sections=new Map(data.sections.map(section=>[section.tool,section]));
+      $('workspace-facts').replaceChildren(workspaceHardware(sections.get('vega.hardware.general')),workspaceUsage(sections.get('lyra.usage.mine')),workspaceReservations(sections.get('nova.reservations.mine')));
+      $('workspace-status').textContent=node+' · 更新于 '+new Date().toLocaleTimeString('zh-CN');
+    } catch(error) {
+      if(current())$('workspace-status').textContent=error.status===401?'登录已过期，请重新登录。':'暂时无法读取，请刷新重试。';
+    } finally {
+      if(current()){$('workspace-facts').setAttribute('aria-busy','false');$('workspace-refresh').disabled=false;}
+    }
+  }
+  $('workspace-toggle').addEventListener('click',()=>{
+    const open=$('workspace-detail').hidden;
+    $('workspace-detail').hidden=!open;
+    $('workspace-toggle').setAttribute('aria-expanded',String(open));
+    $('workspace-toggle-hint').textContent=open?'收起':'展开查看';
+    if(open)refreshPersonalWorkspace();
+    else {workspaceVersion++;$('workspace-refresh').disabled=false;$('workspace-facts').setAttribute('aria-busy','false');}
+  });
+  $('workspace-filters').addEventListener('submit',event=>{event.preventDefault();refreshPersonalWorkspace();});
+  for(const id of ['workspace-node','workspace-period'])$(id).addEventListener('change',refreshPersonalWorkspace);
   const shortDate=value=>value.slice(5).replace('-','/');
   const svgNs='http://www.w3.org/2000/svg';
   const iconPaths={
