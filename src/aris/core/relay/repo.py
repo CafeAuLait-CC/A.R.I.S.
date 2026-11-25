@@ -1,7 +1,8 @@
 from collections.abc import Sequence
 from datetime import datetime
+from typing import cast
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from aris.core.events import DomainEvent, OutboxEntry
@@ -81,3 +82,23 @@ class EventRelayRepository:
 
     def inbox(self, delivery: EventDelivery) -> ConsumerInbox | None:
         return self.session.get(ConsumerInbox, (delivery.consumer_id, delivery.event_id))
+
+    def next_due_at(self, consumer_ids: Sequence[str]) -> datetime | None:
+        if not consumer_ids:
+            return None
+        return cast(
+            datetime | None,
+            self.session.scalar(
+                select(
+                    func.min(
+                        case(
+                            (EventDelivery.state == "queued", EventDelivery.available_at),
+                            else_=EventDelivery.lease_expires_at,
+                        )
+                    )
+                ).where(
+                    EventDelivery.consumer_id.in_(consumer_ids),
+                    EventDelivery.state.in_(("queued", "running")),
+                )
+            ),
+        )

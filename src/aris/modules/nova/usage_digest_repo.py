@@ -12,6 +12,9 @@ class WeeklyDigestRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def event(self, id: str) -> DomainEvent | None:
+        return self.session.get(DomainEvent, id, populate_existing=True)
+
     def request_event(self, summary: WeeklyDigestSummary, event: DomainEvent) -> None:
         if self.session.get_bind().dialect.name == "postgresql":
             self.session.execute(

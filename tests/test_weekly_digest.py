@@ -241,7 +241,7 @@ def test_delivery_cli_paused_mode_never_connects_or_sends(tmp_path, monkeypatch,
         raise AssertionError("Paused delivery connected to a database")
 
     monkeypatch.setattr(operator, "build_engine", forbidden)
-    for action in ("--validate", "--send-once"):
+    for action in ("--validate", "--send-once", "--process-events-once"):
         assert operator.main(["--config", str(path), action]) == 0
     assert not (tmp_path / "not-created.db").exists()
     output = capsys.readouterr()

@@ -1,14 +1,18 @@
-"""Explicit saved-report preview, enqueue and single-attempt private Slack delivery."""
+"""Saved-report preview and explicitly scoped, event-driven Slack delivery."""
 
 import argparse
 import json
 import sys
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
+from threading import Event
 from uuid import UUID
 
-from pydantic import Field, SecretStr, ValidationError, model_validator
+from pydantic import AwareDatetime, Field, JsonValue, SecretStr, ValidationError, model_validator
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
 
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
@@ -20,9 +24,13 @@ from aris.core.db import build_engine, check_database, session_factory
 from aris.core.notifications.dispatch import NotificationDispatcher
 from aris.core.notifications.schemas import NotificationLimits
 from aris.core.notifications.service import NotificationService
+from aris.core.relay.schemas import RelayLimits
+from aris.core.relay.service import EventRelay
+from aris.core.time import utc
 from aris.interfaces.slack.notifications import SlackNotificationTransport
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
+from aris.modules.nova.usage_digest_consumer import WeeklyDigestConsumer
 from aris.modules.nova.usage_digest_schemas import EnqueueWeeklyDigest, WeeklyDigestSelection
 from aris.modules.nova.usage_digest_service import WeeklyDigestService, WeeklyDigestTemplate
 
@@ -37,6 +45,9 @@ class WeeklyDigestConfig(AccessContract):
     plan_ids: tuple[UUID, ...] = Field(default=(), max_length=8)
     slack_settings: Path | None = None
     notification_limits: NotificationLimits
+    automatic_after: AwareDatetime | None = None
+    node_recipient_user_ids: tuple[UUID, ...] = Field(default=(), max_length=64)
+    relay_limits: RelayLimits | None = None
 
     @model_validator(mode="after")
     def explicit_scope(self) -> "WeeklyDigestConfig":
@@ -57,7 +68,143 @@ class WeeklyDigestConfig(AccessContract):
             raise ValueError("weekly delivery requires an explicit persistent database")
         if any(not node or len(node) > 128 for node in self.node_ids):
             raise ValueError("weekly delivery nodes are invalid")
+        if len(set(self.node_recipient_user_ids)) != len(self.node_recipient_user_ids) or not set(
+            self.node_recipient_user_ids
+        ).issubset(self.recipient_user_ids):
+            raise ValueError("node report recipients must be a unique subset of the delivery scope")
+        if self.automatic_after is not None and (not self.plan_ids or self.relay_limits is None):
+            raise ValueError("automatic delivery requires explicit plans and relay budgets")
+        if self.automatic_after is not None and len(self.recipient_user_ids) > 32:
+            raise ValueError("automatic delivery exceeds the consumer registration budget")
         return self
+
+
+class WeeklyDigestRunner:
+    """Wake on a saved report, process restart, or an actual pending retry deadline."""
+
+    def __init__(self, relay: EventRelay, dispatcher: NotificationDispatcher) -> None:
+        self.relay, self.dispatcher = relay, dispatcher
+        self.clock = dispatcher.service.now
+        self.wakeup = Event()
+
+    def notify(self) -> None:
+        self.wakeup.set()
+
+    def drain(self) -> tuple[dict[str, JsonValue], datetime | None]:
+        published = processed = delivered = attention = 0
+        more = False
+        for _ in range(64):
+            publication = self.relay.publish_once()
+            published += publication.published
+            if not publication.published:
+                break
+        else:
+            more = True
+        for _ in range(128):
+            delivery = self.relay.run_once()
+            if delivery is None:
+                break
+            processed += delivery.state == "processed"
+            attention += delivery.state in {"dead", "lost_claim"}
+        else:
+            more = True
+        for _ in range(128):
+            notice = self.dispatcher.run_once()
+            if notice is None:
+                break
+            delivered += notice.state == "delivered"
+            attention += notice.state in {"failed", "uncertain", "lost_claim"}
+        else:
+            more = True
+        deadlines = [
+            due
+            for due in (self.relay.next_due_at(), self.dispatcher.next_due_at())
+            if due is not None
+        ]
+        if more:
+            deadlines.append(self.clock())
+        due = min(deadlines) if deadlines else None
+        return {
+            "state": "weekly_digest_processed",
+            "published": published,
+            "processed": processed,
+            "delivered": delivered,
+            "needs_attention": bool(attention),
+            "next_due_at": due.isoformat() if due is not None else None,
+        }, due
+
+    def run(
+        self, stopping: Callable[[], bool], emit: Callable[[dict[str, JsonValue]], None]
+    ) -> None:
+        failures = 0
+        while not stopping():
+            # Clear before processing so a report committed during the drain is not lost.
+            self.wakeup.clear()
+            try:
+                result, due = self.drain()
+                failures = 0
+            except (DomainError, SQLAlchemyError):
+                failures += 1
+                due = self.clock() + timedelta(seconds=60) if failures < 3 else None
+                result = {
+                    "state": "weekly_digest_retry" if due else "weekly_digest_paused",
+                    "needs_attention": True,
+                }
+            emit(result)
+            if stopping():
+                break
+            self.wakeup.wait(max(0.0, (due - self.clock()).total_seconds()) if due else None)
+
+
+def automatic_runner(
+    config: WeeklyDigestConfig,
+    sessions: sessionmaker[Session],
+    *,
+    clock: Callable[[], datetime] | None = None,
+) -> WeeklyDigestRunner:
+    if not config.enabled or config.automatic_after is None or config.relay_limits is None:
+        raise ValueError("automatic weekly delivery is not enabled")
+    if config.slack_settings is None:
+        raise ValueError("automatic weekly delivery requires Slack settings")
+    slack = read_private(config.slack_settings, LocalSlackSettings).settings()
+    if slack.team_id != config.namespace.namespace:
+        raise ValueError("automatic weekly delivery workspace differs")
+    notifications = NotificationService(
+        sessions,
+        config.namespace,
+        [WeeklyDigestTemplate()],
+        clock=clock,
+        recipient_user_ids=frozenset(config.recipient_user_ids),
+    )
+    service = WeeklyDigestService(
+        notifications,
+        UsageWindowReader(sessions, personal_node_projection=True, clock=clock),
+        CoverageScheduleReader(
+            sessions, config.plan_ids, include_node_for_personal=True, clock=clock
+        ),
+    )
+    relay = EventRelay(
+        sessions,
+        [
+            WeeklyDigestConsumer(
+                service,
+                config.operator_user_id,
+                recipient,
+                "node" if recipient in config.node_recipient_user_ids else "mine",
+                config.node_ids,
+                utc(config.automatic_after),
+            )
+            for recipient in config.recipient_user_ids
+        ],
+        config.relay_limits,
+        clock=clock,
+    )
+    return WeeklyDigestRunner(
+        relay,
+        NotificationDispatcher(
+            notifications, config.notification_limits, SlackNotificationTransport(slack)
+        ),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -68,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--preview", type=Path, metavar="SELECTION")
     action.add_argument("--enqueue", type=Path, metavar="REVIEWED_REQUEST")
     action.add_argument("--send-once", action="store_true")
+    action.add_argument("--process-events-once", action="store_true")
     args = parser.parse_args(argv)
     engine = None
     try:
@@ -86,6 +234,11 @@ def main(argv: list[str] | None = None) -> int:
         engine = build_engine(config.database_url.get_secret_value())
         check_database(engine)
         sessions = session_factory(engine)
+        if args.process_events_once:
+            runner = automatic_runner(config, sessions)
+            event_result, _ = runner.drain()
+            print(json.dumps(event_result))
+            return int(bool(event_result["needs_attention"]))
         notifications = NotificationService(
             sessions,
             config.namespace,

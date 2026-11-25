@@ -29,6 +29,7 @@ from aris.apps.composition.lyra_coverage import (
 )
 from aris.apps.composition.weekly_retention import preview_week_retention
 from aris.apps.ops.identity import read_private
+from aris.apps.ops.weekly_digest import WeeklyDigestConfig, WeeklyDigestRunner, automatic_runner
 from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
@@ -52,6 +53,7 @@ class WeeklyCoverageConfig(AccessContract):
     poll_seconds: int = Field(default=5, ge=1, le=60, strict=True)
     prefix_proofs_per_tick: int = Field(default=1, ge=1, le=8, strict=True)
     transaction_timeout_ms: int = Field(default=300000, ge=1000, le=300000, strict=True)
+    weekly_digest_config: Path | None = None
 
     @model_validator(mode="after")
     def explicit_target(self) -> "WeeklyCoverageConfig":
@@ -235,6 +237,7 @@ def run_periodic(
     schedules: CoverageScheduleService,
     stop_requested: Callable[[], bool],
     emit: Callable[[dict[str, JsonValue]], None],
+    digests: WeeklyDigestRunner | None = None,
 ) -> int:
     shutdown = Event()
     output_lock = Lock()
@@ -259,6 +262,16 @@ def run_periodic(
                             "consecutive_failures": failures,
                         }
                     )
+            plans = result.get("plans")
+            if (
+                digests is not None
+                and isinstance(plans, list)
+                and any(
+                    isinstance(item, dict) and item.get("state") == "daily_report_saved"
+                    for item in plans
+                )
+            ):
+                digests.notify()
             if failures >= MAX_PLAN_FAILURES:
                 return True
             if result.get("made_progress") and not failures:
@@ -267,8 +280,9 @@ def run_periodic(
         return bool(failures)
 
     needs_attention = False
-    with ThreadPoolExecutor(max_workers=len(config.plans)) as pool:
+    with ThreadPoolExecutor(max_workers=len(config.plans) + (digests is not None)) as pool:
         workers = [pool.submit(run_plan, plan) for plan in config.plans]
+        digest_worker = pool.submit(digests.run, stopping, emit) if digests is not None else None
         pending = set(workers)
         try:
             while pending and not stop_requested():
@@ -278,6 +292,10 @@ def run_periodic(
                     needs_attention |= worker.result()
         finally:
             shutdown.set()
+            if digests is not None:
+                digests.notify()
+        if digest_worker is not None:
+            digest_worker.result()
     for worker in pending:
         needs_attention |= worker.result()
     return int(needs_attention)
@@ -548,11 +566,23 @@ def main(argv: list[str] | None = None) -> int:
             for value in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(value, request_stop)
             if args.from_daily_week is None:
+                digests = None
+                if config.weekly_digest_config is not None:
+                    delivery = read_private(config.weekly_digest_config, WeeklyDigestConfig)
+                    if (
+                        delivery.database_url != config.database_url
+                        or set(delivery.plan_ids) != {plan.id for plan in config.plans}
+                        or set(delivery.node_ids)
+                        != {plan.calendar.scope.id for plan in config.plans}
+                    ):
+                        raise ValueError("weekly delivery differs from the reporting scope")
+                    digests = automatic_runner(delivery, schedules.sessions)
                 return run_periodic(
                     config,
                     schedules,
                     lambda: stop_requested,
                     lambda result: print(json.dumps(result), flush=True),
+                    digests,
                 )
         while True:
             result = run_tick(

@@ -377,7 +377,19 @@ def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
 
     monkeypatch.setattr(operator, "Event", CalendarWait)
     monkeypatch.setattr(operator, "run_tick", tick)
-    assert run_periodic(config, schedules, external_stop.is_set, lambda _: None) == 0
+
+    class Digests:
+        notifications = 0
+
+        def notify(self):
+            self.notifications += 1
+
+        def run(self, stopping, emit):
+            pass
+
+    digests = Digests()
+    assert run_periodic(config, schedules, external_stop.is_set, lambda _: None, digests) == 0
+    assert digests.notifications == 2  # One committed week and one normal shutdown wake.
     assert delays == [21600, 60, 60, 86280]
     assert next(expected_ticks, None) is None
 

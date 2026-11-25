@@ -71,6 +71,8 @@ def test_wrong_notification_worker_cannot_claim_prepare_or_complete_foreign_work
         clock["now"] = claim.lease_expires_at + timedelta(seconds=1)
     wrong = foreign_dispatcher(notification_state, change)
     before = snapshot(sessions)
+    assert wrong.next_due_at() is None
+    assert dispatcher.next_due_at() is not None
     assert wrong.claim() is None
     if claim is not None:
         assert wrong.prepare(claim).state == "lost_claim"
@@ -87,6 +89,7 @@ def test_wrong_notification_worker_cannot_claim_prepare_or_complete_foreign_work
         assert dispatcher.run_once().state == "uncertain"
     with sessions() as session:
         assert session.get(NotificationOutbox, str(handle.notification_id)).attempts == 1
+    assert dispatcher.next_due_at() is None
     assert len(transport.sent) == (1 if phase == "queued" else 0)
 
 

@@ -1,6 +1,7 @@
 """Prepare explicit saved weekly summaries for a bounded set of registered recipients."""
 
 from datetime import UTC, datetime, time, timedelta
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from pydantic import JsonValue
@@ -86,8 +87,44 @@ class WeeklyDigestService:
             raise ValueError("weekly digest services require one transaction owner")
         if notifications.recipient_user_ids is None:
             raise ValueError("weekly digest delivery requires explicit recipients")
+        if set(notifications.templates) != {WeeklyDigestTemplate.definition.template_id}:
+            raise ValueError("weekly digest delivery requires its own notification registry")
         self.notifications, self.windows, self.weeks = notifications, windows, weeks
         self.sessions = notifications.sessions
+        self.notifications.delivery_guard = self.require_delivery_in_transaction
+
+    def require_delivery_in_transaction(
+        self, db: Session, recipient_user_id: UUID, event_id: UUID
+    ) -> None:
+        """Recheck read access before the dispatcher performs external I/O."""
+        event = WeeklyDigestRepository(db).event(str(event_id))
+        if event is None or event.event_type != "nova.usage.weekly_digest_requested":
+            raise DomainError("NOTIFICATION_CHANGED", "Digest request is missing", 409)
+        selection = WeeklyDigestSelection.model_validate(event.payload["source"])
+        if selection.event_id != event_id or selection.recipient_user_id != recipient_user_id:
+            raise DomainError("NOTIFICATION_CHANGED", "Digest recipient differs", 409)
+        actor = ActorContext(actor_id=event.actor, request_id=event.correlation_id)
+        self._require_operator(db, actor, selection)
+        self._require_recipient(db, actor, selection)
+
+    def _require_recipient(
+        self, db: Session, operator: ActorContext, selected: WeeklyDigestSelection
+    ) -> None:
+        recipient = ActorContext(
+            actor_id=selected.recipient_user_id, request_id=operator.request_id
+        )
+        if selected.source == "window":
+            self.windows.require_in_transaction(
+                db,
+                recipient,
+                selected.node_id,
+                selected.recipient_user_id if selected.mode == "mine" else None,
+                selected.mode,
+            )
+        else:
+            if self.weeks is None:
+                raise DomainError("NOT_CONFIGURED", "Weekly reports are not configured", 503)
+            self.weeks.require_report_in_transaction(db, recipient, selected.node_id, selected.mode)
 
     def _require_operator(
         self, db: Session, actor: ActorContext, selection: WeeklyDigestSelection
@@ -112,7 +149,7 @@ class WeeklyDigestService:
         if not self.notifications.permits_recipient(str(selection.recipient_user_id)):
             raise DomainError("PERMISSION_DENIED", "Recipient is outside this delivery scope", 403)
 
-    def _summary(
+    def preview_in_transaction(
         self, db: Session, operator: ActorContext, selection: WeeklyDigestSelection
     ) -> WeeklyDigestSummary:
         self._require_operator(db, operator, selection)
@@ -170,70 +207,62 @@ class WeeklyDigestService:
         try:
             with self.sessions() as db:
                 transaction_budget(db, 200, 2000, 15000)
-                return self._summary(db, operator, selection)
+                return self.preview_in_transaction(db, operator, selection)
         except DBAPIError as error:
             raise DomainError(
                 database_failure(error), "Weekly digest is unavailable", 503
             ) from None
 
-    def enqueue(self, operator: ActorContext, request: EnqueueWeeklyDigest) -> NotificationHandle:
+    def enqueue_in_transaction(
+        self, db: Session, operator: ActorContext, request: EnqueueWeeklyDigest
+    ) -> NotificationHandle:
+        """The relay owns the transaction, including its inbox and this intent."""
         request = EnqueueWeeklyDigest.model_validate(request.model_dump(mode="json"))
+        summary = self.preview_in_transaction(db, operator, request.selection)
+        if summary.fingerprint != request.expected_summary_fingerprint:
+            raise DomainError("CONFLICT", "Weekly digest changed; preview it again", 409)
+        selected = summary.selection
+        now = self.notifications.now()
+        with transaction_savepoint(db):
+            WeeklyDigestRepository(db).request_event(
+                summary,
+                DomainEvent(
+                    event_id=str(selected.event_id),
+                    event_type="nova.usage.weekly_digest_requested",
+                    event_version=1,
+                    aggregate_type="saved_weekly_usage_digest",
+                    aggregate_id=str(selected.id),
+                    aggregate_version=1,
+                    occurred_at=now,
+                    recorded_at=now,
+                    actor=str(operator.actor_id),
+                    correlation_id=operator.request_id,
+                    causation_id=str(selected.id),
+                    payload={
+                        "source": selected.model_dump(mode="json"),
+                        "summary_fingerprint": summary.fingerprint,
+                    },
+                ),
+            )
+            result = self.notifications.enqueue(
+                db,
+                NotificationIntent(
+                    event_id=selected.event_id,
+                    recipient_user_id=selected.recipient_user_id,
+                    template_id=WeeklyDigestTemplate.definition.template_id,
+                    parameters=summary.model_dump(mode="json"),
+                    request_id=operator.request_id,
+                ),
+            )
+        self._require_operator(db, operator, selected)
+        self._require_recipient(db, operator, selected)
+        return result
+
+    def enqueue(self, operator: ActorContext, request: EnqueueWeeklyDigest) -> NotificationHandle:
         try:
             with self.sessions() as db:
                 transaction_budget(db, 200, 2000, 15000)
-                summary = self._summary(db, operator, request.selection)
-                if summary.fingerprint != request.expected_summary_fingerprint:
-                    raise DomainError("CONFLICT", "Weekly digest changed; preview it again", 409)
-                selected = summary.selection
-                now = self.notifications.now()
-                with transaction_savepoint(db):
-                    WeeklyDigestRepository(db).request_event(
-                        summary,
-                        DomainEvent(
-                            event_id=str(selected.event_id),
-                            event_type="nova.usage.weekly_digest_requested",
-                            event_version=1,
-                            aggregate_type="saved_weekly_usage_digest",
-                            aggregate_id=str(selected.id),
-                            aggregate_version=1,
-                            occurred_at=now,
-                            recorded_at=now,
-                            actor=str(operator.actor_id),
-                            correlation_id=operator.request_id,
-                            causation_id=str(selected.id),
-                            payload={
-                                "source": selected.model_dump(mode="json"),
-                                "summary_fingerprint": summary.fingerprint,
-                            },
-                        ),
-                    )
-                    result = self.notifications.enqueue(
-                        db,
-                        NotificationIntent(
-                            event_id=selected.event_id,
-                            recipient_user_id=selected.recipient_user_id,
-                            template_id=WeeklyDigestTemplate.definition.template_id,
-                            parameters=summary.model_dump(mode="json"),
-                            request_id=operator.request_id,
-                        ),
-                    )
-                self._require_operator(db, operator, selected)
-                recipient = ActorContext(
-                    actor_id=selected.recipient_user_id, request_id=operator.request_id
-                )
-                if selected.source == "window":
-                    self.windows.require_in_transaction(
-                        db,
-                        recipient,
-                        selected.node_id,
-                        selected.recipient_user_id if selected.mode == "mine" else None,
-                        selected.mode,
-                    )
-                else:
-                    assert self.weeks is not None
-                    self.weeks.require_report_in_transaction(
-                        db, recipient, selected.node_id, selected.mode
-                    )
+                result = self.enqueue_in_transaction(db, operator, request)
                 commit_owned_transaction(db)
                 return result
         except DBAPIError as error:

@@ -404,6 +404,16 @@ class EventRelay:
         claimed = self.claim()
         return self.execute(claimed) if isinstance(claimed, DeliveryClaim) else claimed
 
+    def next_due_at(self) -> datetime | None:
+        """A caller can wait for a pending retry or lease without idle polling."""
+        try:
+            with self.sessions() as session:
+                self._budget(session)
+                due = EventRelayRepository(session).next_due_at(sorted(self.registry))
+                return utc(due) if due is not None else None
+        except DBAPIError:
+            raise DomainError("RELAY_UNAVAILABLE", "Delivery deadline unavailable", 503) from None
+
     def replay(
         self,
         session: Session,

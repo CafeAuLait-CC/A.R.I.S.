@@ -50,10 +50,12 @@ class NotificationService:
         *,
         clock: Callable[[], datetime] | None = None,
         recipient_user_ids: frozenset[UUID] | None = None,
+        delivery_guard: Callable[[Session, UUID, UUID], None] | None = None,
     ) -> None:
         if recipient_user_ids is not None and len(recipient_user_ids) > 64:
             raise ValueError("notification recipient scope exceeds its explicit budget")
         self.recipient_user_ids = recipient_user_ids
+        self.delivery_guard = delivery_guard
         self.sessions, self.namespace = sessions, namespace
         self.access = AccessService(sessions)
         self.clock = clock or (lambda: datetime.now(UTC))
@@ -160,6 +162,8 @@ class NotificationService:
                 raise DomainError(
                     "RECIPIENT_CHANGED", "Notification recipient binding changed", 409
                 )
+            if self.delivery_guard is not None:
+                self.delivery_guard(session, UUID(record.recipient_user_id), UUID(record.event_id))
             return content
         except (ValueError, TypeError, OverflowError):
             raise DomainError(

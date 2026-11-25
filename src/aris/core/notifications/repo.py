@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -14,6 +14,32 @@ from aris.core.notifications.query_schemas import UncertainNotificationsQuery
 class NotificationRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def next_due_at(
+        self,
+        *,
+        namespace: IdentityNamespace,
+        template_ids: tuple[str, ...],
+        recipient_user_ids: tuple[str, ...] | None = None,
+    ) -> datetime | None:
+        statement = select(
+            func.min(
+                case(
+                    (NotificationOutbox.state == "queued", NotificationOutbox.available_at),
+                    else_=NotificationOutbox.lease_expires_at,
+                )
+            )
+        ).where(
+            NotificationOutbox.provider == namespace.provider,
+            NotificationOutbox.namespace == namespace.namespace,
+            NotificationOutbox.template_id.in_(template_ids),
+            NotificationOutbox.state.in_(("queued", "running")),
+        )
+        if recipient_user_ids is not None:
+            statement = statement.where(
+                NotificationOutbox.recipient_user_id.in_(recipient_user_ids)
+            )
+        return cast(datetime | None, self.session.scalar(statement))
 
     def add_or_existing(self, values: dict[str, Any]) -> tuple[NotificationOutbox, bool]:
         insert = sqlite_insert if self.session.get_bind().dialect.name == "sqlite" else pg_insert
