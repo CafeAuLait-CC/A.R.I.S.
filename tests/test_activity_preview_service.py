@@ -18,6 +18,7 @@ from aris.modules.lyra.reporting_gap_history_models import (
 )
 from aris.modules.lyra.reporting_gap_history_repo import ReportingGapHistoryRepository
 from aris.modules.lyra.reporting_gap_history_service import ReportingGapHistoryService
+from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.vega.models import AgentMessage
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
@@ -318,6 +319,144 @@ def test_postgresql_reporting_gap_scan_compare_and_set_does_not_double_advance(
     assert retry.uncertain_clock_pairs == successful[0].uncertain_clock_pairs
     assert retry.state == "caught_up" and retry.saved == retry.already_saved == 0
     assert len(history.latest(actor, SOURCE)) == successful[0].saved
+
+
+def test_received_silence_is_saved_once_and_recovery_uses_original_gap_history(
+    preview_source, monkeypatch
+):
+    preview, source, actor, readings = preview_source
+    history = ReportingGapHistoryService(preview)
+    assert history.scan_next(actor, SOURCE, first_seq=3).state == "caught_up"
+    with source.sessions() as db:
+        original = ReportingGapHistoryRepository(db).position(SOURCE)
+    assert original is not None and "open_received_gap" not in canonical_trace(original)
+    baseline = history.latest(actor, SOURCE)
+    now = {"at": original.last_report.received_at + timedelta(seconds=179)}
+    history.clock = lambda: now["at"]
+    source.clock = lambda: now["at"] + timedelta(seconds=1)
+    assert not history.scan_next(
+        actor, SOURCE, first_seq=3, detect_received_silence=True
+    ).received_silence
+    with source.sessions() as db:
+        assert ReportingGapHistoryRepository(db).position(SOURCE) == original
+    now["at"] += timedelta(seconds=1)
+    assert history.scan_next(
+        actor, SOURCE, first_seq=3, detect_received_silence=True
+    ).received_silence
+    with source.sessions() as db:
+        opened = ReportingGapHistoryRepository(db).position(SOURCE)
+    assert opened.open_received_gap.detected_at == now["at"]
+    now["at"] += timedelta(seconds=30)
+
+    def no_update(conn, cursor, statement, *args):
+        assert statement.lstrip().split(None, 1)[0].upper() not in {"UPDATE", "INSERT", "DELETE"}
+
+    engine = source.sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", no_update)
+    try:
+        assert history.scan_next(
+            actor, SOURCE, first_seq=3, detect_received_silence=True
+        ).received_silence
+        assert history.current_reception(actor, SOURCE).state == "receiving_silence"
+    finally:
+        event.remove(engine, "before_cursor_execute", no_update)
+    assert history.latest(actor, SOURCE) == baseline
+    with source.sessions() as db:
+        assert ReportingGapHistoryRepository(db).position(SOURCE) == opened
+    assert beat(readings[0][4], heartbeat(seq=8)).status_code == 200
+    with source.sessions.begin() as db:
+        db.execute(update(AgentMessage).where(AgentMessage.seq == 8).values(received_at=now["at"]))
+    assert history.current_reception(actor, SOURCE).state == "catching_up"
+    recovered = history.scan_next(actor, SOURCE, first_seq=3, detect_received_silence=True)
+    assert not recovered.received_silence and recovered.saved == 1
+    with source.sessions() as db:
+        closed = ReportingGapHistoryRepository(db).position(SOURCE)
+    assert closed.open_received_gap is None and "open_received_gap" not in canonical_trace(closed)
+    assert history.current_reception(actor, SOURCE).state == "no_open_gap"
+    assert len(history.latest(actor, SOURCE)) == len(baseline) + 1
+    assert history.latest(actor, SOURCE)[0].gap.large_received_interval
+
+
+def test_reception_silence_waits_for_scan_and_rolls_back_failed_detection(
+    preview_source, monkeypatch
+):
+    preview, source, actor, _ = preview_source
+    history = ReportingGapHistoryService(preview)
+    first = history.scan_next(actor, SOURCE, first_seq=3, max_messages=1)
+    assert first.state == "more"
+    with source.sessions() as db:
+        original = ReportingGapHistoryRepository(db).position(SOURCE)
+    now = {"at": original.last_report.received_at + timedelta(hours=1)}
+    history.clock = lambda: now["at"]
+    assert history.current_reception(actor, SOURCE).state == "catching_up"
+    assert not history.scan_next(
+        actor, SOURCE, first_seq=3, detect_received_silence=True
+    ).received_silence
+    with source.sessions() as db:
+        caught_up = ReportingGapHistoryRepository(db).position(SOURCE)
+    now["at"] = caught_up.last_report.received_at - timedelta(seconds=1)
+    assert history.current_reception(actor, SOURCE).state == "clock_uncertain"
+    assert not history.scan_next(
+        actor, SOURCE, first_seq=3, detect_received_silence=True
+    ).received_silence
+    now["at"] = caught_up.last_report.received_at + timedelta(seconds=200)
+    advance = ReportingGapHistoryRepository.advance
+
+    def broken(repo, *args):
+        advance(repo, *args)
+        raise DomainError("RETRYABLE_DATABASE_ERROR", "fixture after silence marker write", 503)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ReportingGapHistoryRepository, "advance", broken)
+        with pytest.raises(DomainError, match="fixture after silence"):
+            history.scan_next(actor, SOURCE, first_seq=3, detect_received_silence=True)
+    with source.sessions() as db:
+        assert ReportingGapHistoryRepository(db).position(SOURCE) == caught_up
+    assert history.scan_next(
+        actor, SOURCE, first_seq=3, detect_received_silence=True
+    ).received_silence
+    now["at"] -= timedelta(seconds=1)
+    assert history.current_reception(actor, SOURCE).state == "clock_uncertain"
+
+
+def test_postgresql_concurrent_received_silence_preserves_one_first_detection(
+    preview_source, monkeypatch
+):
+    preview, source, actor, _ = preview_source
+    if source.sessions.kw["bind"].dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL reception marker CAS")
+    history = ReportingGapHistoryService(preview)
+    history.scan_next(actor, SOURCE, first_seq=3)
+    with source.sessions() as db:
+        original = ReportingGapHistoryRepository(db).position(SOURCE)
+    at = original.last_report.received_at + timedelta(seconds=200)
+    history.clock = lambda: at
+    ready = Barrier(2, timeout=8)
+    advance = ReportingGapHistoryRepository.advance
+
+    def race(repo, *args):
+        ready.wait()
+        return advance(repo, *args)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as workers:
+        patch.setattr(ReportingGapHistoryRepository, "advance", race)
+        jobs = [
+            workers.submit(
+                history.scan_next, actor, SOURCE, first_seq=3, detect_received_silence=True
+            )
+            for _ in range(2)
+        ]
+        results = []
+        for job in jobs:
+            try:
+                results.append(job.result(timeout=12))
+            except DomainError as error:
+                assert error.code == "RETRYABLE_DATABASE_ERROR"
+    assert len(results) == 1 and results[0].received_silence
+    with source.sessions() as db:
+        assert (
+            ReportingGapHistoryRepository(db).position(SOURCE).open_received_gap.detected_at == at
+        )
 
 
 def test_postgresql_activity_preview_fixed_snapshot_ignores_later_gap_fill_and_recovers_after_lock(

@@ -1,7 +1,7 @@
 """Persist only abnormal pairs from a verified archived reporting range."""
 
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import chain
 
 from sqlalchemy import text
@@ -19,11 +19,13 @@ from aris.modules.lyra.activity_preview_service import ActivityPreviewService
 from aris.modules.lyra.reporting_gap_history_repo import ReportingGapHistoryRepository
 from aris.modules.lyra.reporting_gap_history_schemas import (
     MAX_SAVED_GAPS,
+    OpenReceivedReportingGap,
     ReportingGapCapture,
     ReportingGapScan,
     ReportingGapScanPosition,
     ReportingPrefixPosition,
     ReportingPrefixScan,
+    ReportingReceiveStatus,
     StoredReportingGap,
 )
 from aris.modules.lyra.reporting_gaps import (
@@ -156,6 +158,7 @@ class ReportingGapHistoryService:
         *,
         first_seq: int,
         max_messages: int = MAX_SAVED_GAPS,
+        detect_received_silence: bool = False,
     ) -> ReportingGapScan:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
         source = UsageArchiveHeadQuery.model_validate(source.model_dump(mode="json"))
@@ -164,6 +167,7 @@ class ReportingGapHistoryService:
             or not 1 <= first_seq <= MAX_ARCHIVE_SEQ
             or type(max_messages) is not int
             or not 1 <= max_messages <= MAX_SAVED_GAPS
+            or type(detect_received_silence) is not bool
         ):
             raise DomainError("VALIDATION_ERROR", "Select a bounded reporting scan", 422)
         request = self._permission(actor, source)
@@ -182,6 +186,13 @@ class ReportingGapHistoryService:
                     if previous.first_seq != first_seq or after > head:
                         raise DomainError("CONFLICT", "Reporting scan origin or head differs", 409)
                 if after >= head:
+                    if previous is not None and detect_received_silence:
+                        opened = self._received_silence(previous)
+                        if opened != previous:
+                            repository.advance(opened, previous)
+                            self.access.require_in_transaction(db, request)
+                            commit_owned_transaction(db)
+                            previous = opened
                     self.access.require_in_transaction(db, request)
                     return ReportingGapScan(
                         source=source,
@@ -193,6 +204,8 @@ class ReportingGapHistoryService:
                         saved=0,
                         already_saved=0,
                         uncertain_clock_pairs=uncertain,
+                        received_silence=previous is not None
+                        and previous.open_received_gap is not None,
                     )
                 page = self.preview.source.reporting_page_in_transaction(
                     db,
@@ -246,6 +259,76 @@ class ReportingGapHistoryService:
                     already_saved=len(records) - saved,
                     uncertain_clock_pairs=uncertain,
                 )
+        except DBAPIError as error:
+            raise self._failure(error) from None
+
+    def _received_silence(self, position: ReportingGapScanPosition) -> ReportingGapScanPosition:
+        now = self.clock()
+        if position.open_received_gap is not None or (
+            now - position.last_report.received_at
+            < timedelta(seconds=DEFAULT_REPORTING_GAP_SECONDS)
+        ):
+            return position
+        draft = position.model_copy(
+            update={
+                "open_received_gap": OpenReceivedReportingGap(
+                    detected_at=now, threshold_seconds=DEFAULT_REPORTING_GAP_SECONDS
+                ),
+                "fingerprint": "0" * 64,
+            }
+        )
+        return ReportingGapScanPosition.model_validate(
+            {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
+        )
+
+    def current_reception(
+        self, actor: ActorContext, source: UsageArchiveHeadQuery
+    ) -> ReportingReceiveStatus:
+        """Stored ongoing reception gap; neither an offline diagnosis nor hardware status."""
+        actor = ActorContext.model_validate(actor.model_dump(mode="json"))
+        source = UsageArchiveHeadQuery.model_validate(source.model_dump(mode="json"))
+        request = self._permission(actor, source)
+        try:
+            with self.sessions() as db, db.no_autoflush:
+                if db.get_bind().dialect.name == "postgresql":
+                    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                transaction_budget(db, 100, 1000, 3000)
+                self.access.require_in_transaction(db, request)
+                position = ReportingGapHistoryRepository(db).position(source)
+                now = self.clock()
+                result = ReportingReceiveStatus(state="not_assessed", read_at=now)
+                if position is not None:
+                    # Current projection metadata survives retired payloads; reading
+                    # saved history must never depend on reopening original packets.
+                    head = self.preview.source.retention_state_in_transaction(
+                        db, source
+                    ).highest_committed_seq
+                    through = int(position.last_report.seq)
+                    if through > head:
+                        raise DomainError("CONFLICT", "Reception source is behind its scan", 409)
+                    opened = position.open_received_gap
+                    state = (
+                        "catching_up"
+                        if through < head
+                        else "clock_uncertain"
+                        if position.last_report.received_at > now
+                        or (opened is not None and opened.detected_at > now)
+                        else "receiving_silence"
+                        if opened is not None
+                        else "no_open_gap"
+                    )
+                    result = ReportingReceiveStatus(
+                        state=state,
+                        last_received_at=position.last_report.received_at,
+                        detected_at=opened.detected_at if opened is not None else None,
+                        threshold_seconds=opened.threshold_seconds
+                        if opened is not None
+                        else DEFAULT_REPORTING_GAP_SECONDS,
+                        read_at=now,
+                    )
+                self.access.require_in_transaction(db, request)
+            self.access.require_permission(request)
+            return result
         except DBAPIError as error:
             raise self._failure(error) from None
 

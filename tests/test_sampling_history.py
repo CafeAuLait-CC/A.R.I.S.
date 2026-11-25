@@ -346,7 +346,11 @@ def test_sampling_worker_isolates_one_node_failure_and_keeps_existing_report_sca
         def scan_next(self, actor, source, **kwargs):
             reports.append(source.node_id)
             return SimpleNamespace(
-                state="caught_up", missing_seq=None, saved=0, model_dump_json=lambda: "{}"
+                state="caught_up",
+                missing_seq=None,
+                saved=0,
+                received_silence=False,
+                model_dump_json=lambda: "{}",
             )
 
     class Samples:

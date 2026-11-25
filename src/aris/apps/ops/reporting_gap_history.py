@@ -48,6 +48,7 @@ class GapHistoryWorkerConfig(GapHistoryDatabaseConfig):
     sources: tuple[ReportingScanBinding, ...] = Field(min_length=1, max_length=8)
     poll_seconds: int = Field(default=60, ge=1, le=300, strict=True)
     sampling_sources: tuple[ReportingScanBinding, ...] = Field(default=(), max_length=8)
+    detect_report_silence: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def distinct_nodes(self) -> "GapHistoryWorkerConfig":
@@ -79,7 +80,7 @@ def _run_scans(
     for requested in (signal.SIGINT, signal.SIGTERM):
         signal.signal(requested, stop)
     next_scan = dict.fromkeys((binding.source.node_id for binding in config.sources), 0.0)
-    previously: dict[str, tuple[str, int | None]] = {}
+    previously: dict[str, tuple[str, int | None, bool]] = {}
     gpu_next = dict.fromkeys((binding.source.node_id for binding in config.sampling_sources), 0.0)
     gpu_previous: dict[str, tuple[str, int | None]] = {}
     if config.sampling_sources and sampling is None:
@@ -92,13 +93,22 @@ def _run_scans(
             node = source.node_id
             if next_scan[node] > monotonic():
                 continue
-            state: tuple[str, int | None]
+            state: tuple[str, int | None, bool]
             try:
-                status = history.scan_next(
-                    actor, source, first_seq=binding.first_seq, max_messages=maximum
-                )
+                if config.detect_report_silence:
+                    status = history.scan_next(
+                        actor,
+                        source,
+                        first_seq=binding.first_seq,
+                        max_messages=maximum,
+                        detect_received_silence=True,
+                    )
+                else:
+                    status = history.scan_next(
+                        actor, source, first_seq=binding.first_seq, max_messages=maximum
+                    )
             except DomainError as error:
-                state = (error.code, None)
+                state = (error.code, None, False)
                 next_scan[node] = monotonic() + config.poll_seconds
                 if previously.get(node) != state:
                     print(
@@ -106,7 +116,7 @@ def _run_scans(
                         flush=True,
                     )
             else:
-                state = (status.state, status.missing_seq)
+                state = (status.state, status.missing_seq, status.received_silence)
                 next_scan[node] = (
                     monotonic() if status.state == "more" else monotonic() + config.poll_seconds
                 )

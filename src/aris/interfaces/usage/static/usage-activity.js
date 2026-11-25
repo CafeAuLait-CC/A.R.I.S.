@@ -11,7 +11,7 @@ window.createActivityUsage = ({el:$, request, lock, message, isBusy, selection, 
   const hardware=window.createHardwarePreview({el:$,text,stamp});
   function stamp(value){return new Intl.DateTimeFormat('zh-CN',{timeZone:timezone(),month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(value));}
   function reset(keepWindow=false){if(!keepWindow){windowEnd=null;historyCeiling=null;}hardware.reset();generation++;resetHistory();report=null;offset=0;$('activity-data').hidden=true;$('activity-rows').replaceChildren();$('activity-gaps').replaceChildren();$('activity-gpu').replaceChildren(new Option('全部 GPU',''));['title','range','quality','rule','fingerprint','page-note','packets','packet-note','frames','cache-note','groups','coverage'].forEach(id=>$(`activity-${id}`).textContent='');$('activity-evidence')?.removeAttribute('open');navigation(false);}
-  function resetHistory(){historyCursor=null;historyLoaded=false;historyCount=0;$('reporting-history').open=false;$('reporting-history-list').replaceChildren();$('reporting-history-note').textContent='展开后查看已保存的异常记录。';$('reporting-history-older').hidden=true;resetSampling();}
+  function resetHistory(){historyCursor=null;historyLoaded=false;historyCount=0;$('reporting-history').open=false;$('reporting-history-list').replaceChildren();$('reporting-history-current').textContent='';$('reporting-history-note').textContent='展开后查看已保存的异常记录。';$('reporting-history-older').hidden=true;resetSampling();}
   function resetSampling(){samplingCursor=null;samplingLoaded=false;samplingCount=0;$('sampling-history').open=false;$('sampling-history-list').replaceChildren();$('sampling-history-note').textContent='展开后查看已保存的采集故障与恢复。';$('sampling-history-older').hidden=true;}
   async function loadSampling(more=false){
     if(isBusy() || !active)return;
@@ -39,12 +39,17 @@ window.createActivityUsage = ({el:$, request, lock, message, isBusy, selection, 
     try{
       const result=await(await request('activity/query',input)).json();if(ticket!==generation || !active)return;
       if(!more){$('reporting-history-list').replaceChildren();historyCount=0;}
+      const current=result.current_reception;
+      const receptionNames={not_assessed:'当前接收状态尚未评估。',no_open_gap:'暂无进行中的报告接收中断记录。',catching_up:'新报告正在核对，当前中断状态暂不可判定。',clock_uncertain:'接收时间顺序异常，当前中断状态暂不可判定。'};
+      $('reporting-history-current').textContent=current?.state==='receiving_silence' && current.last_received_at
+        ? `尚未恢复的报告接收中断 · 最后接收 ${stamp(current.last_received_at)} · 已 ${interval(current.last_received_at,current.read_at)}。原因尚不能确定。`
+        : (receptionNames[current?.state] || receptionNames.not_assessed);
       const cards=result.items.map(item=>{const card=text('li','');card.append(text('strong',[item.large_report_interval?'报告间隔较长':'',item.large_received_interval?'收包间隔较长':''].filter(Boolean).join(' · ')),text('p',`报告 ${stamp(item.report_start_at)} → ${stamp(item.report_end_at)} · ${interval(item.report_start_at,item.report_end_at)}`),text('p',`接收 ${stamp(item.received_start_at)} → ${stamp(item.received_end_at)} · ${interval(item.received_start_at,item.received_end_at)}`,'muted'));return card;});
       $('reporting-history-list').append(...cards);historyCount+=cards.length;historyCursor=result.next_before_seq;historyLoaded=true;
       $('reporting-history-older').hidden=!historyCursor;
       $('reporting-history-note').textContent=historyCount ? `${result.node_id} · 已显示 ${historyCount} 条异常 · 查询于 ${stamp(result.read_at)}`:`${result.node_id} · 暂无已保存的上报异常记录。`;
       message('');
-    }catch(error){if(ticket===generation)message(error.message,true);}finally{if(ticket===generation)lock(false);}
+    }catch(error){if(ticket===generation){$('reporting-history-list').replaceChildren();$('reporting-history-current').textContent='当前接收状态未加载。';$('reporting-history-note').textContent='上报异常历史未加载。';$('reporting-history-older').hidden=true;historyCursor=null;historyLoaded=false;historyCount=0;message(error.message,true);}}finally{if(ticket===generation)lock(false);}
   }
   $('reporting-history').addEventListener('toggle',()=>{if($('reporting-history').open && !historyLoaded)loadHistory();});
   $('reporting-history-refresh').addEventListener('click',()=>loadHistory());

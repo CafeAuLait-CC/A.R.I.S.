@@ -11,6 +11,7 @@ from aris.core.commands.budgets import database_failure
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.interfaces.usage.activity_service import _current_subject
+from aris.modules.lyra.reporting_gap_history_schemas import ReportingReceiveStatus
 from aris.modules.lyra.reporting_gap_history_service import ReportingGapHistoryService
 
 if TYPE_CHECKING:
@@ -48,6 +49,7 @@ class ReportingHistoryPage(AccessContract):
     items: tuple[ReportingHistoryItem, ...] = Field(max_length=32)
     next_before_seq: str | None
     read_at: AwareDatetime
+    current_reception: ReportingReceiveStatus | None = None
 
 
 def reporting_history(
@@ -87,6 +89,14 @@ def _read_history(
         before_seq=int(query.before_seq) if query.before_seq is not None else None,
     )
     selected = saved[: query.limit]
+    try:
+        current = reader.current_reception(
+            ActorContext(actor_id=user, request_id=request_id), source
+        )
+    except DomainError as error:
+        if error.status < 500 and error.code not in {"NOT_FOUND", "CONFLICT"}:
+            raise
+        current = None
     if _current_subject(surface, subject, query.node_id) != user:
         raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
     return ReportingHistoryPage(
@@ -104,4 +114,5 @@ def _read_history(
         ),
         next_before_seq=selected[-1].gap.next_report.seq if len(saved) > query.limit else None,
         read_at=datetime.now(UTC),
+        current_reception=current,
     )
