@@ -12,7 +12,11 @@ from aris.core.audit import AuditEntry
 from aris.core.contracts import DomainError
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
-from aris.modules.lyra.coverage_build_schemas import AdvanceCoverageBuild, CreateCoverageBuild
+from aris.modules.lyra.coverage_build_schemas import (
+    AdvanceCoverageBuild,
+    AdvanceCoverageBuildBatch,
+    CreateCoverageBuild,
+)
 from aris.modules.lyra.coverage_build_service import CoverageBuildService
 from aris.modules.lyra.derivation_schemas import UsageDerivationContext, UsageDerivationRequest
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
@@ -256,7 +260,7 @@ def test_finished_generation_uses_complete_proof_prefix_and_does_not_promote_mis
         command.downgrade(Config("alembic.ini"), "0039")
 
 
-@pytest.mark.parametrize("point", ["plan", "step", "window"])
+@pytest.mark.parametrize("point", ["plan", "step", "batch_step", "window"])
 def test_failed_plan_step_or_window_write_rolls_back_all_derived_history(
     stable_recording,
     monkeypatch,
@@ -277,9 +281,14 @@ def test_failed_plan_step_or_window_write_rolls_back_all_derived_history(
     )
     original, before = getattr(owner, name), counts(build)
 
+    writes = 0
+
     def fail(*args):
+        nonlocal writes
         original(*args)
-        raise RuntimeError("fixture coverage build write failure")
+        writes += 1
+        if point != "batch_step" or writes == 2:
+            raise RuntimeError("fixture coverage build write failure")
 
     with monkeypatch.context() as patch:
         patch.setattr(owner, name, fail)
@@ -288,6 +297,14 @@ def test_failed_plan_step_or_window_write_rolls_back_all_derived_history(
                 build.create(POST, incoming)
             elif point == "step":
                 build.advance(POST, next_step(plan, 0))
+            elif point == "batch_step":
+                build.advance_batch(
+                    POST,
+                    AdvanceCoverageBuildBatch(
+                        **next_step(plan, 0).model_dump(mode="python"),
+                        max_steps=4,
+                    ),
+                )
             else:
                 build.finish(POST, plan.request.id)
     assert counts(build) == before
@@ -365,8 +382,9 @@ def test_new_admission_rejects_stale_head_future_window_and_disabled_configurati
         build.create(POST, current)
 
 
+@pytest.mark.parametrize("batch", [False, True])
 def test_postgresql_same_source_step_has_one_atomic_manifest_and_progress(
-    stable_recording, database_url
+    stable_recording, database_url, batch
 ):
     if not database_url.startswith("postgresql"):
         pytest.skip("requires real coverage build transaction locks")
@@ -374,12 +392,141 @@ def test_postgresql_same_source_step_has_one_atomic_manifest_and_progress(
     build = build_service(service_for(writer))
     command.check(Config("alembic.ini"))
     plan = build.create(POST, build_request(build))
+
+    def run(_):
+        for _attempt in range(3):
+            try:
+                return (
+                    build.advance_batch(
+                        POST,
+                        AdvanceCoverageBuildBatch(
+                            **next_step(plan, 0).model_dump(mode="python"),
+                            max_steps=4,
+                        ),
+                    )
+                    if batch
+                    else (build.advance(POST, next_step(plan, 0)),)
+                )
+            except DomainError as error:
+                if error.code != "RETRYABLE_DATABASE_ERROR" or _attempt == 2:
+                    raise
+        raise AssertionError("unreachable")
+
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: build.advance(POST, next_step(plan, 0)), range(2)))
-    assert results[0] == results[1] and counts(build)[:4] == (1, 1, 1, 0)
+        results = list(pool.map(run, range(2)))
+    built = min(4, plan.target_revision) if batch else 1
+    assert results[0] == results[1] and counts(build)[:4] == (1, built, built, 0)
     with build.sessions() as db:
         db.execute(text("SET TRANSACTION READ ONLY"))
         assert CoverageBuildRepository(db).get(plan.request.id) == plan
     for table in ("usage_coverage_build_plans", "usage_coverage_build_steps"):
         with pytest.raises(DBAPIError), build.sessions.begin() as db:
             db.execute(text("TRUNCATE " + table + " CASCADE"))
+
+
+def test_batched_build_preserves_fixed_window_and_lost_reply_replay(stable_recording, monkeypatch):
+    import aris.modules.lyra.coverage_build_service as module
+
+    writer, closed, (app, _, _) = stable_recording
+    writer.accept_and_record(POST, open_reference(app, closed))
+    post_remaining(writer, closed)
+    build = build_service(service_for(writer))
+    sequential = build.create(POST, build_request(build))
+    batched = build.create(POST, build_request(build))
+    normal = drain(build, sequential).snapshot.window
+    request = AdvanceCoverageBuildBatch(
+        **next_step(batched, 0).model_dump(mode="python"), max_steps=2
+    )
+    original = module.commit_owned_transaction
+
+    def lost(db):
+        original(db)
+        raise RuntimeError("fixture lost batch reply")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "commit_owned_transaction", lost)
+        with pytest.raises(RuntimeError, match="lost batch reply"):
+            build.advance_batch(POST, request)
+    before = counts(build)
+    steps = build.advance_batch(POST, request)
+    assert counts(build) == before
+    assert len(steps) == min(2, batched.target_revision)
+    assert tuple(step.revision for step in steps) == tuple(range(1, len(steps) + 1))
+    for step in steps:
+        assert build.advance(POST, next_step(batched, step.revision - 1)) == step
+    expanded = build.advance_batch(POST, request.model_copy(update={"max_steps": 8}))
+    assert expanded[: len(steps)] == steps
+    assert len(expanded) == min(8, batched.target_revision)
+    result = drain(build, batched).snapshot
+    assert result.window.model_dump(exclude={"fingerprint", "manifests"}) == normal.model_dump(
+        exclude={"fingerprint", "manifests"}
+    )
+    assert build.windows.reverify(batched.window_id) == result
+
+
+def test_batch_stops_before_accepting_more_work_at_half_its_transaction_budget(
+    stable_recording,
+    monkeypatch,
+):
+    import aris.modules.lyra.coverage_build_service as module
+
+    writer, _, _ = stable_recording
+    build = build_service(service_for(writer))
+    plan = build.create(POST, build_request(build))
+    assert plan.target_revision > 1
+    request = AdvanceCoverageBuildBatch(**next_step(plan, 0).model_dump(mode="python"), max_steps=8)
+    original = build._advance_locked
+    elapsed = [0.0]
+
+    def advance(*args):
+        result = original(*args)
+        elapsed[0] = 16.0
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "monotonic", lambda: elapsed[0])
+        patch.setattr(build, "_advance_locked", advance)
+        steps = build.advance_batch(POST, request)
+    assert len(steps) == 1 and build.progress(plan.request.id).completed_steps == 1
+    drain(build, plan)
+
+
+def test_postgresql_ledger_head_keeps_one_statement_snapshot_during_a_new_commit(
+    stable_recording,
+    database_url,
+):
+    if not database_url.startswith("postgresql"):
+        pytest.skip("requires native READ COMMITTED statement snapshots")
+    writer, closed, (app, _, _) = stable_recording
+    writer.accept_and_record(POST, open_reference(app, closed))
+    build = build_service(service_for(writer))
+    with build.sessions() as db:
+        original_head = UsageLedgerRepository(db).head("node-a")
+    engine = build.sessions.kw["bind"]
+    intervened = []
+
+    def concurrent_commit(conn, cursor, statement, parameters, context, executemany):
+        if (
+            context.execution_options.get("head_snapshot_check")
+            and not intervened
+            and statement.lstrip().upper().startswith("SELECT")
+            and "usage_ledger_state" in statement
+        ):
+            intervened.append(True)
+            post_remaining(writer, closed)
+
+    event.listen(engine, "after_cursor_execute", concurrent_commit)
+    try:
+        with build.sessions() as db:
+            db.connection(
+                execution_options={
+                    "isolation_level": "READ COMMITTED",
+                    "head_snapshot_check": True,
+                }
+            )
+            captured = UsageLedgerRepository(db).head("node-a")
+    finally:
+        event.remove(engine, "after_cursor_execute", concurrent_commit)
+    assert intervened and captured == original_head
+    with build.sessions() as db:
+        assert UsageLedgerRepository(db).head("node-a").revision > captured.revision

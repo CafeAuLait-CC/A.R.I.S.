@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, exists, func, or_, select, text, update
+from sqlalchemy import and_, delete, exists, func, literal, or_, select, text, true, update
 from sqlalchemy.orm import Session, aliased
 
 from aris.core.contracts import DomainError
@@ -187,29 +187,43 @@ class UsageLedgerRepository:
         return entry
 
     def head(self, node_id: str) -> UsageLedgerHead:
-        state = (
-            self.session.execute(
-                select(*UsageLedgerState.__table__.c).where(UsageLedgerState.node_id == node_id)
-            )
-            .mappings()
-            .one_or_none()
-        )
-        last = self._one(
+        # One statement snapshot is essential under READ COMMITTED: a new
+        # posting must not land between reading the mutable pointer and its tail.
+        last = (
             select(*UsageLedgerEntryRow.__table__.c)
             .where(UsageLedgerEntryRow.node_id == node_id)
             .order_by(UsageLedgerEntryRow.revision.desc())
             .limit(1)
+            .subquery()
         )
-        if state is None and last is None:
+        one = select(literal(1).label("one")).subquery()
+        row = (
+            self.session.execute(
+                select(
+                    UsageLedgerState.node_id.label("_state_node"),
+                    UsageLedgerState.revision.label("_state_revision"),
+                    UsageLedgerState.fingerprint.label("_state_fingerprint"),
+                    *last.c,
+                )
+                .select_from(one)
+                .outerjoin(UsageLedgerState, UsageLedgerState.node_id == node_id)
+                .outerjoin(last, true())
+            )
+            .mappings()
+            .one()
+        )
+        tail = self._entry(dict(row)) if row["id"] is not None else None
+        if row["_state_node"] is None and tail is None:
             return UsageLedgerHead(node_id=node_id, revision=0)
         if (
-            state is None
-            or last is None
-            or (state["revision"], state["fingerprint"]) != (last.revision, last.fingerprint)
+            row["_state_node"] is None
+            or tail is None
+            or (row["_state_revision"], row["_state_fingerprint"])
+            != (tail.revision, tail.fingerprint)
         ):
             raise inconsistent()
         return UsageLedgerHead(
-            node_id=node_id, revision=last.revision, fingerprint=last.fingerprint
+            node_id=node_id, revision=tail.revision, fingerprint=tail.fingerprint
         )
 
     def prefix(self, head: UsageLedgerHead) -> tuple[UsageLedgerEntry, ...]:

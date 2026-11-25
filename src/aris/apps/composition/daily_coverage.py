@@ -147,6 +147,7 @@ def _build_day(
             configuration=definition.configuration,
             target=CoverageBuildTarget(id=current.plan_id, query=current.query),
             prepare_prefix=True,
+            source_steps_per_tick=4,
             prefix_proofs_per_tick=prefix_proofs_per_tick,
             transaction_timeout_ms=transaction_timeout_ms,
         ),

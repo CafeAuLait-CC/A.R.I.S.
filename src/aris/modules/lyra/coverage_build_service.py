@@ -19,6 +19,7 @@ from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository, incon
 from aris.modules.lyra.coverage_build_schemas import (
     AdmitCoverageWindow,
     AdvanceCoverageBuild,
+    AdvanceCoverageBuildBatch,
     CoverageBuildProgress,
     CreateCoverageBuild,
     CreateUnrecordedCoverageBuild,
@@ -322,9 +323,20 @@ class CoverageBuildService:
     def advance(
         self, context: UsageTraceConsumeContext, request: AdvanceCoverageBuild
     ) -> StoredCoverageBuildStep:
-        context = UsageTraceConsumeContext.model_validate(context.model_dump(mode="json"))
         request = AdvanceCoverageBuild.model_validate(request.model_dump(mode="json"))
-        deadline = monotonic() + self.timeout_ms / 1000
+        return self.advance_batch(
+            context,
+            AdvanceCoverageBuildBatch(**request.model_dump(mode="python"), max_steps=1),
+        )[0]
+
+    def advance_batch(
+        self, context: UsageTraceConsumeContext, request: AdvanceCoverageBuildBatch
+    ) -> tuple[StoredCoverageBuildStep, ...]:
+        """Commit a small consecutive prefix, preserving each original source receipt."""
+        context = UsageTraceConsumeContext.model_validate(context.model_dump(mode="json"))
+        request = AdvanceCoverageBuildBatch.model_validate(request.model_dump(mode="json"))
+        began = monotonic()
+        deadline = began + self.timeout_ms / 1000
         try:
             with self.sessions() as db:
                 self._begin(db)
@@ -339,105 +351,142 @@ class CoverageBuildService:
                     raise DomainError(
                         "COVERAGE_PROOFS_EXPIRED", "Use the saved result for this sealed build", 410
                     )
-                next_revision = request.expected_revision + 1
-                existing = repo.step(request.id, next_revision)
-                if existing is not None:
-                    return self._saved_step(db, plan, existing)
-                self._active(plan.configuration)
                 previous = repo.latest(request.id)
-                if (
-                    previous.revision if previous else plan.start_revision
-                ) != request.expected_revision:
-                    raise DomainError("CONFLICT", "Coverage build progress changed", 409)
-                if next_revision > plan.target_revision:
-                    raise DomainError("COVERAGE_BUILD_FINISHED", "All source proofs are built", 409)
-                proof = TraceAttestationRepository(db).at_revision(
-                    plan.configuration.trace.consumer_id,
-                    next_revision,
-                )
-                if proof is None:
-                    raise DomainError("CONFLICT", "Coverage next source proof is missing", 409)
-                after = (
-                    previous.last_seq
-                    if previous
-                    else (
-                        plan.request.prefix_checkpoint.last_seq
-                        if plan.request.prefix_checkpoint
-                        else plan.configuration.trace.initial_after_seq
+                steps: list[StoredCoverageBuildStep] = []
+                changed = False
+                for offset in range(request.max_steps):
+                    expected = request.expected_revision + offset
+                    if steps and (
+                        expected >= plan.target_revision
+                        or monotonic() - began >= self.timeout_ms / 2000
+                    ):
+                        break
+                    step, duplicate = self._advance_locked(
+                        db,
+                        context,
+                        AdvanceCoverageBuild(
+                            id=request.id,
+                            expected_plan_fingerprint=request.expected_plan_fingerprint,
+                            expected_revision=expected,
+                        ),
+                        plan,
+                        previous,
+                        deadline,
                     )
-                )
-                if (
-                    proof.first_seq != after + 1
-                    or proof.previous_id
-                    != (
-                        previous.attestation_id
-                        if previous
-                        else (
-                            plan.request.prefix_checkpoint.attestation_id
-                            if plan.request.prefix_checkpoint
-                            else None
-                        )
-                    )
-                    or proof.previous_fingerprint
-                    != (
-                        previous.attestation_fingerprint
-                        if previous
-                        else (
-                            plan.request.prefix_checkpoint.attestation_fingerprint
-                            if plan.request.prefix_checkpoint
-                            else None
-                        )
-                    )
-                    or proof.created_at > plan.read_at
-                    or (next_revision == plan.target_revision and proof != plan.tail)
-                ):
-                    raise DomainError("CONFLICT", "Coverage source proof chain differs", 409)
-                manifest = self.coverage.record_build_step_in_transaction(
-                    db,
-                    context,
-                    plan,
-                    proof,
-                ).manifest
-                draft = StoredCoverageBuildStep.model_construct(
-                    plan_id=request.id,
-                    plan_fingerprint=plan.fingerprint,
-                    revision=next_revision,
-                    previous_fingerprint=previous.fingerprint if previous else None,
-                    attestation_id=proof.request.id,
-                    attestation_fingerprint=proof.fingerprint,
-                    first_seq=proof.first_seq,
-                    last_seq=proof.last_seq,
-                    manifest=WindowManifestSelection(
-                        id=manifest.analysis.request.id, fingerprint=manifest.fingerprint
-                    ),
-                    event_id=uuid4(),
-                    created_at=self._now(),
-                    fingerprint="0" * 64,
-                )
-                step = StoredCoverageBuildStep.model_validate(
-                    {
-                        **draft.model_dump(mode="json"),
-                        "fingerprint": coverage_build_step_fingerprint(draft),
-                    }
-                )
-                self._active(plan.configuration)
-                self._event(
-                    db,
-                    context,
-                    step.event_id,
-                    "source_built",
-                    request.id,
-                    step.created_at,
-                    step.fingerprint,
-                    next_revision,
-                )
-                repo.append_step(step)
-                db.flush()
-                self._deadline(deadline)
-                commit_owned_transaction(db)
-                return step
+                    steps.append(step)
+                    previous = step
+                    changed |= not duplicate
+                if changed:
+                    self._active(plan.configuration)
+                    self._deadline(deadline)
+                    commit_owned_transaction(db)
+                return tuple(steps)
         except DBAPIError as error:
             raise self._failure(error) from None
+
+    def _advance_locked(
+        self,
+        db: Session,
+        context: UsageTraceConsumeContext,
+        request: AdvanceCoverageBuild,
+        plan: StoredCoverageBuild,
+        previous: StoredCoverageBuildStep | None,
+        deadline: float,
+    ) -> tuple[StoredCoverageBuildStep, bool]:
+        repo = CoverageBuildRepository(db)
+        next_revision = request.expected_revision + 1
+        existing = repo.step(request.id, next_revision)
+        if existing is not None:
+            return self._saved_step(db, plan, existing), True
+        self._active(plan.configuration)
+        if (previous.revision if previous else plan.start_revision) != request.expected_revision:
+            raise DomainError("CONFLICT", "Coverage build progress changed", 409)
+        if next_revision > plan.target_revision:
+            raise DomainError("COVERAGE_BUILD_FINISHED", "All source proofs are built", 409)
+        proof = TraceAttestationRepository(db).at_revision(
+            plan.configuration.trace.consumer_id,
+            next_revision,
+        )
+        if proof is None:
+            raise DomainError("CONFLICT", "Coverage next source proof is missing", 409)
+        after = (
+            previous.last_seq
+            if previous
+            else (
+                plan.request.prefix_checkpoint.last_seq
+                if plan.request.prefix_checkpoint
+                else plan.configuration.trace.initial_after_seq
+            )
+        )
+        if (
+            proof.first_seq != after + 1
+            or proof.previous_id
+            != (
+                previous.attestation_id
+                if previous
+                else (
+                    plan.request.prefix_checkpoint.attestation_id
+                    if plan.request.prefix_checkpoint
+                    else None
+                )
+            )
+            or proof.previous_fingerprint
+            != (
+                previous.attestation_fingerprint
+                if previous
+                else (
+                    plan.request.prefix_checkpoint.attestation_fingerprint
+                    if plan.request.prefix_checkpoint
+                    else None
+                )
+            )
+            or proof.created_at > plan.read_at
+            or (next_revision == plan.target_revision and proof != plan.tail)
+        ):
+            raise DomainError("CONFLICT", "Coverage source proof chain differs", 409)
+        manifest = self.coverage.record_build_step_in_transaction(
+            db,
+            context,
+            plan,
+            proof,
+        ).manifest
+        draft = StoredCoverageBuildStep.model_construct(
+            plan_id=request.id,
+            plan_fingerprint=plan.fingerprint,
+            revision=next_revision,
+            previous_fingerprint=previous.fingerprint if previous else None,
+            attestation_id=proof.request.id,
+            attestation_fingerprint=proof.fingerprint,
+            first_seq=proof.first_seq,
+            last_seq=proof.last_seq,
+            manifest=WindowManifestSelection(
+                id=manifest.analysis.request.id, fingerprint=manifest.fingerprint
+            ),
+            event_id=uuid4(),
+            created_at=self._now(),
+            fingerprint="0" * 64,
+        )
+        step = StoredCoverageBuildStep.model_validate(
+            {
+                **draft.model_dump(mode="json"),
+                "fingerprint": coverage_build_step_fingerprint(draft),
+            }
+        )
+        self._active(plan.configuration)
+        self._event(
+            db,
+            context,
+            step.event_id,
+            "source_built",
+            request.id,
+            step.created_at,
+            step.fingerprint,
+            next_revision,
+        )
+        repo.append_step(step)
+        db.flush()
+        self._deadline(deadline)
+        return step, False
 
     def finish(self, context: UsageTraceConsumeContext, id: UUID) -> UsageWindowReceipt:
         context = UsageTraceConsumeContext.model_validate(context.model_dump(mode="json"))

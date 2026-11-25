@@ -129,6 +129,10 @@ class AdvanceCoverageBuild(IntervalContract):
     expected_revision: int = Field(ge=0, lt=9223372036854775807, strict=True)
 
 
+class AdvanceCoverageBuildBatch(AdvanceCoverageBuild):
+    max_steps: int = Field(default=4, ge=1, le=8, strict=True)
+
+
 class StoredCoverageBuildStep(IntervalContract):
     plan_id: UUID
     plan_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")

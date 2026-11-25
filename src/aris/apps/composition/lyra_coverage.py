@@ -22,6 +22,7 @@ from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_build_schemas import (
     AdmitCoverageWindow,
     AdvanceCoverageBuild,
+    AdvanceCoverageBuildBatch,
     CoverageBuildProgress,
 )
 from aris.modules.lyra.coverage_build_service import CoverageBuildService
@@ -55,6 +56,7 @@ class LyraCoverageRuntimeConfig(IntervalContract):
     target: CoverageBuildTarget | None = None
     prepare_prefix: bool = Field(default=False, strict=True)
     prefix_proofs_per_tick: int = Field(default=1, ge=1, le=8, strict=True)
+    source_steps_per_tick: int = Field(default=1, ge=1, le=8, strict=True)
     poll_seconds: float = Field(default=1, ge=0.1, le=60)
     transaction_timeout_ms: int = Field(default=30000, ge=1000, le=300000, strict=True)
 
@@ -191,14 +193,20 @@ class LyraCoverageComponents:
             return self._summary("finished", progress)
         context = UsageTraceConsumeContext(request_id="coverage-worker-step")
         if not progress.sources_built:
-            self.service.advance(
-                context,
-                AdvanceCoverageBuild(
-                    id=target.id,
-                    expected_plan_fingerprint=plan.fingerprint,
-                    expected_revision=progress.processed_revision,
-                ),
+            request = AdvanceCoverageBuild(
+                id=target.id,
+                expected_plan_fingerprint=plan.fingerprint,
+                expected_revision=progress.processed_revision,
             )
+            if config.source_steps_per_tick == 1:
+                self.service.advance(context, request)
+            else:
+                self.service.advance_batch(
+                    context,
+                    AdvanceCoverageBuildBatch(
+                        **request.model_dump(mode="python"), max_steps=config.source_steps_per_tick
+                    ),
+                )
             return self._summary("source_built", self.service.progress(target.id))
         self.service.finish(context, target.id)
         return self._summary("finished", self.service.progress(target.id))
