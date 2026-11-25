@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import String, and_, case, cast, func, literal, or_, select, union_all
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -432,37 +432,48 @@ class VegaRepository:
     def arrivals_outside_freezes(self, freezes: tuple[UsageArchiveFreeze, ...]) -> tuple[int, ...]:
         if not freezes:
             return ()
+        if len(freezes) > 7 or any(value.source != freezes[0].source for value in freezes[1:]):
+            raise ValueError("Archive arrivals require up to seven days of one source")
         row = AgentMessage
         compute = ArchivedComputeTime
-        counts = union_all(
-            *(
-                select(literal(index).label("day_ordinal"), func.count().label("arrivals"))
-                .select_from(row)
-                .outerjoin(compute, compute.message_row_id == row.id)
-                .where(
-                    row.agent_id == freeze.source.agent_id,
-                    row.node_id == freeze.source.node_id,
-                    row.observed_at >= freeze.start_at,
-                    or_(row.received_at > freeze.read_at, row.seq > freeze.through_seq),
-                    or_(
-                        row.observed_at < freeze.end_at,
-                        and_(
-                            row.message_kind == "telemetry",
-                            or_(
-                                compute.observed_at.is_(None),
-                                and_(
-                                    compute.observed_at >= freeze.start_at,
-                                    compute.observed_at < freeze.end_at,
+        # All day predicates retain their own boundaries. The shared predicates
+        # only narrow the superset scanned once, rather than joining it per day.
+        counts = (
+            select(
+                *(
+                    func.count().filter(
+                        row.observed_at >= freeze.start_at,
+                        or_(row.received_at > freeze.read_at, row.seq > freeze.through_seq),
+                        or_(
+                            row.observed_at < freeze.end_at,
+                            and_(
+                                row.message_kind == "telemetry",
+                                or_(
+                                    compute.observed_at.is_(None),
+                                    and_(
+                                        compute.observed_at >= freeze.start_at,
+                                        compute.observed_at < freeze.end_at,
+                                    ),
                                 ),
                             ),
                         ),
-                    ),
+                    )
+                    for freeze in freezes
                 )
-                for index, freeze in enumerate(freezes)
+            )
+            .select_from(row)
+            .outerjoin(compute, compute.message_row_id == row.id)
+            .where(
+                row.agent_id == freezes[0].source.agent_id,
+                row.node_id == freezes[0].source.node_id,
+                row.observed_at >= min(value.start_at for value in freezes),
+                or_(
+                    row.received_at > min(value.read_at for value in freezes),
+                    row.seq > min(value.through_seq for value in freezes),
+                ),
             )
         )
-        observed = {index: arrivals for index, arrivals in self.session.execute(counts)}
-        return tuple(observed[index] for index in range(len(freezes)))
+        return tuple(self.session.execute(counts).one())
 
     def message_storage(self, cutoff: datetime | None) -> list[MessageStorage]:
         before = (

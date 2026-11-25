@@ -69,6 +69,38 @@ def test_late_arrivals_include_compute_observed_inside_the_freeze(client):
     with source.sessions() as session:
         assert session.get(ArchivedComputeTime, row) is None
         assert source.arrivals_outside_freezes_in_transaction(session, (freeze, trimmed)) == (2, 1)
+    # Missing component metadata must still conservatively protect envelopes
+    # after the day ends. Adjacent dates cannot inherit each other's counts.
+    with source.sessions.begin() as session:
+        fourth = session.scalar(select(AgentMessage.id).where(AgentMessage.seq == 4))
+        session.execute(
+            delete(ArchivedComputeTime).where(ArchivedComputeTime.message_row_id == fourth)
+        )
+    variations = (
+        freeze,
+        trimmed,
+        freeze.model_copy(update={"start_at": end, "end_at": envelope + timedelta(seconds=2)}),
+        freeze.model_copy(
+            update={
+                "start_at": envelope + timedelta(seconds=1),
+                "end_at": envelope + timedelta(seconds=2),
+            }
+        ),
+        freeze.model_copy(update={"through_seq": 5}),
+        freeze.model_copy(update={"through_seq": 5, "read_at": end}),
+        freeze.model_copy(update={"start_at": start + timedelta(seconds=1)}),
+    )
+    with source.sessions() as session:
+        assert source.arrivals_outside_freezes_in_transaction(session, variations) == (
+            3,
+            2,
+            3,
+            0,
+            0,
+            3,
+            1,
+        )
+        assert source.arrivals_outside_freezes_in_transaction(session, ()) == ()
 
 
 @pytest.mark.parametrize("legacy", ["aris.agent/v1", "aris.telemetry/v2"])

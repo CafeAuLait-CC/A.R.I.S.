@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from aris.core.contracts import DomainError
@@ -12,6 +12,7 @@ from aris.modules.lyra.models import StableWindowPlanRow, UsageRecordingJobRow
 from aris.modules.lyra.recording_job_schemas import RecordingJobClaim
 from aris.modules.lyra.recording_job_service import RecordingJobService
 from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
+from aris.modules.lyra.stable_window_plan_repo import StableWindowPlanRepository
 from aris.modules.lyra.stable_window_plan_schemas import (
     StableWindowDispatchRequest,
     StableWindowPlanObservation,
@@ -78,6 +79,66 @@ def run_jobs(plans):
         assert result.state == "completed"
         outputs.append(result)
     return outputs
+
+
+def test_batched_plan_reads_bound_transfer_and_reject_concurrent_changes(stable_plans):
+    plans, request, _, _, _ = stable_plans
+    value = plans.observe(POST, request).plan
+    with plans.sessions() as db:
+        repo = StableWindowPlanRepository(db)
+        assert repo.get_many((value.key, "missing")) == {value.key: value}
+        assert repo.get_many(()) == {}
+        with pytest.raises(ValueError):
+            repo.get_many((value.key,) * 65)
+
+    engine = plans.sessions.kw["bind"]
+    for replacement, expected_code in (
+        ("oversized", "CONFLICT"),
+        ("version", "CONFLICT"),
+    ):
+        # Mutate between the real metadata SELECT and body SELECT. The body
+        # budget is checked again in SQL, not just in the first size query.
+        changed = False
+        with plans.sessions.begin() as db:
+
+            def after(conn, cursor, statement, parameters, context, many, replacement=replacement):
+                nonlocal changed
+                if changed or "FROM usage_stable_window_plans" not in statement:
+                    return
+                changed = True
+                fields = (
+                    {"canonical_plan": "界" * 50000, "version": value.version + 1}
+                    if replacement == "oversized"
+                    else StableWindowPlanRepository._fields(
+                        value.model_copy(update={"version": value.version + 1})
+                    )
+                )
+                conn.execute(
+                    update(StableWindowPlanRow)
+                    .where(StableWindowPlanRow.key == value.key)
+                    .values(**fields)
+                )
+
+            event.listen(engine, "after_cursor_execute", after)
+            try:
+                with pytest.raises(DomainError) as failure:
+                    StableWindowPlanRepository(db).get_many((value.key,))
+                assert failure.value.code == expected_code
+                db.rollback()
+            finally:
+                event.remove(engine, "after_cursor_execute", after)
+    with plans.sessions() as db:
+        assert StableWindowPlanRepository(db).get(value.key) == value
+    with plans.sessions.begin() as db:
+        db.execute(
+            update(StableWindowPlanRow)
+            .where(StableWindowPlanRow.key == value.key)
+            .values(version=value.version + 1, fingerprint="f" * 64)
+        )
+        with pytest.raises(DomainError) as failure:
+            StableWindowPlanRepository(db).get_many((value.key,))
+        assert failure.value.code == "DEPENDENCY_UNAVAILABLE"
+        db.rollback()
 
 
 @pytest.mark.parametrize("capacity", [3, 8])

@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from sqlalchemy import LargeBinary, cast, func, select, text, update
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
@@ -64,31 +65,51 @@ class StableWindowPlanRepository:
         )
 
     def get(self, key: str) -> StoredStableWindowPlan | None:
+        return self.get_many((key,)).get(key)
+
+    def get_many(self, keys: tuple[str, ...]) -> dict[str, StoredStableWindowPlan]:
+        if len(keys) > 64 or len(set(keys)) != len(keys):
+            raise ValueError("Stable plan reads require up to 64 distinct keys")
+        if not keys:
+            return {}
         body = StableWindowPlanRow.canonical_plan
         size = (
             func.octet_length(body)
             if self.session.get_bind().dialect.name == "postgresql"
             else func.length(cast(body, LargeBinary))
         )
-        length = self.session.scalar(select(size).where(StableWindowPlanRow.key == key))
-        if length is None:
-            return None
-        if not 1 <= length <= MAX_STABLE_PLAN_BYTES:
+        metadata = {
+            key: (length, version)
+            for key, length, version in self.session.execute(
+                select(StableWindowPlanRow.key, size, StableWindowPlanRow.version).where(
+                    StableWindowPlanRow.key.in_(keys)
+                )
+            )
+        }
+        if any(not 1 <= length <= MAX_STABLE_PLAN_BYTES for length, _ in metadata.values()):
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Stable plan exceeds its storage budget", 503
             )
-        row = (
+        rows = (
             self.session.execute(
-                select(*StableWindowPlanRow.__table__.c).where(StableWindowPlanRow.key == key)
+                select(*StableWindowPlanRow.__table__.c).where(
+                    StableWindowPlanRow.key.in_(metadata), size.between(1, MAX_STABLE_PLAN_BYTES)
+                )
             )
             .mappings()
-            .one_or_none()
+            .all()
         )
-        if row is None:
-            raise DomainError("CONFLICT", "Stable plan disappeared during its read", 409)
+        if len(rows) != len(metadata) or any(
+            row["version"] != metadata[row["key"]][1] for row in rows
+        ):
+            raise DomainError("CONFLICT", "Stable plans changed during their read", 409)
+        return {row["key"]: self._decode(row) for row in rows}
+
+    @classmethod
+    def _decode(cls, row: RowMapping) -> StoredStableWindowPlan:
         try:
             value = StoredStableWindowPlan.model_validate(json.loads(row["canonical_plan"]))
-            expected = self._fields(value)
+            expected = cls._fields(value)
             if any(
                 expected[name] != (utc(actual) if name in {"created_at", "updated_at"} else actual)
                 for name, actual in row.items()

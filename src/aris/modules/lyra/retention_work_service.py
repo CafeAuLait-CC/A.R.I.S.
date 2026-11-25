@@ -105,8 +105,10 @@ def recording_source_requirements_in_transaction(
         if progress is None:
             raise DomainError("CONFLICT", "Pending partition plan disappeared", 409)
         run(progress.plan.parent_run)
+    check_deadline()
+    stable_plans = StableWindowPlanRepository(db).get_many(stable)
     for key in stable:
-        plan = StableWindowPlanRepository(db).get(key)
+        plan = stable_plans.get(key)
         if plan is None:
             raise DomainError("CONFLICT", "Pending stable plan disappeared", 409)
         run(plan.witness.parent_run)
