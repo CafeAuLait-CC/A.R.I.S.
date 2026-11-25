@@ -80,6 +80,13 @@ class HistoricalCoverageResultView(AccessContract):
     timezone: str
     coverage: Literal["complete", "partial", "unknown"]
     saved_at: AwareDatetime
+    days: tuple["HistoricalCoverageDayView", ...] = Field(default=(), max_length=7)
+
+
+class HistoricalCoverageDayView(AccessContract):
+    day: date
+    snapshot_id: UUID
+    coverage: Literal["complete", "partial", "unknown"]
 
 
 class WeeklyCoverageDate(AccessContract):
@@ -398,6 +405,14 @@ class CoverageScheduleReader:
                             timezone=plan.timezone,
                             coverage=result.report.coverage,
                             saved_at=result.created_at,
+                            days=tuple(
+                                HistoricalCoverageDayView(
+                                    day=day.day,
+                                    snapshot_id=day.snapshot_id,
+                                    coverage=day.coverage,
+                                )
+                                for day in result.report.days
+                            ),
                         )
                     )
                 if monotonic() >= deadline:

@@ -60,6 +60,15 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
       const card=node('article','','weekly-plan-card'),head=node('div','','weekly-plan-head');
       head.append(node('h3',`${item.node_id} · 历史周报`),badge(item.coverage));
       card.append(head,node('p',`${item.week} 当周 · ${item.timezone}`),node('p',`保存于 ${stamp(item.saved_at,item.timezone)}`,'muted'));
+      if(item.days?.length) {
+        const days=node('div','','daily-plan-days');
+        for(const day of item.days) {
+          const button=node('button',`${day.day.slice(5).replace('-','/')} 日报`,'secondary');
+          button.type='button';button.title=`${day.day} · ${names[day.coverage]}`;
+          button.addEventListener('click',()=>open({id:day.snapshot_id},input));days.append(button);
+        }
+        card.append(days);
+      }
       const actions=node('div','','export-actions');
       const query={node_id:item.node_id,mode:input.mode,id:item.report_id,source:'daily_rollups'};
       for(const [label,route,extension] of [['导出周报','report','html'],['周报 CSV','csv','csv']]) {

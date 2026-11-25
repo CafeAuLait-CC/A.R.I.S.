@@ -932,7 +932,9 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
         UsageHistoryService(schedules.sessions, clock=schedules.clock),
         auth,
         ("node-a", "node-b"),
-        saved_windows=UsageWindowReader(schedules.sessions),
+        saved_windows=UsageWindowReader(
+            schedules.sessions, personal_node_projection=True, clock=schedules.clock
+        ),
         coverage_plans=CoverageScheduleReader(
             schedules.sessions,
             tuple(plan.id for plan in current_plans),
@@ -961,6 +963,10 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
         assert [item.id for item in page.items] == [current_plans[0].id]
         assert [str(item.report_id) for item in page.historical_results] == [result["id"]]
         assert page.historical_results[0].week == week
+        assert len(page.historical_results[0].days) == 7
+        assert [str(day.snapshot_id) for day in page.historical_results[0].days] == [
+            day["snapshot_id"] for day in result["report"]["days"]
+        ]
     overlapping = definition.model_copy(
         update={"calendar": definition.calendar.model_copy(update={"namespace": "history-overlap"})}
     )
@@ -1131,6 +1137,18 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
         assert refused_timeline.value.code == "PERMISSION_DENIED"
     finally:
         event.remove(engine, "before_cursor_execute", only_report)
+
+    with TestClient(app) as client:
+        day = page.historical_results[0].days[0]
+        selection = {"node_id": "node-a", "id": str(day.snapshot_id), "mode": "mine"}
+        own_day = client.post("/internal/usage/snapshots/read", headers=regular, json=selection)
+        assert own_day.status_code == 200, own_day.text
+        assert own_day.json()["view"]["detail_scope"] == "mine"
+        assert owner not in own_day.text
+        denied_day = client.post(
+            "/internal/usage/snapshots/read", headers=regular, json={**selection, "mode": "node"}
+        )
+        assert denied_day.status_code == 403
 
 
 def test_day_revision_uses_distinct_saved_rollup_and_preserves_published_week(
