@@ -32,6 +32,7 @@ from aris.modules.lyra.recording_job_schemas import (
     recording_request_adapter,
     recording_source_cutoff,
 )
+from aris.modules.lyra.retention_capture_service import protect_pending_recording_in_transaction
 from aris.modules.lyra.run_recording_repo import ClosedRunRecordingRepository
 from aris.modules.lyra.run_recording_schemas import (
     ClosedRunRecordingReceipt,
@@ -194,6 +195,7 @@ class RecordingJobService:
                     updated_at=now,
                     available_at=now,
                 )
+                protect_pending_recording_in_transaction(session)
                 session.add(row)
                 self._emit(session, context, row, "queued")
                 session.flush()

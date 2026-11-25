@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import os
 import select as io_ready
@@ -6,37 +8,76 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from time import monotonic
 from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import delete, func, select, text, update
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 
+from aris.apps.api.main import create_app
+from aris.apps.composition.daily_coverage import (
+    prepare_day_revision,
+    verify_daily_coverage,
+    verify_day_revision,
+)
 from aris.apps.composition.lyra import build_lyra_components
 from aris.apps.composition.lyra_coverage import (
     CoverageBuildTarget,
     LyraCoverageRuntimeConfig,
     build_lyra_coverage_components,
 )
-from aris.apps.ops.weekly_coverage import WeeklyCoverageConfig, main, run_tick
-from aris.core.access.models import Role, RoleBinding
+from aris.apps.composition.weekly_retention import _health_checked_prefix, preview_week_retention
+from aris.apps.ops.weekly_coverage import WeeklyCoverageConfig, main, run_periodic, run_tick
+from aris.core.access.models import ExternalIdentity, Permission, Role, RoleBinding, RolePermission
+from aris.core.access.schemas import ExternalSubject
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.scheduler.schemas import SchedulerContext
+from aris.interfaces.commands.auth import BoundSubjectTokens, UserTokenBinding
+from aris.interfaces.slack.config import SlackSettings
+from aris.interfaces.slack.weekly_digest import combined_week_slack_preview
+from aris.interfaces.usage.combined_week_export import combined_week_csv, combined_week_html
+from aris.interfaces.usage.service import UsageHistorySurface
 from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
-from aris.modules.nova.coverage_schedule_models import CoveragePeriodResultRow, CoverageScheduleRow
+from aris.modules.lyra.reporting_gap_history_schemas import ReportingGapScanPosition
+from aris.modules.lyra.reporting_gaps import ReportingPoint
+from aris.modules.lyra.usage_history_service import UsageHistoryService
+from aris.modules.lyra.window_reader import UsageWindowReader
+from aris.modules.nova.combined_coverage_week import combine_coverage_week
+from aris.modules.nova.coverage_schedule_models import (
+    CoveragePeriodResultRow,
+    CoverageScheduleRow,
+    DailyCoveragePeriodResultRow,
+    VerifiedDailyCoverageRevisionRow,
+)
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
-from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
+from aris.modules.nova.coverage_schedule_schemas import (
+    CoverageScheduleDefinition,
+    DailyCoverageEvidence,
+    DailyCoveragePeriodResult,
+)
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
+from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.report_calendar import WeeklyReportPlan, weekly_report_period
 from aris.modules.nova.weekly_coverage import weekly_coverage_target
+from aris.modules.vega import service as vega_service
+from aris.modules.vega.models import AgentMessage
+from aris.modules.vega.storage_schemas import RetentionPrefixPreview
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
+from tests import test_telemetry
+from tests.test_administration import NOW
 from tests.test_heartbeat import beat, heartbeat
+from tests.test_historical_usage_facts import owner, ownership
 from tests.test_recorded_usage import reading_service
+from tests.test_resource_telemetry import put, resource_batch
 from tests.test_stable_recording_worker import (
     admin_state,
     derivations,
@@ -50,6 +91,20 @@ __all__ = ["admin_state", "derivations", "history_state", "ledger", "partition_r
 CONTEXT = SchedulerContext(request_id="fixture-weekly-coverage")
 
 
+@pytest.fixture
+def on_time_weekly_recording(monkeypatch, request):
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            receipt = NOW + timedelta(seconds=180)
+            return receipt.astimezone(tz) if tz is not None else receipt.replace(tzinfo=None)
+
+    with monkeypatch.context() as clock:
+        clock.setattr(vega_service, "datetime", FixtureClock)
+        clock.setattr(test_telemetry, "datetime", FixtureClock)
+        return request.getfixturevalue("partition_recording")
+
+
 @pytest.mark.skipif(os.name != "posix", reason="native Unix signal contract")
 def test_native_idle_worker_stops_with_single_and_repeated_signals(
     partition_recording, settings, tmp_path
@@ -60,11 +115,12 @@ def test_native_idle_worker_stops_with_single_and_repeated_signals(
     personal = definition.model_copy(
         update={"calendar": definition.calendar.model_copy(update={"report_type": "usage.mine"})}
     )
+    daily = definition.model_copy(update={"daily_rollups": True})
     config = WeeklyCoverageConfig(
         enabled=True,
         environment="test",
         database_url=settings.database_url,
-        plans=(definition, personal),
+        plans=(definition, personal, daily),
         poll_seconds=60,
     )
     path = tmp_path / "weekly-native.json"
@@ -109,11 +165,25 @@ def test_native_idle_worker_stops_with_single_and_repeated_signals(
         )
         target = None
         try:
-            assert io_ready.select([process.stdout], [], [], 15)[0], (
-                "native worker did not report ready"
-            )
-            first = json.loads(process.stdout.readline())
-            assert all(item["state"] == "caught_up" for item in first["plans"])
+            ready = set()
+            expected = {str(plan.id) for plan in config.plans}
+            output = b""
+            deadline = monotonic() + 15
+            while ready != expected:
+                assert io_ready.select([process.stdout], [], [], max(0, deadline - monotonic()))[
+                    0
+                ], "native worker did not report ready"
+                chunk = os.read(process.stdout.fileno(), 65536)
+                assert chunk, "native worker stopped before both plans were ready"
+                lines = (output + chunk).split(b"\n")
+                output = lines.pop()
+                for line in lines:
+                    for item in json.loads(line)["plans"]:
+                        expected_state = (
+                            "future_day" if item["schedule_id"] == str(daily.id) else "caught_up"
+                        )
+                        assert item["state"] == expected_state
+                        ready.add(item["schedule_id"])
             candidates = []
             for row in subprocess.check_output(
                 ["ps", "-axo", "pid=,pgid=,uid=,command="], text=True
@@ -145,7 +215,7 @@ def test_native_idle_worker_stops_with_single_and_repeated_signals(
                     os.kill(target, signal.SIGUSR1)
                 raise
             assert process.returncode == 0, error
-            assert monotonic() - began < 3, "shutdown must interrupt a 60-second idle wait"
+            assert monotonic() - began < 3, "shutdown must interrupt the calendar wait"
         finally:
             if process.poll() is None:
                 try:
@@ -158,7 +228,7 @@ def test_native_idle_worker_stops_with_single_and_repeated_signals(
                 process.communicate(timeout=5)
     with schedules.sessions() as db:
         assert UsageLedgerRepository(db).head("node-a") == before
-        assert db.scalar(select(func.count()).select_from(CoverageScheduleRow)) == 2
+        assert db.scalar(select(func.count()).select_from(CoverageScheduleRow)) == len(config.plans)
         assert db.scalar(select(func.count()).select_from(CoveragePeriodResultRow)) == 0
 
 
@@ -224,6 +294,145 @@ def drain(schedules, config):
     pytest.fail("finite weekly steps did not finish")
 
 
+def test_reporting_scan_preserves_the_earliest_unverified_health_pair():
+    prefix = RetentionPrefixPreview(
+        first_seq=8, through_seq=12, stop_reason="protected_sequence", stopped_before_seq=13
+    )
+
+    def scanned(first, last):
+        observed = datetime(2026, 1, 1, tzinfo=UTC)
+        draft = ReportingGapScanPosition.model_construct(
+            source=UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a"),
+            first_seq=first,
+            last_report=ReportingPoint(
+                seq=str(last),
+                kind="heartbeat",
+                fingerprint="1" * 64,
+                observed_at=observed,
+                received_at=observed,
+            ),
+            uncertain_clock_pairs=0,
+            fingerprint="0" * 64,
+        )
+        return ReportingGapScanPosition.model_validate(
+            {**draft.model_dump(), "fingerprint": draft.content_fingerprint()}
+        )
+
+    absent = _health_checked_prefix(prefix, None)
+    assert absent.first_seq is None and absent.stopped_before_seq == 8
+    late = _health_checked_prefix(prefix, scanned(8, 13))
+    assert late == absent
+    partial = _health_checked_prefix(prefix, scanned(7, 10))
+    assert (partial.first_seq, partial.through_seq, partial.stopped_before_seq) == (8, 10, 11)
+    assert _health_checked_prefix(prefix, scanned(1, 12)) == prefix
+
+
+def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
+    partition_recording, settings, monkeypatch
+):
+    import aris.apps.ops.weekly_coverage as operator
+
+    schedules, config, definition, clock, _ = setup(partition_recording, settings)
+    daily = definition.model_copy(update={"daily_rollups": True})
+    config = config.model_copy(update={"plans": (daily,), "poll_seconds": 60})
+    due = datetime(2026, 11, 23, 0, 5, tzinfo=UTC)
+    initial = due - timedelta(hours=6)
+    tomorrow = due + timedelta(days=1)
+    restarted = due + timedelta(minutes=2)
+    clock["now"] = initial
+    external_stop = Event()
+    expected_ticks = iter(
+        (
+            (initial, "future_day", due),
+            (due, "waiting", None),
+            (due + timedelta(minutes=1), "failed", None),
+            (restarted, "day_saved", None),
+            (restarted, "daily_report_saved", None),
+            (restarted, "future_day", tomorrow),
+        )
+    )
+    delays = []
+
+    class CalendarWait(Event):
+        def wait(self, timeout=None):
+            assert timeout is not None and timeout > 0
+            delays.append(timeout)
+            clock["now"] += timedelta(seconds=timeout)
+            if clock["now"] == tomorrow:
+                external_stop.set()
+            return self.is_set()
+
+    def tick(plan_config, service):
+        assert plan_config.plans == (daily,)
+        now, state, due_at = next(expected_ticks)
+        assert service.clock() == now
+        plan = {"state": state}
+        if due_at:
+            plan["due_at"] = due_at.isoformat()
+        return {
+            "plans": [plan],
+            "needs_attention": state == "failed",
+            "made_progress": state in ("day_saved", "daily_report_saved"),
+        }
+
+    monkeypatch.setattr(operator, "Event", CalendarWait)
+    monkeypatch.setattr(operator, "run_tick", tick)
+
+    class Digests:
+        notifications = 0
+
+        def notify(self):
+            self.notifications += 1
+
+        def run(self, stopping, emit):
+            pass
+
+    digests = Digests()
+    assert run_periodic(config, schedules, external_stop.is_set, lambda _: None, digests) == 0
+    assert digests.notifications == 2  # One committed week and one normal shutdown wake.
+    assert delays == [21600, 60, 60, 86280]
+    assert next(expected_ticks, None) is None
+
+
+def test_failing_weekly_plan_pauses_without_blocking_the_other_plan(
+    partition_recording, settings, monkeypatch
+):
+    import aris.apps.ops.weekly_coverage as operator
+
+    schedules, config, failed, _, _ = setup(partition_recording, settings)
+    healthy = failed.model_copy(
+        update={"calendar": failed.calendar.model_copy(update={"report_type": "usage.mine"})}
+    )
+    config = config.model_copy(update={"plans": (failed, healthy), "poll_seconds": 1})
+    failure_started, healthy_advanced, stop = Event(), Event(), Event()
+    attempts = 0
+    logs = []
+
+    def tick(plan_config, _):
+        nonlocal attempts
+        (plan,) = plan_config.plans
+        if plan.id == failed.id:
+            attempts += 1
+            failure_started.set()
+            assert healthy_advanced.wait(3), "healthy plan waited on a failing transaction"
+            return {"state": "failed", "needs_attention": True, "made_progress": False}
+        assert plan.id == healthy.id and failure_started.wait(3)
+        healthy_advanced.set()
+        return {"state": "source_built", "needs_attention": False, "made_progress": False}
+
+    def emit(value):
+        logs.append(value)
+        if value["state"] == "plan_retry_paused":
+            stop.set()
+
+    monkeypatch.setattr(operator, "run_tick", tick)
+    assert run_periodic(config, schedules, stop.is_set, emit) == 1
+    assert attempts == 3 and healthy_advanced.is_set()
+    assert [value["schedule_id"] for value in logs if value["state"] == "plan_retry_paused"] == [
+        str(failed.id)
+    ]
+
+
 def test_disabled_validate_and_status_do_not_create_plans_or_databases(
     tmp_path, monkeypatch, capsys
 ):
@@ -287,8 +496,711 @@ def test_restart_resumes_original_steps_and_saved_snapshot_cursor_without_promot
     later = drain(schedules, config)
     assert later["coverage"] in ("partial", "unknown") and later["total_usage_microseconds"] is None
     assert schedules.select(CONTEXT, definition, status_only=True).next_week == date(2026, 11, 30)
+    daily = definition.model_copy(
+        update={
+            "daily_rollups": True,
+            "calendar": definition.calendar.model_copy(update={"first_week": date(2026, 11, 23)}),
+        }
+    )
+    assert schedules.select(CONTEXT, daily) is not None
+    reader = CoverageScheduleReader(schedules.sessions, (daily.id,))
+    actor = ActorContext(actor_id=definition.calendar.owner_id, request_id="archived-week-read")
     with schedules.sessions() as db:
         assert db.scalar(select(func.count()).select_from(CoveragePeriodResultRow)) == 2
+        archived = reader.combined_report_in_transaction(
+            db, actor, node_ids=("node-a",), week=date(2026, 11, 16)
+        )
+        (node,) = archived.nodes
+        assert str(node.report_id) == result["id"]
+        assert node.verified_usage_microseconds == result["verified_usage_microseconds"]
+        assert archived.coverage == "partial" and archived.total_usage_microseconds is None
+        assert node.verified_retained_gap_microseconds is None
+        assert result["fingerprint"] in combined_week_csv(archived)
+        current = reader.combined_report_in_transaction(
+            db, actor, node_ids=("node-a",), week=date(2026, 11, 23)
+        )
+        assert current.nodes[0].coverage == "missing"
+
+
+def test_closed_days_survive_restart_and_feed_weekly_report_without_raw_samples(
+    partition_recording, settings, monkeypatch
+):
+    schedules, config, legacy, _, _ = setup(partition_recording, settings)
+    definition = CoverageScheduleDefinition.model_validate(
+        {**legacy.model_dump(mode="json"), "daily_rollups": True}
+    )
+    assert definition.id != legacy.id and "daily_rollups" not in legacy.model_dump()
+    config = config.model_copy(update={"plans": (definition,)})
+    week = definition.calendar.first_week
+    targets = daily_coverage_targets(definition, week)
+    assert [target.day for target in targets] == [
+        week + timedelta(days=offset) for offset in range(7)
+    ]
+    initial = schedules.select(CONTEXT, definition)
+    before_due = run_tick(
+        config,
+        schedules,
+        status_only=True,
+        clock=lambda: targets[0].scheduled_for - timedelta(seconds=1),
+    )["plans"][0]
+    assert before_due["state"] == "future_day" and before_due["saved_days"] == 0
+    with pytest.raises(DomainError) as missing:
+        schedules.complete_daily(CONTEXT, definition, week)
+    assert missing.value.code == "COVERAGE_BUILD_PENDING"
+    saved = []
+    pending_checked = False
+    engine = schedules.sessions.kw["bind"]
+
+    def no_status_writes(conn, cursor, statement, parameters, context, executemany):
+        assert statement.split(None, 1)[0].upper() in {"SELECT", "SHOW", "SET", "BEGIN"}
+
+    for _ in range(64):
+        tick = run_tick(config, schedules, clock=schedules.clock)
+        assert not tick["needs_attention"], tick
+        progress = tick["plans"][0]
+        if not pending_checked and progress["state"] == "source_built":
+            event.listen(engine, "before_cursor_execute", no_status_writes)
+            try:
+                status = run_tick(config, schedules, status_only=True)["plans"][0]
+                with schedules.sessions() as db:
+                    actor = ActorContext(
+                        actor_id=definition.calendar.owner_id, request_id="daily-portal-progress"
+                    )
+                    portal = CoverageScheduleReader(
+                        schedules.sessions,
+                        (definition.id,),
+                        clock=schedules.clock,
+                        include_node_for_personal=True,
+                    )
+                    daily = (
+                        portal.read_in_transaction(db, actor, node_id="node-a", mode="mine")
+                        .items[0]
+                        .daily
+                    )
+            finally:
+                event.remove(engine, "before_cursor_execute", no_status_writes)
+            assert status["state"] == "pending" and status["day"] == progress["day"]
+            assert status["build"]["state"] == "pending"
+            persisted = status["build"]["progress"]
+            worker = progress["build"]["progress"]
+            assert persisted["processed_revision"] == worker["processed_revision"]
+            assert 0 < persisted["completed_steps"] <= persisted["total_steps"]
+            assert persisted["last_step_at"] == worker["last_step_at"]
+            assert persisted["last_step_at"] is not None
+            assert daily is not None and daily.progress is not None
+            assert daily.progress.completed_steps == persisted["completed_steps"]
+            assert daily.progress.total_steps == persisted["total_steps"]
+            assert (
+                daily.progress.model_dump(mode="json")["last_step_at"] == persisted["last_step_at"]
+            )
+            assert daily.next_day == targets[0].day
+            assert not any(day.saved or day.snapshot_id for day in daily.days)
+            pending_checked = True
+        if progress["state"] == "day_saved":
+            saved.append(progress["day"])
+            schedules = CoverageScheduleService(
+                schedules.sessions, enabled=True, clock=schedules.clock
+            )
+        if len(saved) == len(targets):
+            break
+    else:
+        pytest.fail("Daily coverage did not converge")
+    assert saved == [target.day.isoformat() for target in targets]
+    assert pending_checked
+    with schedules.sessions() as db:
+        daily = portal.read_in_transaction(db, actor, node_id="node-a", mode="node").items[0].daily
+    assert daily is not None and daily.state == "days_saved"
+    assert daily.next_day is daily.next_due_at is daily.progress is None
+    assert [day.snapshot_id for day in daily.days] == [target.snapshot_id for target in targets]
+    assert schedules.select(CONTEXT, definition, status_only=True) == initial
+
+    complete = CoverageScheduleRepository.complete_daily
+
+    def fail_after_link(self, *args):
+        complete(self, *args)
+        self.session.flush()
+        raise DomainError("DEPENDENCY_UNAVAILABLE", "Injected failure after saving report", 503)
+
+    def require_saved_data(conn, cursor, statement, parameters, context, executemany):
+        sql = statement.lower()
+        assert "agent_messages" not in sql and "usage_window_snapshots" not in sql
+
+    event.listen(engine, "before_cursor_execute", require_saved_data)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(CoverageScheduleRepository, "complete_daily", fail_after_link)
+            failed = run_tick(config, schedules, clock=schedules.clock)
+            assert failed["needs_attention"]
+        assert schedules.select(CONTEXT, definition, status_only=True) == initial
+        with schedules.sessions() as db:
+            assert db.scalar(select(func.count()).select_from(DailyCoveragePeriodResultRow)) == 0
+        step = run_tick(config, schedules, clock=schedules.clock)["plans"][0]
+        assert step["state"] == "daily_report_saved"
+        output = step["result"]
+        assert schedules.complete_daily(CONTEXT, definition, week).model_dump(mode="json") == output
+    finally:
+        event.remove(engine, "before_cursor_execute", require_saved_data)
+
+    report = output["report"]
+    assert [source["snapshot_id"] for source in report["days"]] == [
+        str(target.snapshot_id) for target in targets
+    ]
+    assert report["coverage"] == "partial"
+    assert report["recorded_microseconds"] == 135000000
+    assert report["total_usage_microseconds"] is None
+    assert not report["missing_days"]
+
+    final = schedules.select(CONTEXT, definition, status_only=True)
+    assert final.revision == 2 and final.next_week == week + timedelta(days=7)
+    assert str(final.last_result_id) == output["id"]
+    actor = ActorContext(actor_id=definition.calendar.owner_id, request_id="closed-week")
+    with schedules.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(DailyCoveragePeriodResultRow)) == 1
+        assert db.scalar(select(func.count()).select_from(CoveragePeriodResultRow)) == 0
+        plan = (
+            CoverageScheduleReader(schedules.sessions, (definition.id,), clock=schedules.clock)
+            .read_in_transaction(db, actor, node_id="node-a", mode="node")
+            .items[0]
+        )
+        assert str(plan.last_result.report_id) == output["id"]
+        assert plan.last_result.snapshot_id is None
+
+
+def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
+    on_time_weekly_recording, settings
+):
+    partition_recording = on_time_weekly_recording
+    schedules, config, legacy, _, _ = setup(partition_recording, settings)
+    definition = CoverageScheduleDefinition.model_validate(
+        {**legacy.model_dump(mode="json"), "daily_rollups": True, "session_occupancy": True}
+    )
+    config = config.model_copy(update={"plans": (definition,)})
+    week = definition.calendar.first_week
+    ongoing = preview_week_retention(schedules, definition, week + timedelta(days=7))
+    assert ongoing.blockers == ("week_still_open",) and ongoing.observations is None
+    unbuilt = preview_week_retention(schedules, definition, week)
+    assert unbuilt.blockers == ("week_report_missing",) and not unbuilt.deletion_enabled
+    for _ in range(64):
+        tick = run_tick(config, schedules, clock=schedules.clock)
+        assert not tick["needs_attention"], tick
+        step = tick["plans"][0]
+        if step["state"] == "daily_report_saved":
+            break
+    else:
+        pytest.fail("Daily weekly result was not saved")
+    result = step["result"]
+    sessions = result["report"]["session_evidence"]
+    assert sessions["assessed_days"] == 7 and sessions["retained_microseconds"] == 0
+    with schedules.sessions() as db:
+        source = db.scalar(
+            select(AgentMessage)
+            .where(
+                AgentMessage.node_id == definition.calendar.scope.id,
+                AgentMessage.seq > definition.configuration.trace.initial_after_seq,
+                AgentMessage.message_kind == "telemetry",
+            )
+            .order_by(AgentMessage.seq)
+            .limit(1)
+        )
+        assert source is not None
+        day, observation = source.observed_at.date(), source.id
+    inspected = verify_daily_coverage(schedules, definition, day, transaction_timeout_ms=30000)
+    assert inspected["original_evidence_reverified"] and not inspected["deletion_enabled"]
+    assert inspected["report_fingerprint"] == result["fingerprint"]
+    assert len(schedules.evidence_review(definition, week).pending_days) == 7
+    assert inspected["checked_at"] is None
+    checked = verify_daily_coverage(
+        schedules, definition, day, transaction_timeout_ms=30000, record=True
+    )
+    review = schedules.evidence_review(definition, week)
+    assert len(review.pending_days) == 6 and not review.deletion_enabled
+    checked_statements = []
+
+    def retention_reads(conn, cursor, statement, parameters, context, executemany):
+        checked_statements.append(statement)
+
+    with schedules.sessions() as db:
+        engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", retention_reads)
+    try:
+        retirement = preview_week_retention(schedules, definition, week)
+    finally:
+        event.remove(engine, "before_cursor_execute", retention_reads)
+    assert retirement.reviewed == review and not retirement.deletion_enabled
+    assert retirement.observations.messages > 0
+    assert definition.configuration.trace.consumer_id in {
+        consumer.consumer_id for consumer in retirement.known_consumers
+    }
+    assert "partition-recording-fixture" in {
+        consumer.consumer_id for consumer in retirement.known_consumers
+    }
+    assert "unsatisfied_daily_evidence_checks" in retirement.blockers
+    assert retirement.payload_prefix is None
+    assert "future_report_after_retirement" in retirement.remaining_checks
+    assert len(retirement.daily_arrivals) == 7
+    selected_day = next(value for value in retirement.daily_arrivals if value.day == day)
+    assert selected_day.outside_freeze == 0 and selected_day.archive_read_at is not None
+    for statement in checked_statements:
+        assert statement.lstrip().split(maxsplit=1)[0].upper() in ("BEGIN", "SELECT", "SET")
+        assert "agent_messages.payload" not in statement.lower()
+    statements_by_day = [sql.lower() for sql in checked_statements if "day_ordinal" in sql.lower()]
+    assert len(statements_by_day) == 1
+    assert statements_by_day[0].count("union all") == 6
+    assert retirement.coverage_builds is not None
+    assert retirement.coverage_builds.builds_without_saved_windows == 0
+    assert not retirement.coverage_builds.truncated
+    for unchecked in review.pending_days:
+        verify_daily_coverage(
+            schedules, definition, unchecked, transaction_timeout_ms=30000, record=True
+        )
+    review = schedules.evidence_review(definition, week)
+    assert not review.pending_days
+    checked_statements.clear()
+    event.listen(engine, "before_cursor_execute", retention_reads)
+    try:
+        checked_retirement = preview_week_retention(schedules, definition, week)
+    finally:
+        event.remove(engine, "before_cursor_execute", retention_reads)
+    assert checked_retirement.payload_prefix is not None, checked_retirement.blockers
+    assert not checked_retirement.deletion_enabled
+    assert any(
+        "order by agent_messages.seq" in statement.lower() for statement in checked_statements
+    )
+    assert not any(
+        "agent_messages.payload" in statement.lower() for statement in checked_statements
+    )
+    draft = build_lyra_coverage_components(
+        schedules.sessions,
+        LyraCoverageRuntimeConfig(
+            enabled=True,
+            configuration=definition.configuration,
+            target=CoverageBuildTarget(
+                id=uuid4(), query=daily_coverage_targets(definition, week)[0].query
+            ),
+            transaction_timeout_ms=30000,
+        ),
+        clock=schedules.clock,
+    )
+    assert draft.run_once()["state"] == "admitted"
+    with_draft = preview_week_retention(schedules, definition, week)
+    assert (
+        with_draft.coverage_builds.reviewed_builds == retirement.coverage_builds.reviewed_builds + 1
+    )
+    assert with_draft.coverage_builds.builds_without_saved_windows == 1
+    assert "coverage_builds_without_saved_windows" in with_draft.blockers
+    assert with_draft.payload_prefix is None
+    check = next(value for value in review.checked_days if value.day == day)
+    assert check.day == day and check.checked_at.isoformat() == checked["checked_at"]
+    evidence = DailyCoverageEvidence(**check.model_dump(exclude={"checked_at"}))
+    assert schedules.save_evidence_check(definition, evidence) == check
+    with pytest.raises(DomainError) as error:
+        schedules.save_evidence_check(
+            definition, evidence.model_copy(update={"snapshot_fingerprint": "0" * 64})
+        )
+    assert error.value.code == "CONFLICT"
+    with schedules.sessions.begin() as db:
+        db.execute(
+            update(AgentMessage)
+            .where(AgentMessage.id == observation)
+            .values(received_at=retirement.end_at)
+        )
+    late_retirement = preview_week_retention(schedules, definition, week)
+    assert late_retirement.observations.messages == retirement.observations.messages
+    assert late_retirement.observations.late_arrivals == retirement.observations.late_arrivals + 1
+    assert "late_arrivals_need_review" in late_retirement.blockers
+    with schedules.sessions.begin() as db:
+        db.execute(
+            update(AgentMessage)
+            .where(AgentMessage.id == observation)
+            .values(received_at=selected_day.archive_read_at + timedelta(microseconds=1))
+        )
+    outside = preview_week_retention(schedules, definition, week)
+    changed_day = next(value for value in outside.daily_arrivals if value.day == day)
+    assert changed_day.outside_freeze == 1
+    assert "packets_outside_daily_freeze" in outside.blockers
+    assert outside.reviewed == review and not outside.deletion_enabled
+    day_end = next(
+        value.query.end_at for value in daily_coverage_targets(definition, week) if value.day == day
+    )
+    assert selected_day.observation_end_at == day_end + timedelta(seconds=60)
+    with schedules.sessions.begin() as db:
+        db.execute(
+            update(AgentMessage)
+            .where(AgentMessage.id == observation)
+            .values(observed_at=day_end + timedelta(seconds=30))
+        )
+    padded = preview_week_retention(schedules, definition, week)
+    assert next(value for value in padded.daily_arrivals if value.day == day).outside_freeze == 1
+    assert "packets_outside_daily_freeze" in padded.blockers and padded.payload_prefix is None
+    # Simulate expired evidence in this test database only.
+    with schedules.sessions.begin() as db:
+        db.execute(delete(AgentMessage).where(AgentMessage.id == observation))
+    with pytest.raises(DomainError):
+        verify_daily_coverage(schedules, definition, day, transaction_timeout_ms=30000, record=True)
+    assert schedules.evidence_review(definition, week) == review
+
+    def no_reconstruction(conn, cursor, statement, parameters, context, executemany):
+        assert not any(
+            table in statement.lower()
+            for table in ("agent_messages", "usage_ledger_entries", "usage_coverage_manifests")
+        )
+
+    timeline_engine = schedules.sessions.kw["bind"]
+    event.listen(timeline_engine, "before_cursor_execute", no_reconstruction)
+    try:
+        timeline = schedules.saved_day_timeline(definition, day)
+    finally:
+        event.remove(timeline_engine, "before_cursor_execute", no_reconstruction)
+    assert timeline.reference.day == day
+    assert timeline.reference.rollup_fingerprint == check.rollup_fingerprint
+    assert timeline.reference.snapshot_fingerprint == check.snapshot_fingerprint
+    assert timeline.verified_short_gaps == ()
+    assert (
+        sum(cell.microseconds for cell in timeline.intervals if cell.state == "recorded")
+        == timeline.verified_usage_microseconds
+    )
+    assert any(cell.state in {"unknown", "uncovered"} for cell in timeline.intervals)
+
+    owner = str(definition.calendar.owner_id)
+    member = str(partition_recording[2][2][2][4][1])
+    role = str(uuid4())
+    second_role, second_grant = str(uuid4()), str(uuid4())
+    with schedules.sessions.begin() as db:
+        permission = db.scalar(select(Permission.id).where(Permission.name == "usage.read_own"))
+        full = db.scalar(select(Permission.id).where(Permission.name == "usage.read_all"))
+        assert permission and full
+        db.add(Role(id=role, name="fixture-weekly-member"))
+        db.add(Role(id=second_role, name="fixture-weekly-second-node"))
+        db.flush()
+        db.add(RolePermission(role_id=role, permission_id=permission))
+        db.add(RolePermission(role_id=second_role, permission_id=full))
+        db.add(
+            RoleBinding(
+                id=second_grant,
+                user_id=owner,
+                role_id=second_role,
+                scope_type="node",
+                scope_id="node-b",
+            )
+        )
+        db.add(
+            RoleBinding(
+                id=str(uuid4()), user_id=member, role_id=role, scope_type="node", scope_id="node-a"
+            )
+        )
+        members = {
+            identity.user_id: ExternalSubject(
+                provider=identity.provider,
+                namespace=identity.namespace,
+                external_id=identity.external_id,
+            )
+            for identity in db.scalars(
+                select(ExternalIdentity).where(ExternalIdentity.user_id.in_((owner, member)))
+            )
+        }
+    second_input = definition.model_dump(mode="json")
+    second_input["calendar"]["scope"]["id"] = "node-b"
+    second_input["configuration"]["trace"].update(
+        agent_id="agent-b", node_id="node-b", consumer_id="weekly-fixture-node-b"
+    )
+    second = CoverageScheduleDefinition.model_validate(second_input)
+    assert schedules.select(CONTEXT, second) is not None
+    token_admin, token_member = str(uuid4()), str(uuid4())
+    auth = BoundSubjectTokens(
+        [
+            UserTokenBinding(subject=members[owner], token=SecretStr(token_admin)),
+            UserTokenBinding(subject=members[member], token=SecretStr(token_member)),
+        ],
+        reserved_tokens=[settings.read_token],
+    )
+    surface = UsageHistorySurface(
+        UsageHistoryService(schedules.sessions, clock=schedules.clock),
+        auth,
+        ("node-a", "node-b"),
+        saved_windows=UsageWindowReader(schedules.sessions),
+        coverage_plans=CoverageScheduleReader(
+            schedules.sessions, (definition.id, second.id), include_node_for_personal=True
+        ),
+        combined_weekly_reports=True,
+    )
+    app = create_app(
+        settings,
+        SlackSettings(_env_file=None, signing_secret="", bot_token="", team_id=""),
+        usage_history=surface,
+    )
+
+    def only_report(conn, cursor, statement, parameters, context, executemany):
+        sql = statement.lower()
+        for table in ("agent_messages", "usage_daily_rollups", "usage_window_snapshots"):
+            assert table not in sql
+
+    engine = schedules.sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", only_report)
+    payload = {"id": result["id"], "source": "daily_rollups", "node_id": "node-a"}
+    try:
+        combined = schedules.combined_week((definition,), week)
+        assert (
+            combined.verified_usage_microseconds == result["report"]["verified_usage_microseconds"]
+        )
+        original = DailyCoveragePeriodResult.model_validate(result)
+        partial = combine_coverage_week(
+            week, definition.calendar.timezone, {"node-b": None, "node-a": original}
+        )
+        assert partial.verified_usage_microseconds == combined.verified_usage_microseconds
+        assert partial.total_usage_microseconds is None
+        assert partial.nodes[-1].coverage == "missing"
+        assert partial.nodes[-1].verified_usage_microseconds is None
+        assert partial == combine_coverage_week(
+            week, definition.calendar.timezone, {"node-a": original, "node-b": None}
+        )
+        combined_rows = list(
+            csv.DictReader(io.StringIO(combined_week_csv(partial).lstrip("\ufeff")))
+        )
+        assert len(combined_rows) == 3
+        assert combined_rows[0]["scope"] == "lab"
+        assert combined_rows[0]["total_usage_microseconds"] == ""
+        assert combined_rows[1]["node_report_fingerprint"] == original.fingerprint
+        assert combined_rows[2]["coverage"] == "missing"
+        assert combined_rows[2]["verified_usage_microseconds"] == ""
+        assert all(row["combined_fingerprint"] == partial.fingerprint for row in combined_rows)
+        assert all(None not in row and None not in row.values() for row in combined_rows)
+        combined_html = combined_week_html(partial)
+        assert partial.fingerprint in combined_html
+        assert "缺少周报" in combined_html and "总用量 未知" in combined_html
+        assert owner not in combined_html and "<script" not in combined_html
+        slack = combined_week_slack_preview(partial)
+        assert slack["report_fingerprint"] == partial.fingerprint
+        assert not slack["notification_delivery"] and "channel" not in slack
+        assert "Total GPU use: Unknown" in slack["text"]
+        assert "node-b: No saved weekly report" in slack["text"]
+        assert owner not in json.dumps(slack) and str(original.id) not in json.dumps(slack)
+        assert all(field["type"] == "plain_text" for field in slack["blocks"][2]["fields"])
+        with TestClient(app) as client:
+            admin = {"Authorization": f"Bearer {token_admin}"}
+            regular = {"Authorization": f"Bearer {token_member}"}
+            assert client.post("/internal/usage/session", headers=admin).json()[
+                "combined_weekly_reports_available"
+            ]
+            assert not client.post("/internal/usage/session", headers=regular).json()[
+                "combined_weekly_reports_available"
+            ]
+            combined_input = {"source": "combined_daily_rollups", "week": week.isoformat()}
+            for route in ("read", "report", "csv"):
+                path = "/internal/usage/weekly/" + route
+                visible = client.post(path, headers=admin, json={**payload, "mode": "node"})
+                hidden = client.post(path, headers=regular, json={**payload, "mode": "mine"})
+                denied = client.post(path, headers=regular, json={**payload, "mode": "node"})
+                assert visible.status_code == hidden.status_code == 200
+                assert "no-store" in hidden.headers["cache-control"]
+                assert denied.status_code == 403
+                assert owner not in hidden.text
+                if route == "read":
+                    assert visible.json()["verified_usage_microseconds"] > 0
+                    assert (
+                        visible.json()["verified_session_microseconds"]
+                        == sessions["verified_session_microseconds"]
+                    )
+                    assert hidden.json()["durations"] == []
+                    assert hidden.json()["verified_session_microseconds"] == 0
+                    assert hidden.json()["total_usage_microseconds"] is None
+                    assert len(hidden.json()["days"]) == 7
+                elif route == "report":
+                    assert "GPU 用量周报" in visible.text
+                    assert "已核实会话占用" in visible.text
+                else:
+                    rows = list(csv.DictReader(io.StringIO(visible.content.decode("utf-8-sig"))))
+                    assert any(row["owner_id"] == owner for row in rows)
+                    assert all(None not in row and None not in row.values() for row in rows)
+                requested = {**combined_input, "expected_fingerprint": partial.fingerprint}
+                combined_visible = client.post(path, headers=admin, json=requested)
+                assert combined_visible.status_code == 200, combined_visible.text
+                assert "no-store" in combined_visible.headers["cache-control"]
+                assert client.post(path, headers=regular, json=requested).status_code == 403
+                if route == "read":
+                    assert combined_visible.json() == partial.model_dump(mode="json")
+                else:
+                    assert combined_visible.text == (
+                        combined_html if route == "report" else combined_week_csv(partial)
+                    )
+                    assert (
+                        client.post(
+                            path,
+                            headers=admin,
+                            json={**requested, "expected_fingerprint": "0" * 64},
+                        ).status_code
+                        == 409
+                    )
+            no_reports = client.post(
+                "/internal/usage/weekly/read",
+                headers=admin,
+                json={**combined_input, "week": (week - timedelta(days=7)).isoformat()},
+            ).json()
+            assert len(no_reports["nodes"]) == 2
+            assert all(
+                node["coverage"] == "missing" and node["verified_usage_microseconds"] is None
+                for node in no_reports["nodes"]
+            )
+            assert (
+                client.post(
+                    "/internal/usage/weekly/read",
+                    headers=admin,
+                    json={**combined_input, "week": (week + timedelta(days=1)).isoformat()},
+                ).status_code
+                == 422
+            )
+            with schedules.sessions.begin() as db:
+                db.execute(delete(RoleBinding).where(RoleBinding.id == second_grant))
+            assert (
+                client.post(
+                    "/internal/usage/weekly/read", headers=admin, json=combined_input
+                ).status_code
+                == 403
+            )
+        with schedules.sessions.begin() as db:
+            db.execute(
+                delete(RolePermission).where(
+                    RolePermission.permission_id.in_(
+                        select(Permission.id).where(Permission.name == "usage.read_all")
+                    )
+                )
+            )
+        with pytest.raises(DomainError) as refused:
+            schedules.combined_week((definition,), week)
+        assert refused.value.code == "PERMISSION_DENIED"
+        with pytest.raises(DomainError) as refused_timeline:
+            schedules.saved_day_timeline(definition, day)
+        assert refused_timeline.value.code == "PERMISSION_DENIED"
+    finally:
+        event.remove(engine, "before_cursor_execute", only_report)
+
+
+def test_day_revision_uses_distinct_saved_rollup_and_preserves_published_week(
+    partition_recording, settings
+):
+    schedules, config, legacy, _, graph = setup(partition_recording, settings)
+    definition = CoverageScheduleDefinition.model_validate(
+        {**legacy.model_dump(mode="json"), "daily_rollups": True}
+    )
+    config = config.model_copy(update={"plans": (definition,)})
+    for _ in range(64):
+        outcome = run_tick(config, schedules, clock=schedules.clock)
+        assert not outcome["needs_attention"]
+        if outcome["plans"][0]["state"] == "daily_report_saved":
+            break
+    else:
+        pytest.fail("Original daily report was not published")
+
+    week = definition.calendar.first_week
+    old = schedules.verify_daily_week(CONTEXT, definition, week)
+    old_review = schedules.evidence_review(definition, week)
+    day = week
+    evening = old.report.start_at + timedelta(hours=19)
+    with schedules.sessions() as db:
+        last = db.scalar(select(func.max(AgentMessage.seq)))
+    client = partition_recording[2][4]
+    for offset in range(4):
+        sample = resource_batch(
+            seq=last + offset + 1, observed_at=evening + timedelta(seconds=15 * offset)
+        )
+        if offset < 3:
+            ownership(sample, [owner(username="linux-user")])
+        else:
+            sample["resources"]["compute"].update(reported_processes=0, gpus=[])
+        assert put(client, sample).status_code == 200
+    partition_recording[4]["now"] = max(
+        partition_recording[4]["now"], datetime.now(UTC)
+    ) + timedelta(seconds=1)
+    for _ in range(8):
+        assert not graph.run_once()["failures"]
+    held = preview_week_retention(schedules, definition, week)
+    assert "packets_outside_daily_freeze" in held.blockers
+    request = uuid4()
+    paused = CoverageScheduleService(schedules.sessions, clock=schedules.clock)
+
+    def prepare(service):
+        return prepare_day_revision(
+            service,
+            definition,
+            day,
+            request,
+            prefix_proofs_per_tick=8,
+            transaction_timeout_ms=30000,
+        )
+
+    def verify(fingerprint, *, record=False, service=paused):
+        return verify_day_revision(
+            service,
+            definition,
+            day,
+            request,
+            expected_fingerprint=fingerprint,
+            transaction_timeout_ms=30000,
+            record=record,
+        )
+
+    with pytest.raises(DomainError) as error:
+        prepare(paused)
+    assert error.value.code == "WEEKLY_COVERAGE_NOT_CONFIGURED"
+    with pytest.raises(DomainError) as missing:
+        verify("0" * 64)
+    assert missing.value.code == "NOT_FOUND"
+    for _ in range(24):
+        candidate = prepare(schedules)
+        assert not candidate["published"]
+        if candidate["state"] == "revision_ready":
+            break
+    else:
+        pytest.fail("Replacement daily rollup was not saved")
+    proposed = candidate["candidate"]
+    assert candidate["official_report_fingerprint"] == old.fingerprint
+    assert proposed["fingerprint"] != old.report.fingerprint
+    assert candidate["comparison"]["verified_usage_microseconds_delta"] == 30_000_000
+    assert [
+        source["day"]
+        for source, official_day in zip(proposed["days"], old.report.days, strict=True)
+        if source["snapshot_id"] != str(official_day.snapshot_id)
+    ] == [day.isoformat()]
+    assert prepare(paused) == candidate
+    with pytest.raises(DomainError) as mismatch:
+        verify("0" * 64)
+    assert mismatch.value.code == "CONFLICT"
+    checked = verify(proposed["fingerprint"])
+    assert checked["state"] == "revision_verified" and not checked["published"]
+    assert checked["candidate_fingerprint"] == proposed["fingerprint"]
+    assert checked["rollup_fingerprint"] == proposed["days"][0]["rollup_fingerprint"]
+    assert checked["other_days_pending"] == [
+        value.isoformat() for value in old_review.pending_days if value != day
+    ]
+    assert checked["saved_verification_fingerprint"] is None
+    with pytest.raises(DomainError) as no_saved_result:
+        paused.read_verified_revision(definition, day, request)
+    assert no_saved_result.value.code == "NOT_FOUND"
+    with pytest.raises(DomainError) as disabled:
+        verify(proposed["fingerprint"], record=True)
+    assert disabled.value.code == "WEEKLY_COVERAGE_NOT_CONFIGURED"
+    saved = verify(proposed["fingerprint"], record=True, service=schedules)
+    saved_fingerprint = saved["saved_verification_fingerprint"]
+    assert saved_fingerprint and not saved["published"]
+    original_receipt = paused.read_verified_revision(definition, day, request)
+    assert original_receipt.fingerprint == saved_fingerprint
+    assert original_receipt.candidate.model_dump(mode="json") == proposed
+    assert verify(proposed["fingerprint"], record=True, service=schedules) == saved
+    with pytest.raises(DBAPIError), schedules.sessions.begin() as db:
+        db.execute(update(VerifiedDailyCoverageRevisionRow).values(fingerprint="f" * 64))
+    assert (
+        put(
+            client,
+            resource_batch(seq=last + 5, observed_at=evening + timedelta(minutes=2)),
+        ).status_code
+        == 200
+    )
+    with pytest.raises(DomainError) as stale:
+        verify(proposed["fingerprint"])
+    assert stale.value.code == "CONFLICT"
+    assert stale.value.message == "Prepared reporting evidence changed"
+    assert paused.read_verified_revision(definition, day, request) == original_receipt
+    assert schedules.verify_daily_week(CONTEXT, definition, week) == old
+    assert schedules.evidence_review(definition, week) == old_review
 
 
 def test_snapshot_saved_before_cursor_failure_is_recovered_atomically_and_retained(
@@ -381,6 +1293,9 @@ def test_uncaught_source_waits_before_admission_then_resumes_the_same_week(
             break
     assert step["plans"][0]["state"] == "waiting" and not step["needs_attention"]
     assert schedules.select(CONTEXT, definition, status_only=True).next_week == date(2026, 11, 16)
+    partition_recording[4]["now"] = max(
+        partition_recording[4]["now"], datetime.now(UTC)
+    ) + timedelta(seconds=1)
     for _ in range(3):
         assert not graph.run_once()["failures"]
     assert drain(schedules, config)["coverage"] == "partial"
@@ -422,15 +1337,15 @@ def test_postgres_duplicate_completion_is_one_result_and_public_evidence_is_read
         assert db.scalar(select(CoverageScheduleRow.revision)) == 2
 
 
-def test_empty_schedule_migration_roundtrip_and_metadata_drift(database_url, monkeypatch):
+def test_empty_report_migrations_roundtrip_and_metadata_drift(database_url, monkeypatch):
     monkeypatch.setenv("ARIS_DATABASE_URL", database_url)
     monkeypatch.setenv("ARIS_ENVIRONMENT", "test")
     cfg = Config("alembic.ini")
     command.upgrade(cfg, "0042")
-    command.upgrade(cfg, "0043")
+    command.upgrade(cfg, "head")
     command.check(cfg)
     command.downgrade(cfg, "0042")
-    command.upgrade(cfg, "0043")
+    command.upgrade(cfg, "head")
     command.check(cfg)
 
 

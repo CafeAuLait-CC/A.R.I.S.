@@ -1,0 +1,264 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from uuid import uuid4, uuid5
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import event, text
+from sqlalchemy.exc import DBAPIError
+
+from aris.core.contracts import DomainError
+from aris.modules.lyra.build_seal_schemas import (
+    BuildProofMaintenanceContext,
+    CompletedBuildSeal,
+    RetireBuildProofs,
+    SealCompletedBuild,
+    SealedBuildProof,
+    pack_build_proofs,
+    unpack_build_proofs,
+)
+from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
+from aris.modules.lyra.coverage_build_schemas import (
+    AdmitCoverageWindow,
+    completed_coverage_window_id,
+)
+from aris.modules.lyra.reporting_status import reporting_day_progress
+from tests.test_administration import NOW
+from tests.test_coverage_builds import (
+    acceptance,
+    admin_state,
+    build_request,
+    build_service,
+    counts,
+    derivations,
+    drain,
+    history_state,
+    ledger,
+    next_step,
+    open_reference,
+    partition_recording,
+    service_for,
+    stable_recording,
+)
+from tests.test_usage_ledger import POST
+
+__all__ = [
+    "acceptance",
+    "admin_state",
+    "derivations",
+    "history_state",
+    "ledger",
+    "partition_recording",
+    "stable_recording",
+]
+CONTEXT = BuildProofMaintenanceContext(request_id="fixture-completed-proof-retirement")
+
+
+def test_compact_completed_proof_codec_covers_nonzero_revisions_and_index_integrity():
+    plan_id = uuid4()
+    first = 1501
+    proofs = tuple(
+        SealedBuildProof(
+            manifest_id=uuid5(plan_id, "coverage-source:" + str(revision)),
+            step_fingerprint=f"{revision:064x}",
+            manifest_fingerprint=f"{revision + 10000:064x}",
+        )
+        for revision in range(first, first + 4096)
+    )
+    packed = pack_build_proofs(proofs)
+    assert len(packed) == 327680 and unpack_build_proofs(packed) == proofs
+    value = CompletedBuildSeal.model_construct(
+        plan_id=plan_id,
+        snapshot_id=completed_coverage_window_id(plan_id),
+        node_id="node-a",
+        plan_fingerprint="a" * 64,
+        snapshot_fingerprint="b" * 64,
+        first_revision=first,
+        proofs=proofs,
+        last_step_at=NOW,
+        sealed_at=NOW + timedelta(seconds=1),
+        fingerprint="0" * 64,
+    )
+    data = {**value.model_dump(), "fingerprint": value.content_fingerprint()}
+    assert CompletedBuildSeal.model_validate(data).through_revision == first + 4095
+    for malformed in (b"", packed[:-1], packed + b"0" * 80):
+        with pytest.raises(ValueError, match="size"):
+            unpack_build_proofs(malformed)
+    for changes in ({"proofs": proofs[::-1]}, {"plan_id": uuid4()}, {"first_revision": 1}):
+        with pytest.raises(ValueError):
+            CompletedBuildSeal.model_validate({**data, **changes})
+
+
+def setup(stable):
+    writer, closed, (app, _, _) = stable
+    writer.accept_and_record(POST, open_reference(app, closed))
+    build = build_service(service_for(writer))
+    plan = build.create(POST, build_request(build))
+    cutoff = (NOW + timedelta(days=7 - NOW.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    maintenance = CompletedBuildMaintenance(
+        build.sessions, clock=lambda: cutoff + timedelta(days=8)
+    )
+    return build, plan, maintenance, cutoff
+
+
+def seal_request(plan, snapshot, cutoff):
+    return SealCompletedBuild(
+        plan_id=plan.request.id,
+        expected_snapshot_fingerprint=snapshot.fingerprint,
+        before=cutoff,
+        timezone="UTC",
+    )
+
+
+def batch(seal, *, first=None, last=None):
+    return RetireBuildProofs(
+        id=uuid4(),
+        plan_id=seal.plan_id,
+        expected_seal_fingerprint=seal.fingerprint,
+        first_revision=seal.first_revision if first is None else first,
+        through_revision=seal.through_revision if last is None else last,
+    )
+
+
+def test_completed_proof_exit_keeps_fixed_result_progress_and_later_build(stable_recording):
+    build, plan, maintenance, cutoff = setup(stable_recording)
+    with pytest.raises(DomainError, match="Save the completed"):
+        maintenance.seal(
+            CONTEXT,
+            SealCompletedBuild(
+                plan_id=plan.request.id,
+                expected_snapshot_fingerprint="a" * 64,
+                before=cutoff,
+                timezone="UTC",
+            ),
+        )
+    saved = drain(build, plan).snapshot
+    request = seal_request(plan, saved, cutoff)
+    with pytest.raises(DomainError, match="scope"):
+        maintenance.seal(
+            CONTEXT, request.model_copy(update={"expected_snapshot_fingerprint": "a" * 64})
+        )
+    seal = maintenance.seal(CONTEXT, request)
+    assert len(seal.proofs) >= 2 and maintenance.seal(CONTEXT, request) == seal
+    original = counts(build)
+    first = batch(seal, last=seal.first_revision)
+    assert not maintenance.retire(CONTEXT, first).duplicate
+    assert maintenance.retire(CONTEXT, first).duplicate
+    remaining = batch(seal, first=seal.first_revision + 1)
+    maintenance.retire(CONTEXT, remaining)
+    assert counts(build)[1:3] == (0, 0)
+    assert counts(build)[3:6] == original[3:6]
+    assert build.windows.exact(plan.window_id) == saved
+    assert build.finish(POST, plan.request.id).duplicate
+    progress = build.progress(plan.request.id)
+    assert progress.sources_built and progress.window_saved
+    assert progress.completed_steps == len(seal.proofs)
+    assert progress.last_step_at == seal.last_step_at
+    with build.sessions() as db:
+        daily_progress = reporting_day_progress(
+            db,
+            plan.request.id,
+            plan.request.query,
+            plan.configuration.fingerprint,
+            read_at=seal.sealed_at,
+        )
+        assert daily_progress.completed_steps == daily_progress.total_steps == len(seal.proofs)
+    with build.sessions() as db:
+        assert (
+            build.completed_in_transaction(
+                db,
+                AdmitCoverageWindow(
+                    id=plan.request.id,
+                    query=plan.request.query,
+                    expected_configuration_fingerprint=plan.configuration.fingerprint,
+                ),
+            )
+            == saved
+        )
+    for action in (
+        lambda: build.advance(POST, next_step(plan, plan.start_revision)),
+        lambda: build.windows.reverify(plan.window_id),
+    ):
+        with pytest.raises(DomainError) as failure:
+            action()
+        assert failure.value.code == "COVERAGE_PROOFS_EXPIRED"
+    successor = build.create(POST, build_request(build))
+    rebuilt = drain(build, successor).snapshot
+    assert rebuilt.window.verified_usage_microseconds == saved.window.verified_usage_microseconds
+    assert rebuilt.window.total_usage_microseconds == saved.window.total_usage_microseconds
+
+
+def test_working_proof_exit_is_atomic_and_unknown_references_still_block(stable_recording):
+    build, plan, maintenance, cutoff = setup(stable_recording)
+    saved = drain(build, plan).snapshot
+    seal = maintenance.seal(CONTEXT, seal_request(plan, saved, cutoff))
+    incoming = batch(seal)
+    before = counts(build)
+    engine = build.sessions.kw["bind"]
+
+    def interrupt(conn, cursor, statement, *args):
+        if statement.lower().startswith("delete from usage_coverage_manifests"):
+            raise DomainError("RETRYABLE_DATABASE_ERROR", "Injected proof interruption", 503)
+
+    event.listen(engine, "before_cursor_execute", interrupt)
+    try:
+        with pytest.raises(DomainError, match="Injected"):
+            maintenance.retire(CONTEXT, incoming)
+    finally:
+        event.remove(engine, "before_cursor_execute", interrupt)
+    assert counts(build) == before
+    with build.sessions.begin() as db:
+        db.execute(
+            text(
+                "CREATE TABLE fixture_retention_ref (id varchar(36) PRIMARY KEY "
+                "REFERENCES usage_coverage_manifests(id))"
+            )
+        )
+        db.execute(
+            text("INSERT INTO fixture_retention_ref(id) VALUES(:id)"),
+            {"id": str(seal.proofs[0].manifest_id)},
+        )
+    with pytest.raises(DomainError) as failure:
+        maintenance.retire(CONTEXT, incoming)
+    assert failure.value.code == "CONFLICT" and counts(build) == before
+    with build.sessions.begin() as db:
+        db.execute(text("DROP TABLE fixture_retention_ref"))
+    with build.sessions() as db:
+        for sql in (
+            "UPDATE usage_coverage_manifests SET fingerprint=fingerprint",
+            "DELETE FROM usage_coverage_build_plans",
+            "DELETE FROM usage_completed_build_seals",
+        ):
+            with pytest.raises(DBAPIError, match="immutable"):
+                db.execute(text(sql))
+            db.rollback()
+    assert maintenance.retire(CONTEXT, incoming).retired_steps == len(seal.proofs)
+    assert build.windows.exact(plan.window_id) == saved
+
+
+def test_postgresql_completed_proof_seal_migration_and_same_batch_race(
+    stable_recording, settings, monkeypatch
+):
+    writer = stable_recording[0]
+    if writer.sessions.kw["bind"].dialect.name != "postgresql":
+        pytest.skip("requires real completed-build locks and PostgreSQL trigger DDL")
+    monkeypatch.setenv("ARIS_DATABASE_URL", settings.database_url)
+    monkeypatch.setenv("ARIS_ENVIRONMENT", "test")
+    cfg = Config("alembic.ini")
+    command.downgrade(cfg, "0054")
+    command.upgrade(cfg, "head")
+    command.check(cfg)
+    build, plan, maintenance, cutoff = setup(stable_recording)
+    saved = drain(build, plan).snapshot
+    seal = maintenance.seal(CONTEXT, seal_request(plan, saved, cutoff))
+    incoming = batch(seal)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(maintenance.retire, CONTEXT, incoming) for _ in range(2)]
+        results = [future.result(timeout=10) for future in futures]
+    assert sorted(row.duplicate for row in results) == [False, True]
+    with pytest.raises(RuntimeError, match="Cannot discard completed"):
+        command.downgrade(cfg, "0054")
+    command.check(cfg)

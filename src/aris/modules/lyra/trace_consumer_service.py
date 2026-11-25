@@ -1,14 +1,15 @@
 """Persist bounded candidate trace progress; no daemon, session or charge activation."""
 
 import json
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID, uuid4
 
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, SessionTransaction, sessionmaker
 
 from aris.core.audit import AuditEntry
 from aris.core.commands.budgets import database_failure, transaction_budget
@@ -41,7 +42,13 @@ from aris.modules.lyra.trace_state import (
     advance_usage_trace,
     observation_stamp,
 )
-from aris.modules.vega.usage_archive_schemas import UsageArchivePage, UsageArchiveQuery
+from aris.modules.vega.archive_guard_service import protect_archive_sources_in_transaction
+from aris.modules.vega.usage_archive_schemas import (
+    ArchivedUsageItem,
+    UsageArchiveHeadQuery,
+    UsageArchivePage,
+    UsageArchiveQuery,
+)
 from aris.modules.vega.usage_schemas import UsageObservationFact, UsageObservationQuery
 
 
@@ -58,12 +65,63 @@ class TraceObservationReader(Protocol):
 
 
 @dataclass(frozen=True)
+class VerifiedTraceSources:
+    record: StoredTraceConsumption
+    page: UsageArchivePage
+    anchor: UsageObservationFact | None
+
+
+@dataclass(frozen=True)
 class _TraceEvaluation:
     trace: UsageTraceCheckpoint | None
     residency: ResidencyFormationCheckpoint | None
     transitions_fingerprint: str
     sources: tuple[ConsumedTraceSource, ...]
     closed_runs: tuple[ClosedResidencyCandidate, ...]
+
+
+@dataclass(frozen=True)
+class _ReplayInput:
+    before: UsageTracePosition
+    items: tuple[ArchivedUsageItem, ...]
+    anchor: UsageObservationFact | None
+    source_cutoff: datetime | None
+
+
+_REPLAY_SCOPE = "aris.lyra.trace_replay"
+_MAX_REPLAYS = 4
+
+
+@dataclass
+class _ReplayScope:
+    transaction: SessionTransaction
+    results: dict[tuple[str, datetime | None], tuple[_ReplayInput, _TraceEvaluation]] = field(
+        default_factory=dict
+    )
+
+
+def _active_replay_scope(session: Session) -> _ReplayScope | None:
+    scope = session.info.get(_REPLAY_SCOPE)
+    if isinstance(scope, _ReplayScope) and scope.transaction is session.get_transaction():
+        return scope
+    return None
+
+
+@contextmanager
+def trace_replay_scope(session: Session) -> Iterator[None]:
+    transaction = session.get_transaction()
+    if transaction is None or _active_replay_scope(session) is not None:
+        yield
+        return
+    previous = session.info.get(_REPLAY_SCOPE)
+    session.info[_REPLAY_SCOPE] = _ReplayScope(transaction)
+    try:
+        yield
+    finally:
+        if previous is None:
+            session.info.pop(_REPLAY_SCOPE, None)
+        else:
+            session.info[_REPLAY_SCOPE] = previous
 
 
 class UsageTraceConsumerService:
@@ -134,10 +192,8 @@ class UsageTraceConsumerService:
         page: UsageArchivePage,
         *,
         source_cutoff: datetime | None = None,
-    ) -> _TraceEvaluation:
-        checkpoint = before.trace
-        residency = before.residency
-        cache: dict[UUID, UsageObservationFact] = {}
+    ) -> tuple[_TraceEvaluation, UsageObservationFact | None]:
+        checkpoint, anchor = before.trace, None
         if checkpoint is not None and any(item.observation is not None for item in page.items):
             ref = checkpoint.anchor.reference
             anchor = self.observations.observation_in_transaction(
@@ -158,11 +214,32 @@ class UsageTraceConsumerService:
                 and max(anchor.observed_at, anchor.received_at) > source_cutoff
             ):
                 raise DomainError("CONFLICT", "Original trace anchor follows the cutoff", 409)
-            cache[anchor.message_id] = anchor
+        inputs = _ReplayInput(before, page.items, anchor, source_cutoff)
+        scope = _active_replay_scope(session)
+        if scope is None:
+            return self._replay(inputs), anchor
+        # Page and anchor were read and validated again above. Only reuse the
+        # computation when all the current inputs match within this transaction.
+        key = (page.fingerprint, source_cutoff)
+        previous = scope.results.get(key)
+        if previous is not None and previous[0] == inputs:
+            return previous[1], anchor
+        result = self._replay(inputs)
+        if len(scope.results) < _MAX_REPLAYS:
+            scope.results[key] = (inputs, result)
+        return result, anchor
+
+    @staticmethod
+    def _replay(inputs: _ReplayInput) -> _TraceEvaluation:
+        before, source_cutoff = inputs.before, inputs.source_cutoff
+        checkpoint, residency = before.trace, before.residency
+        cache: dict[UUID, UsageObservationFact] = {}
+        if inputs.anchor is not None:
+            cache[inputs.anchor.message_id] = inputs.anchor
         sources: list[ConsumedTraceSource] = []
         closed: list[ClosedResidencyCandidate] = []
         transitions = trace_fingerprint("transitions", "[]")
-        for item in page.items:
+        for item in inputs.items:
             if (
                 source_cutoff is not None
                 and max(item.reference.observed_at, item.reference.received_at) > source_cutoff
@@ -228,7 +305,7 @@ class UsageTraceConsumerService:
         record: StoredTraceConsumption,
         *,
         source_cutoff: datetime | None = None,
-    ) -> None:
+    ) -> VerifiedTraceSources:
         before, config = record.before, record.before.configuration
         page = self._page(
             session,
@@ -240,7 +317,7 @@ class UsageTraceConsumerService:
                 limit=len(record.sources),
             ),
         )
-        evaluated = self._evaluate(session, before, page, source_cutoff=source_cutoff)
+        evaluated, anchor = self._evaluate(session, before, page, source_cutoff=source_cutoff)
         if (
             page.state != "range_end"
             or evaluated.sources != record.sources
@@ -250,6 +327,7 @@ class UsageTraceConsumerService:
             or evaluated.transitions_fingerprint != record.transitions_fingerprint
         ):
             raise DomainError("CONFLICT", "Candidate source prefix changed during processing", 409)
+        return VerifiedTraceSources(record=record, page=page, anchor=anchor)
 
     def verify_record_in_transaction(
         self,
@@ -258,6 +336,17 @@ class UsageTraceConsumerService:
         expected_fingerprint: str,
         source_cutoff: datetime,
     ) -> StoredTraceConsumption:
+        return self.verify_sources_in_transaction(
+            session, record_id, expected_fingerprint, source_cutoff
+        ).record
+
+    def verify_sources_in_transaction(
+        self,
+        session: Session,
+        record_id: UUID,
+        expected_fingerprint: str,
+        source_cutoff: datetime,
+    ) -> VerifiedTraceSources:
         """Reproduce one bounded record from originals, not its entire prior history.
 
         The caller owns the transaction budget and must independently establish
@@ -271,8 +360,7 @@ class UsageTraceConsumerService:
                 raise DomainError("CONFLICT", "Candidate consumption fingerprint differs", 409)
             if record.created_at > source_cutoff:
                 raise DomainError("CONFLICT", "Candidate record follows the source cutoff", 409)
-            self._verify_sources(session, record, source_cutoff=source_cutoff)
-            return record
+            return self._verify_sources(session, record, source_cutoff=source_cutoff)
 
     def consume(
         self, context: UsageTraceConsumeContext, request: UsageTraceConsumeRequest
@@ -328,6 +416,13 @@ class UsageTraceConsumerService:
                     return TraceConsumptionIdle(
                         id=request.id, state="caught_up", position=before, missing_seq=None
                     )
+                protect_archive_sources_in_transaction(
+                    session,
+                    UsageArchiveHeadQuery(
+                        agent_id=configuration.agent_id, node_id=configuration.node_id
+                    ),
+                    after_seq=before.after_seq,
+                )
                 page = self._page(
                     session,
                     UsageArchiveQuery(
@@ -345,7 +440,7 @@ class UsageTraceConsumerService:
                         position=before,
                         missing_seq=before.after_seq + 1,
                     )
-                evaluated = self._evaluate(session, before, page)
+                evaluated, _ = self._evaluate(session, before, page)
                 now = self._now()
                 if before.recorded_at is not None and now < before.recorded_at:
                     raise DomainError(

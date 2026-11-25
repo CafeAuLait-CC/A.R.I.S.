@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Request
+from pydantic import RootModel
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
@@ -9,16 +10,19 @@ from aris.core.contracts import DomainError
 from aris.interfaces.commands.api import authorization, bounded_input
 from aris.interfaces.usage.activity_service import ActivityPreviewInput, activity_usage
 from aris.interfaces.usage.group_service import GroupUsageInput, group_usage
+from aris.interfaces.usage.reporting_history import ReportingHistoryInput, reporting_history
 from aris.interfaces.usage.saved_service import SavedUsageQuery, SavedUsageRead, saved_usage
 from aris.interfaces.usage.service import UsageHistoryInput, UsageHistorySurface
 from aris.interfaces.usage.weekly_service import (
+    CombinedWeeklyUsageRead,
     WeeklyPlanRead,
+    WeeklyReportRead,
     WeeklyUsageQuery,
-    WeeklyUsageRead,
     weekly_plans,
     weekly_usage,
 )
 from aris.interfaces.web_paths import INTERNAL_PATHS, BrowserPaths
+from aris.interfaces.workbench import page_shell, script, stylesheet
 
 ASSETS = Path(__file__).with_name("static")
 PAGE_HEADERS = {
@@ -30,6 +34,10 @@ PAGE_HEADERS = {
 }
 
 
+class ActivityReadInput(RootModel[ActivityPreviewInput | ReportingHistoryInput]):
+    pass
+
+
 def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PATHS) -> APIRouter:
     router = APIRouter(tags=["recorded-usage"])
 
@@ -39,7 +47,16 @@ def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PA
         async def activity(request: Request) -> JSONResponse:
             if request.query_params:
                 raise DomainError("VALIDATION_ERROR", "Unexpected activity query parameters", 422)
-            selection = await bounded_input(request, ActivityPreviewInput)
+            selection = (await bounded_input(request, ActivityReadInput)).root
+            if isinstance(selection, ReportingHistoryInput):
+                history = await run_in_threadpool(
+                    reporting_history,
+                    service,
+                    authorization(request),
+                    request.state.request_id,
+                    selection,
+                )
+                return JSONResponse(history.model_dump(mode="json"), headers=PAGE_HEADERS)
             result = await run_in_threadpool(
                 activity_usage, service, authorization(request), request.state.request_id, selection
             )
@@ -100,7 +117,7 @@ def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PA
         selection = (
             await bounded_input(request, WeeklyUsageQuery)
             if route == "query"
-            else await bounded_input(request, WeeklyUsageRead)
+            else (await bounded_input(request, WeeklyReportRead)).root
         )
         output: Literal["html", "csv", "json"] = (
             "html" if route == "report" else "csv" if route == "csv" else "json"
@@ -115,6 +132,11 @@ def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PA
         )
         if isinstance(result, bytes):
             extension = "html" if output == "html" else "csv"
+            filename = (
+                f"aris-combined-week-{selection.week}.{extension}"
+                if isinstance(selection, CombinedWeeklyUsageRead)
+                else f"aris-weekly-usage.{extension}"
+            )
             return Response(
                 result,
                 media_type="text/html; charset=utf-8"
@@ -122,7 +144,7 @@ def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PA
                 else "text/csv; charset=utf-8",
                 headers={
                     **PAGE_HEADERS,
-                    "Content-Disposition": f'attachment; filename="aris-weekly-usage.{extension}"',
+                    "Content-Disposition": f'attachment; filename="{filename}"',
                 },
             )
         return JSONResponse(result.model_dump(mode="json"), headers=PAGE_HEADERS)
@@ -233,15 +255,12 @@ def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PA
     @router.get(paths.usage_page, response_class=HTMLResponse)
     def page() -> HTMLResponse:
         html = (ASSETS / "index.html").read_text()
-        navigation = ""
-        if getattr(service.authenticator, "browser_sessions", False):
+        browser_sessions = getattr(service.authenticator, "browser_sessions", False)
+        if browser_sessions:
             html = html.replace("<html ", '<html data-member-sessions="true" ', 1)
-            navigation = (
-                '<a id="portal-return" class="portal-return" href="/internal/members/ui">'
-                "Members &amp; profile</a>"
-            )
-        html = html.replace("<!-- member-portal-navigation -->", navigation, 1)
-        return HTMLResponse(paths.render(html), headers=PAGE_HEADERS)
+        return HTMLResponse(
+            paths.render(page_shell(html, enabled=browser_sessions)), headers=PAGE_HEADERS
+        )
 
     @router.get(paths.usage_assets + "/{name}")
     def asset(
@@ -256,8 +275,13 @@ def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PA
             "usage-hardware-chart.js",
         ],
     ) -> Response:
+        source = (ASSETS / name).read_text()
+        if name == "usage.css":
+            source = stylesheet() + "\n" + source
+        elif name == "usage.js":
+            source = script() + "\n" + source
         return Response(
-            paths.render((ASSETS / name).read_text()),
+            paths.render(source),
             headers=PAGE_HEADERS,
             media_type="text/javascript" if name.endswith(".js") else "text/css",
         )

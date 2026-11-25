@@ -36,6 +36,13 @@ from aris.core.relay.schemas import (
 from aris.core.time import utc
 
 
+def has_event_publications_in_transaction(session: Session, event_ids: tuple[str, ...]) -> bool:
+    """Source maintenance checks publication ownership through the relay contract."""
+    if not 1 <= len(event_ids) <= 1024 or len(set(event_ids)) != len(event_ids):
+        raise ValueError("publication lookup requires up to 1024 unique event IDs")
+    return EventRelayRepository(session).has_publications(event_ids)
+
+
 def fingerprint(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=True).encode()
@@ -396,6 +403,16 @@ class EventRelay:
     def run_once(self) -> DeliveryResult | None:
         claimed = self.claim()
         return self.execute(claimed) if isinstance(claimed, DeliveryClaim) else claimed
+
+    def next_due_at(self) -> datetime | None:
+        """A caller can wait for a pending retry or lease without idle polling."""
+        try:
+            with self.sessions() as session:
+                self._budget(session)
+                due = EventRelayRepository(session).next_due_at(sorted(self.registry))
+                return utc(due) if due is not None else None
+        except DBAPIError:
+            raise DomainError("RELAY_UNAVAILABLE", "Delivery deadline unavailable", 503) from None
 
     def replay(
         self,

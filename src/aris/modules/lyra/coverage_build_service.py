@@ -14,6 +14,7 @@ from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.build_seal_repo import BuildSealRepository, checked_build_seal
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository, inconsistent_build
 from aris.modules.lyra.coverage_build_schemas import (
     AdmitCoverageWindow,
@@ -41,6 +42,7 @@ from aris.modules.lyra.window_snapshot_schemas import (
     WindowManifestSelection,
 )
 from aris.modules.lyra.window_snapshot_service import UsageWindowSnapshotService
+from aris.modules.vega.archive_guard_service import protect_archive_sources_in_transaction
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
 
@@ -127,6 +129,12 @@ class CoverageBuildService:
                     ):
                         raise DomainError("CONFLICT", "Coverage target has different input", 409)
                     return prior
+                protect_archive_sources_in_transaction(
+                    db,
+                    UsageArchiveHeadQuery(
+                        agent_id=config.trace.agent_id, node_id=config.trace.node_id
+                    ),
+                )
                 source = self.windows.archive.head_in_transaction(
                     db,
                     UsageArchiveHeadQuery(
@@ -170,6 +178,12 @@ class CoverageBuildService:
                     or request.ledger.node_id != config.trace.node_id
                 ):
                     raise DomainError("CONFLICT", "Coverage build configuration differs", 409)
+                protect_archive_sources_in_transaction(
+                    db,
+                    UsageArchiveHeadQuery(
+                        agent_id=config.trace.agent_id, node_id=config.trace.node_id
+                    ),
+                )
                 source = self.windows.archive.head_in_transaction(
                     db,
                     UsageArchiveHeadQuery(
@@ -292,6 +306,10 @@ class CoverageBuildService:
                     raise DomainError("NOT_FOUND", "Coverage build not found", 404)
                 if plan.fingerprint != request.expected_plan_fingerprint:
                     raise DomainError("CONFLICT", "Coverage plan fingerprint differs", 409)
+                if BuildSealRepository(db).get(request.id) is not None:
+                    raise DomainError(
+                        "COVERAGE_PROOFS_EXPIRED", "Use the saved result for this sealed build", 410
+                    )
                 next_revision = request.expected_revision + 1
                 existing = repo.step(request.id, next_revision)
                 if existing is not None:
@@ -348,8 +366,8 @@ class CoverageBuildService:
                 manifest = self.coverage.record_build_step_in_transaction(
                     db,
                     context,
-                    request.id,
-                    next_revision,
+                    plan,
+                    proof,
                 ).manifest
                 draft = StoredCoverageBuildStep.model_construct(
                     plan_id=request.id,
@@ -425,11 +443,13 @@ class CoverageBuildService:
         saved = UsageWindowRepository(session).get(plan.window_id)
         if saved is None:
             raise DomainError("COVERAGE_BUILD_PENDING", "Coverage snapshot is not saved", 409)
-        last = repo.latest(target.id)
-        if (last.revision if last else plan.start_revision) != plan.target_revision:
-            raise DomainError("COVERAGE_BUILD_PENDING", "Coverage sources are not built", 409)
-        if last is not None:
-            self._saved_step(session, plan, last)
+        seal = checked_build_seal(session, plan, saved)
+        if seal is None:
+            last = repo.latest(target.id)
+            if (last.revision if last else plan.start_revision) != plan.target_revision:
+                raise DomainError("COVERAGE_BUILD_PENDING", "Coverage sources are not built", 409)
+            if last is not None:
+                self._saved_step(session, plan, last)
         if (
             saved.request.query != plan.request.query
             or saved.window.configuration != plan.configuration
@@ -448,6 +468,10 @@ class CoverageBuildService:
         return saved
 
     def progress(self, id: UUID) -> CoverageBuildProgress:
+        return self.inspect_progress(id)[1]
+
+    def inspect_progress(self, id: UUID) -> tuple[StoredCoverageBuild, CoverageBuildProgress]:
+        """Read the plan and verify its progress together for the report worker."""
         try:
             with self.sessions() as db:
                 self._begin(db)
@@ -455,18 +479,29 @@ class CoverageBuildService:
                 plan = repo.get(id)
                 if plan is None:
                     raise DomainError("NOT_FOUND", "Coverage build not found", 404)
-                step = repo.latest(id)
+                saved = UsageWindowRepository(db).get(plan.window_id)
+                seal = checked_build_seal(db, plan, saved) if saved is not None else None
+                step = repo.latest(id) if seal is None else None
                 if step is not None:
                     self._saved_step(db, plan, step)
-                revision = step.revision if step else plan.start_revision
-                return CoverageBuildProgress(
+                revision = (
+                    seal.through_revision
+                    if seal
+                    else step.revision
+                    if step
+                    else plan.start_revision
+                )
+                return plan, CoverageBuildProgress(
                     plan_id=id,
                     plan_fingerprint=plan.fingerprint,
                     processed_revision=revision,
                     target_revision=plan.target_revision,
+                    completed_steps=revision - plan.start_revision,
+                    total_steps=plan.target_revision - plan.start_revision,
+                    last_step_at=seal.last_step_at if seal else step.created_at if step else None,
                     sources_built=revision == plan.target_revision,
                     window_id=plan.window_id,
-                    window_saved=UsageWindowRepository(db).get(plan.window_id) is not None,
+                    window_saved=saved is not None,
                     generated_at=self._now(),
                 )
         except DBAPIError as error:

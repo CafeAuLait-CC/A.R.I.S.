@@ -3,12 +3,12 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.modules.lyra.derivation_repo import UsageDerivationRepository
-from aris.modules.lyra.derivation_schemas import UsageDerivationRequest
+from aris.modules.lyra.derivation_schemas import StoredUsageDerivation, UsageDerivationRequest
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_schemas import StoredUsageOperation, UsagePostingRequest
 from aris.modules.lyra.models import (
@@ -124,6 +124,129 @@ class StableWindowRecordingRepository:
         operation_id = session.scalar(query)
         return self.evidence_for_operation(session, UUID(operation_id)) if operation_id else None
 
+    def for_entries(
+        self,
+        session: Session,
+        *,
+        node_id: str,
+        pairs: tuple[tuple[str, UUID], ...],
+        trace_fingerprint: str,
+        recording_fingerprint: str,
+        read_at: datetime,
+        through_recording_revision: int | None = None,
+    ) -> dict[tuple[str, UUID], StableWindowRecordingEvidence]:
+        if len(pairs) > 128 or len(set(pairs)) != len(pairs):
+            raise ValueError("stable evidence requires at most 128 unique run/entry pairs")
+        if not pairs:
+            return {}
+        link, accepted, operation = (
+            StableRecordingLinkRow,
+            StableWindowAcceptanceRow,
+            UsageLedgerOperationRow,
+        )
+        query = (
+            select(
+                accepted.run_id,
+                link.entry_id,
+                link.operation_id,
+                func.row_number()
+                .over(
+                    partition_by=(accepted.run_id, link.entry_id),
+                    order_by=(operation.created_at, link.operation_id),
+                )
+                .label("candidate_rank"),
+            )
+            .join(accepted, accepted.key == link.window_key)
+            .join(operation, operation.id == link.operation_id)
+            .where(
+                or_(
+                    *(
+                        and_(accepted.run_id == run, link.entry_id == str(entry))
+                        for run, entry in pairs
+                    )
+                ),
+                accepted.node_id == node_id,
+                accepted.configuration_fingerprint == recording_fingerprint,
+                accepted.canonical_record.contains(
+                    '"expected_trace_configuration_fingerprint":"' + trace_fingerprint + '"',
+                    autoescape=True,
+                ),
+                operation.created_at <= read_at,
+            )
+            .order_by(operation.created_at, link.operation_id)
+        )
+        if through_recording_revision is not None:
+            query = query.where(
+                RecordingReceiptOrderRepository.membership(
+                    "stable", link.operation_id, node_id, through_recording_revision
+                )
+            )
+        selected: dict[tuple[str, UUID], UUID] = {}
+        ranked = query.subquery()
+        for run, entry, id in session.execute(
+            select(ranked.c.run_id, ranked.c.entry_id, ranked.c.operation_id).where(
+                ranked.c.candidate_rank == 1
+            )
+        ):
+            selected[(run, UUID(entry))] = UUID(id)
+        evidence = self.evidence_for_operations(session, tuple(dict.fromkeys(selected.values())))
+        return {pair: evidence[id] for pair, id in selected.items() if id in evidence}
+
+    def evidence_for_operations(
+        self, session: Session, operation_ids: tuple[UUID, ...]
+    ) -> dict[UUID, StableWindowRecordingEvidence]:
+        if len(operation_ids) > 128 or len(set(operation_ids)) != len(operation_ids):
+            raise ValueError("stable evidence requires at most 128 unique operation IDs")
+        if not operation_ids:
+            return {}
+        links = (
+            session.execute(
+                select(*StableRecordingLinkRow.__table__.c).where(
+                    StableRecordingLinkRow.operation_id.in_(tuple(str(id) for id in operation_ids))
+                )
+            )
+            .mappings()
+            .all()
+        )
+        acceptances = StableWindowAcceptanceRepository(session).get_many(
+            tuple(dict.fromkeys(row["window_key"] for row in links))
+        )
+        operations = UsageLedgerRepository(session).operations(
+            tuple(UUID(row["operation_id"]) for row in links)
+        )
+        requests = {
+            UUID(row["operation_id"]): RecordAcceptedStableWindow(
+                key=row["window_key"],
+                expected_acceptance_fingerprint=acceptances[row["window_key"]].fingerprint,
+            )
+            for row in links
+            if row["window_key"] in acceptances
+        }
+        derivations = UsageDerivationRepository(session).get_many(
+            tuple(request.derivation_id for request in requests.values())
+        )
+        result = {}
+        for row in links:
+            id = UUID(row["operation_id"])
+            accepted = acceptances.get(row["window_key"])
+            request = requests.get(id)
+            operation = operations.get(id)
+            if (
+                accepted is None
+                or request is None
+                or operation is None
+                or request.operation_id != id
+            ):
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Stable recording dependencies differ", 503
+                )
+            expected = self._posting(accepted, request, derivations.get(request.derivation_id))
+            receipt = self._receipt(accepted, request, operation, expected, duplicate=False)
+            if str(receipt.ledger.entries[0]) != row["entry_id"]:
+                raise DomainError("DEPENDENCY_UNAVAILABLE", "Stable recording link differs", 503)
+            result[id] = StableWindowRecordingEvidence(acceptance=accepted, recording=receipt)
+        return result
+
     @staticmethod
     def derivation_request(
         accepted: StoredAcceptedStableWindow, request: RecordAcceptedStableWindow
@@ -144,7 +267,16 @@ class StableWindowRecordingRepository:
         accepted: StoredAcceptedStableWindow,
         request: RecordAcceptedStableWindow,
     ) -> UsagePostingRequest:
-        stored = UsageDerivationRepository(session).get(request.derivation_id)
+        return self._posting(
+            accepted, request, UsageDerivationRepository(session).get(request.derivation_id)
+        )
+
+    @staticmethod
+    def _posting(
+        accepted: StoredAcceptedStableWindow,
+        request: RecordAcceptedStableWindow,
+        stored: StoredUsageDerivation | None,
+    ) -> UsagePostingRequest:
         if stored is None:
             raise DomainError("NOT_FOUND", "Stable derivation not found", 404)
         artifact = stored.artifact
@@ -154,7 +286,11 @@ class StableWindowRecordingRepository:
             for index, candidate in enumerate(attributed.residency.sessions)
             if candidate == accepted.proof.original.candidate
         ]
-        if artifact.request != self.derivation_request(accepted, request) or len(matches) != 1:
+        if (
+            artifact.request
+            != StableWindowRecordingRepository.derivation_request(accepted, request)
+            or len(matches) != 1
+        ):
             raise DomainError("CONFLICT", "Stable derivation differs from first evidence", 409)
         index = matches[0]
         identity = attributed.attributions[index].identity
@@ -177,7 +313,23 @@ class StableWindowRecordingRepository:
         *,
         duplicate: bool,
     ) -> StableWindowRecordingReceipt:
-        expected = self.posting(session, accepted, request)
+        return self._receipt(
+            accepted,
+            request,
+            operation,
+            self.posting(session, accepted, request),
+            duplicate=duplicate,
+        )
+
+    @staticmethod
+    def _receipt(
+        accepted: StoredAcceptedStableWindow,
+        request: RecordAcceptedStableWindow,
+        operation: StoredUsageOperation,
+        expected: UsagePostingRequest,
+        *,
+        duplicate: bool,
+    ) -> StableWindowRecordingReceipt:
         if operation.request != expected or operation.receipt.head.node_id != (
             accepted.proof.original.parent_run.first.node_id
         ):

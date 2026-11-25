@@ -14,7 +14,7 @@ from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction, transaction_savepoint
 from aris.core.events import DomainEvent, OutboxEntry
-from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
+from aris.modules.lyra.coverage_build_schemas import StoredCoverageBuild
 from aris.modules.lyra.coverage_inputs import (
     coverage_parents,
     coverage_recording_candidates,
@@ -41,14 +41,11 @@ from aris.modules.lyra.processing_coverage import (
     recording_id,
     recording_reference,
 )
-from aris.modules.lyra.trace_attestation_repo import TraceAttestationRepository
+from aris.modules.lyra.stable_window_recording_repo import StableWindowRecordingRepository
 from aris.modules.lyra.trace_attestation_schemas import StoredTraceAttestation
 from aris.modules.lyra.trace_attestation_service import TraceAttestationService
-from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
-from aris.modules.lyra.trace_consumer_service import TraceArchiveReader, TraceObservationReader
-from aris.modules.vega.usage_archive_schemas import UsageArchiveQuery
-from aris.modules.vega.usage_schemas import UsageObservationQuery
+from aris.modules.lyra.trace_consumer_service import TraceArchiveReader
 
 
 class ProcessingCoverageService:
@@ -57,7 +54,6 @@ class ProcessingCoverageService:
         sessions: sessionmaker[Session],
         attestations: TraceAttestationService,
         archive: TraceArchiveReader,
-        observations: TraceObservationReader,
         identities: NodeUserHistoryService,
         *,
         configuration: ProcessingCoverageConfiguration | None = None,
@@ -67,7 +63,7 @@ class ProcessingCoverageService:
         if type(timeout_ms) is not int or not 100 <= timeout_ms <= 10000:
             raise ValueError("processing coverage requires a bounded internal timeout")
         self.sessions, self.attestations = sessions, attestations
-        self.archive, self.observations, self.identities = archive, observations, identities
+        self.archive, self.identities = archive, identities
         self.configuration, self.timeout_ms = configuration, timeout_ms
         self.clock = clock or (lambda: datetime.now(UTC))
 
@@ -92,38 +88,15 @@ class ProcessingCoverageService:
         request: ProcessingCoverageRequest,
         config: ProcessingCoverageConfiguration,
     ) -> tuple[StoredTraceAttestation, CoverageReplay]:
-        attested = self.attestations.reverify_in_transaction(session, request.attestation_id)
+        attested, verified = self.attestations.reverify_sources_in_transaction(
+            session, request.attestation_id
+        )
         if (
             attested.fingerprint != request.expected_attestation_fingerprint
             or attested.configuration_fingerprint != config.trace.fingerprint
         ):
             raise DomainError("CONFLICT", "Coverage attestation binding differs", 409)
-        record = UsageTraceRepository(session).get(attested.request.record_id)
-        if record is None:
-            raise DomainError("DEPENDENCY_UNAVAILABLE", "Coverage source record is missing", 503)
-        page = self.archive.page_in_transaction(
-            session,
-            UsageArchiveQuery(
-                agent_id=config.trace.agent_id,
-                node_id=config.trace.node_id,
-                after_seq=record.before.after_seq,
-                through_seq=record.position.after_seq,
-                limit=len(record.sources),
-            ),
-        )
-        anchor = None
-        if record.before.trace is not None and any(value.observation for value in page.items):
-            ref = record.before.trace.anchor.reference
-            anchor = self.observations.observation_in_transaction(
-                session,
-                UsageObservationQuery(
-                    agent_id=ref.agent_id,
-                    node_id=ref.node_id,
-                    message_id=ref.message_id,
-                    expected_seq=ref.seq,
-                ),
-            )
-        return attested, replay_coverage(record, page, anchor, config)
+        return attested, replay_coverage(verified.record, verified.page, verified.anchor, config)
 
     def _analysis(
         self,
@@ -180,8 +153,11 @@ class ProcessingCoverageService:
             )
         else:
             found: list[CoverageRecording] = []
+            stable = StableWindowRecordingRepository().evidence_for_operations(
+                session, tuple(reference.id for reference in previous.recordings)
+            )
             for reference in previous.recordings:
-                value = get_coverage_recording(session, reference.id)
+                value = stable.get(reference.id) or get_coverage_recording(session, reference.id)
                 if (
                     value is None
                     or value.fingerprint != reference.fingerprint
@@ -234,18 +210,16 @@ class ProcessingCoverageService:
         self,
         session: Session,
         context: UsageTraceConsumeContext,
-        plan_id: UUID,
-        revision: int,
+        plan: StoredCoverageBuild,
+        proof: StoredTraceAttestation,
     ) -> ProcessingCoverageReceipt:
-        """Only an already admitted persistent build can capture a historical boundary."""
-        plan = CoverageBuildRepository(session).get(plan_id)
-        if plan is None:
-            raise DomainError("NOT_FOUND", "Coverage build not found", 404)
-        proof = TraceAttestationRepository(session).at_revision(
-            plan.configuration.trace.consumer_id,
-            revision,
-        )
-        if proof is None or not plan.start_revision < revision <= plan.target_revision:
+        """Use the committed plan and proof the build service checked in this transaction."""
+        revision = proof.revision
+        if (
+            not plan.start_revision < revision <= plan.target_revision
+            or proof.consumer_id != plan.configuration.trace.consumer_id
+            or proof.configuration_fingerprint != plan.configuration.trace.fingerprint
+        ):
             raise DomainError("CONFLICT", "Coverage build source revision is absent", 409)
         request = ProcessingCoverageRequest(
             id=plan.manifest_id(revision),

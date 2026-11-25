@@ -25,6 +25,7 @@ from aris.modules.lyra.trace_consumer_schemas import (
     canonical_trace,
     trace_fingerprint,
 )
+from aris.modules.lyra.trace_consumer_service import trace_replay_scope
 from aris.modules.vega.models import AgentMessage
 from tests.test_heartbeat import beat, heartbeat
 from tests.test_residency_evidence import reference
@@ -158,6 +159,35 @@ def test_current_segment_and_old_anchor_are_verified_against_originals(attested,
     assert snapshot(state) == before
 
 
+def test_replay_reuse_still_reads_the_original_anchor_on_each_verification(attested, monkeypatch):
+    state, _, attestations = attested
+    reader = service(state)
+    value = attestations[-1].attestation
+    original = reader.verifier._replay
+    replayed = []
+
+    def track(inputs):
+        replayed.append(inputs)
+        return original(inputs)
+
+    monkeypatch.setattr(reader.verifier, "_replay", track)
+    with state.sessions() as session:
+        with session.begin(), trace_replay_scope(session):
+            assert reader.reverify_in_transaction(session, value.request.id) == value
+            assert reader.reverify_in_transaction(session, value.request.id) == value
+            assert len(replayed) == 1
+            with session.begin_nested() as corrupt:
+                anchor = session.scalar(select(AgentMessage).where(AgentMessage.seq == 3))
+                anchor.fingerprint = "f" * 64
+                session.flush()
+                with pytest.raises(DomainError):
+                    reader.reverify_in_transaction(session, value.request.id)
+                corrupt.rollback()
+        with session.begin(), trace_replay_scope(session):
+            assert reader.reverify_in_transaction(session, value.request.id) == value
+            assert len(replayed) == 2
+
+
 def test_revalidating_a_later_segment_does_not_claim_rechecking_all_prior_originals(attested):
     state, _, attestations = attested
     # Seq 2 is neither in the third segment nor its compute anchor. Its loss
@@ -266,7 +296,7 @@ def test_final_original_recheck_failure_and_outer_rollback_leave_no_attestation(
     value, before = incoming(state, receipt), snapshot(state)
     verifier = rebuild(state)
     app = TraceAttestationService(state.sessions, verifier, clock=state.now)
-    original, calls = verifier.verify_record_in_transaction, []
+    original, calls = verifier.verify_sources_in_transaction, []
 
     def changed(*args):
         calls.append(True)
@@ -275,7 +305,7 @@ def test_final_original_recheck_failure_and_outer_rollback_leave_no_attestation(
         return original(*args)
 
     with monkeypatch.context() as patch:
-        patch.setattr(verifier, "verify_record_in_transaction", changed)
+        patch.setattr(verifier, "verify_sources_in_transaction", changed)
         with pytest.raises(DomainError):
             app.record(CONTEXT, value)
     assert snapshot(state) == before

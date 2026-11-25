@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal, Protocol
 from uuid import uuid4
 
@@ -49,6 +49,26 @@ class NotificationDispatcher:
             self.limits.transaction_timeout_ms,
         )
 
+    def next_due_at(self) -> datetime | None:
+        """Return only this dispatcher's queued retry or running lease deadline."""
+        try:
+            with self.sessions() as session:
+                self._budget(session)
+                due = NotificationRepository(session).next_due_at(
+                    namespace=self.service.namespace,
+                    template_ids=tuple(self.service.templates),
+                    recipient_user_ids=(
+                        tuple(str(id) for id in self.service.recipient_user_ids)
+                        if self.service.recipient_user_ids is not None
+                        else None
+                    ),
+                )
+                return utc(due) if due is not None else None
+        except DBAPIError:
+            raise DomainError(
+                "NOTIFICATION_UNAVAILABLE", "Delivery deadline unavailable", 503
+            ) from None
+
     def _terminal(
         self,
         session: Session,
@@ -70,6 +90,7 @@ class NotificationDispatcher:
             record.provider == self.service.namespace.provider
             and record.namespace == self.service.namespace.namespace
             and record.template_id in self.service.templates
+            and self.service.permits_recipient(record.recipient_user_id)
         )
 
     def claim(self) -> NotificationClaim | NotificationResult | None:
@@ -81,6 +102,11 @@ class NotificationDispatcher:
                     self.service.now(),
                     namespace=self.service.namespace,
                     template_ids=tuple(self.service.templates),
+                    recipient_user_ids=(
+                        tuple(str(id) for id in self.service.recipient_user_ids)
+                        if self.service.recipient_user_ids is not None
+                        else None
+                    ),
                 )
                 if record is None:
                     return None

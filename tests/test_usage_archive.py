@@ -6,15 +6,18 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import event, select, text
+from sqlalchemy import delete, event, select, text
 from sqlalchemy.orm import sessionmaker
 
 from aris.core.contracts import DomainError
-from aris.modules.vega.models import AgentMessage
+from aris.core.time import utc
+from aris.modules.vega.models import AgentMessage, AgentMessageReceipt, ArchivedComputeTime
 from aris.modules.vega.schemas import Heartbeat
 from aris.modules.vega.usage_archive_schemas import (
     ArchivedUsageItem,
     ArchivedUsageReference,
+    UsageArchiveFreeze,
+    UsageArchiveHeadQuery,
     UsageArchivePage,
     UsageArchiveQuery,
     archive_page_fingerprint,
@@ -33,6 +36,86 @@ def query(**changes):
 
 def archive(client):
     return VegaUsageArchive(sessionmaker(client.app.state.engine, expire_on_commit=False))
+
+
+def test_late_arrivals_include_compute_observed_inside_the_freeze(client):
+    end = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
+    start = end - timedelta(minutes=15)
+    envelope = end + timedelta(seconds=20)
+    for seq, observed in enumerate(
+        (start - timedelta(microseconds=1), start, end - timedelta(microseconds=1), end),
+        start=1,
+    ):
+        body = resource_batch(seq=seq, observed_at=envelope)
+        body["resources"]["compute"]["observed_at"] = observed.isoformat()
+        assert put(client, body).status_code == 200
+    assert beat(client, heartbeat(seq=5, observed_at=start.isoformat())).status_code == 200
+
+    source = archive(client)
+    freeze = UsageArchiveFreeze(
+        source=UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a"),
+        start_at=start,
+        end_at=end,
+        read_at=datetime.now(UTC),
+        through_seq=0,
+    )
+    trimmed = freeze.model_copy(update={"through_seq": 2})
+    with source.sessions() as session:
+        assert source.arrivals_outside_freezes_in_transaction(session, (freeze, trimmed)) == (3, 2)
+    with source.sessions.begin() as session:
+        row = session.scalar(select(AgentMessage.id).where(AgentMessage.seq == 3))
+        assert session.get(ArchivedComputeTime, row) is not None
+        session.execute(delete(AgentMessage).where(AgentMessage.id == row))
+    with source.sessions() as session:
+        assert session.get(ArchivedComputeTime, row) is None
+        assert source.arrivals_outside_freezes_in_transaction(session, (freeze, trimmed)) == (2, 1)
+
+
+@pytest.mark.parametrize("legacy", ["aris.agent/v1", "aris.telemetry/v2"])
+def test_reporting_timing_verifies_early_envelopes_without_inferring_usage(client, legacy):
+    assert put(client, resource_batch()).status_code == 200
+    assert beat(client, heartbeat(seq=2)).status_code == 200
+    source = archive(client)
+    with source.sessions.begin() as session:
+        row = session.scalar(select(AgentMessage).where(AgentMessage.seq == 1))
+        payload = dict(row.payload)
+        payload.pop("type")
+        if legacy == "aris.agent/v1":
+            resources = payload.pop("resources")
+            payload["gpus"] = resources["gpu"]["gpus"]
+        payload["schema_version"] = legacy
+        row.fingerprint = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        row.payload = payload
+        session.execute(
+            delete(ArchivedComputeTime).where(ArchivedComputeTime.message_row_id == row.id)
+        )
+        heartbeat_row = session.scalar(select(AgentMessage).where(AgentMessage.seq == 2))
+        heartbeat_payload = dict(heartbeat_row.payload)
+        heartbeat_payload.pop("type")
+        heartbeat_payload["schema_version"] = "aris.heartbeat/v1"
+        heartbeat_row.fingerprint = hashlib.sha256(
+            json.dumps(heartbeat_payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        heartbeat_row.payload = heartbeat_payload
+
+    selected = query(through_seq=2)
+    with source.sessions() as session:
+        page = source.reporting_page_in_transaction(session, selected)
+        assert page.state == "range_end" and page.missing_seq is None
+        assert tuple(value.kind for value in page.reports) == ("telemetry", "heartbeat")
+        assert "gpus" not in page.model_dump_json()
+    with pytest.raises(DomainError) as invalid_usage:
+        source.page(selected)
+    assert invalid_usage.value.code == "DEPENDENCY_UNAVAILABLE"
+
+    with source.sessions.begin() as session:
+        row = session.scalar(select(AgentMessage).where(AgentMessage.seq == 1))
+        row.fingerprint = "f" * 64
+    with source.sessions() as session, pytest.raises(DomainError) as invalid_header:
+        source.reporting_page_in_transaction(session, selected)
+    assert invalid_header.value.code == "DEPENDENCY_UNAVAILABLE"
 
 
 def seed(client):
@@ -174,6 +257,61 @@ def test_high_sequence_and_later_arrival_do_not_advance_over_an_archive_gap(clie
     assert complete.state == "range_end" and complete.next_after_seq == 3
     assert complete.items[0] == partial.items[0]
     assert service.page(query(through_seq=4)).missing_seq == 4
+
+
+def test_retention_prefix_requires_prior_receipts_and_stops_before_protected_rows(client):
+    seed(client)
+    service = archive(client)
+    scope = UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a")
+    with service.sessions() as session:
+        first = session.scalar(select(AgentMessage).where(AgentMessage.seq == 1))
+        assert first is not None
+        start = utc(first.observed_at) - timedelta(days=1)
+        end = utc(first.received_at) + timedelta(days=1)
+
+    def preview(through=5, *, limit=128):
+        with service.sessions() as session:
+            return service.retention_prefix_in_transaction(
+                session, scope, start=start, end=end, through_seq=through, limit=limit
+            )
+
+    prefix = preview(2)
+    assert (prefix.first_seq, prefix.through_seq, prefix.stopped_before_seq) == (1, 2, 3)
+    assert prefix.stop_reason == "protected_sequence"
+    assert preview(limit=2).stop_reason == "batch_limit"
+
+    with service.sessions.begin() as session:
+        first = session.scalar(select(AgentMessage).where(AgentMessage.seq == 1))
+        assert first is not None
+        receipt = AgentMessageReceipt(
+            agent_id=first.agent_id,
+            seq=first.seq,
+            message_id=first.message_id,
+            fingerprint=first.fingerprint,
+            applied_to_current=first.applied_to_current,
+        )
+        session.delete(first)
+    assert preview().stop_reason == "unverified_prior_sequences"
+    assert preview().first_seq is None
+    with service.sessions.begin() as session:
+        session.add(receipt)
+        third = session.scalar(select(AgentMessage).where(AgentMessage.seq == 3))
+        assert third is not None
+        third.received_at = end
+    assert preview().first_seq == 2
+    assert preview().stop_reason == "received_after_cutoff"
+    with service.sessions.begin() as session:
+        third = session.scalar(select(AgentMessage).where(AgentMessage.seq == 3))
+        assert third is not None
+        third.observed_at = start - timedelta(seconds=1)
+    assert preview().stop_reason == "outside_observation_window"
+    with service.sessions.begin() as session:
+        third = session.scalar(select(AgentMessage).where(AgentMessage.seq == 3))
+        assert third is not None
+        session.delete(third)
+    gap = preview()
+    assert (gap.first_seq, gap.through_seq, gap.stopped_before_seq) == (2, 2, 3)
+    assert gap.stop_reason == "sequence_gap"
 
 
 def test_source_binding_is_checked_without_exposing_a_route_or_querying_current_gpus(client):

@@ -504,6 +504,10 @@ def test_identity_migration_is_additive_empty_and_preserves_existing_facts_at_he
 
     frozen = facts()
     with engine.connect() as connection:
+        component_time = connection.scalar(
+            text("SELECT observed_at FROM agent_message_compute_times")
+        )
+        assert component_time is not None
         for table in (
             "users",
             "external_identities",
@@ -522,4 +526,8 @@ def test_identity_migration_is_additive_empty_and_preserves_existing_facts_at_he
     command.check(config)
     assert client.get("/health/ready").json()["schema_revision"] == SCHEMA_REVISION
     assert facts() == frozen
+    with engine.connect() as connection:
+        assert connection.scalar(text("SELECT observed_at FROM agent_message_compute_times")) == (
+            component_time
+        )
     assert post(client, original).json()["duplicate"] is True

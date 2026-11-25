@@ -177,8 +177,9 @@ def main() -> None:
         engine = create_engine(database_url)
         try:
             with engine.connect() as db:
-                for table in ("agent_messages", "domain_events", "event_outbox", "audit_logs"):
-                    assert db.scalar(text("SELECT count(*) FROM " + table)) == maximum_pending
+                assert db.scalar(text("SELECT count(*) FROM agent_messages")) == maximum_pending
+                for table in ("domain_events", "event_outbox", "audit_logs"):
+                    assert db.scalar(text("SELECT count(*) FROM " + table)) == 0
                 for seq, payload, stored in db.execute(
                     text("SELECT seq,payload,fingerprint FROM agent_messages")
                 ):

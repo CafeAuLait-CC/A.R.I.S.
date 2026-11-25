@@ -5,13 +5,17 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from aris.core.db import Base
 
@@ -62,6 +66,15 @@ class GpuDevice(Base):
     present: Mapped[bool] = mapped_column(Boolean)
 
 
+class ArchivedComputeTime(Base):
+    __tablename__ = "agent_message_compute_times"
+
+    message_row_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AgentMessage(Base):
     __tablename__ = "agent_messages"
     __table_args__ = (
@@ -79,3 +92,65 @@ class AgentMessage(Base):
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     applied_to_current: Mapped[bool] = mapped_column(Boolean)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    compute_time: Mapped[ArchivedComputeTime | None] = relationship(
+        cascade="all, delete-orphan", passive_deletes=True, lazy="raise"
+    )
+
+
+class AgentMessageReceipt(Base):
+    __tablename__ = "agent_message_receipts"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "message_id", name="uq_agent_message_receipt_id"),
+        CheckConstraint(
+            "seq > 0 AND length(fingerprint)=64",
+            name="ck_agent_message_receipt_identity",
+        ),
+    )
+    agent_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    seq: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    message_id: Mapped[str] = mapped_column(String(36))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    applied_to_current: Mapped[bool] = mapped_column(Boolean)
+
+
+class AgentArchiveState(Base):
+    __tablename__ = "agent_archive_states"
+    __table_args__ = (
+        CheckConstraint("retired_through_seq>=0", name="ck_archive_retirement_prefix"),
+        CheckConstraint(
+            "receipts_compacted_through_seq>=0 AND "
+            "receipts_compacted_through_seq<=retired_through_seq",
+            name="ck_archive_receipt_compaction_prefix",
+        ),
+    )
+
+    agent_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    node_id: Mapped[str] = mapped_column(ForeignKey("nodes.id"))
+    retired_through_seq: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    receipts_compacted_through_seq: Mapped[int] = mapped_column(BigInteger, server_default="0")
+
+
+class AgentReceiptBlock(Base):
+    __tablename__ = "agent_receipt_blocks"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "first_seq", name="uq_agent_receipt_block_start"),
+        CheckConstraint(
+            "first_seq>0 AND through_seq>=first_seq AND through_seq-first_seq<128 "
+            "AND length(fingerprint)=64 AND length(packed_receipts)=(through_seq-first_seq+1)*49",
+            name="ck_agent_receipt_block_shape",
+        ),
+        Index(
+            "ix_agent_receipt_block_message_ids",
+            "message_ids",
+            postgresql_using="gin",
+            postgresql_ops={"message_ids": "jsonb_path_ops"},
+            postgresql_with={"fastupdate": "off"},
+        ).ddl_if(dialect="postgresql"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agent_archive_states.agent_id"))
+    first_seq: Mapped[int] = mapped_column(BigInteger)
+    through_seq: Mapped[int] = mapped_column(BigInteger)
+    packed_receipts: Mapped[bytes] = mapped_column(LargeBinary(6272))
+    message_ids: Mapped[list[str]] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    fingerprint: Mapped[str] = mapped_column(String(64))

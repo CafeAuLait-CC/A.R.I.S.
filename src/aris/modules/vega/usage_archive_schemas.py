@@ -22,6 +22,23 @@ class UsageArchiveHeadQuery(UsageFactContract):
     node_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
 
 
+class ArchiveRetentionState(UsageFactContract):
+    source: UsageArchiveHeadQuery
+    highest_committed_seq: int = Field(ge=0, le=MAX_ARCHIVE_SEQ, strict=True)
+    retired_through_seq: int = Field(ge=0, le=MAX_ARCHIVE_SEQ, strict=True)
+    receipts_compacted_through_seq: int = Field(ge=0, le=MAX_ARCHIVE_SEQ, strict=True)
+
+    @model_validator(mode="after")
+    def ordered_boundaries(self) -> "ArchiveRetentionState":
+        if not (
+            self.receipts_compacted_through_seq
+            <= self.retired_through_seq
+            <= self.highest_committed_seq
+        ):
+            raise ValueError("Archive retention boundaries differ from the source head")
+        return self
+
+
 class UsageArchiveHead(UsageFactContract):
     assessment_scope: Literal["archive_source_ceiling"] = "archive_source_ceiling"
     sequence_coverage: Literal["not_assessed"] = "not_assessed"
@@ -41,6 +58,25 @@ class UsageArchiveHead(UsageFactContract):
     def fixed_ceiling(self) -> "UsageArchiveHead":
         if self.fingerprint != archive_head_fingerprint(self):
             raise ValueError("archive source ceiling fingerprint differs")
+        return self
+
+
+class UsageArchiveFreeze(UsageFactContract):
+    source: UsageArchiveHeadQuery
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+    read_at: AwareDatetime
+    through_seq: int = Field(ge=0, le=MAX_ARCHIVE_SEQ, strict=True)
+
+    @field_validator("start_at", "end_at", "read_at")
+    @classmethod
+    def utc_times(cls, value: datetime) -> datetime:
+        return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def closed_interval(self) -> "UsageArchiveFreeze":
+        if not self.start_at < self.end_at <= self.read_at:
+            raise ValueError("Archive freeze requires a closed observation interval")
         return self
 
 
@@ -89,6 +125,39 @@ class ArchivedUsageReference(UsageFactContract):
     @classmethod
     def utc_times(cls, value: datetime) -> datetime:
         return value.astimezone(UTC)
+
+
+class ArchivedReportingPage(UsageFactContract):
+    query: UsageArchiveQuery
+    reports: tuple[ArchivedUsageReference, ...] = Field(max_length=MAX_ARCHIVE_MESSAGES)
+    read_at: AwareDatetime
+
+    @property
+    def next_after_seq(self) -> int:
+        return self.query.after_seq + len(self.reports)
+
+    @property
+    def state(self) -> Literal["range_end", "page_end", "gap"]:
+        if self.next_after_seq == self.query.through_seq:
+            return "range_end"
+        if self.next_after_seq == self.query.page_through_seq:
+            return "page_end"
+        return "gap"
+
+    @property
+    def missing_seq(self) -> int | None:
+        return self.next_after_seq + 1 if self.state == "gap" else None
+
+    @model_validator(mode="after")
+    def exact_prefix(self) -> "ArchivedReportingPage":
+        if self.next_after_seq > self.query.page_through_seq or any(
+            (report.agent_id, report.node_id, report.seq)
+            != (self.query.agent_id, self.query.node_id, self.query.after_seq + ordinal)
+            or report.received_at > self.read_at
+            for ordinal, report in enumerate(self.reports, start=1)
+        ):
+            raise ValueError("Reporting page differs from its contiguous source binding")
+        return self
 
 
 class ArchivedUsageItem(UsageFactContract):

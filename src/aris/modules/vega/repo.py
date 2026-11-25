@@ -3,17 +3,27 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import String, case, cast, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select, union_all
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from aris.core.contracts import DomainError
 from aris.core.time import utc
-from aris.modules.vega.models import AgentMessage, GpuDevice, Node, NodeResource
+from aris.modules.vega.models import (
+    AgentArchiveState,
+    AgentMessage,
+    AgentMessageReceipt,
+    ArchivedComputeTime,
+    GpuDevice,
+    Node,
+    NodeResource,
+)
+from aris.modules.vega.receipt_block_repo import ReceiptBlockRepository
 from aris.modules.vega.reports import AgentReport
-from aris.modules.vega.storage_schemas import MessageStorage
+from aris.modules.vega.storage_schemas import MessageStorage, ObservedWindowStorage
 from aris.modules.vega.target_schemas import GpuInventoryLabel
-from aris.modules.vega.usage_archive_schemas import MAX_ARCHIVE_MESSAGES
+from aris.modules.vega.usage_archive_schemas import MAX_ARCHIVE_MESSAGES, UsageArchiveFreeze
 
 
 @dataclass(frozen=True)
@@ -41,6 +51,12 @@ class StoredUsageMessage:
     received_at: datetime
     fingerprint: str
     payload: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class MessageAcknowledgment:
+    fingerprint: str
+    applied_to_current: bool
 
 
 class VegaRepository:
@@ -100,16 +116,89 @@ class VegaRepository:
             .on_conflict_do_nothing()
         )
         self.session.execute(statement)
-        return self.session.scalars(
-            select(Node).where(Node.id == batch.node_id).with_for_update()
-        ).one_or_none()
-
-    def message(self, agent_id: str, message_id: str) -> AgentMessage | None:
-        return self.session.scalar(
-            select(AgentMessage).where(
-                AgentMessage.agent_id == agent_id, AgentMessage.message_id == message_id
+        found = self.session.execute(
+            select(Node, AgentArchiveState.retired_through_seq)
+            .outerjoin(
+                AgentArchiveState,
+                and_(
+                    AgentArchiveState.agent_id == Node.agent_id,
+                    AgentArchiveState.node_id == Node.id,
+                ),
             )
+            .where(Node.id == batch.node_id)
+            .with_for_update(of=Node)
+        ).one_or_none()
+        if found is None:
+            return None
+        node: Node = found[0]
+        retired = found[1]
+        if retired is None and node.agent_id == batch.agent_id:
+            self.session.add(AgentArchiveState(agent_id=node.agent_id, node_id=node.id))
+            self.session.flush()
+        return node
+
+    def protect_archive_source(self, agent_id: str, node_id: str) -> int:
+        row = AgentArchiveState
+        retired = self.session.scalar(
+            select(row.retired_through_seq)
+            .where(
+                row.agent_id == agent_id,
+                row.node_id == node_id,
+            )
+            .with_for_update(read=True)
         )
+        if retired is None:
+            # Explicitly registered but still empty nodes need their first guard.
+            node = self.session.execute(
+                select(Node.last_seq)
+                .where(
+                    Node.id == node_id,
+                    Node.agent_id == agent_id,
+                )
+                .with_for_update()
+            ).one_or_none()
+            if node is None or node.last_seq != 0:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Archive source boundary is missing", 503
+                )
+            dialect = self.session.get_bind().dialect.name
+            insert = sqlite_insert if dialect == "sqlite" else pg_insert
+            self.session.execute(
+                insert(row)
+                .values(agent_id=agent_id, node_id=node_id)
+                .on_conflict_do_nothing(index_elements=[row.agent_id])
+            )
+            retired = self.session.scalar(
+                select(row.retired_through_seq)
+                .where(
+                    row.agent_id == agent_id,
+                    row.node_id == node_id,
+                )
+                .with_for_update(read=True)
+            )
+            if retired is None:
+                raise DomainError(
+                    "RETRYABLE_DATABASE_ERROR", "Archive source boundary changed", 503
+                )
+        return retired
+
+    def lock_archive_retirement(self, agent_id: str, node_id: str) -> int:
+        row = AgentArchiveState
+        retired = self.session.scalar(
+            select(row.retired_through_seq)
+            .where(
+                row.agent_id == agent_id,
+                row.node_id == node_id,
+            )
+            .with_for_update()
+        )
+        if retired is None:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Archive source boundary is missing", 503)
+        return retired
+
+    def message(self, agent_id: str, message_id: str) -> MessageAcknowledgment | None:
+        row = ReceiptBlockRepository(self.session).message(agent_id, message_id)
+        return MessageAcknowledgment(row.fingerprint, row.applied_to_current) if row else None
 
     def usage_message(self, agent_id: str, message_id: str) -> StoredUsageMessage | None:
         row = self.session.execute(
@@ -129,6 +218,22 @@ class VegaRepository:
 
     def usage_source_node(self, agent_id: str) -> str | None:
         return self.session.scalar(select(Node.id).where(Node.agent_id == agent_id))
+
+    def archive_retention_state(self, agent_id: str) -> tuple[str, int, int, int] | None:
+        row = self.session.execute(
+            select(
+                Node.id,
+                Node.last_seq,
+                func.coalesce(AgentArchiveState.retired_through_seq, 0),
+                func.coalesce(AgentArchiveState.receipts_compacted_through_seq, 0),
+                AgentArchiveState.node_id,
+            )
+            .outerjoin(AgentArchiveState, AgentArchiveState.agent_id == Node.agent_id)
+            .where(Node.agent_id == agent_id)
+        ).one_or_none()
+        if row is not None and row[4] is not None and row[4] != row[0]:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Archive retention binding differs", 503)
+        return (row[0], row[1], row[2], row[3]) if row is not None else None
 
     def usage_source_ceiling(self, agent_id: str) -> tuple[str, int, int | None] | None:
         archived = (
@@ -220,14 +325,22 @@ class VegaRepository:
         return tuple(sorted(((r[0], r[1], r[2]) for r in rows), key=lambda r: r[1]))
 
     def sequence_exists(self, agent_id: str, seq: int) -> bool:
-        return (
-            self.session.scalar(
-                select(AgentMessage.id).where(
-                    AgentMessage.agent_id == agent_id, AgentMessage.seq == seq
-                )
+        archived = AgentMessage
+        receipt = AgentMessageReceipt
+        present = self.session.scalar(
+            select(archived.seq)
+            .where(archived.agent_id == agent_id, archived.seq == seq)
+            .union_all(
+                select(receipt.seq).where(receipt.agent_id == agent_id, receipt.seq == seq),
+                select(AgentArchiveState.retired_through_seq).where(
+                    AgentArchiveState.agent_id == agent_id,
+                    literal(seq) > 0,
+                    AgentArchiveState.retired_through_seq >= seq,
+                ),
             )
-            is not None
+            .limit(1)
         )
+        return present is not None
 
     def nodes(self) -> Sequence[Node]:
         return self.session.scalars(select(Node).order_by(Node.id)).all()
@@ -268,6 +381,88 @@ class VegaRepository:
 
     def resource(self, node_id: str) -> NodeResource | None:
         return self.session.get(NodeResource, node_id)
+
+    def observed_window_storage(
+        self, agent_id: str, node_id: str, start: datetime, end: datetime
+    ) -> ObservedWindowStorage:
+        row = AgentMessage
+        count, late, first, last = self.session.execute(
+            select(
+                func.count(),
+                func.count().filter(row.received_at >= end),
+                func.min(row.seq),
+                func.max(row.seq),
+            ).where(
+                row.agent_id == agent_id,
+                row.node_id == node_id,
+                row.observed_at >= start,
+                row.observed_at < end,
+            )
+        ).one()
+        return ObservedWindowStorage(
+            messages=count, late_arrivals=late, first_seq=first, last_seq=last
+        )
+
+    def oldest_payload_metadata(
+        self, agent_id: str, limit: int
+    ) -> tuple[tuple[int, str, datetime, datetime], ...]:
+        row = AgentMessage
+        rows = self.session.execute(
+            select(row.seq, row.node_id, row.observed_at, row.received_at)
+            .where(row.agent_id == agent_id)
+            .order_by(row.seq)
+            .limit(limit)
+        )
+        return tuple(
+            (seq, node, utc(observed), utc(received)) for seq, node, observed, received in rows
+        )
+
+    def retired_sequence_count_before(self, agent_id: str, seq: int) -> int:
+        receipt = AgentMessageReceipt
+        compacted = ReceiptBlockRepository(self.session).compacted_through(agent_id)
+        return (
+            min(compacted, max(seq - 1, 0))
+            + self.session.execute(
+                select(func.count())
+                .select_from(receipt)
+                .where(receipt.agent_id == agent_id, receipt.seq > compacted, receipt.seq < seq)
+            ).scalar_one()
+        )
+
+    def arrivals_outside_freezes(self, freezes: tuple[UsageArchiveFreeze, ...]) -> tuple[int, ...]:
+        if not freezes:
+            return ()
+        row = AgentMessage
+        compute = ArchivedComputeTime
+        counts = union_all(
+            *(
+                select(literal(index).label("day_ordinal"), func.count().label("arrivals"))
+                .select_from(row)
+                .outerjoin(compute, compute.message_row_id == row.id)
+                .where(
+                    row.agent_id == freeze.source.agent_id,
+                    row.node_id == freeze.source.node_id,
+                    row.observed_at >= freeze.start_at,
+                    or_(row.received_at > freeze.read_at, row.seq > freeze.through_seq),
+                    or_(
+                        row.observed_at < freeze.end_at,
+                        and_(
+                            row.message_kind == "telemetry",
+                            or_(
+                                compute.observed_at.is_(None),
+                                and_(
+                                    compute.observed_at >= freeze.start_at,
+                                    compute.observed_at < freeze.end_at,
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+                for index, freeze in enumerate(freezes)
+            )
+        )
+        observed = {index: arrivals for index, arrivals in self.session.execute(counts)}
+        return tuple(observed[index] for index in range(len(freezes)))
 
     def message_storage(self, cutoff: datetime | None) -> list[MessageStorage]:
         before = (

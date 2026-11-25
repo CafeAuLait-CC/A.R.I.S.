@@ -176,8 +176,9 @@ def main() -> None:
                 assert metadata_after["agent_id"] == metadata["agent_id"] == "recovery-agent"
                 assert metadata_after["node_id"] == metadata["node_id"] == "recovery-node"
                 with engine.connect() as db:
-                    for table in ("agent_messages", "domain_events", "event_outbox", "audit_logs"):
-                        assert db.scalar(text("SELECT count(*) FROM " + table)) == 8
+                    assert db.scalar(text("SELECT count(*) FROM agent_messages")) == 8
+                    for table in ("domain_events", "event_outbox", "audit_logs"):
+                        assert db.scalar(text("SELECT count(*) FROM " + table)) == 0
                     assert list(
                         db.scalars(text("SELECT seq FROM agent_messages ORDER BY seq"))
                     ) == list(range(1, 9))

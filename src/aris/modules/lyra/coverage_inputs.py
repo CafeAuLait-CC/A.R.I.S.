@@ -131,6 +131,7 @@ def coverage_recording_candidates(
     local = coverage_parents(replay, start_at, end_at, (), (), configuration)
     repo = ClosedRunRecordingRepository(session)
     result: list[tuple[CoverageLedgerEntry, CoverageRecording]] = []
+    selected: list[tuple[str, CoverageLedgerEntry]] = []
     attempts = 0
     for run in local:
         for entry in active:
@@ -146,28 +147,30 @@ def coverage_recording_candidates(
             attempts += 1
             if attempts > 128:
                 raise DomainError("USAGE_REPORT_TOO_LARGE", "Split the coverage time window", 503)
-            value: CoverageRecording | None = StableWindowRecordingRepository().for_entry(
-                session,
+            selected.append((run.id, entry))
+    stable = StableWindowRecordingRepository().for_entries(
+        session,
+        node_id=head.node_id,
+        pairs=tuple(dict.fromkeys((run, entry.id) for run, entry in selected)),
+        trace_fingerprint=configuration.trace.fingerprint,
+        recording_fingerprint=configuration.recording.fingerprint,
+        read_at=read_at,
+        through_recording_revision=through_recording_revision,
+    )
+    for run_id, entry in selected:
+        value: CoverageRecording | None = stable.get((run_id, entry.id))
+        if value is None:
+            value = repo.for_entry(
                 node_id=head.node_id,
-                run_id=run.id,
+                run_id=run_id,
                 entry_id=entry.id,
                 trace_fingerprint=configuration.trace.fingerprint,
                 recording_fingerprint=configuration.recording.fingerprint,
                 read_at=read_at,
                 through_recording_revision=through_recording_revision,
             )
-            if value is None:
-                value = repo.for_entry(
-                    node_id=head.node_id,
-                    run_id=run.id,
-                    entry_id=entry.id,
-                    trace_fingerprint=configuration.trace.fingerprint,
-                    recording_fingerprint=configuration.recording.fingerprint,
-                    read_at=read_at,
-                    through_recording_revision=through_recording_revision,
-                )
-            if value is not None:
-                result.append((entry, value))
+        if value is not None:
+            result.append((entry, value))
     return tuple(result)
 
 

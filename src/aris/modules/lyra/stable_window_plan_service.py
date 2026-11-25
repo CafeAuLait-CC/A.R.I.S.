@@ -19,6 +19,10 @@ from aris.modules.lyra.recording_job_schemas import RecordingJobLimits
 from aris.modules.lyra.recording_job_service import RecordingJobService
 from aris.modules.lyra.residency_layout import plan_residency_windows
 from aris.modules.lyra.residency_layout_verification_service import StableResidencyWindowService
+from aris.modules.lyra.retention_capture_service import (
+    protect_pending_recording_in_transaction,
+    require_pending_source_in_transaction,
+)
 from aris.modules.lyra.stable_window_acceptance_schemas import AcceptStableWindow
 from aris.modules.lyra.stable_window_acceptance_service import StableWindowAcceptanceService
 from aris.modules.lyra.stable_window_plan_repo import StableWindowPlanRepository
@@ -31,6 +35,8 @@ from aris.modules.lyra.stable_window_plan_schemas import (
     stable_plan_fingerprint,
 )
 from aris.modules.lyra.stable_window_recording_schemas import StableWindowJobRequest
+from aris.modules.lyra.trace_consumer_service import trace_replay_scope
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
 
 class StableWindowPlanService:
@@ -137,7 +143,7 @@ class StableWindowPlanService:
         request = StableWindowPlanObservation.model_validate(request.model_dump(mode="json"))
         deadline = monotonic() + self.timeout_ms / 1000
         try:
-            with transaction_savepoint(session), session.no_autoflush:
+            with transaction_savepoint(session), session.no_autoflush, trace_replay_scope(session):
                 witness = self.evidence.layout_witness_in_transaction(session, request.window)
                 page = plan_residency_windows(
                     witness, self.evidence.method, first_window=0, limit=1
@@ -245,7 +251,7 @@ class StableWindowPlanService:
         request = StableWindowDispatchRequest.model_validate(request.model_dump(mode="json"))
         deadline = monotonic() + self.timeout_ms / 1000
         try:
-            with transaction_savepoint(session), session.no_autoflush:
+            with transaction_savepoint(session), session.no_autoflush, trace_replay_scope(session):
                 repo = StableWindowPlanRepository(session)
                 repo.lock(request.key)
                 prior = self.progress_in_transaction(session, request.key)
@@ -354,6 +360,15 @@ class StableWindowPlanService:
                 changes=payload,
             )
         )
+        if value.next_window < value.page.total_planned_windows:
+            point = value.witness.parent_run.first
+            require_pending_source_in_transaction(
+                session,
+                UsageArchiveHeadQuery(agent_id=point.agent_id, node_id=point.node_id),
+                point.seq,
+            )
+        else:
+            protect_pending_recording_in_transaction(session)
         if prior is None:
             repo.append(value)
         else:

@@ -17,21 +17,29 @@ from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.build_seal_repo import BuildSealRepository
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_ledger import indexed_coverage_ledger
 from aris.modules.lyra.coverage_ledger_service import CoverageLedgerReader
-from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
+from aris.modules.lyra.coverage_schemas import (
+    ProcessingCoverageConfiguration,
+    StoredProcessingCoverage,
+)
 from aris.modules.lyra.coverage_service import ProcessingCoverageService
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_segment_decode import segment_decoding_scope
 from aris.modules.lyra.ledger_window_read import LedgerWindowQuery
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
-from aris.modules.lyra.window_coverage import sampled_usage_window
+from aris.modules.lyra.window_coverage import SAMPLED_IDLE, sampled_usage_window
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.lyra.window_reader_schemas import SavedWindowView
 from aris.modules.lyra.window_schemas import SampledUsageWindow
-from aris.modules.lyra.window_snapshot_inputs import selected_window_manifests, window_identities
+from aris.modules.lyra.window_snapshot_inputs import (
+    committed_build_manifests,
+    selected_window_manifests,
+    window_identities,
+)
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from aris.modules.lyra.window_snapshot_schemas import (
     CaptureUsageWindow,
@@ -123,10 +131,21 @@ class UsageWindowSnapshotService:
         revision: int | None,
         read_at: datetime,
         deadline: float,
+        *,
+        committed: tuple[StoredProcessingCoverage, ...] | None = None,
+        sampled_boundaries: bool = True,
     ) -> SampledUsageWindow:
         with segment_decoding_scope(session):
             return self._build_in_scope(
-                session, request, config, source, revision, read_at, deadline
+                session,
+                request,
+                config,
+                source,
+                revision,
+                read_at,
+                deadline,
+                committed=committed,
+                sampled_boundaries=sampled_boundaries,
             )
 
     def _build_in_scope(
@@ -138,6 +157,9 @@ class UsageWindowSnapshotService:
         revision: int | None,
         read_at: datetime,
         deadline: float,
+        *,
+        sampled_boundaries: bool,
+        committed: tuple[StoredProcessingCoverage, ...] | None = None,
     ) -> SampledUsageWindow:
         if request.prefix_checkpoint is not None:
             SourcePrefixRepository(session).checked(
@@ -145,8 +167,13 @@ class UsageWindowSnapshotService:
                 config.trace,
                 request.query.start_at,
             )
-        UsageWindowRepository(session).check_manifest_bytes(request.manifests)
-        manifests = selected_window_manifests(session, self.coverage, request.manifests, deadline)
+        if committed is None:
+            UsageWindowRepository(session).check_manifest_bytes(request.manifests)
+            manifests = selected_window_manifests(
+                session, self.coverage, request.manifests, deadline
+            )
+        else:
+            manifests = committed
         ledger_context = None
         if config.method == "indexed_sampled_residency_edges":
             reader = CoverageLedgerReader(
@@ -193,6 +220,7 @@ class UsageWindowSnapshotService:
             read_at=read_at,
             prefix_checkpoint=request.prefix_checkpoint,
             ledger_context=ledger_context,
+            sampled_boundaries=sampled_boundaries,
         )
         self._deadline(deadline)
         return result
@@ -295,6 +323,8 @@ class UsageWindowSnapshotService:
             ledger=plan.request.ledger,
             manifests=tuple(step.manifest for step in steps),
         )
+        repo.check_manifest_bytes(request.manifests)
+        committed = committed_build_manifests(session, plan, steps, deadline)
         read_at = self._now()
         result = self._build(
             session,
@@ -304,6 +334,7 @@ class UsageWindowSnapshotService:
             plan.identity_revision,
             read_at,
             deadline,
+            committed=committed,
         )
         if not result.source_prefix_complete:
             raise DomainError("CONFLICT", "Coverage build source prefix is incomplete", 409)
@@ -348,6 +379,12 @@ class UsageWindowSnapshotService:
                 result = UsageWindowRepository(session).get(id)
                 if result is None:
                     raise DomainError("NOT_FOUND", "Window snapshot not found", 404)
+                if BuildSealRepository(session).for_snapshot(id) is not None:
+                    raise DomainError(
+                        "COVERAGE_PROOFS_EXPIRED",
+                        "Working proof retention is finalized; read the saved report",
+                        410,
+                    )
                 if (
                     UsageLedgerRepository(session).head(result.request.query.node_id).revision
                     < result.request.ledger.revision
@@ -363,6 +400,10 @@ class UsageWindowSnapshotService:
                     result.window.identity_revision,
                     result.window.read_at,
                     deadline,
+                    # A window with no sampled-idle cell is identical under either rule.
+                    sampled_boundaries=any(
+                        cell.reason == SAMPLED_IDLE for cell in result.window.cells
+                    ),
                 )
                 if window != result.window:
                     raise DomainError("CONFLICT", "Captured window evidence changed", 409)

@@ -13,12 +13,13 @@
   <script src="/internal/usage/ui/assets/usage.js" defer></script>
 </head>
 <body>
+<!-- workbench-open -->
 <main>
-  <header class="page-head"><div><p class="eyebrow">ARIS / USAGE</p><h1>使用记录</h1><p class="subtitle">查看 GPU 使用历史，了解时间花在了哪里。</p></div><div class="page-actions"><!-- member-portal-navigation --><span id="identity" class="identity">本地只读查询</span></div></header>
+  <header class="page-head"><div><h1 id="usage-title">用量统计</h1></div><div class="page-actions"><span id="identity" class="identity">本地只读查询</span></div></header>
   <section id="connect-panel" class="panel connect-panel" aria-labelledby="connect-title">
     <div><h2 id="connect-title">连接使用记录</h2><p>使用你的开发访问凭据。凭据仅保留在当前页面内存中。</p></div>
     <form id="connect-form"><label for="credential" class="sr-only">开发访问凭据</label><input id="credential" type="password" autocomplete="off" placeholder="开发访问凭据" required><button type="submit">连接</button></form>
-    <a id="portal-login" href="/internal/members/ui" hidden>前往成员管理页登录</a>
+    <a id="portal-login" href="/internal/members/ui" hidden>前往实验室工作台登录</a>
   </section>
   <div id="message" role="status" aria-live="polite" hidden></div>
   <section id="workspace" hidden>
@@ -53,7 +54,7 @@
         <section class="panel owners-panel"><div class="section-head"><h2>用户汇总</h2><span>已记录 GPU 小时</span></div><div id="owner-summary"></div></section>
       </div>
       <section class="panel records-panel">
-        <div class="section-head"><div><h2 id="records-title">连续使用记录</h2><p id="snapshot-note" class="muted"></p></div><div class="export-actions"><button id="report" class="secondary" type="button">导出报告</button><button id="export" class="secondary" type="button">导出 CSV</button><button id="raw-export" class="secondary" type="button">原始分段 CSV</button></div></div>
+        <div class="section-head"><div><h2 id="records-title">连续使用记录</h2><p id="snapshot-note" class="muted"></p></div><div class="export-actions"><button id="export" class="secondary" type="button">导出用量</button></div></div>
         <div class="table-scroll"><table><thead><tr><th>用户</th><th>GPU</th><th>开始</th><th>结束</th><th id="record-duration-label" class="number">已记录时长</th></tr></thead><tbody id="records"></tbody></table></div>
         <div id="empty" class="empty" hidden><h3>这段时间还没有使用记录</h3><p>可以切换节点或日期再查看。没有记录不代表 GPU 未被使用。</p></div>
         <div class="pagination"><span id="page-note"></span><div><button id="previous" class="secondary" type="button">上一页</button><button id="next" class="secondary" type="button">下一页</button></div></div>
@@ -61,9 +62,12 @@
       <p class="coverage-note">这里只汇总已进入账本的记录；尚未确认完整观测覆盖，因此不代表全部实际用量，也不用于配额扣减。撤销的记录已从当前汇总中扣除。</p>
     </div>
     <section id="saved-results" role="tabpanel" aria-labelledby="tab-saved" hidden>
-      <div class="saved-intro"><h2>统计快照</h2><p class="muted">浏览已保存的采样统计；每份结果保留生成时的依据。</p></div>
+      <div class="saved-intro section-head">
+        <div><h2>统计快照</h2><p class="muted">浏览已保存的采样统计；每份结果保留生成时的依据。</p></div>
+        <button id="open-combined-weekly" type="button" class="secondary" hidden>全部节点周报</button>
+      </div>
       <section id="saved-plans" class="panel weekly-plans" hidden><details><summary>自动统计计划</summary><div id="saved-plan-list" class="weekly-plan-list"></div><p id="saved-plan-note" class="muted"></p></details></section>
-      <div id="saved-empty" class="panel empty" hidden><h3>还没有保存的统计快照</h3><p>可以切换节点、日期或视图。统计结果生成并保存后会出现在这里。</p></div>
+      <div id="saved-empty" class="panel empty" hidden><h3>所选日期暂无区间快照</h3><p>可以切换节点、日期或视图。</p></div>
       <div class="saved-layout">
         <aside><ul id="saved-list" class="saved-list" aria-label="已保存的统计结果"></ul><button id="saved-more" class="secondary" type="button" hidden>查看更多</button></aside>
         <section id="saved-detail" class="panel saved-detail" aria-label="统计快照详情" hidden>
@@ -84,6 +88,23 @@
     </section>
     <section id="weekly-results" role="tabpanel" aria-labelledby="tab-weekly" hidden>
       <div class="saved-intro"><h2>每周使用报告</h2><p class="muted">查看已保存的个人或节点周报，也可以下载留存。</p></div>
+      <section id="combined-week-panel" class="panel records-panel" aria-labelledby="combined-week-title" hidden>
+        <div class="section-head">
+          <h2 id="combined-week-title">全部节点周报</h2>
+          <form id="combined-week-form" class="export-actions">
+            <label>起始周一 <input id="combined-week-date" type="date" min="1970-01-05" step="7" required></label>
+            <button id="combined-week-query" class="secondary" type="submit">查看</button>
+          </form>
+        </div>
+        <div id="combined-week-result" hidden>
+          <p id="combined-week-summary" aria-live="polite"></p>
+          <div class="table-scroll"><table><thead><tr><th scope="col">节点</th><th scope="col">覆盖</th><th scope="col" class="number">已核实 GPU 小时</th><th scope="col" class="number">核实短空档（GPU 小时）</th></tr></thead><tbody id="combined-week-nodes"></tbody></table></div>
+          <div id="combined-week-exports" class="export-actions" hidden>
+            <button id="combined-week-html" class="secondary" type="button">下载合并报告</button>
+            <button id="combined-week-csv" class="secondary" type="button">下载合计 CSV</button>
+          </div>
+        </div>
+      </section>
       <section id="weekly-plans" class="panel weekly-plans" hidden><details><summary id="weekly-plan-heading">周报计划</summary><div id="weekly-plan-list" class="weekly-plan-list"></div><p id="weekly-plan-note" class="muted"></p></details></section>
       <div id="weekly-empty" class="panel empty" hidden><h3>这个时间范围还没有周报</h3><p>周报在计划时段结束后生成。可以切换日期或视图查看。</p></div>
       <div class="saved-layout">
@@ -121,7 +142,15 @@
         <label>每段原包数量<select id="activity-limit"><option value="128">128</option><option value="256">256</option><option value="512">512</option><option value="1024">1024</option></select></label>
         <div class="activity-window-navigation" aria-label="归档窗口浏览"><button id="activity-older" class="secondary" type="button" disabled>更早一段</button><button id="activity-newer" class="secondary" type="button" disabled>较新一段</button><button id="activity-latest" class="secondary" type="button" disabled>返回最新</button></div>
       </section>
+      <details id="reporting-history" class="panel reporting-history">
+        <summary>上报异常历史</summary>
+        <p class="muted">查看已保存的长报告间隔与收包间隔。收包延迟不代表节点停机；具体原因仍需核对。</p>
+        <div class="export-actions"><button id="reporting-history-refresh" type="button" class="secondary">刷新异常历史</button><button id="reporting-history-older" type="button" class="secondary" hidden>更早的异常</button></div>
+        <p id="reporting-history-note" class="muted" aria-live="polite"></p>
+        <ul id="reporting-history-list" class="reporting-history-list"></ul>
+      </details>
       <div id="activity-data" hidden>
+        <p id="activity-retention" class="muted" hidden></p>
         <div class="summary-grid">
           <section class="panel metric"><p>原始归档包</p><strong id="activity-packets">—</strong><span id="activity-packet-note"></span></section>
           <section class="panel metric"><p>独立计算采样帧</p><strong id="activity-frames">—</strong><span id="activity-cache-note"></span></section>
@@ -162,4 +191,18 @@
     </section>
   </section>
 </main>
+<!-- workbench-close -->
+<dialog id="export-dialog" aria-labelledby="export-title">
+  <h2 id="export-title">导出用量</h2>
+  <p id="export-scope"></p>
+  <form id="export-form">
+    <fieldset>
+      <legend>文件格式</legend>
+      <label><input type="radio" name="format" value="csv" checked> 合并 CSV</label>
+      <label><input type="radio" name="format" value="segments"> 原始分段 CSV</label>
+      <label><input type="radio" name="format" value="html"> HTML 报告</label>
+    </fieldset>
+    <div class="export-actions"><button class="secondary" id="cancel-export" type="button">取消</button><button type="submit">下载</button></div>
+  </form>
+</dialog>
 </body></html>

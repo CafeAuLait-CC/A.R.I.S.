@@ -5,29 +5,49 @@ import json
 import signal
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import UTC, date, datetime
 from pathlib import Path
+from threading import Event, Lock
 from time import monotonic, sleep
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import Field, JsonValue, SecretStr, model_validator
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
+from aris.apps.composition.daily_coverage import (
+    daily_coverage_step,
+    prepare_day_revision,
+    verify_daily_coverage,
+    verify_day_revision,
+)
 from aris.apps.composition.lyra_coverage import (
     CoverageBuildTarget,
     LyraCoverageRuntimeConfig,
     build_lyra_coverage_components,
 )
+from aris.apps.composition.verified_week_retention import (
+    RetireVerifiedWeek,
+    retire_verified_week_batch,
+)
+from aris.apps.composition.weekly_retention import preview_week_retention
 from aris.apps.ops.identity import read_private
+from aris.apps.ops.weekly_digest import WeeklyDigestConfig, WeeklyDigestRunner, automatic_runner
 from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
 from aris.core.scheduler.schemas import SchedulerContext
+from aris.interfaces.slack.weekly_digest import combined_week_slack_preview
+from aris.interfaces.usage.combined_week_export import combined_week_csv, combined_week_html
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
+from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.report_calendar import weekly_report_period
 from aris.modules.nova.weekly_coverage import weekly_coverage_target
+from aris.modules.vega.payload_retirement_schemas import PayloadRetirementContext
+
+MAX_PLAN_FAILURES = 3
 
 
 class WeeklyCoverageConfig(AccessContract):
@@ -38,6 +58,7 @@ class WeeklyCoverageConfig(AccessContract):
     poll_seconds: int = Field(default=5, ge=1, le=60, strict=True)
     prefix_proofs_per_tick: int = Field(default=1, ge=1, le=8, strict=True)
     transaction_timeout_ms: int = Field(default=300000, ge=1000, le=300000, strict=True)
+    weekly_digest_config: Path | None = None
 
     @model_validator(mode="after")
     def explicit_target(self) -> "WeeklyCoverageConfig":
@@ -64,6 +85,7 @@ def run_tick(
     *,
     status_only: bool = False,
     clock: Callable[[], datetime] | None = None,
+    from_daily_week: date | None = None,
 ) -> dict[str, JsonValue]:
     if not config.enabled and not status_only:
         return {
@@ -72,17 +94,48 @@ def run_tick(
             "plans": [],
             "made_progress": False,
         }
-    now = (clock or (lambda: datetime.now(UTC)))()
+    now = (clock or schedules.clock)()
     context = SchedulerContext(request_id="weekly-coverage-" + str(uuid4()))
     items: list[JsonValue] = []
     attention = False
     for definition in config.plans:
         try:
+            if from_daily_week is not None:
+                items.append(
+                    daily_coverage_step(
+                        schedules.sessions,
+                        definition,
+                        from_daily_week,
+                        clock=clock or (lambda: datetime.now(UTC)),
+                        status_only=status_only,
+                        prefix_proofs_per_tick=config.prefix_proofs_per_tick,
+                        transaction_timeout_ms=config.transaction_timeout_ms,
+                    )
+                )
+                continue
             progress = schedules.select(context, definition, status_only=status_only)
             if progress is None:
                 items.append({"schedule_id": str(definition.id), "state": "not_registered"})
                 continue
             period = weekly_report_period(definition.calendar, progress.next_week)
+            if definition.daily_rollups:
+                step = daily_coverage_step(
+                    schedules.sessions,
+                    definition,
+                    period.week,
+                    clock=clock or schedules.clock,
+                    status_only=status_only,
+                    prefix_proofs_per_tick=config.prefix_proofs_per_tick,
+                    transaction_timeout_ms=config.transaction_timeout_ms,
+                    include_weekly=False,
+                )
+                if step["state"] == "report_ready" and not status_only:
+                    saved_daily = schedules.complete_daily(context, definition, period.week)
+                    step.update(
+                        state="daily_report_saved", result=saved_daily.model_dump(mode="json")
+                    )
+                items.append(step)
+                continue
             if status_only or period.scheduled_for > now:
                 items.append(
                     {
@@ -142,7 +195,14 @@ def run_tick(
         "made_progress": any(
             isinstance(item, dict)
             and item.get("state")
-            in {"prefix_prepared", "admitted", "source_built", "snapshot_saved"}
+            in {
+                "prefix_prepared",
+                "admitted",
+                "source_built",
+                "snapshot_saved",
+                "day_saved",
+                "daily_report_saved",
+            }
             for item in items
         ),
         "current_quota_authorization": False,
@@ -151,13 +211,222 @@ def run_tick(
     }
 
 
+def _periodic_wait_seconds(
+    result: dict[str, JsonValue], clock: Callable[[], datetime], retry_seconds: int
+) -> float:
+    plans = result.get("plans")
+    if result.get("needs_attention") or not isinstance(plans, list) or not plans:
+        return retry_seconds
+    plan = plans[0]
+    if not isinstance(plan, dict):
+        return retry_seconds
+    match plan.get("state"):
+        case "waiting" if plan.get("error_code") == "COVERAGE_SOURCE_NOT_CAUGHT_UP":
+            # A committed source can be caught up for only a few seconds before
+            # the next report arrives. Retry this active admission promptly;
+            # future days still sleep directly until their calendar deadline.
+            return min(1.0, retry_seconds)
+        case "future_day":
+            due_at = plan.get("due_at")
+        case "caught_up":
+            due_at = plan.get("next_due_at")
+        case _:
+            return retry_seconds
+    if not isinstance(due_at, str):
+        return retry_seconds
+    return max(0.0, (datetime.fromisoformat(due_at) - clock()).total_seconds())
+
+
+def run_periodic(
+    config: WeeklyCoverageConfig,
+    schedules: CoverageScheduleService,
+    stop_requested: Callable[[], bool],
+    emit: Callable[[dict[str, JsonValue]], None],
+    digests: WeeklyDigestRunner | None = None,
+) -> int:
+    shutdown = Event()
+    output_lock = Lock()
+
+    def stopping() -> bool:
+        return stop_requested() or shutdown.is_set()
+
+    def run_plan(definition: CoverageScheduleDefinition) -> bool:
+        plan_config = config.model_copy(update={"plans": (definition,)})
+        failures = 0
+        while not stopping():
+            result = run_tick(plan_config, schedules)
+            failures = failures + 1 if result.get("needs_attention") else 0
+            with output_lock:
+                emit(result)
+                if failures >= MAX_PLAN_FAILURES:
+                    emit(
+                        {
+                            "state": "plan_retry_paused",
+                            "schedule_id": str(definition.id),
+                            "node_id": definition.calendar.scope.id,
+                            "consecutive_failures": failures,
+                        }
+                    )
+            plans = result.get("plans")
+            if (
+                digests is not None
+                and isinstance(plans, list)
+                and any(
+                    isinstance(item, dict) and item.get("state") == "daily_report_saved"
+                    for item in plans
+                )
+            ):
+                digests.notify()
+            if failures >= MAX_PLAN_FAILURES:
+                return True
+            if result.get("made_progress") and not failures:
+                continue
+            shutdown.wait(_periodic_wait_seconds(result, schedules.clock, config.poll_seconds))
+        return bool(failures)
+
+    needs_attention = False
+    with ThreadPoolExecutor(max_workers=len(config.plans) + (digests is not None)) as pool:
+        workers = [pool.submit(run_plan, plan) for plan in config.plans]
+        digest_worker = pool.submit(digests.run, stopping, emit) if digests is not None else None
+        pending = set(workers)
+        try:
+            while pending and not stop_requested():
+                # The signal handler only sets a flag. Wake waiting plans from normal code.
+                completed, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                for worker in completed:
+                    needs_attention |= worker.result()
+        finally:
+            shutdown.set()
+            if digests is not None:
+                digests.notify()
+        if digest_worker is not None:
+            digest_worker.result()
+    for worker in pending:
+        needs_attention |= worker.result()
+    return int(needs_attention)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument(
+        "--from-daily-week",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Prepare each local day of one explicit Monday week and preview its report",
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
     for flag in ("validate", "status", "once", "run"):
         mode.add_argument("--" + flag, action="store_true")
+    mode.add_argument(
+        "--verify-day",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Recheck a published report day against its retained original evidence",
+    )
+    mode.add_argument(
+        "--review-week",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Show the saved evidence checks of one Monday week",
+    )
+    mode.add_argument(
+        "--retention-week",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Inspect retention dependencies for one Monday week without changing records",
+    )
+    mode.add_argument(
+        "--retire-batch",
+        type=Path,
+        metavar="PRIVATE_REVIEWED_BATCH",
+        help="Retire one exact batch from a published, fully checked closed week",
+    )
+    mode.add_argument(
+        "--combine-week",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Combine saved node reports for one Monday week",
+    )
+    mode.add_argument(
+        "--day-timeline",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Read consolidated intervals for a day referenced by a saved weekly report",
+    )
+    mode.add_argument(
+        "--prepare-day-revision",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Build or review an unpublished replacement for one saved reporting day",
+    )
+    mode.add_argument(
+        "--verify-day-revision",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Recheck the retained evidence for a prepared replacement day",
+    )
+    mode.add_argument(
+        "--read-day-revision",
+        type=date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="Read an exact previously checked draft revision",
+    )
+    parser.add_argument("--revision-node", help="Select the node whose reporting day is revised")
+    parser.add_argument("--revision-id", type=UUID, help="Use the same ID when resuming a revision")
+    parser.add_argument(
+        "--expected-revision-fingerprint",
+        help="Require the exact prepared weekly report in --verify-day-revision",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("json", "html", "csv", "slack-preview"),
+        help="Output format for --combine-week (default: json)",
+    )
+    parser.add_argument(
+        "--expected-combined-fingerprint",
+        help="Require an exact previously viewed combined report",
+    )
+    parser.add_argument(
+        "--record-verification",
+        action="store_true",
+        help="Save the successful check of --verify-day",
+    )
+    parser.add_argument(
+        "--record-revision-verification",
+        action="store_true",
+        help="Save the checked draft without publishing it",
+    )
     args = parser.parse_args(argv)
+    revision_day = args.prepare_day_revision or args.verify_day_revision or args.read_day_revision
+    review = any(
+        value is not None
+        for value in (
+            args.verify_day,
+            args.review_week,
+            args.retention_week,
+            args.retire_batch,
+            args.combine_week,
+            args.day_timeline,
+            revision_day,
+        )
+    )
+    if review and args.from_daily_week is not None:
+        parser.error("Choose one operation on a saved natural week")
+    if args.record_verification and args.verify_day is None:
+        parser.error("--record-verification requires --verify-day")
+    if args.record_revision_verification and args.verify_day_revision is None:
+        parser.error("--record-revision-verification requires --verify-day-revision")
+    if revision_day is not None and (args.revision_id is None or args.revision_node is None):
+        parser.error("Day revision requires --revision-node and --revision-id")
+    if revision_day is None and (args.revision_id is not None or args.revision_node is not None):
+        parser.error("--revision-id and --revision-node require a day revision operation")
+    if (args.verify_day_revision is None) != (args.expected_revision_fingerprint is None):
+        parser.error("--verify-day-revision requires --expected-revision-fingerprint")
+    if args.combine_week is None and (
+        args.format is not None or args.expected_combined_fingerprint is not None
+    ):
+        parser.error("--format and --expected-combined-fingerprint require --combine-week")
     engine = None
     stop_requested = False
 
@@ -168,7 +437,16 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = read_private(args.config, WeeklyCoverageConfig)
-        if args.validate or (not config.enabled and not args.status):
+        if args.from_daily_week is not None:
+            for plan in config.plans:
+                daily_coverage_targets(plan, args.from_daily_week)
+        if review and (not config.plans or any(not plan.daily_rollups for plan in config.plans)):
+            raise ValueError("Verification requires configured daily coverage plans")
+        if (args.record_verification or args.record_revision_verification) and not config.enabled:
+            raise DomainError(
+                "WEEKLY_COVERAGE_NOT_CONFIGURED", "Saving coverage evidence is paused", 503
+            )
+        if args.validate or (not config.enabled and not args.status and not review):
             print(
                 json.dumps(
                     {
@@ -187,14 +465,173 @@ def main(argv: list[str] | None = None) -> int:
         engine = build_engine(config.database_url.get_secret_value())
         check_database(engine)
         schedules = CoverageScheduleService(session_factory(engine), enabled=config.enabled)
+        if args.retire_batch is not None:
+            request = read_private(args.retire_batch, RetireVerifiedWeek)
+            selected = tuple(
+                plan
+                for plan in config.plans
+                if (plan.configuration.trace.agent_id, plan.configuration.trace.node_id)
+                == (request.batch.source.agent_id, request.batch.source.node_id)
+            )
+            if len(selected) != 1:
+                raise ValueError("Retirement requires one configured plan for the exact source")
+            receipt = retire_verified_week_batch(
+                schedules,
+                selected[0],
+                PayloadRetirementContext(request_id="weekly-retirement-" + str(request.batch.id)),
+                request,
+            )
+            print(json.dumps(receipt.model_dump(mode="json")))
+            return 0
+        if revision_day is not None:
+            selected = tuple(
+                plan for plan in config.plans if plan.calendar.scope.id == args.revision_node
+            )
+            if len(selected) != 1:
+                raise ValueError("Day revision requires one configured plan for the selected node")
+            if args.read_day_revision is not None:
+                revision = schedules.read_verified_revision(
+                    selected[0], revision_day, args.revision_id
+                ).model_dump(mode="json")
+            elif args.verify_day_revision is not None:
+                revision = verify_day_revision(
+                    schedules,
+                    selected[0],
+                    revision_day,
+                    args.revision_id,
+                    expected_fingerprint=args.expected_revision_fingerprint,
+                    transaction_timeout_ms=config.transaction_timeout_ms,
+                    record=args.record_revision_verification,
+                )
+            else:
+                revision = prepare_day_revision(
+                    schedules,
+                    selected[0],
+                    revision_day,
+                    args.revision_id,
+                    prefix_proofs_per_tick=config.prefix_proofs_per_tick,
+                    transaction_timeout_ms=config.transaction_timeout_ms,
+                )
+            print(json.dumps(revision))
+            return 0
+        if args.retention_week is not None:
+            print(
+                json.dumps(
+                    {
+                        "state": "retention_preview",
+                        "plans": [
+                            preview_week_retention(schedules, plan, args.retention_week).model_dump(
+                                mode="json"
+                            )
+                            for plan in config.plans
+                        ],
+                        "deletion_enabled": False,
+                    }
+                )
+            )
+            return 0
+        if args.day_timeline is not None:
+            timelines = [
+                schedules.saved_day_timeline(plan, args.day_timeline).model_dump(mode="json")
+                for plan in config.plans
+            ]
+            print(json.dumps({"state": "saved_day_timelines", "plans": timelines}))
+            return 0
+        if args.combine_week is not None:
+            report = schedules.combined_week(config.plans, args.combine_week)
+            if (
+                args.expected_combined_fingerprint is not None
+                and args.expected_combined_fingerprint != report.fingerprint
+            ):
+                raise DomainError("CONFLICT", "Combined weekly report has changed", 409)
+            if args.format == "html":
+                print(combined_week_html(report))
+            elif args.format == "csv":
+                print(combined_week_csv(report), end="")
+            elif args.format == "slack-preview":
+                print(json.dumps(combined_week_slack_preview(report)))
+            else:
+                print(json.dumps(report.model_dump(mode="json")))
+            return 0
+        if args.verify_day is not None:
+            print(
+                json.dumps(
+                    {
+                        "state": "verified",
+                        "plans": [
+                            verify_daily_coverage(
+                                schedules,
+                                plan,
+                                args.verify_day,
+                                transaction_timeout_ms=config.transaction_timeout_ms,
+                                record=args.record_verification,
+                            )
+                            for plan in config.plans
+                        ],
+                        "deletion_enabled": False,
+                    }
+                )
+            )
+            return 0
+        if args.review_week is not None:
+            print(
+                json.dumps(
+                    {
+                        "state": "evidence_review",
+                        "plans": [
+                            {
+                                "schedule_id": str(plan.id),
+                                **schedules.evidence_review(plan, args.review_week).model_dump(
+                                    mode="json"
+                                ),
+                            }
+                            for plan in config.plans
+                        ],
+                        "deletion_enabled": False,
+                    }
+                )
+            )
+            return 0
         if args.run:
             for value in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(value, request_stop)
+            if args.from_daily_week is None:
+                digests = None
+                if config.weekly_digest_config is not None:
+                    delivery = read_private(config.weekly_digest_config, WeeklyDigestConfig)
+                    if (
+                        delivery.database_url != config.database_url
+                        or set(delivery.plan_ids) != {plan.id for plan in config.plans}
+                        or set(delivery.node_ids)
+                        != {plan.calendar.scope.id for plan in config.plans}
+                    ):
+                        raise ValueError("weekly delivery differs from the reporting scope")
+                    digests = automatic_runner(delivery, schedules.sessions)
+                return run_periodic(
+                    config,
+                    schedules,
+                    lambda: stop_requested,
+                    lambda result: print(json.dumps(result), flush=True),
+                    digests,
+                )
         while True:
-            result = run_tick(config, schedules, status_only=args.status)
+            result = run_tick(
+                config, schedules, status_only=args.status, from_daily_week=args.from_daily_week
+            )
             print(json.dumps(result), flush=True)
             if args.once or args.status:
                 return 1 if result.get("needs_attention") else 0
+            if args.from_daily_week is not None:
+                plans = result["plans"]
+                if (
+                    isinstance(plans, list)
+                    and plans
+                    and all(
+                        isinstance(plan, dict) and plan.get("state") == "report_ready"
+                        for plan in plans
+                    )
+                ):
+                    return 0
             delay = (
                 config.poll_seconds
                 if result.get("needs_attention") or not result.get("made_progress")

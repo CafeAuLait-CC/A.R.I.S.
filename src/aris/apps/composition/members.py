@@ -34,6 +34,7 @@ from aris.interfaces.commands.service import UserCommandSurface
 from aris.interfaces.identity.service import IdentityAdminSurface, IdentityQueryLimits
 from aris.interfaces.identity.slack_directory import SlackDirectoryClient, SlackDirectoryProvider
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries
+from aris.interfaces.members.live import dashboard_origin
 from aris.interfaces.members.service import MemberPortalSurface
 from aris.interfaces.reservations.schemas import ReservationQueryLimits
 from aris.interfaces.reservations.service import PersonalReservationQueries
@@ -112,6 +113,7 @@ class MemberRuntimeConfig(AccessContract):
     poll_seconds: float = Field(default=1, ge=0.1, le=60)
     activity_preview: ActivityPreviewConfig | None = None
     coverage_plan_ids: tuple[UUID, ...] = Field(default=(), max_length=8)
+    combined_weekly_reports: bool = Field(default=False, strict=True)
     personal_node_snapshots: bool = Field(default=False, strict=True)
     session_occupancy: bool = False
     functional_read_preview: bool = Field(default=False, strict=True)
@@ -120,6 +122,10 @@ class MemberRuntimeConfig(AccessContract):
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
         if len(set(self.coverage_plan_ids)) != len(self.coverage_plan_ids):
             raise ValueError("coverage plan IDs must be unique")
+        if self.combined_weekly_reports and not 2 <= len(self.node_ids) == len(
+            self.coverage_plan_ids
+        ):
+            raise ValueError("combined weekly reports require one configured plan for each node")
         parts = urlsplit(self.origin)
         if (
             self.namespace.provider != "slack"
@@ -198,8 +204,11 @@ def build_member_components(
     directory_provider: SlackDirectoryProvider | None = None,
     invitation_sender: InvitationSender | None = None,
     clock: Callable[[], datetime] | None = None,
+    live_preview_origin: str | None = None,
 ) -> MemberComponents:
     bindings = validate_member_configuration(settings, slack, config)
+    if live_preview_origin is not None:
+        live_preview_origin = dashboard_origin(live_preview_origin)
     all_permissions = tuple(
         sorted({permission for role in PORTAL_ROLES for permission in role.permissions})
     )
@@ -302,6 +311,7 @@ def build_member_components(
         weekly_reports=WeeklyReportReader(history),
         weekly_plans=plans,
         coverage_plans=coverage_plans,
+        combined_weekly_reports=config.combined_weekly_reports,
         activity=activity,
     )
     roster = None
@@ -324,6 +334,7 @@ def build_member_components(
         config.node_ids,
         origin=config.origin,
         roster=roster,
+        live_preview_origin=live_preview_origin,
         accounts=PasswordAccountService(
             sessions,
             login,

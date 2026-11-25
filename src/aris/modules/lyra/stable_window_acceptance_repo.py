@@ -1,6 +1,7 @@
 """Lyra-owned first evidence; no caller can replace an accepted window."""
 
 import json
+from typing import Any
 
 from sqlalchemy import LargeBinary, cast, func, select
 from sqlalchemy.orm import Session
@@ -44,6 +45,37 @@ class StableWindowAcceptanceRepository:
             .mappings()
             .one()
         )
+        return self._decode(dict(row))
+
+    def get_many(self, keys: tuple[str, ...]) -> dict[str, StoredAcceptedStableWindow]:
+        if len(keys) > 128 or len(set(keys)) != len(keys):
+            raise ValueError("accepted evidence requires at most 128 unique keys")
+        if not keys:
+            return {}
+        column = StableWindowAcceptanceRow.canonical_record
+        size = (
+            func.octet_length(column)
+            if self.session.get_bind().dialect.name == "postgresql"
+            else func.length(cast(column, LargeBinary))
+        )
+        lengths = self.session.execute(
+            select(StableWindowAcceptanceRow.key, size).where(
+                StableWindowAcceptanceRow.key.in_(keys)
+            )
+        ).all()
+        if any(not 0 < length <= MAX_ACCEPTED_WINDOW_BYTES for _, length in lengths):
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Accepted evidence exceeds its budget", 503)
+        if sum(length for _, length in lengths) > 8 * 1024 * 1024:
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Split accepted evidence", 503)
+        rows = self.session.execute(
+            select(*StableWindowAcceptanceRow.__table__.c).where(
+                StableWindowAcceptanceRow.key.in_(tuple(key for key, _ in lengths))
+            )
+        ).mappings()
+        return {row["key"]: self._decode(dict(row)) for row in rows}
+
+    @staticmethod
+    def _decode(row: dict[str, Any]) -> StoredAcceptedStableWindow:
         try:
             raw = row["canonical_record"]
             value = StoredAcceptedStableWindow.model_validate(json.loads(raw))

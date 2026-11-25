@@ -32,6 +32,9 @@ class GeneralNode(AccessContract):
     status: str
     telemetry_status: str
     observed_at: AwareDatetime | None = None
+    heartbeat_at: AwareDatetime | None = None
+    system_observed_at: AwareDatetime | None = None
+    system_freshness: Literal["CURRENT", "STALE", "MISSING"] = "MISSING"
     cpu_percent: float | None = None
     memory_total_bytes: int | None = None
     memory_available_bytes: int | None = None
@@ -51,6 +54,9 @@ def general_node(snapshot: ResourceStatus, node_id: str) -> GeneralNode:
         status=node.status,
         telemetry_status=node.telemetry_status,
         observed_at=node.observed_at,
+        heartbeat_at=node.heartbeat_at,
+        system_observed_at=item.system_observed_at,
+        system_freshness=item.system_freshness,
         cpu_percent=system.cpu.utilization_percent
         if system is not None and system.cpu.quality == "ok"
         else None,

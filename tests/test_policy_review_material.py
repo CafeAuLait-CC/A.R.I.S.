@@ -2,9 +2,7 @@ from uuid import UUID
 
 import pytest
 from alembic import command
-from alembic.autogenerate import compare_metadata
 from alembic.config import Config
-from alembic.migration import MigrationContext
 from sqlalchemy import delete, event, func, inspect, select, text
 from sqlalchemy.exc import DBAPIError
 
@@ -14,7 +12,7 @@ from aris.core.audit import AuditEntry
 from aris.core.commands.schemas import CommandExecution, CommandRequest, ConfirmCommand
 from aris.core.commands.service import CommandService
 from aris.core.contracts import DomainError
-from aris.core.db import Base, build_engine
+from aris.core.db import build_engine
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.modules.nova.models import PolicyReviewMaterialRow, PolicySourceVersion
 from aris.modules.nova.policy_catalog_service import DRAFT_PERMISSION, GLOBAL_SCOPE
@@ -325,13 +323,11 @@ def test_empty_material_migration_roundtrip_matches_metadata(database_url, monke
     engine = build_engine(database_url)
     try:
         assert "policy_review_materials" in inspect(engine).get_table_names()
-        with engine.connect() as connection:
-            assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
+        command.check(Config("alembic.ini"))
         command.downgrade(Config("alembic.ini"), "0028")
         assert "policy_review_materials" not in inspect(engine).get_table_names()
         command.upgrade(Config("alembic.ini"), "head")
-        with engine.connect() as connection:
-            assert compare_metadata(MigrationContext.configure(connection), Base.metadata) == []
+        command.check(Config("alembic.ini"))
     finally:
         engine.dispose()
 
