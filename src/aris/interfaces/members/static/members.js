@@ -9,6 +9,7 @@
   let usageAccess = Promise.resolve(null);
   let overviewSnapshot = [], renderedHardware = '', livePreview = null, openGpu = null;
   let workspaceVersion = 0;
+  let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryVisited:false, directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
@@ -754,6 +755,7 @@
   const gpuHours=value=>new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(value/3600000000);
   const timezoneLabel=zone=>zone==='America/Vancouver'?'温哥华时间':zone;
   function resetPersonalWorkspace() {
+    resetReservationBrowser();
     workspaceVersion++;
     $('personal-workspace').hidden=true;
     $('workspace-toggle').setAttribute('aria-expanded','false');
@@ -797,7 +799,8 @@
     const card=workspaceCard('我的最近预约（全部节点）');
     if(!section?.facts)return workspaceUnavailable(card,section);
     const facts=section.facts, rows=facts.page.reservations;
-    if(!rows.length){card.append(el('p','还没有预约记录。','muted small'));return card;}
+    const browse=el('button','查看全部预约','quiet');browse.type='button';browse.id='open-reservations';browse.addEventListener('click',openReservationBrowser);
+    if(!rows.length){card.append(el('p','还没有预约记录。','muted small'),browse);return card;}
     const labels=new Map(facts.labels.map(label=>[label.gpu_uuid,label]));
     const statuses={pending:'待确认',confirmed:'已预约',active:'使用时段内',cancelled:'已取消',completed:'已结束',rejected:'未获批准',reclaiming:'回收处理中'};
     const list=el('ul',undefined,'workspace-reservations');
@@ -809,9 +812,57 @@
       item.append(el('span',start.toLocaleString('zh-CN',options)+' – '+end.toLocaleString('zh-CN',options)+' · '+(statuses[row.status] || '状态待确认'),'muted small'));
       list.append(item);
     }
-    card.append(list,el('p','在 Slack 使用 /gpu mine 管理预约。'+(facts.page.next_cursor?'这里只显示最近 10 条。':''),'muted small'));
+    card.append(list,browse,el('p','在 Slack 使用 /gpu mine 管理预约。'+(facts.page.next_cursor?'这里只显示最近 10 条。':''),'muted small'));
     return card;
   }
+  function reservationControls() {
+    $('previous-reservations').disabled=reservationBusy || !reservationBack.length;
+    $('next-reservations').disabled=reservationBusy || !reservationNext;
+    $('refresh-reservations').disabled=reservationBusy;
+    $('reservation-records').setAttribute('aria-busy',String(reservationBusy));
+  }
+  function resetReservationBrowser() {
+    reservationVersion++;reservationCursor=null;reservationNext=null;reservationBack=[];reservationBusy=false;
+    $('reservation-records').replaceChildren();$('reservation-message').textContent='';
+    if($('reservation-dialog').open)$('reservation-dialog').close();
+    reservationControls();
+  }
+  function reservationRecord(row,label) {
+    const record=el('details',undefined,'reservation-record'),summary=el('summary');
+    const statuses={pending:'待确认',confirmed:'已预约',active:'使用时段内',cancelled:'已取消',completed:'已结束',rejected:'未获批准',reclaiming:'回收处理中'};
+    const zone=state.session.actor.timezone;
+    const format=value=>new Date(value).toLocaleString('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+    summary.append(el('strong',label?label.node_id+' · GPU '+label.index:'设备编号暂不可用'),el('span',statuses[row.status] || '状态待确认','muted small'),el('small',format(row.start_at)+' – '+format(row.end_at),'muted'));
+    const fields=el('dl',undefined,'reservation-fields');
+    for(const [name,value] of [['设备',label?.model || '设备型号暂不可用'],['开始',format(row.start_at)],['结束',format(row.end_at)],['时长',number.format((new Date(row.end_at)-new Date(row.start_at))/60000)+' 分钟'],['用途',row.purpose]])fields.append(el('dt',name),el('dd',value));
+    record.append(summary,fields);return record;
+  }
+  async function loadReservationPage() {
+    if(!state.session?.workspace_overview_available || !$('reservation-dialog').open || reservationBusy)return;
+    const epoch=state.epoch,version=++reservationVersion;
+    const current=()=>state.epoch===epoch && reservationVersion===version && $('reservation-dialog').open;
+    reservationBusy=true;reservationNext=null;reservationControls();
+    $('reservation-records').replaceChildren();$('reservation-message').textContent='正在读取预约…';
+    try {
+      const data=await request('/internal/members/general',{intent:'personal_reservations',limit:10,cursor:reservationCursor},'POST',null,'application/vnd.aris.workspace+json');
+      if(!current())return;
+      const facts=data.facts,labels=new Map(facts.labels.map(label=>[label.gpu_uuid,label]));
+      const records=facts.page.reservations.map(row=>reservationRecord(row,labels.get(row.gpu_uuid)));
+      $('reservation-records').replaceChildren(...records);
+      reservationNext=facts.page.next_cursor;
+      $('reservation-message').textContent=records.length?'第 '+(reservationBack.length+1)+' 页 · '+records.length+' 条记录 · '+timezoneLabel(state.session.actor.timezone):'没有更多预约记录。';
+    } catch(error) {
+      if(current())$('reservation-message').textContent=error.status===401?'登录已过期，请重新登录。':error.status===403?'当前账号没有本人预约查看权限。':'暂时无法读取预约，请刷新重试。';
+    } finally {if(current()){reservationBusy=false;reservationControls();}}
+  }
+  function openReservationBrowser() {
+    resetReservationBrowser();$('reservation-dialog').showModal();loadReservationPage();
+  }
+  $('close-reservations').addEventListener('click',()=>$('reservation-dialog').close());
+  $('reservation-dialog').addEventListener('close',()=>{if(!$('reservation-dialog').open)resetReservationBrowser();});
+  $('refresh-reservations').addEventListener('click',()=>{reservationCursor=null;reservationBack=[];loadReservationPage();});
+  $('next-reservations').addEventListener('click',()=>{if(reservationBusy || !reservationNext)return;reservationBack.push(reservationCursor);reservationCursor=reservationNext;loadReservationPage();});
+  $('previous-reservations').addEventListener('click',()=>{if(reservationBusy || !reservationBack.length)return;reservationCursor=reservationBack.pop();loadReservationPage();});
   async function refreshPersonalWorkspace() {
     if(!state.session?.workspace_overview_available || $('workspace-detail').hidden)return;
     const epoch=state.epoch, version=++workspaceVersion, node=$('workspace-node').value, period=$('workspace-period').value;

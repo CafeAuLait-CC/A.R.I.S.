@@ -8,11 +8,12 @@ from pydantic import SecretStr
 from sqlalchemy import delete, event, text, update
 
 from aris.apps.api.main import create_app
-from aris.apps.composition.functional_reads import build_functional_reads
+from aris.apps.composition.functional_reads import build_functional_reads, dispatch_functional_read
 from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.models import ExternalIdentity, RoleBinding, User
 from aris.core.access.schemas import ExternalSubject
 from aris.core.commands.gateway_schemas import ExternalCommandActor
+from aris.core.contracts import DomainError
 from aris.intelligence.functional import ReadToolCall
 from aris.interfaces.commands.auth import BoundSubjectTokens, UserTokenBinding
 from aris.interfaces.reservations.service import PersonalReservationQueries, UserReservationSurface
@@ -124,6 +125,20 @@ def test_nova_functional_read_only_returns_the_authenticated_users_reservations(
     )
     assert records[1]["id"] not in result.model_dump_json()
     assert all(value["id"] in result.model_dump_json() for value in (records[0], records[2]))
+    # The portal's fixed intent carries the original keyset cursor, never an owner.
+    request = {"intent": "personal_reservations", "limit": 1, "cursor": None}
+    first = dispatch_functional_read(tools, actor, request)
+    second = dispatch_functional_read(
+        tools, actor, {**request, "cursor": first.facts["page"]["next_cursor"]}
+    )
+    assert records[1]["id"] not in first.model_dump_json() + second.model_dump_json()
+    assert {
+        row["id"] for page in (first, second) for row in page.facts["page"]["reservations"]
+    } == {records[0]["id"], records[2]["id"]}
+    assert second.facts["page"]["next_cursor"] is None
+    with pytest.raises(DomainError) as forged:
+        dispatch_functional_read(tools, actor, {**request, "owner_id": state[3]["bob"]})
+    assert forged.value.code == "FUNCTIONAL_INPUT_INVALID"
     assert counts(state) == before
 
 

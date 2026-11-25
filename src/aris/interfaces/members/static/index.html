@@ -142,6 +142,13 @@
   <div class="dialog-header"><h2 id="gpu-title">GPU 详情</h2><button id="close-gpu" class="quiet" type="button">关闭</button></div>
   <div id="gpu-detail"></div>
 </dialog>
+<dialog id="reservation-dialog" aria-labelledby="reservation-title">
+  <div class="dialog-header"><h2 id="reservation-title">我的预约记录</h2><button id="close-reservations" class="quiet" type="button">关闭</button></div>
+  <p class="muted small">仅显示本人的预约。展开记录可查看完整时段与用途；在 Slack 使用 /gpu mine 修改预约。</p>
+  <div class="reservation-toolbar"><p id="reservation-message" class="muted small" role="status" aria-live="polite"></p><button id="refresh-reservations" class="quiet" type="button">刷新记录</button></div>
+  <div id="reservation-records" class="reservation-records" aria-busy="false"></div>
+  <footer class="reservation-pages"><button id="previous-reservations" class="quiet" type="button" disabled>上一页</button><button id="next-reservations" class="quiet" type="button" disabled>下一页</button></footer>
+</dialog>
 <dialog id="review-dialog" lang="en" aria-labelledby="review-title"><div class="dialog-header"><h2 id="review-title">Confirm changes</h2><button id="close-review" type="button" class="quiet">Close</button></div><div id="review-content" class="review-content"></div><p id="review-status" class="notice" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="withdraw-review" type="button" class="quiet">Cancel</button><button id="confirm-review" type="button">Confirm changes</button></div></dialog>
 <dialog id="member-dialog" aria-labelledby="member-dialog-title">
   <div class="dialog-header"><h2 id="member-dialog-title">管理成员</h2><button id="close-member" type="button" class="quiet">关闭</button></div>
