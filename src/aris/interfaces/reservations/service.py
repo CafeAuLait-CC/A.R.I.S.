@@ -17,11 +17,16 @@ from aris.core.contracts import DomainError
 from aris.interfaces.commands.auth import UserCommandAuthenticator
 from aris.interfaces.reservations.schemas import (
     LabeledMinePage,
+    LabeledReservationChangePreview,
     OwnedReservationDetail,
     ReservationQueryLimits,
 )
 from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
-from aris.modules.nova.reservation_schemas import MineQuery, MineResult
+from aris.modules.nova.reservation_schemas import (
+    MineQuery,
+    MineResult,
+    OwnerReservationPreviewQuery,
+)
 from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.vega.target_schemas import (
     GpuCatalogPage,
@@ -131,6 +136,40 @@ class PersonalReservationQueries:
             self._recheck_mine(session, context, principal.user_id)
             return OwnedReservationDetail(
                 reservation=view, resource_label=labels[0] if labels else None
+            )
+
+    def preview_owner_change(
+        self, context: ExternalCommandActor, query: OwnerReservationPreviewQuery
+    ) -> LabeledReservationChangePreview:
+        query = OwnerReservationPreviewQuery.model_validate(query.model_dump(mode="json"))
+        with self._query_session(context) as (session, principal):
+            result = self.reservations.preview_owner_change_in_transaction(
+                session,
+                ActorContext(actor_id=principal.user_id, request_id=context.request_id),
+                query,
+            )
+            labels = (
+                self.labels.labels_in_transaction(
+                    session, GpuLabelQuery(gpu_uuids=(result.reservation.gpu_uuid,))
+                )
+                if self.labels
+                else ()
+            )
+            if len(labels) > 1:
+                raise DomainError("DEPENDENCY_UNAVAILABLE", "Reservation labels are ambiguous", 503)
+            self._recheck_mine(session, context, principal.user_id)
+            self.access.require_in_transaction(
+                session,
+                AccessRequest(
+                    user_id=principal.user_id,
+                    permission="reservation.cancel_own"
+                    if query.operation == "cancel"
+                    else "reservation.release_own",
+                    scope=AccessScope(type="global", id="*"),
+                ),
+            )
+            return LabeledReservationChangePreview(
+                proposal=result, resource_label=labels[0] if labels else None
             )
 
     def _recheck_mine(self, session: Session, context: ExternalCommandActor, user_id: UUID) -> None:

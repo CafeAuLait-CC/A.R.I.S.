@@ -18,10 +18,10 @@ from aris.intelligence.functional import (
 )
 from aris.intelligence.read_plan import ReadPlan, ReadTask, execute_read_plan
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries, GeneralNode
-from aris.interfaces.reservations.schemas import LabeledMinePage
+from aris.interfaces.reservations.schemas import LabeledMinePage, LabeledReservationChangePreview
 from aris.interfaces.reservations.service import PersonalReservationQueries
 from aris.interfaces.usage.personal import PersonalUsageQueries, PersonalUsageSummary, ReportPeriod
-from aris.modules.nova.reservation_schemas import MineQuery
+from aris.modules.nova.reservation_schemas import MineQuery, OwnerReservationPreviewQuery
 
 
 class NodeReadInput(AccessContract):
@@ -54,12 +54,20 @@ class ReservationsIntent(MineQuery):
     intent: Literal["personal_reservations"]
 
 
+class ReservationChangeIntent(OwnerReservationPreviewQuery):
+    intent: Literal["reservation_change_preview"]
+
+
 class WorkspaceBriefIntent(MineUsageInput):
     intent: Literal["workspace_brief"]
 
 
 FunctionalReadIntent = Annotated[
-    HardwareIntent | UsageIntent | ReservationsIntent | WorkspaceBriefIntent,
+    HardwareIntent
+    | UsageIntent
+    | ReservationsIntent
+    | WorkspaceBriefIntent
+    | ReservationChangeIntent,
     Field(discriminator="intent"),
 ]
 _INTENT: TypeAdapter[FunctionalReadIntent] = TypeAdapter(FunctionalReadIntent)
@@ -83,8 +91,10 @@ def dispatch_functional_read(
         tool = "vega.hardware.general"
     elif isinstance(request, UsageIntent):
         tool = "lyra.usage.mine"
-    else:
+    elif isinstance(request, ReservationsIntent):
         tool = "nova.reservations.mine"
+    else:
+        tool = "nova.reservations.change_preview"
     session = runtime.open_session(TOOL_ROLES[tool], actor, max_calls=1)
     return session.invoke(
         ReadToolCall(name=tool, arguments=request.model_dump(mode="json", exclude={"intent"}))
@@ -145,7 +155,10 @@ def build_functional_reads(
     usage: PersonalUsageQueries | None = None,
     reservations: PersonalReservationQueries | None = None,
     hardware: GeneralHardwareQueries | None = None,
+    reservation_changes: bool = False,
 ) -> FunctionalReadRuntime:
+    if reservation_changes and reservations is None:
+        raise ValueError("Reservation proposals require the original personal query service")
     bindings = [
         (service.namespace, service.sessions.kw.get("bind"))
         for service in (usage, reservations, hardware)
@@ -169,6 +182,15 @@ def build_functional_reads(
                 "nova.reservations.mine", MineQuery, LabeledMinePage, reservations.mine_labeled
             )
         )
+        if reservation_changes:
+            tools.append(
+                bind_read_tool(
+                    "nova.reservations.change_preview",
+                    OwnerReservationPreviewQuery,
+                    LabeledReservationChangePreview,
+                    reservations.preview_owner_change,
+                )
+            )
     if hardware is not None:
 
         def read_node(actor: ExternalCommandActor, query: NodeReadInput) -> GeneralNode:

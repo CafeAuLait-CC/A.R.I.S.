@@ -3,9 +3,10 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, select
 
 from aris.core.access.models import Permission, Role, RoleBinding, RolePermission
+from aris.core.commands.models import CommandIntakeReceipt, CommandJob
 from aris.modules.nova.models import Reservation, ReservationEvent
 from tests.test_member_portal_api import (
     MEMBER_TOKEN,
@@ -72,13 +73,14 @@ def seed(manager, user, other):
     return ids, binding
 
 
-def submit(client, rid, action, key, *, version=1):
+def submit(client, rid, action, key, *, version=1, parameters=None):
     data = post(
         client,
         "/internal/commands",
         {
             "command": "reservation." + action,
-            "parameters": {
+            "parameters": parameters
+            or {
                 "reservation_id": rid,
                 "expected_version": version,
                 "reason": "Owner test from portal",
@@ -127,7 +129,45 @@ def test_portal_changes_use_original_confirmed_nova_commands_without_new_grants(
             (ids[0], "cancel", "cancelled"),
             (ids[1], "release", "completed"),
         ):
-            outcome = submit(client, rid, action, action)
+            with manager.sessions() as db:
+                queues = tuple(
+                    db.scalar(select(func.count()).select_from(model))
+                    for model in (CommandIntakeReceipt, CommandJob)
+                )
+            engine = manager.sessions.kw["bind"]
+
+            def read_only(connection):
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+
+            if engine.dialect.name == "postgresql":
+                event.listen(engine, "begin", read_only)
+            try:
+                preview = post(
+                    client,
+                    WORKSPACE_READ_PATH,
+                    {
+                        "intent": "reservation_change_preview",
+                        "reservation_id": rid,
+                        "operation": action,
+                    },
+                    accept=WORKSPACE_MEDIA_TYPE,
+                )
+            finally:
+                if engine.dialect.name == "postgresql":
+                    event.remove(engine, "begin", read_only)
+            assert preview.status_code == 200, preview.text
+            proposal = preview.json()["facts"]["proposal"]
+            assert (
+                proposal["command"] == "reservation." + action
+                and proposal["requires_confirmation"] is True
+            )
+            assert proposal["parameters"]["expected_version"] == 1 and "proof" not in proposal
+            with manager.sessions() as db:
+                assert queues == tuple(
+                    db.scalar(select(func.count()).select_from(model))
+                    for model in (CommandIntakeReceipt, CommandJob)
+                )
+            outcome = submit(client, rid, action, action, parameters=proposal["parameters"])
             with manager.sessions() as db:
                 assert db.get(Reservation, rid).status == "confirmed"
                 assert (
@@ -173,6 +213,35 @@ def test_portal_reservation_confirmation_cannot_bypass_owner_version_or_current_
     ids, binding = seed(manager, user, admin)
     with TestClient(app) as client:
         login(client, MEMBER_TOKEN)
+        denied = post(
+            client,
+            WORKSPACE_READ_PATH,
+            {
+                "intent": "reservation_change_preview",
+                "reservation_id": ids[2],
+                "operation": "cancel",
+            },
+            accept=WORKSPACE_MEDIA_TYPE,
+        )
+        assert denied.status_code == 404 and "Portal test" not in denied.text
+        for extra in (
+            {"owner_id": str(admin)},
+            {"expected_version": 5},
+            {"command": "reservation.cancel_any"},
+            {"operation": "create"},
+        ):
+            invalid = post(
+                client,
+                WORKSPACE_READ_PATH,
+                {
+                    "intent": "reservation_change_preview",
+                    "reservation_id": ids[0],
+                    "operation": "cancel",
+                    **extra,
+                },
+                accept=WORKSPACE_MEDIA_TYPE,
+            )
+            assert invalid.status_code == 422
         for rid, version, code in ((ids[2], 1, "NOT_FOUND"), (ids[0], 2, "CONFLICT")):
             outcome = submit(client, rid, "cancel", rid, version=version)
             confirm(client, outcome, rid + "-confirm")

@@ -27,6 +27,9 @@ from aris.modules.nova.reservation_schemas import (
     MineCursor,
     MineQuery,
     MineResult,
+    OwnerReservationChange,
+    OwnerReservationChangePreview,
+    OwnerReservationPreviewQuery,
     ReleasedReservation,
     ReleaseReservation,
     ReservationView,
@@ -301,6 +304,48 @@ class ReservationService:
         if view is None:
             raise DomainError("NOT_FOUND", "Reservation is not available", 404)
         return view
+
+    def preview_owner_change_in_transaction(
+        self, session: Session, actor: ActorContext, query: OwnerReservationPreviewQuery
+    ) -> OwnerReservationChangePreview:
+        """Read an owner proposal, without a command, confirmation or mutation.
+
+        Execution always rechecks the original Nova command's full authority
+        and state. A preview neither locks the resource nor reserves consent.
+        """
+        query = OwnerReservationPreviewQuery.model_validate(query.model_dump(mode="json"))
+        view = self.owned_in_transaction(session, actor, query.reservation_id)
+        self.access.require_in_transaction(
+            session,
+            AccessRequest(
+                user_id=actor.actor_id,
+                permission="reservation.cancel_own"
+                if query.operation == "cancel"
+                else "reservation.release_own",
+                scope=AccessScope(type="global", id="*"),
+            ),
+        )
+        now = self._now()
+        if view.version is None:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Reservation history is missing", 503)
+        if query.operation == "cancel":
+            if view.status != "confirmed" or now >= view.start_at:
+                raise DomainError("CONFLICT", "RESERVATION_NOT_CANCELLABLE", 409)
+        elif view.status not in {"confirmed", "active"} or now < view.start_at:
+            raise DomainError("CONFLICT", "RESERVATION_NOT_RELEASABLE", 409)
+        return OwnerReservationChangePreview(
+            operation=query.operation,
+            reservation=view,
+            command="reservation.cancel" if query.operation == "cancel" else "reservation.release",
+            parameters=OwnerReservationChange(
+                reservation_id=view.id,
+                expected_version=view.version,
+                reason="Owner-requested cancellation via Aris proposal."
+                if query.operation == "cancel"
+                else "Owner-requested release via Aris proposal.",
+            ),
+            generated_at=now,
+        )
 
     def _cancel_authority_and_time(
         self, session: Session, execution: CommandExecution, row: Reservation

@@ -1,7 +1,11 @@
 from pydantic import Field, model_validator
 
 from aris.core.access.schemas import AccessContract
-from aris.modules.nova.reservation_schemas import MineResult, ReservationView
+from aris.modules.nova.reservation_schemas import (
+    MineResult,
+    OwnerReservationChangePreview,
+    ReservationView,
+)
 from aris.modules.vega.target_schemas import GpuInventoryLabel
 
 
@@ -41,4 +45,17 @@ class OwnedReservationDetail(AccessContract):
             and self.resource_label.gpu_uuid != self.reservation.gpu_uuid
         ):
             raise ValueError("resource label belongs to another reservation target")
+        return self
+
+
+class LabeledReservationChangePreview(AccessContract):
+    proposal: OwnerReservationChangePreview
+    resource_label: GpuInventoryLabel | None = None
+
+    @model_validator(mode="after")
+    def matching_label(self) -> "LabeledReservationChangePreview":
+        if self.resource_label is not None and (
+            self.resource_label.gpu_uuid != self.proposal.reservation.gpu_uuid
+        ):
+            raise ValueError("Proposal label belongs to another reservation target")
         return self

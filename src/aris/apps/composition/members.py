@@ -405,6 +405,7 @@ def build_member_components(
     functional_reads = None
     if config.workspace_overview:
         functional_reads = build_functional_reads(
+            reservation_changes=config.own_reservation_changes,
             hardware=GeneralHardwareQueries(hardware, config.namespace, config.node_ids),
             usage=PersonalUsageQueries(sessions, config.namespace, config.node_ids, clock=clock),
             reservations=PersonalReservationQueries(

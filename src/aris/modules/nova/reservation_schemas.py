@@ -102,6 +102,30 @@ class ReleaseReservation(OwnerReservationChange):
     pass
 
 
+class OwnerReservationPreviewQuery(AvailabilityContract):
+    reservation_id: UUID
+    operation: Literal["cancel", "release"]
+
+
+class OwnerReservationChangePreview(AvailabilityContract):
+    operation: Literal["cancel", "release"]
+    reservation: ReservationView
+    command: Literal["reservation.cancel", "reservation.release"]
+    parameters: OwnerReservationChange
+    generated_at: AwareDatetime
+    requires_confirmation: Literal[True] = True
+
+    @model_validator(mode="after")
+    def current_target(self) -> "OwnerReservationChangePreview":
+        if (
+            self.command != "reservation." + self.operation
+            or self.parameters.reservation_id != self.reservation.id
+            or self.parameters.expected_version != self.reservation.version
+        ):
+            raise ValueError("Reservation proposal must bind its current owner view and version")
+        return self
+
+
 class AdministrativeReservationChange(OwnerReservationChange):
     expected_owner_id: UUID
 

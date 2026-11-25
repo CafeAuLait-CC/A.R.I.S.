@@ -252,6 +252,19 @@ def test_workspace_brief_preserves_per_tool_authority_and_discards_late_results(
 def test_functional_intent_dispatch_keeps_subject_and_tool_selection_server_side(usage_slack):
     _, queries, _, _ = usage_slack
     runtime = build_functional_reads(usage=queries)
+    with pytest.raises(ValueError, match="original personal query"):
+        build_functional_reads(reservation_changes=True)
+    with pytest.raises(DomainError) as disabled:
+        dispatch_functional_read(
+            runtime,
+            CONTEXT,
+            {
+                "intent": "reservation_change_preview",
+                "reservation_id": str(uuid4()),
+                "operation": "cancel",
+            },
+        )
+    assert disabled.value.code == "TOOL_NOT_ALLOWED"
     request = {"intent": "personal_usage", "node_id": "node-a", "period": "today"}
     result = dispatch_functional_read(runtime, CONTEXT, request)
     assert result.tool == "lyra.usage.mine"
