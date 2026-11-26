@@ -30,6 +30,24 @@ class UsageWindowRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def stored_body_bytes(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, int]:
+        row = UsageWindowSnapshotRow
+        size = (
+            func.pg_column_size(row.canonical_snapshot)
+            if self.session.get_bind().dialect.name == "postgresql"
+            else func.length(cast(row.canonical_snapshot, LargeBinary))
+        )
+        return {
+            UUID(id): int(count)
+            for id, count in self.session.execute(
+                select(row.id, size).where(
+                    row.node_id == node_id,
+                    row.owner_id.is_(None),
+                    row.id.in_(tuple(str(id) for id in ids)),
+                )
+            )
+        }
+
     def node_fingerprints(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, str]:
         row = UsageWindowSnapshotRow
         selected = self.session.execute(

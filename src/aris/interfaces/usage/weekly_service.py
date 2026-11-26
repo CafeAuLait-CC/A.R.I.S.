@@ -23,6 +23,7 @@ from aris.interfaces.usage.service import (
     history_csv,
 )
 from aris.interfaces.usage.weekly_daily_export import weekly_daily_csv, weekly_daily_html
+from aris.modules.lyra.day_retention_preview import DayRetentionPreview
 from aris.modules.lyra.ledger_window_read import MAX_LEDGER_WINDOW_INDEX_BYTES
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
 from aris.modules.lyra.weekly_report_schemas import (
@@ -86,7 +87,17 @@ class WeeklyDailySourcesRead(AccessContract):
     id: UUID
 
 
-WeeklyReportRead = RootModel[WeeklyUsageRead | CombinedWeeklyUsageRead | WeeklyDailySourcesRead]
+class WeeklyDayRetentionRead(AccessContract):
+    source: Literal["daily_retention_preview"]
+    node_id: str = Field(min_length=1, max_length=128)
+    mode: Literal["node"] = "node"
+    id: UUID
+    keep_completed_weeks: int = Field(default=1, ge=1, le=52, strict=True)
+
+
+WeeklyReportRead = RootModel[
+    WeeklyUsageRead | CombinedWeeklyUsageRead | WeeklyDailySourcesRead | WeeklyDayRetentionRead
+]
 
 
 class WeeklyPlanRead(AccessContract):
@@ -238,7 +249,11 @@ def weekly_usage(
     surface: UsageHistorySurface,
     authorization: str | None,
     request_id: str,
-    query: WeeklyUsageQuery | WeeklyUsageRead | CombinedWeeklyUsageRead | WeeklyDailySourcesRead,
+    query: WeeklyUsageQuery
+    | WeeklyUsageRead
+    | CombinedWeeklyUsageRead
+    | WeeklyDailySourcesRead
+    | WeeklyDayRetentionRead,
     *,
     output: Literal["json", "html", "csv"] = "json",
 ) -> (
@@ -248,12 +263,13 @@ def weekly_usage(
     | WeeklyCoverageReportView
     | WeeklyCoverageDetail
     | WeeklyDailySources
+    | DayRetentionPreview
     | CombinedCoverageWeek
     | bytes
 ):
     if isinstance(query, CombinedWeeklyUsageRead):
         return _combined_weekly_usage(surface, authorization, request_id, query, output)
-    if isinstance(query, WeeklyDailySourcesRead):
+    if isinstance(query, (WeeklyDailySourcesRead, WeeklyDayRetentionRead)):
         if output != "json":
             raise DomainError("VALIDATION_ERROR", "Day links are on-screen metadata", 422)
         if query.node_id not in surface.node_ids or surface.coverage_plans is None:
@@ -266,9 +282,19 @@ def weekly_usage(
                 if principal is None:
                     raise DomainError("PERMISSION_DENIED", "Current identity is unavailable", 403)
                 actor = ActorContext(actor_id=principal.user_id, request_id=request_id)
-                links = surface.coverage_plans.daily_sources_in_transaction(
-                    session, actor, query.id, node_id=query.node_id, mode=query.mode
-                )
+                links: WeeklyDailySources | DayRetentionPreview
+                if isinstance(query, WeeklyDayRetentionRead):
+                    links = surface.coverage_plans.day_retention_preview_in_transaction(
+                        session,
+                        actor,
+                        query.id,
+                        node_id=query.node_id,
+                        keep_completed_weeks=query.keep_completed_weeks,
+                    )
+                else:
+                    links = surface.coverage_plans.daily_sources_in_transaction(
+                        session, actor, query.id, node_id=query.node_id, mode=query.mode
+                    )
                 after = surface.history.access.resolve_external_in_transaction(session, subject)
                 if after is None or after.user_id != principal.user_id:
                     raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)

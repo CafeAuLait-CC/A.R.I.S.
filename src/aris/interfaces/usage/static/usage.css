@@ -78,3 +78,11 @@
 .weekly-day-actions { display: inline-flex; gap: 4px; }
 .weekly-day-actions button { padding: 4px 6px; font-size: .75rem; }
 .snapshot-grain { color: var(--muted); font-weight: 500; }
+
+.day-retention-panel{margin-top:22px;padding-top:14px;border-top:1px solid var(--line)}
+.retention-preview-form{display:flex;gap:12px;align-items:end;margin:14px 0}
+.retention-preview-form label{max-width:240px}
+.retention-preview-days{list-style:none;padding:0;display:grid;gap:8px}
+.retention-preview-days li{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:.9rem}
+.retention-preview-days small{margin-left:auto}
+@media(max-width:600px){.retention-preview-days small{margin-left:0;width:100%}}

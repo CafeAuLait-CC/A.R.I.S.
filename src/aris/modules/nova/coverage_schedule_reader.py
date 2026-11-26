@@ -16,6 +16,12 @@ from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_rollup import CoverageDuration
+from aris.modules.lyra.day_retention_preview import (
+    DayRetentionPreview,
+    DayRetentionPreviewQuery,
+    DayRetentionPreviewService,
+    DayRetentionReference,
+)
 from aris.modules.lyra.report_storage import (
     DailyReportStorage,
     DailyReportStorageService,
@@ -285,6 +291,37 @@ class CoverageScheduleReader:
             timezone=result.report.query.timezone,
             days=days,
         )
+
+    def day_retention_preview_in_transaction(
+        self,
+        session: Session,
+        actor: ActorContext,
+        id: UUID,
+        *,
+        node_id: str,
+        keep_completed_weeks: int,
+    ) -> DayRetentionPreview:
+        result = self._published_report(session, actor, id, node_id=node_id, mode="node")
+        view = DayRetentionPreviewService(self.sessions, clock=self.clock).read_in_transaction(
+            session,
+            actor,
+            DayRetentionPreviewQuery(
+                node_id=node_id,
+                timezone=result.report.query.timezone,
+                keep_completed_weeks=keep_completed_weeks,
+                days=tuple(
+                    DayRetentionReference(
+                        day=day.day,
+                        snapshot_id=day.snapshot_id,
+                        expected_snapshot_fingerprint=day.snapshot_fingerprint,
+                        expected_rollup_fingerprint=day.rollup_fingerprint,
+                    )
+                    for day in result.report.days
+                ),
+            ),
+        )
+        self.require_report_in_transaction(session, actor, node_id, "node")
+        return view
 
     def combined_report_in_transaction(
         self,

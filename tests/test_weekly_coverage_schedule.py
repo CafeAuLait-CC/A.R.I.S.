@@ -979,6 +979,49 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
             for day in day_links.days
         )
         assert owner not in day_links.model_dump_json()
+        preview = historical_reader.day_retention_preview_in_transaction(
+            db, actor, UUID(result["id"]), node_id="node-a", keep_completed_weeks=1
+        )
+        assert len(preview.days) == 7
+        assert all(day.state == "within_retention" for day in preview.days)
+        assert all(
+            day.interval_body_bytes > 0 and day.summary_body_bytes > 0 for day in preview.days
+        )
+        assert not preview.deletion_enabled and not preview.dependencies_assessed
+        from aris.modules.lyra.day_retention_preview import (
+            DayRetentionPreviewQuery,
+            DayRetentionPreviewService,
+            DayRetentionReference,
+        )
+
+        sources = tuple(
+            DayRetentionReference(
+                day=day["day"],
+                snapshot_id=day["snapshot_id"],
+                expected_snapshot_fingerprint=day["snapshot_fingerprint"],
+                expected_rollup_fingerprint=day["rollup_fingerprint"],
+            )
+            for day in result["report"]["days"]
+        )
+        request = DayRetentionPreviewQuery(
+            node_id="node-a", timezone="America/Vancouver", keep_completed_weeks=1, days=sources
+        )
+        # Sunday immediately before local Monday must not advance the retention boundary.
+        from zoneinfo import ZoneInfo
+
+        monday = datetime.combine(
+            week + timedelta(days=21), datetime.min.time(), ZoneInfo("America/Vancouver")
+        )
+        sunday = monday.astimezone(UTC) - timedelta(minutes=1)
+        before = DayRetentionPreviewService(
+            schedules.sessions, clock=lambda: sunday
+        ).read_in_transaction(db, actor, request)
+        after = DayRetentionPreviewService(
+            schedules.sessions, clock=lambda: sunday + timedelta(minutes=1)
+        ).read_in_transaction(db, actor, request)
+        assert after.retain_from == before.retain_from + timedelta(days=7)
+        assert all(day.state == "review_required" for day in after.days)
+        assert not after.deletion_enabled
 
     overlapping = definition.model_copy(
         update={"calendar": definition.calendar.model_copy(update={"namespace": "history-overlap"})}
@@ -1082,13 +1125,56 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
                     for table in (
                         "agent_messages",
                         "usage_ledger_entries",
-                        "canonical_snapshot",
-                        "canonical_rollup",
                     )
                 )
 
+                for body in ("canonical_snapshot", "canonical_rollup"):
+                    if body in sql.lower():
+                        assert "pg_column_size(" in sql.lower() or "length(CAST(" in sql
+
             event.listen(engine, "before_cursor_execute", metadata_only)
             try:
+                preview_payload = {
+                    **payload,
+                    "source": "daily_retention_preview",
+                    "mode": "node",
+                    "keep_completed_weeks": 1,
+                }
+                response = client.post(
+                    "/internal/usage/weekly/read", headers=admin, json=preview_payload
+                )
+                assert response.status_code == 200, response.text
+                assert len(response.json()["days"]) == 7
+                assert not response.json()["deletion_enabled"]
+                assert owner not in response.text
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/read", headers=regular, json=preview_payload
+                    ).status_code
+                    == 403
+                )
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/read",
+                        headers=admin,
+                        json={**preview_payload, "keep_completed_weeks": 0},
+                    ).status_code
+                    == 422
+                )
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/read",
+                        headers=admin,
+                        json={**preview_payload, "mode": "mine"},
+                    ).status_code
+                    == 422
+                )
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/csv", headers=admin, json=preview_payload
+                    ).status_code
+                    == 422
+                )
                 links_payload = {**payload, "source": "daily_sources", "mode": "mine"}
                 links_response = client.post(
                     "/internal/usage/weekly/read", headers=regular, json=links_payload

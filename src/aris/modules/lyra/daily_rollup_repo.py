@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import LargeBinary, cast, func, select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -18,6 +18,22 @@ MAX_DAILY_ROLLUP_BYTES = 262144
 class DailyUsageRollupRepository:
     def __init__(self, db: Session) -> None:
         self.db = db
+
+    def stored_body_bytes(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, int]:
+        row = DailyUsageRollupRow
+        size = (
+            func.pg_column_size(row.canonical_rollup)
+            if self.db.get_bind().dialect.name == "postgresql"
+            else func.length(cast(row.canonical_rollup, LargeBinary))
+        )
+        return {
+            UUID(id): int(count)
+            for id, count in self.db.execute(
+                select(row.snapshot_id, size).where(
+                    row.node_id == node_id, row.snapshot_id.in_(tuple(str(id) for id in ids))
+                )
+            )
+        }
 
     def fingerprints(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, str]:
         row = DailyUsageRollupRow

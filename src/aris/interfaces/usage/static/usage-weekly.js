@@ -5,7 +5,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   const node=(tag,value,className)=>{const item=document.createElement(tag);item.textContent=value;if(className)item.className=className;return item;};
   const hours=value=>(value/3600000000).toLocaleString('zh-CN',{maximumFractionDigits:3});
   const format=(value,zone)=>new Intl.DateTimeFormat('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value));
-  function reset(){version++;cursor={recorded:null,daily_rollups:null};selectedQuery=null;chosen=null;directory.clear();for(const id of ['weekly-title','weekly-period','weekly-total','weekly-gpus','weekly-segments','weekly-generated','weekly-session'])el(id).textContent='';el('weekly-session').hidden=true;el('weekly-list').replaceChildren();el('weekly-days').replaceChildren();el('weekly-owners').replaceChildren();el('weekly-plan-list').replaceChildren();el('weekly-plans').hidden=true;el('weekly-detail').hidden=true;el('weekly-more').hidden=true;el('weekly-empty').hidden=true;}
+  function reset(){clearRetention();version++;cursor={recorded:null,daily_rollups:null};selectedQuery=null;chosen=null;directory.clear();for(const id of ['weekly-title','weekly-period','weekly-total','weekly-gpus','weekly-segments','weekly-generated','weekly-session'])el(id).textContent='';el('weekly-session').hidden=true;el('weekly-list').replaceChildren();el('weekly-days').replaceChildren();el('weekly-owners').replaceChildren();el('weekly-plan-list').replaceChildren();el('weekly-plans').hidden=true;el('weekly-detail').hidden=true;el('weekly-more').hidden=true;el('weekly-empty').hidden=true;}
   function renderPlans(page){
     el('weekly-plans').hidden=false;
     el('weekly-plan-heading').textContent=page ? `周报计划 · ${page.items.length} 项`:'周报计划 · 状态暂不可用';
@@ -67,10 +67,12 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-note').textContent='这是保存时的固定周汇总。完整用量：'+(report.total_usage_microseconds===null?'未知':hours(report.total_usage_microseconds)+' GPU 小时')+'。仅展示已核实部分，不用于配额扣减。';
   }
   async function openItem(item,input,ticket){
+    clearRetention();
     const source=item.source || 'recorded',query={node_id:input.node_id,mode:input.mode,id:item.id,source};
     const report=await (await request('weekly/read',{...query,...(source==='daily_rollups'?{include_labels:true}:{})})).json();if(ticket!==version)return;
     chosen=query;source==='daily_rollups'?renderDaily(report):render(report);
     for(const button of el('weekly-list').querySelectorAll('button'))button.setAttribute('aria-current',String(button.dataset.report===item.id && button.dataset.source===source));
+    if(source==='daily_rollups' && query.mode==='node')retentionPanel(query,ticket);
     if(source==='daily_rollups' && openSavedDay) {
       try {
         const links=await(await request('weekly/read',{...query,source:'daily_sources'})).json();
@@ -87,6 +89,28 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     }
 
   }
+
+  function clearRetention(){el('weekly-detail').querySelector('.day-retention-panel')?.remove();}
+  function retentionPanel(query,ticket){
+    const panel=node('details','','day-retention-panel'),heading=node('summary','日明细保留评估'),form=node('form','','retention-preview-form'),label=node('label','保留最近完整自然周'),weeks=node('select',''),button=node('button','评估','secondary'),output=node('div','');
+    for(const count of [1,4,12,52]){const option=node('option',count+' 周');option.value=String(count);weeks.append(option);}label.append(weeks);button.type='submit';form.append(label,button);panel.append(heading,node('p','当前自然周始终保留。这里只评估期限和正文大小，不执行删除。','muted small'),form,output);el('weekly-detail').append(panel);
+    const size=value=>value===null?'不可用':(value/1024).toLocaleString('zh-CN',{maximumFractionDigits:1})+' KB';
+    const names={within_retention:'保留期内',review_required:'已到期，待依赖核对',summary_missing:'缺少日汇总，保留明细',intervals_missing:'明细不可用'};
+    form.addEventListener('submit',async event=>{
+      event.preventDefault();if(isBusy() || ticket!==version || chosen?.id!==query.id)return;
+      lock(true);weeks.disabled=true;button.disabled=true;output.replaceChildren(node('p','正在评估…','muted'));
+      try{
+        const result=await(await request('weekly/read',{...query,source:'daily_retention_preview',keep_completed_weeks:Number(weeks.value)})).json();
+        if(ticket!==version || chosen?.id!==query.id)return;
+        if(result.node_id!==query.node_id || result.deletion_enabled!==false || result.dependencies_assessed!==false)throw Error('Retention assessment scope differs');
+        const list=node('ul','','retention-preview-days');
+        for(const day of result.days){const row=node('li','');row.append(node('strong',day.day),node('span',names[day.state]),node('small','明细 '+size(day.interval_body_bytes)+' · 汇总 '+size(day.summary_body_bytes),'muted'));list.append(row);}
+        output.replaceChildren(node('p','保留边界 '+result.retain_from+' · '+result.timezone+'；更早明细需先核对依赖。','muted small'),list,node('p','正文大小不包含索引等开销，不等于可立即释放的数据库空间。','muted small'));
+      }catch(error){if(ticket===version)output.replaceChildren(node('p',error.message,'error'));}
+      finally{if(ticket===version){weeks.disabled=false;button.disabled=false;lock(false);}}
+    });
+  }
+
   async function open(item,input){if(isBusy())return;const ticket=version;lock(true);message('正在读取周报…');try{await openItem(item,input,ticket);if(ticket===version)message('');}catch(error){if(ticket===version){el('weekly-detail').hidden=true;chosen=null;message(error.message,true);}}finally{if(ticket===version)lock(false);}}
   async function load(more=false){
     if(isBusy())return;lock(true);message('正在读取已保存的周报…');if(!more)reset();const ticket=version;
