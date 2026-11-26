@@ -13,6 +13,7 @@ from aris.core.access.sessions import LoginSessionService
 from aris.core.commands.schemas import CommandExecution
 from aris.core.commands.service import DatabaseCommand
 from aris.core.contracts import DomainError
+from aris.interfaces.members.own_quota import OwnQuotaSurface
 from aris.interfaces.policy.history import PolicyHistoricalUsage
 from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
 from aris.modules.lyra.current_coverage_progress_service import CurrentDayCoverageService
@@ -22,6 +23,7 @@ from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.quota_evidence_service import HistoricalQuotaEvidenceService
 from aris.modules.lyra.session_occupancy_service import SessionOccupancyService
 from aris.modules.nova.current_policy_usage import CurrentPolicyUsageService
+from aris.modules.nova.own_policy_usage import OwnPolicyUsageService
 from aris.modules.nova.policy_approval_commands import (
     ApprovePolicySourceCommand,
     RevokePolicySourceApprovalCommand,
@@ -90,6 +92,7 @@ class _NamedPolicyCommand(DatabaseCommand):
 class PortalPolicyComponents:
     surface: PortalPolicySurface
     commands: tuple[DatabaseCommand, ...]
+    own_quota: OwnQuotaSurface | None = None
 
 
 def build_portal_policy(
@@ -111,6 +114,19 @@ def build_portal_policy(
     approvals = PolicyApprovalService(catalog, records, requirements, writing_enabled=True)
     reviews = PolicyApprovalReviewService(approvals, config.publication.review)
     publications = PolicyPublicationService(reviews, config.publication, writing_enabled=True)
+    usage = IndexedUsageHistoryService(sessions, clock=clock)
+    progress = CurrentDayCoverageService(sessions, clock=clock)
+    period = CurrentPeriodCoverageService(
+        sessions,
+        clock=clock,
+        current_sessions=CurrentCapturedSessionService(
+            IndexedUsageHistoryService(sessions, clock=clock, timeout_ms=6000),
+            SessionOccupancyService(
+                VegaUsageSpans(), NodeUserHistoryService(sessions, clock=clock)
+            ),
+            clock=clock,
+        ),
+    )
     return PortalPolicyComponents(
         surface=PortalPolicySurface(
             login,
@@ -119,25 +135,30 @@ def build_portal_policy(
             publications,
             current_usage=CurrentPolicyUsageService(
                 publications,
-                IndexedUsageHistoryService(sessions, clock=clock),
+                usage,
                 config.current_usage_nodes,
                 clock=clock,
-                day_progress=CurrentDayCoverageService(sessions, clock=clock),
-                period_coverage=CurrentPeriodCoverageService(
-                    sessions,
-                    clock=clock,
-                    current_sessions=CurrentCapturedSessionService(
-                        IndexedUsageHistoryService(sessions, clock=clock, timeout_ms=6000),
-                        SessionOccupancyService(
-                            VegaUsageSpans(), NodeUserHistoryService(sessions, clock=clock)
-                        ),
-                        clock=clock,
-                    ),
-                ),
+                day_progress=progress,
+                period_coverage=period,
             )
             if config.current_usage_nodes
             else None,
         ),
+        own_quota=OwnQuotaSurface(
+            login,
+            OwnPolicyUsageService(
+                sessions,
+                login.namespace,
+                config.names[0],
+                config.current_usage_nodes,
+                usage,
+                day_progress=progress,
+                period_coverage=period,
+                clock=clock,
+            ),
+        )
+        if len(config.names) == 1 and config.current_usage_nodes
+        else None,
         commands=tuple(
             _NamedPolicyCommand(command, config.names)
             for command in (

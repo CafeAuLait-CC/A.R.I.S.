@@ -32,6 +32,7 @@ from aris.interfaces.identity.api import build_router as build_identity_router
 from aris.interfaces.identity.service import IdentityAdminSurface
 from aris.interfaces.members.api import build_router as build_member_router
 from aris.interfaces.members.api import install_session_transport
+from aris.interfaces.members.own_quota import OwnQuotaSurface
 from aris.interfaces.members.service import MemberPortalSurface
 from aris.interfaces.notifications.api import build_router as build_notification_router
 from aris.interfaces.notifications.service import NotificationAdminSurface
@@ -91,6 +92,7 @@ def create_app(
     member_paths: BrowserPaths = INTERNAL_PATHS,
     functional_reads: FunctionalReadRuntime | None = None,
     policy_workspace: PortalPolicySurface | None = None,
+    own_quota: OwnQuotaSurface | None = None,
     m2_config: M2RuntimeConfig | None = None,
 ) -> FastAPI:
     config = settings or Settings()
@@ -99,7 +101,11 @@ def create_app(
         member_portal is None or policy_workspace.login is not member_portal.login
     ):
         raise ValueError("policy workspace requires its matching member portal session service")
-    if functional_reads is not None or policy_workspace is not None:
+    if own_quota is not None and (
+        member_portal is None or own_quota.login is not member_portal.login
+    ):
+        raise ValueError("Own quota requires its matching member portal session service")
+    if functional_reads is not None or policy_workspace is not None or own_quota is not None:
         if member_portal is None:
             raise ValueError("workspace reads require an explicit member portal")
         parts = urlsplit(member_portal.origin)
@@ -264,6 +270,7 @@ def create_app(
                 if functional_reads is not None
                 else None,
                 policy_workspace=policy_workspace,
+                own_quota=own_quota,
             )
         )
         install_session_transport(app, member_portal, member_paths)

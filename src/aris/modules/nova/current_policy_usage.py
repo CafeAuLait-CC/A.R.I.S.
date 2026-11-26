@@ -25,11 +25,12 @@ from aris.modules.lyra.window_schemas import UsageWindowQuery
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.policy_approval_schemas import approval_fingerprint
+from aris.modules.nova.policy_catalog_schemas import PolicySourceReference, PolicySourceView
 from aris.modules.nova.policy_publication_schemas import (
+    PolicyPublicationPage,
     PolicyPublicationSummary,
     PublicationReference,
 )
-from aris.modules.nova.policy_publication_service import PolicyPublicationService
 from aris.modules.nova.policy_schemas import NodeQuotaRules, PolicyContract, PolicyName, QuotaLimit
 from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.policy_source import CompiledPolicy, compile_policy
@@ -89,6 +90,19 @@ class CurrentPeriodReader(Protocol):
     def read(
         self, actor: ActorContext, request: CurrentPeriodCoverageRequest
     ) -> CurrentPeriodCoverage: ...
+
+
+class CurrentPolicyCatalogReader(Protocol):
+    def exact(self, actor: ActorContext, reference: PolicySourceReference) -> PolicySourceView: ...
+
+
+class CurrentPolicyPublicationReader(Protocol):
+    @property
+    def catalog(self) -> CurrentPolicyCatalogReader: ...
+
+    def history(
+        self, actor: ActorContext, name: str, *, before: int | None = None, limit: int = 10
+    ) -> PolicyPublicationPage: ...
 
 
 class CurrentPolicyUsage(PolicyContract):
@@ -289,7 +303,7 @@ def assess_current_recorded_usage(
 class CurrentPolicyUsageService:
     def __init__(
         self,
-        publications: PolicyPublicationService,
+        publications: CurrentPolicyPublicationReader,
         usage: RecordedModelsReader,
         nodes: tuple[CurrentUsageNode, ...],
         *,

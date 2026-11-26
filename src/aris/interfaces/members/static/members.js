@@ -12,6 +12,7 @@
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryVisited:false, directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
+  const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
@@ -27,7 +28,7 @@
     $('resume-review').disabled=state.busy;
     $('sign-out').disabled=state.busy || state.accountBusy;
     $('bulk-controls').hidden=!state.selected.size;
-    policyWorkspace.controls();
+    policyWorkspace.controls();ownQuota.controls();
     $('selection-count').textContent='已选 '+state.selected.size+' 人';
     const selected=[...state.selected].map(id=>state.rows.get(id));
     $('bulk-member').disabled=disabled || !selected.some(row=>row?.user);
@@ -51,7 +52,7 @@
   function clear() {
     resetPersonalWorkspace();
     resetRetentionStatus();
-    policyWorkspace.clear();
+    policyWorkspace.clear();ownQuota.clear();
     stopLivePreview(false);
     overviewSnapshot=[];renderedHardware='';openGpu=null;
     clearTimeout(reviewTimer);reviewTimer=null;
@@ -112,6 +113,7 @@
     state.session=await request('/internal/members/session',undefined,'GET');state.csrf=state.session.csrf_token;state.revision=state.session.actor.directory_revision;
     $('profile-name').value=state.session.actor.display_name;$('profile-email').value=state.session.actor.email || '';
     accountFields();
+    ownQuota.configure(state.session.own_quota_nodes || []);
     configureWorkspace(state.session.actor);
     $('overview-live-toggle').hidden=!state.session.live_preview_available;
     $('overview-reservations').hidden=!state.session.reservation_history_available;

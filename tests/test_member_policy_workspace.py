@@ -13,6 +13,7 @@ from aris.apps.composition.members import MemberRuntimeConfig, build_member_comp
 from aris.apps.composition.portal_policy import POLICY_PORTAL_COMMANDS
 from aris.core.access.models import ExternalIdentity, Permission, Role, RoleBinding, RolePermission
 from aris.core.contracts import DomainError
+from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicyConfig
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
@@ -28,6 +29,7 @@ from aris.modules.nova.current_policy_usage import (
     CurrentUsageNode,
     assess_current_recorded_usage,
 )
+from aris.modules.nova.own_policy_usage import OwnPolicyUsageService
 from aris.modules.nova.policy_source import compile_policy
 from aris.modules.nova.policy_units import policy_quota_window
 from aris.modules.nova.report_calendar import WeeklyReportPlan
@@ -129,6 +131,7 @@ def app_for(p, public=False):
         member_portal=p.graph.portal,
         member_paths=PUBLIC_PATHS if public else INTERNAL_PATHS,
         policy_workspace=p.graph.policy_workspace,
+        own_quota=p.graph.own_quota,
     )
 
 
@@ -711,3 +714,202 @@ def test_current_usage_uses_existing_session_route_without_client_owner_or_perio
         with p.publication.service.sessions.begin() as db:
             db.execute(delete(RoleBinding).where(RoleBinding.id == p.publication.binding))
         assert read(client, PUBLIC_PATHS, headers, "current_usage", query).status_code == 403
+
+
+def member_usage_only(p, node):
+    sessions = p.service.sessions
+    with sessions.begin() as db:
+        db.execute(delete(RoleBinding).where(RoleBinding.user_id == str(p.actor.actor_id)))
+        role = Role(id=str(uuid4()), name="own-policy-member")
+        db.add(role)
+        permission = db.scalar(select(Permission).where(Permission.name == "usage.read_own"))
+        if permission is None:
+            permission = Permission(id=str(uuid4()), name="usage.read_own")
+            db.add(permission)
+        db.flush()
+        db.add(RolePermission(role_id=role.id, permission_id=permission.id))
+        db.add(
+            RoleBinding(
+                id=str(uuid4()),
+                user_id=str(p.actor.actor_id),
+                role_id=role.id,
+                scope_type="node",
+                scope_id=node,
+            )
+        )
+
+
+def test_member_own_policy_selected_only_and_revocation(publication):
+    p = publication
+    method = CurrentUsageNode(
+        node_id="node-a",
+        expected_timing_fingerprint="c" * 64,
+        expected_posting_configuration_fingerprint="d" * 64,
+    )
+    seen = []
+
+    def read_usage(actor, query):
+        seen.append(query)
+        return own_model_evidence(query, actor.actor_id, method)
+
+    own = OwnPolicyUsageService(
+        p.service.sessions,
+        p.service.requirements.review.namespace,
+        p.query.source.name,
+        (method, method.model_copy(update={"node_id": "node-b"})),
+        SimpleNamespace(model_totals=read_usage),
+        clock=p.service.catalog.clock,
+    )
+    # Publication remains an explicit administrator action.
+    assert publish(p, propose(p)).state == "succeeded"
+    source = p.service.catalog.exact(p.actor, p.query.source)
+    member_usage_only(p, method.node_id)
+    assert own.accessible_nodes(p.actor) == ("node-a",)
+    value = own.read(p.actor, "node-a")
+    assert value.owner_id == p.actor.actor_id and value.source_version == p.query.source.version
+    assert value.recorded_weighted_gpu_seconds is not None and value.limit is not None
+    assert value.remaining_gpu_seconds is None and not value.admission_authorized
+    assert value.state == "recorded_below_limit"
+    body = value.model_dump_json()
+    for secret in (
+        "published_by",
+        "command_id",
+        "canonical_source",
+        "approval",
+        str(source.created_by),
+    ):
+        assert secret not in body
+    with pytest.raises(DomainError) as denied:
+        p.service.catalog.exact(p.actor, p.query.source)
+    assert denied.value.status == 403
+    with pytest.raises(DomainError) as denied:
+        own.read(p.actor, "node-b")
+    assert denied.value.status == 403
+    assert "owner_id" not in seen[0].model_dump() and seen[0].snapshot is None
+
+    def revoke_then_read(actor, query):
+        result = read_usage(actor, query)
+        with p.service.sessions.begin() as db:
+            db.execute(delete(RoleBinding).where(RoleBinding.user_id == str(actor.actor_id)))
+        return result
+
+    own.usage = SimpleNamespace(model_totals=revoke_then_read)
+    with pytest.raises(DomainError) as denied:
+        own.read(p.actor, "node-a")
+    assert denied.value.status == 403
+
+
+def test_member_own_policy_unselected_not_zero_and_workspace_bound(publication):
+    from aris.core.access.admin_schemas import IdentityNamespace
+
+    p = publication
+    method = CurrentUsageNode(
+        node_id="node-a",
+        expected_timing_fingerprint="c" * 64,
+        expected_posting_configuration_fingerprint="d" * 64,
+    )
+    usage = SimpleNamespace(
+        model_totals=lambda *args: pytest.fail("No selected policy must not read usage")
+    )
+    member_usage_only(p, method.node_id)
+    own = OwnPolicyUsageService(
+        p.service.sessions,
+        p.service.requirements.review.namespace,
+        p.query.source.name,
+        (method,),
+        usage,
+        clock=p.service.catalog.clock,
+    )
+    value = own.read(p.actor, method.node_id)
+    assert value.state == "not_selected" and value.recorded_weighted_gpu_seconds is None
+    assert value.limit is None and value.period is None
+    other = OwnPolicyUsageService(
+        p.service.sessions,
+        IdentityNamespace(provider="slack", namespace="TOTHER"),
+        p.query.source.name,
+        (method,),
+        usage,
+        clock=p.service.catalog.clock,
+    )
+    with pytest.raises(DomainError) as denied:
+        other.read(p.actor, method.node_id)
+    assert denied.value.status == 403
+
+
+def test_member_own_policy_http_cookie_scope_and_admin_separation(policy_portal):
+    p = policy_portal
+    assert publish(p.publication, propose(p.publication)).state == "succeeded"
+    history = p.config.policy_workspace.publication.review.approval.history.nodes[0]
+    method = CurrentUsageNode(
+        node_id=history.node_id,
+        expected_timing_fingerprint=history.expected_timing_fingerprint,
+        expected_posting_configuration_fingerprint="d" * 64,
+    )
+    p.config = p.config.model_copy(
+        update={
+            "policy_workspace": p.config.policy_workspace.model_copy(
+                update={"current_usage_nodes": (method,)}
+            )
+        }
+    )
+    p.graph = build_member_components(
+        p.publication.service.sessions,
+        p.settings,
+        p.slack,
+        p.config,
+        clock=p.publication.service.catalog.clock,
+    )
+    with TestClient(app_for(p, True)) as client:
+        headers = {**sign_in(client, p, PUBLIC_PATHS), "Accept": OWN_QUOTA_MEDIA_TYPE}
+        member_usage_only(p.publication, method.node_id)
+        response = client.post(
+            PUBLIC_PATHS.account + "/general", json={"node_id": method.node_id}, headers=headers
+        )
+        assert response.status_code == 200, response.text
+        assert (
+            response.headers["vary"] == "Accept" and response.headers["cache-control"] == "no-store"
+        )
+        assert response.json()["owner_id"] == str(p.publication.actor.actor_id)
+        assert "publication" not in response.json() and "evidence" not in response.json()
+        for extra in (
+            {"owner_id": str(uuid4())},
+            {"source_version": 2},
+            {"start_at": "2026-01-01T00:00:00Z"},
+        ):
+            assert (
+                client.post(
+                    PUBLIC_PATHS.account + "/general",
+                    json={"node_id": method.node_id, **extra},
+                    headers=headers,
+                ).status_code
+                == 422
+            )
+        assert (
+            client.post(
+                PUBLIC_PATHS.account + "/general?node_id=node-b",
+                json={"node_id": method.node_id},
+                headers=headers,
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                PUBLIC_PATHS.account + "/general",
+                json={"node_id": method.node_id},
+                headers={**headers, "X-CSRF-Token": "wrong"},
+            ).status_code
+            == 403
+        )
+        assert (
+            read(
+                client, PUBLIC_PATHS, {**headers, "Accept": POLICY_MEDIA_TYPE}, "status"
+            ).status_code
+            == 403
+        )
+        client.cookies.clear()
+        assert (
+            client.post(
+                PUBLIC_PATHS.account + "/general", json={"node_id": method.node_id}, headers=headers
+            ).status_code
+            == 401
+        )

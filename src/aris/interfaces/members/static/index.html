@@ -87,6 +87,7 @@
       <header class="workbench-page-heading overview-heading">
         <div><h1 id="general-title">GPU 概览</h1><p>查看各节点的 GPU 状态、利用率与已记录用量。</p></div>
         <div class="overview-actions">
+          <button id="overview-quota" class="quiet" type="button" aria-controls="own-quota-detail" hidden>我的额度</button>
           <button id="overview-reservations" class="quiet" type="button" aria-controls="reservation-dialog" hidden>我的预约</button>
           <button id="refresh-general" class="quiet" type="button"><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-3.8-3a7.4 7.4 0 0 1 12.3-3L20 9M4 15l2.5 3a7.4 7.4 0 0 0 12.3-3"/></svg>刷新状态</button>
           <button id="overview-live-toggle" class="quiet" type="button" aria-pressed="false" hidden disabled>开启实时预览</button>
@@ -131,6 +132,20 @@
           </form>
           <p id="workspace-status" class="muted small" role="status" aria-live="polite"></p>
           <div id="workspace-facts" class="workspace-facts" aria-busy="false"></div>
+        </div>
+      </section>
+      <section id="own-quota-panel" class="panel personal-workspace" hidden>
+        <button id="own-quota-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="own-quota-detail">
+          <span>我的额度（试运行）</span><span id="own-quota-hint" class="muted small">展开查看</span>
+        </button>
+        <div id="own-quota-detail" hidden>
+          <p class="muted small">查看本人当前自然周的已记录用量。试运行额度暂不限制预约，完整剩余额度尚未评估。</p>
+          <form id="own-quota-filters" class="workspace-filters">
+            <label for="own-quota-node">节点<select id="own-quota-node" required></select></label>
+            <button id="own-quota-refresh" class="secondary" type="submit">核对当前周</button>
+          </form>
+          <p id="own-quota-status" class="muted small" role="status" aria-live="polite"></p>
+          <div id="own-quota-result" class="workspace-facts" aria-busy="false"></div>
         </div>
       </section>
       <section id="retention-panel" class="panel personal-workspace" hidden>

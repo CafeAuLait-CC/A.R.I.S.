@@ -24,6 +24,7 @@ from aris.interfaces.commands.api import authorization, bounded_input
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.assets import script_dependencies
 from aris.interfaces.members.live import PREVIEW_MEDIA_TYPE, PreviewQuery, preview_stream
+from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE, OwnQuotaSurface
 from aris.interfaces.members.service import GeneralQuery, MemberPortalSurface
 from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE, WorkspaceReader
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicySurface
@@ -147,6 +148,7 @@ def build_router(
     *,
     workspace_reader: WorkspaceReader | None = None,
     policy_workspace: PortalPolicySurface | None = None,
+    own_quota: OwnQuotaSurface | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["member-portal"])
 
@@ -257,6 +259,16 @@ def build_router(
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
                 "workspace_overview_available": workspace_reader is not None,
+                "own_quota_nodes": list(
+                    await run_in_threadpool(
+                        own_quota.nodes,
+                        ActorContext(
+                            actor_id=identity.user_id, request_id=request.state.request_id
+                        ),
+                    )
+                )
+                if own_quota is not None
+                else [],
                 "policy_workspace_available": policy_workspace is not None
                 and await run_in_threadpool(
                     policy_workspace.available,
@@ -311,6 +323,23 @@ def build_router(
 
     @router.post(paths.account + "/general")
     async def general(request: Request) -> Response:
+        if request.headers.getlist("accept") == [OWN_QUOTA_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if own_quota is None:
+                raise DomainError("NOT_FOUND", "Own quota is not enabled", 404)
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected own quota parameters", 422)
+            payload = await bounded_input(request, RootModel[dict[str, JsonValue]])
+            quota_result = await run_in_threadpool(
+                own_quota.read, raw, request.state.request_id, payload.root
+            )
+            return JSONResponse(
+                quota_result.model_dump(mode="json"),
+                media_type=OWN_QUOTA_MEDIA_TYPE,
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+            )
         if request.headers.getlist("accept") == [POLICY_MEDIA_TYPE]:
             raw = cookie(request)
             if raw is None:

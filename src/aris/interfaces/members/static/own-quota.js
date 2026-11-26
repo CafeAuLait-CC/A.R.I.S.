@@ -1,0 +1,42 @@
+"use strict";
+window.ARISOwnQuota = ({ $, request, session, held }) => {
+  let nodes=[], version=0, busy=false;
+  const text=(tag,value,css)=>{const node=document.createElement(tag);node.textContent=value;if(css)node.className=css;return node;};
+  const hours=value=>value===null || value===undefined?'尚未评估':(Number(value)/3600).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时';
+  const moment=value=>new Date(value).toLocaleString('zh-CN');
+  function status(value,error=false){$('own-quota-status').textContent=value;$('own-quota-status').classList.toggle('error',error);}
+  function controls(){for(const id of ['own-quota-node','own-quota-refresh'])$(id).disabled=busy || held();}
+  function clear(){version++;nodes=[];busy=false;$('own-quota-panel').hidden=true;$('overview-quota').hidden=true;$('own-quota-detail').hidden=true;$('own-quota-toggle').setAttribute('aria-expanded','false');$('own-quota-hint').textContent='展开查看';$('own-quota-node').replaceChildren();$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');status('');controls();}
+  function configure(values){clear();nodes=[...new Set(values)];$('own-quota-panel').hidden=!nodes.length;$('overview-quota').hidden=!nodes.length;$('own-quota-node').replaceChildren(...nodes.map(value=>new Option(value,value)));}
+  function valid(token,epoch){return token===version && epoch===session().epoch && Boolean(session().session);}
+  function render(value){
+    const target=$('own-quota-result');target.replaceChildren();
+    if(value.state==='not_selected'){target.append(text('p','尚未选择试运行策略。','muted'));return;}
+    const card=text('section','','policy-sample-node');card.append(text('h3',value.node_id+' · 版本 '+value.source_version));
+    card.append(text('p',moment(value.period.start_at)+' – '+moment(value.period.end_at),'muted small'));
+    const metrics=text('dl','','own-quota-metrics');
+    const exact=value.recorded_weighted_gpu_seconds;
+    const rows=[['已记录用量',hours(exact===null?null:Number(exact.numerator)/Number(exact.denominator))],['当前周额度',value.limit?.kind==='unlimited'?'不限额':hours(value.limit?.gpu_seconds)],['完整剩余额度','尚未评估']];
+    const coverage=value.period_coverage;
+    if(coverage?.verified_short_gaps_included)rows.push(['核实短空档',hours(coverage.own_verified_retained_gap_microseconds===null?null:Number(coverage.own_verified_retained_gap_microseconds)/1000000)],['已核实会话占用',hours(coverage.own_verified_session_microseconds===null?null:Number(coverage.own_verified_session_microseconds)/1000000)]);
+    for(const [label,result] of rows){const item=text('div','');item.append(text('dt',label),text('dd',result));metrics.append(item);}card.append(metrics);
+    if(coverage){const expected=Number(coverage.known_gpu_microseconds)+Number(coverage.unknown_gpu_microseconds)+Number(coverage.uncovered_gpu_microseconds)+Number(coverage.pending_gpu_microseconds),pending=Number(coverage.pending_gpu_microseconds),unknown=Number(coverage.unknown_gpu_microseconds);card.append(text('p',(expected>0?'本周节点采样覆盖 '+(Math.floor(Number(coverage.known_gpu_microseconds)/expected*1000)/10)+'%':'暂无已核实覆盖')+' · 待整理 '+hours(pending/1000000)+' · 未知 '+hours(unknown/1000000),'muted small'));if(coverage.uncovered_gpu_microseconds>0)card.append(text('p','未覆盖 '+hours(coverage.uncovered_gpu_microseconds/1000000),'muted small'));if(coverage.session_evidence_state==='partial')card.append(text('p','部分短空档仍待核实。','muted small'));}
+    const progress=value.day_progress;
+    if(progress)card.append(text('p',progress.processed_until?'今日采样处理至 '+moment(progress.processed_until):'今日数据整理中。','muted small'));
+    card.append(text('p','已记录部分不代表完整实际用量或可预约结论。','muted small'));target.append(card);
+  }
+  async function load(){
+    if(held() || !nodes.length)return;
+    const node=$('own-quota-node').value;if(!nodes.includes(node))return;
+    const token=++version,epoch=session().epoch;busy=true;controls();$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','true');status('正在核对…');
+    try{const value=await request('/internal/members/general',{node_id:node},'POST',null,'application/vnd.aris.own-quota+json');if(!valid(token,epoch))return;if(value.node_id!==node || value.owner_id!==session().session.actor.user_id)throw new Error('返回的本人用量范围不一致。');render(value);status('核对于 '+moment(value.assessed_at));}
+    catch(error){if(valid(token,epoch)){$('own-quota-result').replaceChildren();status(error.status===403?'当前账号没有此节点的本人用量权限。':error.status===401?'请重新登录。':'暂时无法读取本人额度，请重试。',true);}}
+    finally{if(valid(token,epoch)){busy=false;$('own-quota-result').setAttribute('aria-busy','false');controls();}}
+  }
+  function open(){if(!nodes.length)return;$('own-quota-detail').hidden=false;$('own-quota-toggle').setAttribute('aria-expanded','true');$('own-quota-hint').textContent='收起';load();}
+  $('own-quota-toggle').addEventListener('click',()=>{if($('own-quota-detail').hidden)open();else{version++;busy=false;$('own-quota-detail').hidden=true;$('own-quota-toggle').setAttribute('aria-expanded','false');$('own-quota-hint').textContent='展开查看';$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');controls();}});
+  $('overview-quota').addEventListener('click',()=>{open();$('own-quota-panel').scrollIntoView({behavior:'smooth',block:'start'});});
+  $('own-quota-filters').addEventListener('submit',event=>{event.preventDefault();load();});
+  $('own-quota-node').addEventListener('change',load);
+  return {clear,configure,controls};
+};

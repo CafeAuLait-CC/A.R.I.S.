@@ -41,6 +41,7 @@ from aris.interfaces.identity.service import IdentityAdminSurface, IdentityQuery
 from aris.interfaces.identity.slack_directory import SlackDirectoryClient, SlackDirectoryProvider
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries
 from aris.interfaces.members.live import dashboard_origin
+from aris.interfaces.members.own_quota import OwnQuotaSurface
 from aris.interfaces.members.retention_status import RetentionStatusReader
 from aris.interfaces.members.service import MemberPortalSurface
 from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
@@ -250,6 +251,7 @@ class MemberComponents:
     worker: CommandWorker
     functional_reads: FunctionalReadRuntime | None = None
     policy_workspace: PortalPolicySurface | None = None
+    own_quota: OwnQuotaSurface | None = None
 
 
 def build_member_components(
@@ -473,4 +475,5 @@ def build_member_components(
         worker=CommandWorker(intake, config.worker_limits),
         functional_reads=functional_reads,
         policy_workspace=policy.surface if policy is not None else None,
+        own_quota=policy.own_quota if policy is not None else None,
     )

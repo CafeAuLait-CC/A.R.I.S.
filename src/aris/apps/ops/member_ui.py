@@ -163,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
             member_paths=PUBLIC_PATHS if public else INTERNAL_PATHS,
             functional_reads=components.functional_reads,
             policy_workspace=components.policy_workspace,
+            own_quota=components.own_quota,
         )
         if public:
             app = PublicPortalBoundary(app, config.members.origin, args.port)
