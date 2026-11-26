@@ -12,6 +12,7 @@
       end.setUTCDate(end.getUTCDate() - 1);
     } else {
       start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
+      if(preset==='previous_week'){end.setTime(start.getTime());end.setUTCDate(end.getUTCDate()-1);start.setUTCDate(start.getUTCDate()-7);}
     }
     return [start.toISOString().slice(0, 10), end.toISOString().slice(0, 10)];
   };

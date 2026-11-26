@@ -3,7 +3,7 @@
   const $ = id => document.getElementById(id);
   const browserSessions = document.documentElement.dataset.memberSessions === 'true';
   const workbench = window.arisWorkbench;
-  let portalActor = null, routePending = false;
+  let portalActor = null, routePending = false, weeklyVisited = false;
   let csrf = '';
   let token = "", session = null, current = null, selection = null, busy = false, epoch = 0, drillParent = null;
   const text = (tag, value, className) => {const node = document.createElement(tag); node.textContent = value; if(className) node.className = className; return node;};
@@ -79,7 +79,7 @@
     selection:()=>({mode:$('mode').value,window:{kind:'calendar',start_date:$('start').value,end_date:$('end').value,timezone:session.actor.timezone}})});
   const activity=window.createActivityUsage({el:$,request,lock,message,isBusy:()=>busy,selection:()=>$('node').value,timezone:()=>session.actor.timezone});
   const tabs=['records','saved','weekly','group','activity'];
-  async function tab(value){if(busy)return;clearDrill();saved.active=value==='saved';weekly.active=value==='weekly';group.active=value==='group';activity.active=value==='activity';$('results').hidden=activity.active || saved.active || weekly.active || group.active || !current;modes();
+  async function tab(value){if(busy)return;if(value==='weekly' && !weeklyVisited){weeklyVisited=true;if($('range').value==='week'){$('range').value='previous_week';dates();}}clearDrill();saved.active=value==='saved';weekly.active=value==='weekly';group.active=value==='group';activity.active=value==='activity';$('results').hidden=activity.active || saved.active || weekly.active || group.active || !current;modes();
     const view=saved.active || weekly.active?'reports':activity.active?'activity':'records';
     const title={reports:'快照与周报',activity:'归档观测',records:'用量统计'}[view];
     $('usage-title').textContent=title;
@@ -137,7 +137,7 @@
     }catch(error){if(opening===epoch){token='';message(error.message,true);}}finally{if(opening===epoch)lock(false);}
   }
   $('connect-form').addEventListener('submit',event=>{event.preventDefault();connect();});
-  function clearConnection(){clearDrill();epoch++;token='';csrf='';session=null;portalActor=null;current=null;selection=null;routePending=false;$('export-dialog').close();saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();lock(false);$('node-filter').hidden=false;
+  function clearConnection(){clearDrill();epoch++;token='';csrf='';session=null;portalActor=null;current=null;selection=null;weeklyVisited=false;routePending=false;$('export-dialog').close();saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();lock(false);$('node-filter').hidden=false;
     if(browserSessions)workbench.session(null);
     $('workspace').hidden=true;$('results').hidden=true;$('connect-panel').hidden=false;$('identity').textContent='本地只读查询';message('');}
   $('disconnect').addEventListener('click',clearConnection);
