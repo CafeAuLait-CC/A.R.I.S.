@@ -507,6 +507,14 @@ def test_restart_resumes_original_steps_and_saved_snapshot_cursor_without_promot
     actor = ActorContext(actor_id=definition.calendar.owner_id, request_id="archived-week-read")
     with schedules.sessions() as db:
         assert db.scalar(select(func.count()).select_from(CoveragePeriodResultRow)) == 2
+        from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
+
+        referenced = tuple(
+            UUID(value) for value in db.scalars(select(CoveragePeriodResultRow.snapshot_id))
+        )
+        assert CoverageScheduleRepository(db).snapshot_reference_counts(referenced) == {
+            id: 1 for id in referenced
+        }
         archived = reader.combined_report_in_transaction(
             db, actor, node_ids=("node-a",), week=date(2026, 11, 16)
         )
@@ -988,6 +996,9 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
             day.interval_body_bytes > 0 and day.summary_body_bytes > 0 for day in preview.days
         )
         assert not preview.deletion_enabled and not preview.dependencies_assessed
+        assert set(preview.references) == {day.snapshot_id for day in preview.days}
+        assert all(ref.historical_policy_samples == 0 for ref in preview.references.values())
+        assert all(ref.legacy_weekly_reports == 0 for ref in preview.references.values())
         from aris.modules.lyra.day_retention_preview import (
             DayRetentionPreviewQuery,
             DayRetentionPreviewService,

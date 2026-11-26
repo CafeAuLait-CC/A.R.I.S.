@@ -37,6 +37,17 @@ class CoverageScheduleRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def snapshot_reference_counts(self, ids: tuple[UUID, ...]) -> dict[UUID, int]:
+        row = CoveragePeriodResultRow
+        return {
+            UUID(id): int(count)
+            for id, count in self.session.execute(
+                select(row.snapshot_id, func.count())
+                .where(row.snapshot_id.in_(tuple(str(id) for id in ids)))
+                .group_by(row.snapshot_id)
+            )
+        }
+
     def lock(self, id: UUID) -> None:
         if self.session.get_bind().dialect.name == "postgresql":
             key = int.from_bytes(

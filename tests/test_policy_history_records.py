@@ -153,6 +153,19 @@ def test_confirmed_historical_record_keeps_original_evidence_and_does_not_reinte
     assert result.result["historical_only"] and not result.result["approval_performed"]
     fixed = s.service.get(s.state.actor, selection(s, result))
     assert fixed.review == s.value and fixed.request == s.request
+    from aris.modules.nova.policy_history_record_repo import PolicyHistoricalReviewRepository
+
+    with s.service.sessions() as db:
+        refs = PolicyHistoricalReviewRepository(db).snapshot_reference_counts(
+            s.request.query.usage.node_id, (s.request.query.usage.snapshot_id,)
+        )
+        assert refs == {s.request.query.usage.snapshot_id: 1}
+        assert (
+            PolicyHistoricalReviewRepository(db).snapshot_reference_counts(
+                "another-node", (s.request.query.usage.snapshot_id,)
+            )
+            == {}
+        )
     assert fixed.created_by == s.state.actor.actor_id and fixed.command_id == draft.command_id
     assert fixed.review.evidence.total_usage_microseconds == 30_000_000
     assert fixed.review.assessment.state == "not_evaluated"

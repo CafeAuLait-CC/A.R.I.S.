@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from aris.core.access.schemas import AccessRequest, AccessScope
 from aris.core.commands.schemas import ActorContext
 from aris.core.time import utc
+from aris.modules.lyra.build_seal_repo import BuildSealRepository
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.report_storage import (
     DailyReportStorageService,
@@ -46,6 +47,7 @@ class DayRetentionPreviewItem(IntervalContract):
     state: Literal["within_retention", "review_required", "summary_missing", "intervals_missing"]
     interval_body_bytes: int | None = Field(ge=0)
     summary_body_bytes: int | None = Field(ge=0)
+    completed_build_seal: bool = False
 
 
 class DayRetentionPreview(IntervalContract):
@@ -91,6 +93,7 @@ class DayRetentionPreviewService:
         ids = tuple(day.snapshot_id for day in query.days)
         intervals = UsageWindowRepository(db).stored_body_bytes(query.node_id, ids)
         summaries = DailyUsageRollupRepository(db).stored_body_bytes(query.node_id, ids)
+        seals = BuildSealRepository(db).snapshot_references(query.node_id, ids)
         items = []
         for day in query.days:
             value = saved[day.snapshot_id]
@@ -112,6 +115,7 @@ class DayRetentionPreviewService:
                     state=state,
                     interval_body_bytes=interval,
                     summary_body_bytes=summary,
+                    completed_build_seal=day.snapshot_id in seals,
                 )
             )
         self.storage.access.require_in_transaction(

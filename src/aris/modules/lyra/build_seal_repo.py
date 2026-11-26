@@ -31,6 +31,17 @@ class BuildSealRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def snapshot_references(self, node_id: str, ids: tuple[UUID, ...]) -> set[UUID]:
+        row = CompletedBuildSealRow
+        return {
+            UUID(id)
+            for id in self.session.scalars(
+                select(row.snapshot_id).where(
+                    row.node_id == node_id, row.snapshot_id.in_(tuple(str(id) for id in ids))
+                )
+            )
+        }
+
     def get(self, plan_id: UUID) -> CompletedBuildSeal | None:
         row = self.session.get(CompletedBuildSealRow, str(plan_id))
         if row is None:

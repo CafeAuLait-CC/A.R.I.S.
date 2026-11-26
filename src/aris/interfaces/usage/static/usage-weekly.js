@@ -104,8 +104,8 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
         if(ticket!==version || chosen?.id!==query.id)return;
         if(result.node_id!==query.node_id || result.deletion_enabled!==false || result.dependencies_assessed!==false)throw Error('Retention assessment scope differs');
         const list=node('ul','','retention-preview-days');
-        for(const day of result.days){const row=node('li','');row.append(node('strong',day.day),node('span',names[day.state]),node('small','明细 '+size(day.interval_body_bytes)+' · 汇总 '+size(day.summary_body_bytes),'muted'));list.append(row);}
-        output.replaceChildren(node('p','保留边界 '+result.retain_from+' · '+result.timezone+'；更早明细需先核对依赖。','muted small'),list,node('p','正文大小不包含索引等开销，不等于可立即释放的数据库空间。','muted small'));
+        for(const day of result.days){const row=node('li','');row.append(node('strong',day.day),node('span',names[day.state]),node('small','明细 '+size(day.interval_body_bytes)+' · 汇总 '+size(day.summary_body_bytes),'muted'));const refs=result.references?.[day.snapshot_id];if(refs){const labels=[...(day.completed_build_seal?['构建凭证']:[]),...(refs.historical_policy_samples?['策略样本 '+refs.historical_policy_samples]:[]),...(refs.legacy_weekly_reports?['固定周报 '+refs.legacy_weekly_reports]:[])];row.append(node('span','已核对引用：'+(labels.join(' · ') || '未发现这三类引用'),'day-reference-note muted'));}list.append(row);}
+        output.replaceChildren(node('p','保留边界 '+result.retain_from+' · '+result.timezone+'；更早明细需先核对依赖。','muted small'),list,node('p','历史引用需保留相应审计资料；未发现这三类引用也不代表已获删除许可。正文大小不包含索引等开销。','muted small'));
       }catch(error){if(ticket===version)output.replaceChildren(node('p',error.message,'error'));}
       finally{if(ticket===version){weeks.disabled=false;button.disabled=false;lock(false);}}
     });

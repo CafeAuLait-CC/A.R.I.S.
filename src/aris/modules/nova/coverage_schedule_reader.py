@@ -47,7 +47,17 @@ from aris.modules.nova.coverage_schedule_schemas import (
     DailyCoveragePeriodResult,
 )
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
+from aris.modules.nova.policy_history_record_repo import PolicyHistoricalReviewRepository
 from aris.modules.nova.report_calendar import weekly_report_period
+
+
+class DayDetailExternalReferences(AccessContract):
+    historical_policy_samples: int = Field(ge=0)
+    legacy_weekly_reports: int = Field(ge=0)
+
+
+class WeeklyDayRetentionPreview(DayRetentionPreview):
+    references: dict[UUID, DayDetailExternalReferences] = Field(max_length=7)
 
 
 class CoveragePlanResultView(AccessContract):
@@ -300,7 +310,7 @@ class CoverageScheduleReader:
         *,
         node_id: str,
         keep_completed_weeks: int,
-    ) -> DayRetentionPreview:
+    ) -> WeeklyDayRetentionPreview:
         result = self._published_report(session, actor, id, node_id=node_id, mode="node")
         view = DayRetentionPreviewService(self.sessions, clock=self.clock).read_in_transaction(
             session,
@@ -320,8 +330,20 @@ class CoverageScheduleReader:
                 ),
             ),
         )
+        ids = tuple(day.snapshot_id for day in result.report.days)
+        samples = PolicyHistoricalReviewRepository(session).snapshot_reference_counts(node_id, ids)
+        weeks = CoverageScheduleRepository(session).snapshot_reference_counts(ids)
         self.require_report_in_transaction(session, actor, node_id, "node")
-        return view
+        return WeeklyDayRetentionPreview(
+            **view.model_dump(),
+            references={
+                id: DayDetailExternalReferences(
+                    historical_policy_samples=samples.get(id, 0),
+                    legacy_weekly_reports=weeks.get(id, 0),
+                )
+                for id in ids
+            },
+        )
 
     def combined_report_in_transaction(
         self,

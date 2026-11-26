@@ -146,6 +146,16 @@ def test_completed_proof_exit_keeps_fixed_result_progress_and_later_build(stable
     pending = maintenance.inspect(request)
     assert pending.state == "pending" and pending == maintenance.inspect(request)
     assert len(seal.proofs) >= 2 and maintenance.seal(CONTEXT, request) == seal
+    from aris.modules.lyra.build_seal_repo import BuildSealRepository
+
+    with build.sessions() as db:
+        assert BuildSealRepository(db).snapshot_references(seal.node_id, (seal.snapshot_id,)) == {
+            seal.snapshot_id
+        }
+        assert (
+            BuildSealRepository(db).snapshot_references("another-node", (seal.snapshot_id,))
+            == set()
+        )
     original = counts(build)
     first = batch(seal, last=seal.first_revision)
     assert not maintenance.retire(CONTEXT, first).duplicate

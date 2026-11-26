@@ -86,3 +86,5 @@
 .retention-preview-days li{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:.9rem}
 .retention-preview-days small{margin-left:auto}
 @media(max-width:600px){.retention-preview-days small{margin-left:0;width:100%}}
+
+.day-reference-note{width:100%;font-size:.8rem}

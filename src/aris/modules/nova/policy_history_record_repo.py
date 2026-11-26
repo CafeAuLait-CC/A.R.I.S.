@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -27,6 +27,17 @@ def inconsistent_history_record() -> DomainError:
 class PolicyHistoricalReviewRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def snapshot_reference_counts(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, int]:
+        row = PolicyHistoricalReviewRow
+        return {
+            UUID(id): int(count)
+            for id, count in self.session.execute(
+                select(row.snapshot_id, func.count())
+                .where(row.node_id == node_id, row.snapshot_id.in_(tuple(str(id) for id in ids)))
+                .group_by(row.snapshot_id)
+            )
+        }
 
     @staticmethod
     def _metadata(value: StoredHistoricalPolicyReview) -> dict[str, str | int]:
