@@ -28,6 +28,17 @@ class DailyUsageRollupRepository:
         )
         return {UUID(id): fingerprint for id, fingerprint in matches}
 
+    def reference_metadata(
+        self, node_id: str, ids: tuple[UUID, ...]
+    ) -> dict[UUID, tuple[str, str]]:
+        row = DailyUsageRollupRow
+        matches = self.db.execute(
+            select(row.snapshot_id, row.snapshot_fingerprint, row.fingerprint).where(
+                row.node_id == node_id, row.snapshot_id.in_(tuple(str(id) for id in ids))
+            )
+        )
+        return {UUID(id): (snapshot, rollup) for id, snapshot, rollup in matches}
+
     def get(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, SavedCoverageRollup]:
         row = DailyUsageRollupRow
         matches = self.db.scalars(

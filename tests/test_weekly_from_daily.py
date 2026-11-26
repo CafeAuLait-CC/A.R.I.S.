@@ -2,7 +2,7 @@ from datetime import UTC, datetime, time, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, event, update
+from sqlalchemy import delete, event, text, update
 from sqlalchemy.exc import DBAPIError
 
 from aris.core.access.models import RolePermission
@@ -111,3 +111,111 @@ def test_week_builds_from_saved_local_days_without_source_messages(saved_ui, mon
     finally:
         event.remove(engine, "before_cursor_execute", only_consolidated)
     assert counts(state.service) == before
+
+
+def test_report_storage_distinguishes_saved_summary_missing_detail_and_missing_day(saved_ui):
+    from aris.modules.lyra.coverage_rollup import SavedCoverageRollup
+    from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
+    from aris.modules.lyra.report_storage import (
+        DailyReportStorageService,
+        DailyStorageQuery,
+        DailyStorageReference,
+    )
+
+    state, _, _, actor, _, ids = saved_ui
+    original = incoming_window(state)
+    start = datetime.combine(original.query.start_at.date(), time.min, UTC)
+    window = original.query.model_copy(
+        update={"start_at": start, "end_at": start + timedelta(days=1)}
+    )
+    request = original.model_copy(update={"id": uuid4(), "query": window})
+    snapshot = state.service.capture(CONTEXT, request).snapshot
+    saved = WeeklyFromDailyReader(state.service.reader).save_day(
+        actor,
+        window,
+        DailyWindowReference(snapshot_id=request.id, snapshot_fingerprint=snapshot.fingerprint),
+    )
+    retained = saved.model_copy(update={"snapshot_id": uuid4()})
+    retained = SavedCoverageRollup.model_validate(
+        {**retained.model_dump(mode="json"), "fingerprint": retained.content_fingerprint()}
+    )
+    with state.service.sessions.begin() as db:
+        # A retained summary deliberately has no interval row, as after future compaction.
+        # No deletion or immutable-table guard is bypassed for this fixture.
+        DailyUsageRollupRepository(db).insert(retained)
+    missing = uuid4()
+    service = DailyReportStorageService(state.service.sessions)
+    query = DailyStorageQuery(
+        node_id="node-a",
+        mode="node",
+        days=(
+            DailyStorageReference(
+                snapshot_id=saved.snapshot_id,
+                expected_snapshot_fingerprint=saved.snapshot_fingerprint,
+                expected_rollup_fingerprint=saved.fingerprint,
+            ),
+            DailyStorageReference(
+                snapshot_id=retained.snapshot_id,
+                expected_snapshot_fingerprint=retained.snapshot_fingerprint,
+                expected_rollup_fingerprint=retained.fingerprint,
+            ),
+            DailyStorageReference(snapshot_id=missing),
+        ),
+    )
+    engine = state.service.sessions.kw["bind"]
+    metadata = []
+
+    def metadata_only(conn, cursor, sql, *args):
+        statement = sql.lower()
+        assert not any(
+            table in statement
+            for table in (
+                "agent_messages",
+                "usage_ledger_entries",
+                "canonical_rollup",
+                "canonical_snapshot",
+            )
+        )
+        if "usage_daily_rollups" in statement or "usage_window_snapshots" in statement:
+            metadata.append(statement)
+
+    event.listen(engine, "before_cursor_execute", metadata_only)
+    try:
+        with state.service.sessions() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET TRANSACTION READ ONLY"))
+            values = service.read_in_transaction(db, actor, query)
+        assert len(metadata) == 2
+        assert (
+            values[saved.snapshot_id].daily_summary_available
+            and values[saved.snapshot_id].intervals_available
+        )
+        assert (
+            values[retained.snapshot_id].daily_summary_available
+            and not values[retained.snapshot_id].intervals_available
+        )
+        assert (
+            not values[missing].daily_summary_available and not values[missing].intervals_available
+        )
+        invalid = query.model_copy(
+            update={
+                "days": (
+                    query.days[0].model_copy(update={"expected_rollup_fingerprint": "0" * 64}),
+                )
+            }
+        )
+        with state.service.sessions() as db, pytest.raises(DomainError) as mismatch:
+            service.read_in_transaction(db, actor, invalid)
+        assert mismatch.value.code == "CONFLICT"
+        with state.service.sessions.begin() as db:
+            db.execute(delete(RolePermission).where(RolePermission.permission_id == ids["all"]))
+        with state.service.sessions() as db:
+            assert (
+                service.read_in_transaction(db, actor, query.model_copy(update={"mode": "mine"}))
+                == values
+            )
+        with state.service.sessions() as db, pytest.raises(DomainError) as denied:
+            service.read_in_transaction(db, actor, query)
+        assert denied.value.status == 403
+    finally:
+        event.remove(engine, "before_cursor_execute", metadata_only)

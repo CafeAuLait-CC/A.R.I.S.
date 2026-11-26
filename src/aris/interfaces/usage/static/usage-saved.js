@@ -9,6 +9,23 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
   function format(value) {return new Intl.DateTimeFormat('zh-CN',{timeZone:timezone(),month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(value));}
   function badge(status) {return node('span',names[status],`coverage-badge ${status}`);}
   function reset() {version++;cursor=null;chosen=null;chosenRead=null;selectedQuery=null;el('saved-list').replaceChildren();el('saved-cells').replaceChildren();el('saved-timeline').replaceChildren();el('saved-plan-list').replaceChildren();el('saved-plans').hidden=true;el('saved-detail').hidden=true;el('saved-more').hidden=true;el('saved-empty').hidden=true;}
+  function reportDays(card, days, input) {
+    if(!days?.length)return;
+    const holder=node('div','','daily-plan-days');
+    for(const day of days) {
+      const available=day.storage?.intervals_available!==false;
+      const item=node(available?'button':'span',`${day.day.slice(5).replace('-','/')} ${available?'日报':'明细不可用'}`,available?'secondary':'muted');
+      item.title=`${day.day} · ${names[day.coverage]} · ${available?'逐时段明细可查看':'逐时段明细不可用'}`;
+      if(available){item.type='button';item.addEventListener('click',()=>open({id:day.snapshot_id},input));}
+      holder.append(item);
+    }
+    card.append(holder);
+    if(days.every(day=>day.storage)) {
+      const summaries=days.filter(day=>day.storage.daily_summary_available).length, intervals=days.filter(day=>day.storage.intervals_available).length;
+      card.append(node('p',`周汇总已保存 · ${summaries} / ${days.length} 天日汇总 · ${intervals} / ${days.length} 天逐时段明细`,'muted'));
+      if(intervals<days.length)card.append(node('p','部分日期的逐时段明细不可用；周报汇总和下载仍可使用。','muted'));
+    }
+  }
   function plans(page, input) {
     const stateNames={scheduled:'尚未到期',pending:'等待生成',delayed:'生成延迟'};
     const stamp=(value,zone)=>new Intl.DateTimeFormat('zh-CN',{timeZone:zone,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value));
@@ -26,8 +43,9 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
           const date=day.day.slice(5).replace('-','/');
           const due=new Date(day.scheduled_for)<=new Date(page.read_at);
           const dayLabel=day.saved ? `${date} 已保存` : `${date} ${due ? '待生成':'未到期'}`;
-          const entry=node(day.saved?'button':'span',dayLabel,day.saved?'secondary':'muted');
-          if(day.saved) {
+          const available=day.saved && day.storage?.intervals_available!==false;
+          const entry=node(available?'button':'span',day.saved && !available ? `${date} 汇总已保存 · 明细不可用`:dayLabel,available?'secondary':'muted');
+          if(available) {
             entry.type='button';
             entry.addEventListener('click',()=>open({id:day.snapshot_id},input));
           }
@@ -45,6 +63,7 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
       else card.append(node('p','尚未保存周期结果','muted'));
       card.append(node('small',item.timezone));
       if(item.last_result?.report_id) {
+        reportDays(card,item.last_result.days,input);
         const actions=node('div','','export-actions');
         const query={node_id:item.node_id,mode:input.mode,id:item.last_result.report_id,source:'daily_rollups'};
         for(const [label,route,extension] of [['导出周报','report','html'],['周报 CSV','csv','csv']]){
@@ -60,15 +79,7 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
       const card=node('article','','weekly-plan-card'),head=node('div','','weekly-plan-head');
       head.append(node('h3',`${item.node_id} · 历史周报`),badge(item.coverage));
       card.append(head,node('p',`${item.week} 当周 · ${item.timezone}`),node('p',`保存于 ${stamp(item.saved_at,item.timezone)}`,'muted'));
-      if(item.days?.length) {
-        const days=node('div','','daily-plan-days');
-        for(const day of item.days) {
-          const button=node('button',`${day.day.slice(5).replace('-','/')} 日报`,'secondary');
-          button.type='button';button.title=`${day.day} · ${names[day.coverage]}`;
-          button.addEventListener('click',()=>open({id:day.snapshot_id},input));days.append(button);
-        }
-        card.append(days);
-      }
+      reportDays(card,item.days,input);
       const actions=node('div','','export-actions');
       const query={node_id:item.node_id,mode:input.mode,id:item.report_id,source:'daily_rollups'};
       for(const [label,route,extension] of [['导出周报','report','html'],['周报 CSV','csv','csv']]) {
@@ -79,7 +90,7 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
       card.append(actions);cards.push(card);
     }
     el('saved-plan-list').replaceChildren(...cards);el('saved-plans').hidden=false;
-    el('saved-plan-note').textContent=cards.length ? `${page.items.some(item=>item.daily) ? '点击已保存的日期查看日报。':''}日期筛选仅影响下方快照列表。` : '当前节点和视图没有已登记的自动统计计划。';
+    el('saved-plan-note').textContent=cards.length ? `${page.items.some(item=>item.daily) ? '点击可用的日期查看逐时段明细。':''}日期筛选仅影响下方快照列表。` : '当前节点和视图没有已登记的自动统计计划。';
   }
   function detail(result) {
     const view=result.view;const gpuLabel=id=>Object.hasOwn(result.gpu_indices||{},id)?`GPU ${result.gpu_indices[id]}`:id;

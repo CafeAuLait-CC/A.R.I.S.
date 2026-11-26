@@ -16,11 +16,17 @@ from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_rollup import CoverageDuration
+from aris.modules.lyra.report_storage import (
+    DailyReportStorage,
+    DailyReportStorageService,
+    DailyStorageQuery,
+    DailyStorageReference,
+)
 from aris.modules.lyra.reporting_status import (
     DailyReportingProgress,
     reporting_day_progress,
-    saved_reporting_days,
 )
+from aris.modules.lyra.weekly_from_daily import WeeklySourceDay
 from aris.modules.nova.combined_coverage_week import CombinedCoverageWeek, combine_coverage_week
 from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
 from aris.modules.nova.coverage_schedule_schemas import (
@@ -33,6 +39,7 @@ from aris.modules.nova.report_calendar import weekly_report_period
 
 
 class CoveragePlanResultView(AccessContract):
+    days: tuple["HistoricalCoverageDayView", ...] = Field(default=(), max_length=7)
     week: date
     snapshot_id: UUID | None
     report_id: UUID | None = None
@@ -41,6 +48,7 @@ class CoveragePlanResultView(AccessContract):
 
 
 class DailyPlanDayView(AccessContract):
+    storage: DailyReportStorage | None = None
     day: date
     scheduled_for: AwareDatetime
     saved: bool
@@ -84,6 +92,7 @@ class HistoricalCoverageResultView(AccessContract):
 
 
 class HistoricalCoverageDayView(AccessContract):
+    storage: DailyReportStorage | None = None
     day: date
     snapshot_id: UUID
     coverage: Literal["complete", "partial", "unknown"]
@@ -131,6 +140,7 @@ class CoverageScheduleReader:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.access = AccessService(sessions)
         self.include_node_for_personal = include_node_for_personal
+        self.storage = DailyReportStorageService(sessions)
 
     @staticmethod
     def _request(actor: ActorContext, node_id: str, mode: Literal["mine", "node"]) -> AccessRequest:
@@ -363,6 +373,7 @@ class CoverageScheduleReader:
                         report_id=prior.id,
                         coverage=prior.report.coverage,
                         saved_at=prior.created_at,
+                        days=self._saved_days(session, actor, node_id, mode, prior.report.days),
                     )
                 elif prior is not None:
                     last_result = CoveragePlanResultView(
@@ -384,7 +395,7 @@ class CoverageScheduleReader:
                         if now >= due
                         else "scheduled",
                         last_result=last_result,
-                        daily=self._daily_status(session, status, now)
+                        daily=self._daily_status(session, actor, status, now, mode)
                         if status.definition.daily_rollups
                         else None,
                     )
@@ -405,13 +416,8 @@ class CoverageScheduleReader:
                             timezone=plan.timezone,
                             coverage=result.report.coverage,
                             saved_at=result.created_at,
-                            days=tuple(
-                                HistoricalCoverageDayView(
-                                    day=day.day,
-                                    snapshot_id=day.snapshot_id,
-                                    coverage=day.coverage,
-                                )
-                                for day in result.report.days
+                            days=self._saved_days(
+                                session, actor, node_id, mode, result.report.days
                             ),
                         )
                     )
@@ -430,15 +436,64 @@ class CoverageScheduleReader:
                 "DEPENDENCY_UNAVAILABLE", "Coverage plan status is unavailable", 503
             ) from None
 
-    @staticmethod
+    def _saved_days(
+        self,
+        session: Session,
+        actor: ActorContext,
+        node_id: str,
+        mode: Literal["mine", "node"],
+        sources: tuple[WeeklySourceDay, ...],
+    ) -> tuple[HistoricalCoverageDayView, ...]:
+        if not sources:
+            return ()
+        storage = self.storage.read_in_transaction(
+            session,
+            actor,
+            DailyStorageQuery(
+                node_id=node_id,
+                mode=mode,
+                days=tuple(
+                    DailyStorageReference(
+                        snapshot_id=day.snapshot_id,
+                        expected_snapshot_fingerprint=day.snapshot_fingerprint,
+                        expected_rollup_fingerprint=day.rollup_fingerprint,
+                    )
+                    for day in sources
+                ),
+            ),
+        )
+        return tuple(
+            HistoricalCoverageDayView(
+                day=day.day,
+                snapshot_id=day.snapshot_id,
+                coverage=day.coverage,
+                storage=storage[day.snapshot_id],
+            )
+            for day in sources
+        )
+
     def _daily_status(
-        session: Session, status: CoverageScheduleStatus, now: datetime
+        self,
+        session: Session,
+        actor: ActorContext,
+        status: CoverageScheduleStatus,
+        now: datetime,
+        mode: Literal["mine", "node"],
     ) -> DailyPlanView:
         definition = status.definition
         targets = daily_coverage_targets(definition, status.next_week)
-        saved = saved_reporting_days(
-            session, definition.calendar.scope.id, tuple(target.snapshot_id for target in targets)
+        storage = self.storage.read_in_transaction(
+            session,
+            actor,
+            DailyStorageQuery(
+                node_id=definition.calendar.scope.id,
+                mode=mode,
+                days=tuple(
+                    DailyStorageReference(snapshot_id=target.snapshot_id) for target in targets
+                ),
+            ),
         )
+        saved = frozenset(id for id, value in storage.items() if value.daily_summary_available)
         current = next((target for target in targets if target.snapshot_id not in saved), None)
         progress = None
         state: Literal["scheduled", "pending", "delayed", "days_saved"] = "days_saved"
@@ -466,6 +521,7 @@ class CoverageScheduleReader:
                     scheduled_for=target.scheduled_for,
                     saved=target.snapshot_id in saved,
                     snapshot_id=target.snapshot_id if target.snapshot_id in saved else None,
+                    storage=storage[target.snapshot_id] if target.snapshot_id in saved else None,
                 )
                 for target in targets
             ),
