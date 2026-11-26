@@ -1130,6 +1130,8 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
             ]
             event.remove(engine, "before_cursor_execute", only_report)
 
+            summary_reads = [False]
+
             def metadata_only(conn, cursor, sql, *args):
                 assert not any(
                     table in sql.lower()
@@ -1140,6 +1142,8 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
                 )
 
                 for body in ("canonical_snapshot", "canonical_rollup"):
+                    if body == "canonical_rollup" and summary_reads[0]:
+                        continue
                     if body in sql.lower():
                         assert "pg_column_size(" in sql.lower() or "length(CAST(" in sql
 
@@ -1186,6 +1190,66 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
                     ).status_code
                     == 422
                 )
+                summary_reads[0] = True
+                usage_payload = {**payload, "source": "daily_usage", "mode": "mine"}
+                daily = client.post(
+                    "/internal/usage/weekly/read", headers=regular, json=usage_payload
+                )
+                assert daily.status_code == 200, daily.text
+                assert len(daily.json()["days"]) == 7
+                assert owner not in daily.text and member not in daily.text
+                assert all(
+                    day["available"] and day["verified_usage_microseconds"] == 0
+                    for day in daily.json()["days"]
+                )
+                node_days = client.post(
+                    "/internal/usage/weekly/read",
+                    headers=admin,
+                    json={**usage_payload, "mode": "node"},
+                )
+                assert node_days.status_code == 200, node_days.text
+                assert (
+                    sum(day["verified_usage_microseconds"] for day in node_days.json()["days"])
+                    == result["report"]["verified_usage_microseconds"]
+                )
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/read",
+                        headers=regular,
+                        json={**usage_payload, "mode": "node"},
+                    ).status_code
+                    == 403
+                )
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/read",
+                        headers=regular,
+                        json={**usage_payload, "owner_id": owner},
+                    ).status_code
+                    == 422
+                )
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/csv", headers=regular, json=usage_payload
+                    ).status_code
+                    == 422
+                )
+                from unittest.mock import patch
+
+                from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
+
+                with patch.object(DailyUsageRollupRepository, "get", return_value={}):
+                    missing_days = client.post(
+                        "/internal/usage/weekly/read", headers=regular, json=usage_payload
+                    )
+                    assert missing_days.status_code == 200
+                    assert all(
+                        not day["available"]
+                        and day["verified_usage_microseconds"] is None
+                        and day["coverage"] == "missing"
+                        for day in missing_days.json()["days"]
+                    )
+                summary_reads[0] = False
                 links_payload = {**payload, "source": "daily_sources", "mode": "mine"}
                 links_response = client.post(
                     "/internal/usage/weekly/read", headers=regular, json=links_payload

@@ -72,6 +72,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     const report=await (await request('weekly/read',{...query,...(source==='daily_rollups'?{include_labels:true}:{})})).json();if(ticket!==version)return;
     chosen=query;source==='daily_rollups'?renderDaily(report):render(report);
     for(const button of el('weekly-list').querySelectorAll('button'))button.setAttribute('aria-current',String(button.dataset.report===item.id && button.dataset.source===source));
+    if(source==='daily_rollups')dailyUsagePanel(query,ticket);
     if(source==='daily_rollups' && query.mode==='node')retentionPanel(query,ticket);
     if(source==='daily_rollups' && openSavedDay) {
       try {
@@ -90,7 +91,29 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
 
   }
 
-  function clearRetention(){el('weekly-detail').querySelector('.day-retention-panel')?.remove();}
+  function clearRetention(){for(const selector of ['.day-retention-panel','.weekly-daily-usage'])el('weekly-detail').querySelector(selector)?.remove();}
+  function dailyUsagePanel(query,ticket){
+    const panel=node('section','','weekly-daily-usage'),button=node('button','查看每日用量','secondary'),content=node('div','');button.type='button';panel.append(button,content);el('weekly-detail').append(panel);
+    button.addEventListener('click',async()=>{
+      if(isBusy() || ticket!==version)return;lock(true);button.disabled=true;content.replaceChildren(node('p','正在读取日汇总…','muted'));
+      try{
+        const data=await(await request('weekly/read',{...query,source:'daily_usage'})).json();
+        if(ticket!==version || chosen?.id!==query.id)return;
+        if(data.id!==query.id || data.node_id!==query.node_id || data.scope!==query.mode)throw Error('Daily usage differs from selected week');
+        const list=node('div','','weekly-daily-bars'),maximum=Math.max(1,...data.days.map(day=>day.verified_usage_microseconds || 0));
+        const table=node('table',''),head=node('thead',''),headRow=node('tr',''),body=node('tbody','');for(const title of ['日期','进程驻留','核实短空档','会话占用'])headRow.append(node('th',title));head.append(headRow);table.append(head,body);
+        const amount=value=>value===null?'未评估':hours(value);
+        for(const day of data.days){
+          const row=node('div','','weekly-day'),track=node('div','','weekly-day-track');
+          if(day.available){const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),bar=document.createElementNS(ns,'rect');svg.setAttribute('viewBox','0 0 100 8');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');bar.setAttribute('width',String(day.verified_usage_microseconds/maximum*100));bar.setAttribute('height','8');svg.append(bar);track.append(svg);}else{track.classList.add('weekly-missing-day');track.append(node('small','日汇总不可用','muted'));}
+          row.append(node('span',day.day.slice(5)),track,node('strong',day.available?hours(day.verified_usage_microseconds):'—'));list.append(row);
+          const tr=node('tr','');tr.append(node('td',day.day+' · '+(day.available?coverage[day.coverage]:'汇总不可用')),...['verified_usage_microseconds','verified_retained_gap_microseconds','verified_session_microseconds'].map(key=>node('td',day.available?amount(day[key]):'不可用','number')));body.append(tr);
+        }
+        const scroll=node('div','','table-scroll');scroll.append(table);content.replaceChildren(node('p','GPU 小时 · '+data.timezone+' · 来自与本周指纹匹配的已保存日汇总。缺失不代表0。','muted small'),list,scroll);button.textContent='刷新每日用量';
+      }catch(error){if(ticket===version)content.replaceChildren(node('p',error.message,'error'));}
+      finally{if(ticket===version){button.disabled=false;lock(false);}}
+    });
+  }
   function retentionPanel(query,ticket){
     const panel=node('details','','day-retention-panel'),heading=node('summary','日明细保留评估'),form=node('form','','retention-preview-form'),label=node('label','保留最近完整自然周'),weeks=node('select',''),button=node('button','评估','secondary'),output=node('div','');
     for(const count of [1,4,12,52]){const option=node('option',count+' 周');option.value=String(count);weeks.append(option);}label.append(weeks);button.type='submit';form.append(label,button);panel.append(heading,node('p','当前自然周始终保留。这里只评估期限和正文大小，不执行删除。','muted small'),form,output);el('weekly-detail').append(panel);

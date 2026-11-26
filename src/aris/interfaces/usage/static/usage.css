@@ -88,3 +88,12 @@
 @media(max-width:600px){.retention-preview-days small{margin-left:0;width:100%}}
 
 .day-reference-note{width:100%;font-size:.8rem}
+
+.weekly-daily-usage{margin-top:22px;padding-top:14px;border-top:1px solid var(--line)}
+.weekly-daily-usage>div{margin-top:14px}
+.weekly-daily-bars{display:grid;gap:10px;margin:15px 0}
+.weekly-daily-usage .table-scroll{overflow:auto}
+.weekly-daily-usage th{white-space:nowrap}
+
+.weekly-daily-usage .weekly-day-track.weekly-missing-day{height:auto;background:none;overflow:visible}
+.weekly-daily-usage td:first-child{white-space:nowrap}

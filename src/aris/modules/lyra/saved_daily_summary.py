@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
-from aris.modules.lyra.coverage_rollup import CoverageDuration
+from aris.modules.lyra.coverage_rollup import CoverageDuration, SavedCoverageRollup
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
 from aris.modules.lyra.usage_history import calendar_boundaries
@@ -81,15 +81,37 @@ class SavedDailySummaryReader:
         node_id: str,
         mode: Literal["mine", "node"],
     ) -> SavedDailySummary:
-        if mode not in ("mine", "node"):
-            raise DomainError("VALIDATION_ERROR", "Invalid daily summary scope", 422)
+        values = self.read_many_in_transaction(db, actor, (id,), node_id=node_id, mode=mode)
+        if id not in values:
+            raise DomainError("NOT_FOUND", "Saved daily summary is unavailable", 404)
+        return values[id]
+
+    def read_many_in_transaction(
+        self,
+        db: Session,
+        actor: ActorContext,
+        ids: tuple[UUID, ...],
+        *,
+        node_id: str,
+        mode: Literal["mine", "node"],
+    ) -> dict[UUID, SavedDailySummary]:
+        if mode not in ("mine", "node") or not 1 <= len(ids) <= 7 or len(set(ids)) != len(ids):
+            raise DomainError(
+                "VALIDATION_ERROR", "Select at most seven distinct daily summaries", 422
+            )
         owner = actor.actor_id if mode == "mine" else None
         if mode == "mine" and not self.windows.personal_node_projection:
             raise DomainError("PERMISSION_DENIED", "Personal daily summaries are unavailable", 403)
         self.windows.require_in_transaction(db, actor, node_id, owner, mode)
-        value = DailyUsageRollupRepository(db).get(node_id, (id,)).get(id)
-        if value is None:
-            raise DomainError("NOT_FOUND", "Saved daily summary is unavailable", 404)
+        saved = DailyUsageRollupRepository(db).get(node_id, ids)
+        result = {id: self._view(value, owner, mode) for id, value in saved.items()}
+        self.windows.require_in_transaction(db, actor, node_id, owner, mode)
+        return result
+
+    def _view(
+        self, value: SavedCoverageRollup, owner: UUID | None, mode: Literal["mine", "node"]
+    ) -> SavedDailySummary:
+        id = value.snapshot_id
         if (
             value.grain != "day"
             or value.detail_scope != "node"
@@ -153,5 +175,4 @@ class SavedDailySummaryReader:
         result = SavedDailySummary.model_validate(
             {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
         )
-        self.windows.require_in_transaction(db, actor, node_id, owner, mode)
         return result
