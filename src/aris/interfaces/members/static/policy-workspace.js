@@ -16,8 +16,8 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
   function clear() {
     version++;data=null;busy=false;
     if(fields)fields.clear();
-    ['policy-versions','policy-source-summary','policy-sample-nodes','policy-publication-history'].forEach(id=>$(id).replaceChildren());
-    ['policy-detail','policy-samples','policy-publication','policy-history','policy-editor'].forEach(id=>$(id).hidden=true);
+    ['policy-versions','policy-source-summary','policy-sample-nodes','policy-publication-history','policy-approval-history'].forEach(id=>$(id).replaceChildren());
+    ['policy-detail','policy-samples','policy-publication','policy-history','policy-editor','policy-own-approvals'].forEach(id=>$(id).hidden=true);
     $('policy-current').textContent='';$('policy-source-json').textContent='';message('');controls();
   }
   function errorText(error) {
@@ -84,7 +84,7 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
         return;
       }
       data={access,name,selected:null,current:null,nodes:new Map(),preparedApproval:null,preparedPublication:null,editor:null,approvalVersion:0};
-      $('policy-sample-nodes').replaceChildren();['policy-detail','policy-editor','policy-samples'].forEach(id=>$(id).hidden=true);
+      $('policy-sample-nodes').replaceChildren();$('policy-approval-history').replaceChildren();['policy-detail','policy-editor','policy-samples','policy-own-approvals'].forEach(id=>$(id).hidden=true);
       const [page,published]=await Promise.all([read('catalog',{name,limit:20}),access.can_publish?read('publications',{name,limit:10}):Promise.resolve(null)]);if(!valid(token,epoch))return;
       catalogue(page);
       data.current=published?.current || null;
@@ -101,7 +101,7 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
       for(const button of $('policy-versions').querySelectorAll('button'))button.setAttribute('aria-pressed',String(Number(button.dataset.version)===source.source.metadata.version));
       $('policy-samples').hidden=!access.can_approve;$('policy-approve').hidden=!access.can_approve;
       $('policy-publication').hidden=!access.can_publish;
-      if(access.can_approve)await loadSamples(token,epoch);
+      if(access.can_approve)await Promise.all([loadSamples(token,epoch),loadApprovals(token,epoch)]);
       if(!valid(token,epoch))return;
       await preparePublication(token,epoch);
       if(valid(token,epoch))message('');
@@ -111,6 +111,26 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
     } finally {if(valid(token,epoch)){busy=false;controls();}}
   }
   function sourceQuery() {return {source:{name:data.selected.source.metadata.name,version:data.selected.source.metadata.version},expected_source_fingerprint:data.selected.fingerprint};}
+  async function loadApprovals(token,epoch,append=false) {
+    const page=await read('approvals',{...sourceQuery(),limit:8,...(append?{before:data.nextApproval}:{} )});if(!valid(token,epoch))return;
+    const target=$('policy-approval-history');if(!append)target.replaceChildren();
+    for(const approval of page.items) {
+      const row=text('div',undefined,'policy-history-row');
+      const state=approval.revocation_id?'已撤销':new Date(approval.expires_at)<=new Date(page.as_of)?'已到期':approval.requirements_fingerprint!==data.access.approval_requirements_fingerprint?'审核要求已变化':'已批准';
+      const label=text('div');label.append(text('strong',state),text('p','批准于 '+moment(approval.approved_at),'muted small'),text('small',approval.revoked_at?'撤销于 '+moment(approval.revoked_at):'有效期至 '+moment(approval.expires_at),'muted'));row.append(label);
+      if(!approval.revocation_id) {
+        const button=text('button','撤销本人批准','quiet');button.type='button';button.addEventListener('click',()=>choose({command:'policy.revoke_source_approval',parameters:{...sourceQuery(),approval_id:approval.id,expected_approval_fingerprint:approval.fingerprint,reason:'Own approval retracted from the member policy workspace.'},title:'撤销本人批准',lines:[approval.source.name+' · 版本 '+approval.source.version,'批准时间：'+moment(approval.approved_at),'撤销后，这份批准不再计入后续试运行选择的审核要求。','原批准与已保存的试运行历史仍会保留。']}));row.append(button);
+      }
+      target.append(row);
+    }
+    if(!target.childElementCount)target.append(text('p','还没有本人的批准记录。','muted small'));
+    data.nextApproval=page.next_cursor;$('policy-approval-more').hidden=!page.next_cursor;$('policy-own-approvals').hidden=false;
+  }
+  async function moreApprovals() {
+    if(busy || held() || !data?.nextApproval)return;
+    const token=version,epoch=session().epoch;busy=true;controls();
+    try{await loadApprovals(token,epoch,true);}catch(error){if(valid(token,epoch))message(errorText(error),true);}finally{if(valid(token,epoch)){busy=false;controls();}}
+  }
   async function loadSamples(token,epoch) {
     const spec=data.selected.source.spec;
     if(spec.quota.scope!=='per_node'){$('policy-approval-note').textContent='当前工作台支持按节点分别设置的使用额度。';return;}
@@ -178,6 +198,7 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
   $('policy-name').addEventListener('change',()=>open());
   $('policy-more').addEventListener('click',()=>open({appendVersions:true}));
   $('policy-history-more').addEventListener('click',()=>open({appendHistory:true}));
+  $('policy-approval-more').addEventListener('click',moreApprovals);
   $('policy-publish').addEventListener('click',()=>choose(data?.preparedPublication));
   $('policy-approve').addEventListener('click',()=>choose(data?.preparedApproval));
   function startDraft(source) {

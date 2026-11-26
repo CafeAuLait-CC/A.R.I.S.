@@ -295,6 +295,45 @@ def test_policy_workspace_reuses_cookie_csrf_and_confirmed_worker_without_new_pa
             and final.json()["current"]["revision"] == 3
         )
         assert publication_counts(p.publication) == (3, 3)
+        # Retracting one's approval preserves the prior publication history and
+        # blocks a later selection of that source. Cancel remains read-only.
+        own = read(
+            client,
+            paths,
+            headers,
+            "approvals",
+            {"source": made["reference"], "expected_source_fingerprint": made["fingerprint"]},
+        )
+        assert own.status_code == 200 and len(own.json()["items"]) == 1
+        record = own.json()["items"][0]
+        retract = {
+            "command": "policy.revoke_source_approval",
+            "parameters": {
+                "source": made["reference"],
+                "expected_source_fingerprint": made["fingerprint"],
+                "approval_id": record["id"],
+                "expected_approval_fingerprint": record["fingerprint"],
+                "reason": "Own fixture approval retracted",
+            },
+        }
+        assert perform(client, p, paths, headers, retract, cancel=True)["state"] == "cancelled"
+        still_approved = read(client, paths, headers, "approvals", own.json()["query"])
+        assert still_approved.json()["items"][0]["revocation_id"] is None
+        perform(client, p, paths, headers, retract)
+        revoked = read(client, paths, headers, "approvals", own.json()["query"])
+        assert revoked.json()["items"][0]["revocation_id"] is not None
+        unchanged = read(client, paths, headers, "publications", {"name": query["source"]["name"]})
+        assert unchanged.json() == final.json()
+        denied = read(
+            client,
+            paths,
+            headers,
+            "prepare_publication",
+            {**next_query, "expected_current": final.json()["current"]["reference"]},
+        )
+        assert denied.status_code == 409 and denied.json()["error"]["code"] == (
+            "POLICY_REVIEW_INCOMPLETE"
+        )
 
 
 def test_policy_workspace_rejects_no_csrf_foreign_names_and_current_permission_loss(policy_portal):

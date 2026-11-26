@@ -661,7 +661,7 @@
     } else if(!$('members-panel').hidden) {tab('profile');}
     intent.needsRefresh=false;notice('Changes saved.');
   }
-  function policySuccess(intent) {return {'policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
+  function policySuccess(intent) {return {'policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.revoke_source_approval':'本人批准已撤销。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
   function failedMessage(code,intent) {
     if(intent?.command.startsWith('policy.'))return {CONFLICT:'策略或审核状态已变化，请刷新后重新核对。',PERMISSION_DENIED:'当前账号没有此项策略权限。',POLICY_REVIEW_INCOMPLETE:'当前审核样本或批准尚未满足要求。',POLICY_REVIEW_EXPIRED:'审核样本或批准已过期，请重新核对。',POLICY_NOT_SUPPORTED:'这类规则暂未接入试运行。',VALIDATION_ERROR:'部分策略参数无效，请核对后重试。'}[code] || '策略变更未能保存，请稍后重试。';
     if(['reservation.create','reservation.extend'].includes(intent?.command))return {CONFLICT:'时段冲突或预约已变化，请重新核对。',PERMISSION_DENIED:'当前账号无权执行这项预约操作。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_FOUND:'设备或本人的预约已不可用。'}[code] || '预约未能保存，请稍后重试。';
