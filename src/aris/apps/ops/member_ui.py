@@ -104,6 +104,11 @@ def main(argv: list[str] | None = None) -> int:
                                 if config.members.own_reservation_changes
                                 else []
                             ),
+                            *(
+                                ["reservation.create", "reservation.extend"]
+                                if config.members.booking is not None
+                                else []
+                            ),
                         ],
                         "autostart": False,
                         "cookie_authentication": True,

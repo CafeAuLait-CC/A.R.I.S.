@@ -11,6 +11,10 @@ from pydantic import Field, SecretStr, model_validator
 from sqlalchemy.orm import Session, sessionmaker
 
 from aris.apps.composition.functional_reads import build_functional_reads
+from aris.apps.composition.reservation_booking import (
+    PortalBookingConfig,
+    validate_booking_authority,
+)
 from aris.apps.composition.retention_retry import RetryRetentionCommand
 from aris.core.access.admin_schemas import DefineRole, IdentityNamespace, RegistrationRoleGrant
 from aris.core.access.administration import AccessAdministrationService
@@ -55,8 +59,14 @@ from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkServi
 from aris.modules.lyra.weekly_report_service import WeeklyReportReader
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.nova.availability import AvailabilityService
-from aris.modules.nova.commands import CancelReservationCommand, ReleaseReservationCommand
+from aris.modules.nova.commands import (
+    CancelReservationCommand,
+    CreateReservationCommand,
+    ExtendReservationCommand,
+    ReleaseReservationCommand,
+)
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
+from aris.modules.nova.extension import ReservationExtensionService
 from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.nova.weekly_plan_reader import WeeklyPlanReader
 from aris.modules.vega.gpu_hardware_service import VegaGpuHardwareObservations
@@ -124,11 +134,14 @@ class MemberRuntimeConfig(AccessContract):
     session_occupancy: bool = False
     workspace_overview: bool = Field(default=False, strict=True)
     own_reservation_changes: bool = Field(default=False, strict=True)
+    booking: PortalBookingConfig | None = None
     retention_status: tuple[RetentionStatusBinding, ...] = Field(default=(), max_length=8)
     retention_retries: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
+        if self.booking is not None and not self.own_reservation_changes:
+            raise ValueError("Portal booking requires the owner reservation interface")
         if self.own_reservation_changes and not self.workspace_overview:
             raise ValueError("Reservation changes require the personal workspace overview")
         if (
@@ -189,6 +202,10 @@ def validate_member_configuration(
 ) -> BoundSubjectTokens:
     if settings.environment not in {"test", "development"}:
         raise ValueError("bound member login is development-only")
+    if config.booking is not None:
+        validate_booking_authority(
+            config.booking, config.namespace, require_reference=settings.environment != "test"
+        )
     reserved = [
         settings.read_token,
         slack.bot_token,
@@ -268,10 +285,15 @@ def build_member_components(
     )
     authentication = SessionBearerAuthenticator(login)
     manager = MemberAdministrationService(administration, login, PORTAL_ROLES)
-    targets = VegaTargetService(sessions, settings)
-    reservations = ReservationService(
-        sessions, AvailabilityService(sessions, targets, clock=clock), clock=clock
+    targets = VegaTargetService(sessions, settings, clock=clock)
+    availability = AvailabilityService(
+        sessions,
+        targets,
+        rules=config.booking.rules if config.booking else None,
+        maintenance=config.booking.maintenance if config.booking else (),
+        clock=clock,
     )
+    reservations = ReservationService(sessions, availability, clock=clock)
     definitions = [
         ManageMembersCommand(manager),
         EditOwnProfileCommand(manager),
@@ -291,6 +313,15 @@ def build_member_components(
     if config.own_reservation_changes:
         definitions.extend(
             (CancelReservationCommand(reservations), ReleaseReservationCommand(reservations))
+        )
+    if config.booking is not None:
+        definitions.extend(
+            (
+                CreateReservationCommand(reservations),
+                ExtendReservationCommand(
+                    ReservationExtensionService(sessions, availability, clock=clock)
+                ),
+            )
         )
     commands = CommandService(
         sessions,
@@ -389,6 +420,7 @@ def build_member_components(
         if config.retention_status
         else None,
         own_reservation_changes=config.own_reservation_changes,
+        booking_rules=config.booking.rules if config.booking else None,
         accounts=PasswordAccountService(
             sessions,
             login,
@@ -406,6 +438,7 @@ def build_member_components(
     if config.workspace_overview:
         functional_reads = build_functional_reads(
             reservation_changes=config.own_reservation_changes,
+            booking=config.booking is not None,
             hardware=GeneralHardwareQueries(hardware, config.namespace, config.node_ids),
             usage=PersonalUsageQueries(sessions, config.namespace, config.node_ids, clock=clock),
             reservations=PersonalReservationQueries(

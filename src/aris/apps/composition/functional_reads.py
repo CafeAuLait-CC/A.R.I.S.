@@ -21,7 +21,9 @@ from aris.interfaces.members.general_hardware import GeneralHardwareQueries, Gen
 from aris.interfaces.reservations.schemas import LabeledMinePage, LabeledReservationChangePreview
 from aris.interfaces.reservations.service import PersonalReservationQueries
 from aris.interfaces.usage.personal import PersonalUsageQueries, PersonalUsageSummary, ReportPeriod
+from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
 from aris.modules.nova.reservation_schemas import MineQuery, OwnerReservationPreviewQuery
+from aris.modules.vega.target_schemas import GpuCatalogPage
 
 
 class NodeReadInput(AccessContract):
@@ -58,6 +60,14 @@ class ReservationChangeIntent(OwnerReservationPreviewQuery):
     intent: Literal["reservation_change_preview"]
 
 
+class ReservationChoicesIntent(AccessContract):
+    intent: Literal["reservation_choices"]
+
+
+class ReservationAvailabilityIntent(AvailabilityQuery):
+    intent: Literal["reservation_availability"]
+
+
 class WorkspaceBriefIntent(MineUsageInput):
     intent: Literal["workspace_brief"]
 
@@ -67,7 +77,9 @@ FunctionalReadIntent = Annotated[
     | UsageIntent
     | ReservationsIntent
     | WorkspaceBriefIntent
-    | ReservationChangeIntent,
+    | ReservationChangeIntent
+    | ReservationChoicesIntent
+    | ReservationAvailabilityIntent,
     Field(discriminator="intent"),
 ]
 _INTENT: TypeAdapter[FunctionalReadIntent] = TypeAdapter(FunctionalReadIntent)
@@ -93,6 +105,10 @@ def dispatch_functional_read(
         tool = "lyra.usage.mine"
     elif isinstance(request, ReservationsIntent):
         tool = "nova.reservations.mine"
+    elif isinstance(request, ReservationChoicesIntent):
+        tool = "nova.reservations.choices"
+    elif isinstance(request, ReservationAvailabilityIntent):
+        tool = "nova.reservations.availability"
     else:
         tool = "nova.reservations.change_preview"
     session = runtime.open_session(TOOL_ROLES[tool], actor, max_calls=1)
@@ -156,8 +172,9 @@ def build_functional_reads(
     reservations: PersonalReservationQueries | None = None,
     hardware: GeneralHardwareQueries | None = None,
     reservation_changes: bool = False,
+    booking: bool = False,
 ) -> FunctionalReadRuntime:
-    if reservation_changes and reservations is None:
+    if (reservation_changes or booking) and reservations is None:
         raise ValueError("Reservation proposals require the original personal query service")
     bindings = [
         (service.namespace, service.sessions.kw.get("bind"))
@@ -189,6 +206,24 @@ def build_functional_reads(
                     OwnerReservationPreviewQuery,
                     LabeledReservationChangePreview,
                     reservations.preview_owner_change,
+                )
+            )
+        if booking:
+
+            def choices(actor: ExternalCommandActor, query: AccessContract) -> GpuCatalogPage:
+                return reservations.create_choices(actor)
+
+            tools.extend(
+                (
+                    bind_read_tool(
+                        "nova.reservations.choices", AccessContract, GpuCatalogPage, choices
+                    ),
+                    bind_read_tool(
+                        "nova.reservations.availability",
+                        AvailabilityQuery,
+                        AvailabilityResult,
+                        reservations.availability,
+                    ),
                 )
             )
     if hardware is not None:

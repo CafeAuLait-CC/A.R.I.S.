@@ -144,11 +144,27 @@
 </dialog>
 <dialog id="reservation-dialog" aria-labelledby="reservation-title">
   <div class="dialog-header"><h2 id="reservation-title">我的预约记录</h2><button id="close-reservations" class="quiet" type="button">关闭</button></div>
-  <p class="muted small">仅显示本人的预约。展开记录可查看时段、用途与可执行操作；创建和延长预约仍可在 Slack 使用 /gpu。</p>
-  <div class="reservation-toolbar"><label for="reservation-filter">记录范围<select id="reservation-filter"><option value="all">全部记录</option><option value="upcoming">当前与未来</option></select></label><button id="refresh-reservations" class="quiet" type="button">刷新记录</button></div>
+  <p class="muted small">仅显示本人的预约。展开记录可查看时段、用途与当前账号可执行的操作。</p>
+  <div class="reservation-toolbar"><label for="reservation-filter">记录范围<select id="reservation-filter"><option value="all">全部记录</option><option value="upcoming">当前与未来</option></select></label><div class="dialog-actions"><button id="create-reservation" type="button" hidden>新建预约</button><button id="refresh-reservations" class="quiet" type="button">刷新记录</button></div></div>
   <p id="reservation-message" class="muted small" role="status" aria-live="polite"></p>
   <div id="reservation-records" class="reservation-records" aria-busy="false"></div>
   <footer class="reservation-pages"><button id="previous-reservations" class="quiet" type="button" disabled>上一页</button><button id="next-reservations" class="quiet" type="button" disabled>下一页</button></footer>
+</dialog>
+<dialog id="booking-dialog" aria-labelledby="booking-title">
+  <div class="dialog-header"><h2 id="booking-title">新建预约</h2><button id="close-booking" class="quiet" type="button">关闭</button></div>
+  <form id="booking-form">
+    <p id="booking-resource" class="muted small" hidden></p>
+    <label id="booking-target-field" for="booking-target">设备<select id="booking-target" required></select></label>
+    <div class="profile-fields">
+      <label id="booking-start-field" for="booking-start">开始时间<input id="booking-start" type="datetime-local" step="1" required></label>
+      <label for="booking-end">结束时间<input id="booking-end" type="datetime-local" step="1" required></label>
+    </div>
+    <label id="booking-purpose-field" for="booking-purpose">用途<textarea id="booking-purpose" maxlength="256" rows="2" required></textarea></label>
+    <p id="booking-timezone" class="muted small"></p>
+    <p class="muted small">保存时会重新核对权限、时段冲突与当前预约规则。</p>
+    <p id="booking-message" class="muted small" role="status" aria-live="polite"></p>
+    <div class="dialog-actions"><button id="check-booking" class="quiet" type="button">检查时段</button><button id="review-booking" type="submit">核对预约</button></div>
+  </form>
 </dialog>
 <dialog id="review-dialog" lang="en" aria-labelledby="review-title"><div class="dialog-header"><h2 id="review-title">Confirm changes</h2><button id="close-review" type="button" class="quiet">Close</button></div><div id="review-content" class="review-content"></div><p id="review-status" class="notice" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="withdraw-review" type="button" class="quiet">Cancel</button><button id="confirm-review" type="button">Confirm changes</button></div></dialog>
 <dialog id="member-dialog" aria-labelledby="member-dialog-title">

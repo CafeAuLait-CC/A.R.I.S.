@@ -242,6 +242,7 @@ def build_router(
         raw = cookie(request)
         view = await run_in_threadpool(surface.login.current, raw)
         identity = await run_in_threadpool(surface.members.identity, view.subject)
+        booking = await run_in_threadpool(surface.booking_access, identity.user_id)
         return JSONResponse(
             {
                 "actor": identity.model_dump(mode="json"),
@@ -255,6 +256,7 @@ def build_router(
                 "reservation_actions": await run_in_threadpool(
                     surface.reservation_actions, identity.user_id
                 ),
+                "reservation_booking": booking.model_dump(mode="json") if booking else None,
                 "retention_status_available": surface.retention_status is not None
                 and identity.role == "admin",
                 "account": (

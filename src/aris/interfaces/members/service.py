@@ -23,6 +23,7 @@ from aris.interfaces.members.retention_status import RetentionStatusReader, Rete
 from aris.interfaces.usage.service import CalendarWindow, UsageHistorySurface, UTCWindow
 from aris.modules.lyra.general_usage import GeneralUsageService, GeneralUsageTotal
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
+from aris.modules.nova.availability_schemas import BasicReservationRules
 from aris.modules.vega.service import VegaService
 
 
@@ -49,6 +50,14 @@ class GeneralOverview(AccessContract):
     retention: RetentionStatusView | None = None
 
 
+class MemberBookingAccess(AccessContract):
+    create_nodes: tuple[str, ...]
+    extend_nodes: tuple[str, ...]
+    max_duration_seconds: int
+    min_notice_seconds: int
+    max_advance_seconds: int
+
+
 class MemberPortalSurface:
     def __init__(
         self,
@@ -66,6 +75,7 @@ class MemberPortalSurface:
         live_preview_origin: str | None = None,
         retention_status: RetentionStatusReader | None = None,
         own_reservation_changes: bool = False,
+        booking_rules: BasicReservationRules | None = None,
     ) -> None:
         self.members, self.authenticator, self.commands = members, authenticator, commands
         self.accounts = accounts
@@ -76,6 +86,41 @@ class MemberPortalSurface:
         self.live_preview_origin = live_preview_origin
         self.retention_status = retention_status
         self.own_reservation_changes = own_reservation_changes
+        self.booking_rules = booking_rules
+
+    def booking_access(self, user_id: UUID) -> MemberBookingAccess | None:
+        """Current UI hints, with no grant and no promise a requested window is available."""
+        if self.booking_rules is None:
+            return None
+        create: list[str] = []
+        extend: list[str] = []
+        access = self.members.access
+        with access.sessions() as session:
+            transaction_budget(session, 100, 1000, 3000)
+
+            def allowed(permission: str, scope: AccessScope) -> bool:
+                try:
+                    access.require_in_transaction(
+                        session, AccessRequest(user_id=user_id, permission=permission, scope=scope)
+                    )
+                except DomainError as error:
+                    if error.code != "PERMISSION_DENIED":
+                        raise
+                    return False
+                return True
+
+            can_extend = allowed("reservation.extend_own", AccessScope(type="global", id="*"))
+            for node in self.node_ids:
+                scope = AccessScope(type="node", id=node)
+                if allowed("reservation.create", scope):
+                    create.append(node)
+                if can_extend and allowed("reservation.extend", scope):
+                    extend.append(node)
+        return MemberBookingAccess(
+            create_nodes=tuple(create),
+            extend_nodes=tuple(extend),
+            **self.booking_rules.model_dump(),
+        )
 
     def reservation_actions(self, user_id: UUID) -> tuple[Literal["cancel", "release"], ...]:
         """UI hints only; Nova checks owner, version and grants again when writing."""

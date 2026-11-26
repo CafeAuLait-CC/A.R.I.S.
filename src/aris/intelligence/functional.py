@@ -18,6 +18,8 @@ ToolName = Literal[
     "lyra.usage.mine",
     "nova.reservations.mine",
     "nova.reservations.change_preview",
+    "nova.reservations.choices",
+    "nova.reservations.availability",
 ]
 ROLE_NAMES: dict[RoleId, str] = {
     "aris_orchestrator": "Aris",
@@ -30,6 +32,8 @@ TOOL_ROLES: dict[ToolName, RoleId] = {
     "lyra.usage.mine": "lyra",
     "nova.reservations.mine": "nova",
     "nova.reservations.change_preview": "nova",
+    "nova.reservations.choices": "nova",
+    "nova.reservations.availability": "nova",
 }
 MAX_ARGUMENT_BYTES = 16384
 MAX_FACT_BYTES = 65536

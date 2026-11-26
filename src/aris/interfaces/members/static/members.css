@@ -352,6 +352,10 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 .reservation-toolbar p { margin: 0; }
 .reservation-toolbar label { min-width: 0; }
 .reservation-toolbar button { flex-shrink: 0; }
+.reservation-toolbar > .dialog-actions { margin: 0; flex-wrap: wrap; }
+.reservation-toolbar { flex-wrap: wrap; }
+#booking-form > label { margin-block: 12px; }
+#booking-purpose { width: 100%; font: inherit; padding: 9px; border: 1px solid var(--aris-border); border-radius: 6px; background: var(--aris-surface); color: var(--aris-text); }
 .reservation-records { display: grid; gap: 10px; }
 .reservation-record { border: 1px solid var(--aris-border); border-radius: 8px; padding: 12px; min-width: 0; }
 .reservation-record summary { cursor: pointer; overflow-wrap: anywhere; }
