@@ -153,6 +153,26 @@ class MemberPortalSurface:
                         actions.append("release")
         return tuple(actions)
 
+    def can_read_reservations(self, user_id: UUID) -> bool:
+        """A navigation hint; the actual personal query checks current authority again."""
+        access = self.members.access
+        with access.sessions() as session:
+            transaction_budget(session, 100, 1000, 3000)
+            try:
+                access.require_in_transaction(
+                    session,
+                    AccessRequest(
+                        user_id=user_id,
+                        permission="reservation.mine",
+                        scope=AccessScope(type="global", id="*"),
+                    ),
+                )
+            except DomainError as error:
+                if error.code == "PERMISSION_DENIED":
+                    return False
+                raise
+        return True
+
     def identity(self, authorization: str | None) -> PortalIdentity:
         return self.members.identity(self.authenticator.authenticate(authorization))
 

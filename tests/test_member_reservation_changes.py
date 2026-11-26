@@ -115,7 +115,11 @@ def test_portal_changes_use_original_confirmed_nova_commands_without_new_grants(
     with TestClient(app) as client:
         _, session = login(client, MEMBER_TOKEN)
         assert session["reservation_actions"] == []
+        assert session["reservation_history_available"] is False
         ids, _ = seed(manager, user, admin)
+        assert (
+            client.get("/internal/members/session").json()["reservation_history_available"] is True
+        )
         assert client.get("/internal/members/session").json()["reservation_actions"] == [
             "cancel",
             "release",
@@ -283,6 +287,9 @@ def test_portal_reservation_confirmation_cannot_bypass_owner_version_or_current_
         with manager.sessions.begin() as db:
             db.execute(delete(RoleBinding).where(RoleBinding.id == binding))
         assert client.get("/internal/members/session").json()["reservation_actions"] == []
+        assert (
+            client.get("/internal/members/session").json()["reservation_history_available"] is False
+        )
         assert components.worker.run_once().state == "failed"
         with manager.sessions() as db:
             assert all(db.get(Reservation, rid).status == "confirmed" for rid in ids)

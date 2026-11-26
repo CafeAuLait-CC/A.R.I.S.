@@ -253,6 +253,8 @@ def build_router(
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
                 "workspace_overview_available": workspace_reader is not None,
+                "reservation_history_available": workspace_reader is not None
+                and await run_in_threadpool(surface.can_read_reservations, identity.user_id),
                 "reservation_actions": await run_in_threadpool(
                     surface.reservation_actions, identity.user_id
                 ),

@@ -54,6 +54,7 @@
     clearTimeout(reviewTimer);reviewTimer=null;
     clearTimeout(invitationTimer);invitationTimer=null;
     state.epoch++;state.session=null;state.view=null;state.csrf='';state.intent=null;state.rows.clear();state.edits.clear();state.selected.clear();state.page=[];state.next=null;state.busy=false;state.accountBusy=false;state.invitation=null;
+    $('overview-reservations').hidden=true;
     state.source='registered';state.directoryVisited=false;state.directoryStatus='';
     $('members-body').replaceChildren();$('review-content').replaceChildren();$('general-data').replaceChildren();$('profile-name').value='';$('profile-email').value='';
     ['login-password','invitation-code','invitation-password','invitation-confirm','current-password','account-password','account-confirm','account-username'].forEach(id=>$(id).value='');
@@ -107,6 +108,7 @@
     accountFields();
     configureWorkspace(state.session.actor);
     $('overview-live-toggle').hidden=!state.session.live_preview_available;
+    $('overview-reservations').hidden=!state.session.reservation_history_available;
     $('workspace').hidden=false;$('login-panel').hidden=true;
     $('workspace-feedback').append($('notice'));
     $('general-node').replaceChildren(new Option('全部授权节点',''),...state.session.nodes.map(node=>new Option(node,node)));
@@ -776,7 +778,7 @@
   }
   const number=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1});
   const percent=value=>value===null?'—':number.format(value)+'%';
-  const memory=(used,total,units)=>used===null || total===null?'—':number.format(used/units)+' / '+number.format(total/units)+' GiB';
+  const memory=(used,total,units)=>used===null || total===null?'—':number.format(used/units)+' / '+number.format(total/units)+' GB';
   const gpuHours=value=>new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(value/3600000000);
   const timezoneLabel=zone=>zone==='America/Vancouver'?'温哥华时间':zone;
   function resetPersonalWorkspace() {
@@ -903,6 +905,7 @@
     return {label,start,end,command:'reservation.create',parameters:{gpu_uuid:label.gpu_uuid,start_at:utc(start),end_at:utc(end),purpose}};
   }
   $('create-reservation').addEventListener('click',openCreateBooking);
+  $('overview-reservations').addEventListener('click',openReservationBrowser);
   $('close-booking').addEventListener('click',()=>$('booking-dialog').close());
   $('booking-dialog').addEventListener('close',()=>{if(!$('booking-dialog').open)resetBookingDialog();});
   $('booking-form').addEventListener('input',()=>{bookingVersion++;$('booking-message').textContent='';});
@@ -1147,7 +1150,7 @@
     const used=available===null?null:hardware.memory_total_bytes-available;
     systemValues.append(
       metric('CPU 利用率',percent(hardware.cpu_percent),telemetryStates[hardware.system_freshness]),
-      metric('系统内存',memory(used,hardware.memory_total_bytes,2**30),available===null?'可用量未知':'可用 '+number.format(available/2**30)+' GiB（内核估计）'),
+      metric('系统内存',memory(used,hardware.memory_total_bytes,2**30),available===null?'可用量未知':'可用 '+number.format(available/2**30)+' GB（内核估计）'),
       metric('系统采样',stamp(hardware.system_observed_at),telemetryStates[hardware.system_freshness]),
       metric(live?'归档心跳':'最近心跳',stamp(hardware.heartbeat_at),'Vega 节点'),
     );
