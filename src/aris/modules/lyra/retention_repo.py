@@ -2,11 +2,12 @@
 
 from uuid import UUID
 
-from sqlalchemy import func, literal, select, text, union_all
+from sqlalchemy import JSON, DateTime, cast, func, literal, or_, select, text, union_all
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.coverage_stream_models import CoverageStreamRow, CoverageStreamStepRow
 from aris.modules.lyra.derivation_repo import UsageDerivationRepository
 from aris.modules.lyra.derivation_schemas import (
     MAX_DERIVATION_INPUT_BYTES,
@@ -36,6 +37,38 @@ from aris.modules.lyra.weekly_report_models import WeeklyReportRow
 class RetentionRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def pending_coverage_stream_ids(self, node_id: str, limit: int) -> tuple[UUID, ...]:
+        """Include missing boundaries for validation while selecting unfinished journals."""
+        if not 1 <= limit <= 65:
+            raise ValueError("Pending coverage stream inventory requires a bounded limit")
+        plans, steps = CoverageStreamRow, CoverageStreamStepRow
+        if self.session.get_bind().dialect.name == "postgresql":
+            time = func.json_extract_path_text(cast(steps.canonical_step, JSON), "covered_until")
+            unfinished = cast(time, DateTime(timezone=True)) < plans.end_at
+        else:
+            time = func.json_extract(steps.canonical_step, "$.covered_until")
+            unfinished = func.julianday(time) < func.julianday(plans.end_at)
+        return tuple(
+            UUID(id)
+            for id in self.session.scalars(
+                select(plans.id)
+                .outerjoin(steps, steps.id == plans.last_step_id)
+                .where(
+                    plans.node_id == node_id,
+                    or_(
+                        plans.revision == 0,
+                        steps.id.is_(None),
+                        steps.stream_id != plans.id,
+                        steps.revision != plans.revision,
+                        time.is_(None),
+                        unfinished,
+                    ),
+                )
+                .order_by(plans.id)
+                .limit(limit)
+            )
+        )
 
     def cursor_count(self) -> int:
         cursor, history = UsageTraceCursorRow, UsageTraceRecordRow

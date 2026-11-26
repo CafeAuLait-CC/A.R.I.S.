@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 from aris.core.contracts import DomainError
 from aris.modules.lyra.build_seal_repo import checked_build_seal
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
+from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
+from aris.modules.lyra.coverage_stream_sources import stream_source_floor
 from aris.modules.lyra.recording_job_repo import RecordingJobRepository
 from aris.modules.lyra.recording_plan_repo import RecordingPlanRepository
 from aris.modules.lyra.residency_state import ResidencyRun
@@ -69,6 +71,20 @@ def recording_source_requirements_in_transaction(
     sampling = SamplingHistoryRepository(db).position(source)
     if sampling is not None:
         consider(source.agent_id, source.node_id, sampling.through_seq + 1)
+
+    streams = repo.pending_coverage_stream_ids(source.node_id, MAX_PENDING_WORK + 1)
+    if len(streams) > MAX_PENDING_WORK:
+        raise DomainError(
+            "DEPENDENCY_UNAVAILABLE", "Pending coverage streams exceed their budget", 503
+        )
+    for id in streams:
+        stream = CoverageStreamRepository(db).get(id)
+        if stream is None:
+            raise DomainError("CONFLICT", "Pending coverage stream disappeared", 409)
+        config = stream.plan.configuration.trace
+        consider(
+            config.agent_id, config.node_id, stream_source_floor(db, config, stream.position.source)
+        )
 
     for id in jobs:
         job = RecordingJobRepository(db).get(id)

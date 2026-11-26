@@ -13,6 +13,7 @@ from aris.core.scheduler import models as scheduler_models  # noqa: F401
 from aris.interfaces.slack import models as slack_models  # noqa: F401
 from aris.modules.lyra import (
     coverage_fragment_models,  # noqa: F401
+    coverage_stream_models,  # noqa: F401
     daily_rollup_models,  # noqa: F401
     reporting_gap_history_models,  # noqa: F401
     sampling_history_models,  # noqa: F401
