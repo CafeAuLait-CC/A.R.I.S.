@@ -364,6 +364,39 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 .reservation-fields { display: grid; grid-template-columns: minmax(70px, .35fr) minmax(0, 1fr); gap: 10px 16px; margin: 16px 0 0; font-size: .875rem; }
 .reservation-fields dt { color: var(--aris-muted); }
 .reservation-fields dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.policy-toolbar { display: flex; gap: 24px; align-items: center; margin-bottom: 20px; padding: 18px 22px; }
+.policy-toolbar label { min-width: 180px; }
+.policy-toolbar p { margin: 7px 0 0; }
+.policy-layout { display: grid; grid-template-columns: minmax(150px, .28fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+.policy-layout .panel { margin-bottom: 18px; min-width: 0; padding: 20px 22px; }
+.policy-layout h2 { font-size: 1.05rem; margin-top: 0; }
+.policy-layout h2 + p { margin-top: 8px; }
+.policy-versions { display: grid; gap: 8px; margin: 14px 0; }
+.policy-version { display: grid; text-align: left; gap: 6px; min-width: 0; }
+.policy-version[aria-pressed="true"] { border-color: var(--aris-action); background: var(--aris-selected); }
+.policy-version small { font-size: .75rem; font-weight: 400; }
+.policy-rules { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(0, 1fr); gap: 10px 18px; }
+.policy-rules dt { color: var(--aris-muted); }.policy-rules dd { margin: 0; overflow-wrap: anywhere; }
+.policy-section-heading { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
+.policy-section-heading h2 { overflow-wrap: anywhere; }
+.policy-history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; border-top: 1px solid var(--aris-border); padding: 14px 0; }
+.policy-history-row button { margin-left: auto; }
+.policy-sample-node { border-top: 1px solid var(--aris-border); padding: 16px 0; }
+.policy-sample-node h3 { margin: 0 0 12px; font-size: .95rem; }
+.policy-sample-node details { margin-top: 12px; }.policy-sample-node details > select { margin: 12px 0; }
+#policy-editor > summary { font-weight: 650; cursor: pointer; }
+#policy-panel .quick-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; margin: 18px 0; }
+#policy-panel .quick-field { min-width: 0; }#policy-panel .quick-field > label { display: block; margin-bottom: 6px; font-size: .8125rem; color: var(--aris-muted); }
+#policy-panel .quick-value-unit { display: flex; gap: 8px; min-width: 0; }
+#policy-panel .quick-value-unit > input { width: 0; flex: 1; min-width: 0; }
+#policy-panel .quick-value-unit > select { width: 90px; flex: none; }
+#policy-panel .quick-quotas { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+#policy-panel .quick-quota { min-width: 0; border: 1px solid var(--aris-border); border-radius: 8px; padding: 12px; margin: 0; }
+#policy-panel .quick-quota > select { margin-bottom: 8px; }
+#policy-panel .dialog-actions { flex-wrap: wrap; }
+.policy-json-preview { margin-top: 16px; }.policy-json-preview pre { max-height: 340px; overflow: auto; font-size: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .policy-layout { grid-template-columns: minmax(0,1fr); }.policy-versions { grid-template-columns: repeat(3,minmax(0,1fr)); } }
+@media (max-width: 625px) { .policy-toolbar { flex-wrap: wrap; gap: 12px; padding: 16px; }.policy-layout .panel { padding: 16px; }.policy-toolbar label { width: 100%; }#policy-panel .quick-grid,#policy-panel .quick-quotas { grid-template-columns: minmax(0,1fr); }.policy-versions { grid-template-columns: repeat(2,minmax(0,1fr)); }.policy-rules { grid-template-columns: minmax(100px,.7fr) minmax(0,1fr); } }
 @media (max-width: 800px) { .workspace-facts { grid-template-columns: minmax(0, 1fr); gap: 8px; } }
 @media (max-width: 625px) {
   .workspace-filters { flex-wrap: wrap; }

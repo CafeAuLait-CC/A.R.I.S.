@@ -36,6 +36,7 @@ from aris.interfaces.members.service import MemberPortalSurface
 from aris.interfaces.notifications.api import build_router as build_notification_router
 from aris.interfaces.notifications.service import NotificationAdminSurface
 from aris.interfaces.policy.api import build_router as build_policy_router
+from aris.interfaces.policy.portal import PortalPolicySurface
 from aris.interfaces.policy.service import PolicyReadSurface
 from aris.interfaces.reservations.api import build_router as build_reservation_router
 from aris.interfaces.reservations.service import UserReservationSurface
@@ -89,11 +90,16 @@ def create_app(
     member_portal: MemberPortalSurface | None = None,
     member_paths: BrowserPaths = INTERNAL_PATHS,
     functional_reads: FunctionalReadRuntime | None = None,
+    policy_workspace: PortalPolicySurface | None = None,
     m2_config: M2RuntimeConfig | None = None,
 ) -> FastAPI:
     config = settings or Settings()
     slack_config = slack_settings or SlackSettings()
-    if functional_reads is not None:
+    if policy_workspace is not None and (
+        member_portal is None or policy_workspace.login is not member_portal.login
+    ):
+        raise ValueError("policy workspace requires its matching member portal session service")
+    if functional_reads is not None or policy_workspace is not None:
         if member_portal is None:
             raise ValueError("workspace reads require an explicit member portal")
         parts = urlsplit(member_portal.origin)
@@ -257,6 +263,7 @@ def create_app(
                 workspace_reader=build_functional_read_reader(functional_reads, member_portal.login)
                 if functional_reads is not None
                 else None,
+                policy_workspace=policy_workspace,
             )
         )
         install_session_transport(app, member_portal, member_paths)

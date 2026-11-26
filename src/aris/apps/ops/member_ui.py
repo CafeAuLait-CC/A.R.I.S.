@@ -20,6 +20,7 @@ from aris.apps.composition.members import (
     build_member_components,
     validate_member_configuration,
 )
+from aris.apps.composition.portal_policy import POLICY_PORTAL_COMMANDS
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
 from aris.core.access.schemas import AccessContract
@@ -109,6 +110,11 @@ def main(argv: list[str] | None = None) -> int:
                                 if config.members.booking is not None
                                 else []
                             ),
+                            *(
+                                POLICY_PORTAL_COMMANDS
+                                if config.members.policy_workspace is not None
+                                else ()
+                            ),
                         ],
                         "autostart": False,
                         "cookie_authentication": True,
@@ -156,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
             member_portal=components.portal,
             member_paths=PUBLIC_PATHS if public else INTERNAL_PATHS,
             functional_reads=components.functional_reads,
+            policy_workspace=components.policy_workspace,
         )
         if public:
             app = PublicPortalBoundary(app, config.members.origin, args.port)

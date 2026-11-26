@@ -1,5 +1,5 @@
 "use strict";
-window.ARISPolicyFields = ({ $, text, run, onDirty, onApply, onDiscard }) => {
+window.ARISPolicyFields = ({ $, text, run, onDirty, onApply, onDiscard, onSubmit=null }) => {
   const panel = $('editor-quick');
   const form = $('editor-quick-form');
   const YEAR = 366 * 86400, MAX_QUOTA = 1000 * 7 * 86400;
@@ -57,7 +57,7 @@ window.ARISPolicyFields = ({ $, text, run, onDirty, onApply, onDiscard }) => {
     }
     $('editor-quick-apply').disabled = locked || !dirty || original === null;
     $('editor-quick-discard').disabled = locked || !dirty || original === null;
-    $('editor-quick-state').textContent = dirty ? '参数尚未应用。先应用到完整草稿，再做服务端校验。' : '这些参数与完整草稿一致；高级规则会保留。';
+    $('editor-quick-state').textContent = onSubmit ? (dirty?'参数尚未保存；点击保存草稿后核对。':'可以修改参数并保存新版本，原版本会保留。') : dirty ? '参数尚未应用。先应用到完整草稿，再做服务端校验。' : '这些参数与完整草稿一致；高级规则会保留。';
   }
   function source(value) {
     original = structuredClone(value); dirty = false; quotaInputs = [];
@@ -66,7 +66,7 @@ window.ARISPolicyFields = ({ $, text, run, onDirty, onApply, onDiscard }) => {
     const timezone = document.createElement('input'); timezone.id='editor-quick-timezone'; timezone.value=spec.timezone; timezone.maxLength=128; timezone.required=true;
     const concurrency = numberInput('editor-quick-concurrent',spec.reservation.max_concurrent_gpus,1,1000);
     const general = [
-      labeled('来源版本',version), labeled('规则时区（IANA）',timezone), labeled('总并发 GPU 上限',concurrency),
+      labeled('版本号',version), labeled('规则时区',timezone), labeled('总并发 GPU 上限',concurrency),
       durationField('最长预约时长','editor-quick-duration',spec.reservation.max_duration_seconds,1),
       durationField('最少提前时间','editor-quick-notice',spec.reservation.min_notice_seconds,0),
       durationField('最远提前时间','editor-quick-advance',spec.reservation.max_advance_seconds,0),
@@ -128,8 +128,8 @@ window.ARISPolicyFields = ({ $, text, run, onDirty, onApply, onDiscard }) => {
   form.addEventListener('input',edited);form.addEventListener('change',edited);
   form.addEventListener('submit',event=>{
     event.preventDefault();
-    run(async()=>{const value=build();source(value);onApply(value);},'正在应用常用参数…');
+    run(async()=>{const value=build();if(onSubmit)onSubmit(value);else{source(value);onApply(value);}},'正在应用常用参数…');
   });
   $('editor-quick-discard').addEventListener('click',()=>{if(original&&!locked){source(original);onDiscard();}});
-  return {source,clear,isDirty:()=>dirty,setBusy(value){locked=value;controls();},focus(){ $('editor-quick-version')?.focus(); }};
+  return {source,clear,build,isDirty:()=>dirty,setBusy(value){locked=value;controls();},focus(){ $('editor-quick-version')?.focus(); }};
 };

@@ -61,8 +61,9 @@
       const names = (actor?.display_name || 'A').trim().split(/\s+/).slice(0, 2);
       $('actor-avatar').textContent = names.map(name => Array.from(name)[0]).join('').toUpperCase();
       $('workbench-timezone').textContent = actor?.timezone === 'America/Vancouver' ? '温哥华时间' : actor?.timezone || '';
-      if (!actor) this.usage(null);
+      if (!actor) {this.usage(null);this.policy(false);}
     },
+    policy(available) {$('workbench-policy').hidden=!available;},
     usage(access) {
       const reports = $('reports-nav');
       reports.hidden = !(access?.saved_snapshots_available || access?.weekly_reports_available);

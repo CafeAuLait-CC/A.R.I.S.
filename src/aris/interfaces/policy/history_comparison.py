@@ -118,7 +118,7 @@ class PolicyHistoryComparison:
         value = self.service.compare(
             actor,
             HistoricalQuotaComparisonQuery(
-                before=self.history._query(actor, query),
+                before=self.history.query(actor, query),
                 target=query.target,
                 expected_target_fingerprint=query.expected_target_fingerprint,
             ),

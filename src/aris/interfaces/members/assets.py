@@ -1,0 +1,11 @@
+"""Member script dependencies bundled into the existing browser asset URL."""
+
+from pathlib import Path
+
+from aris.interfaces.policy import field_script
+from aris.interfaces.workbench import script
+
+
+def script_dependencies() -> str:
+    policy = (Path(__file__).with_name("static") / "policy-workspace.js").read_text()
+    return script() + "\n" + field_script() + "\n" + policy

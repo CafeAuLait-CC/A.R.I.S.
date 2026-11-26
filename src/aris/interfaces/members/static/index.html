@@ -57,6 +57,24 @@
         </section>
       </section>
     </section>
+    <section id="policy-panel" aria-labelledby="policy-title" hidden>
+      <header class="workbench-page-heading members-heading"><div><h1 id="policy-title">策略版本</h1><p>保存草稿、核对历史样本，再选择试运行版本。</p></div><button id="policy-refresh" class="quiet" type="button">刷新</button></header>
+      <div class="panel policy-toolbar"><label for="policy-name">策略<select id="policy-name"></select></label><div><span class="status-badge">试运行</span><p id="policy-current" class="muted small">正在读取当前版本…</p></div></div>
+      <p id="policy-message" class="notice" role="status" aria-live="polite" hidden></p>
+      <div class="policy-layout">
+        <aside class="panel policy-catalog"><h2>已保存版本</h2><div id="policy-versions" class="policy-versions"></div><button id="policy-more" type="button" class="quiet" hidden>更多版本</button></aside>
+        <div class="policy-main">
+          <section id="policy-detail" class="panel" hidden><div class="policy-section-heading"><h2 id="policy-source-title"></h2><span id="policy-source-state" class="status-badge"></span></div><dl id="policy-source-summary" class="policy-rules"></dl><p class="muted small">试运行版本用于核对策略，不会更改当前预约或自动扣减配额。</p></section>
+          <details id="policy-editor" class="panel" hidden><summary>编辑下一版本</summary>
+            <section id="editor-quick" class="editor-quick" hidden aria-labelledby="editor-quick-heading"><h3 id="editor-quick-heading">预约与使用额度</h3><form id="editor-quick-form" autocomplete="off"><div id="editor-quick-general" class="quick-grid"></div><p id="editor-quick-scope" class="muted small"></p><div id="editor-quick-quotas" class="quick-quotas"></div><p id="editor-quick-preserved" class="muted small"></p><p id="editor-quick-state" class="muted small" role="status"></p><div class="dialog-actions"><button id="editor-quick-apply" type="submit" class="quiet" hidden>更新预览</button><button id="editor-quick-discard" type="button" class="quiet">放弃参数更改</button><button id="policy-save-draft" type="submit">保存草稿</button></div></form></section>
+            <details id="policy-json-preview" class="policy-json-preview"><summary>查看完整规则</summary><pre id="policy-source-json"></pre></details>
+          </details>
+          <section id="policy-samples" class="panel" hidden><h2>1 · 核对历史样本</h2><p class="muted small">各节点各选一份本人的固定统计样本。样本不会替代当前实时使用量。</p><div id="policy-sample-nodes" class="policy-sample-nodes"></div><button id="policy-approve" type="button" hidden>批准此草稿</button><p id="policy-approval-note" class="muted small"></p></section>
+          <section id="policy-publication" class="panel" hidden><h2>2 · 选择试运行版本</h2><p id="policy-publish-note" class="muted small"></p><button id="policy-publish" type="button" disabled>选择此版本试运行</button></section>
+          <section id="policy-history" class="panel" hidden><h2>试运行历史</h2><div id="policy-publication-history"></div><button id="policy-history-more" type="button" class="quiet" hidden>更早记录</button></section>
+        </div>
+      </div>
+    </section>
     <section id="profile-panel" aria-labelledby="profile-title" hidden>
       <header class="workbench-page-heading"><h1 id="profile-title">个人资料</h1></header>
       <div class="panel profile-card" lang="en"><h2>Account details</h2><form id="profile-form"><div class="profile-fields"><label for="profile-name">Display name<input id="profile-name" maxlength="128" required></label><label for="profile-email">Email<input id="profile-email" type="email" maxlength="254" autocomplete="email"></label></div><p class="muted small">Profile updates cannot change your role or account status.</p><button type="submit">Save Changes</button></form>

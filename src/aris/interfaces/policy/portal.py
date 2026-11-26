@@ -1,0 +1,346 @@
+"""Session-authenticated policy workspace, using existing typed domain services."""
+
+from time import monotonic
+from typing import Literal
+
+from pydantic import BaseModel, Field, JsonValue, ValidationError, model_validator
+from sqlalchemy.orm import Session
+
+from aris.core.access.schemas import AccessRequest
+from aris.core.access.sessions import LoginSessionService
+from aris.core.commands.budgets import transaction_budget
+from aris.core.commands.schemas import ActorContext
+from aris.core.contracts import DomainError
+from aris.interfaces.policy.drafts import PolicyDraftInput
+from aris.interfaces.policy.history import (
+    PolicyHistoricalUsage,
+    PolicyHistoryReviewInput,
+    PolicyHistoryWindowsInput,
+)
+from aris.modules.nova.policy_approval_schemas import (
+    ApprovePolicySource,
+    PolicyApprovalListQuery,
+)
+from aris.modules.nova.policy_catalog_schemas import (
+    PolicySourceListQuery,
+    PolicySourceReference,
+    RecordPolicyDraft,
+)
+from aris.modules.nova.policy_catalog_service import DRAFT_PERMISSION, GLOBAL_SCOPE
+from aris.modules.nova.policy_history_record_schemas import (
+    HistoricalReviewListQuery,
+    RecordHistoricalPolicyReview,
+)
+from aris.modules.nova.policy_publication_schemas import (
+    PolicyPublicationQuery,
+    PolicyPublicationRequirements,
+    PublishPolicy,
+)
+from aris.modules.nova.policy_publication_service import PolicyPublicationService
+from aris.modules.nova.policy_review import policy_difference
+from aris.modules.nova.policy_schemas import GpuAllocationPolicy, PolicyContract, PolicyName
+from aris.modules.nova.policy_source import compile_policy, parse_policy_source
+
+POLICY_MEDIA_TYPE = "application/vnd.aris.policy+json"
+
+
+class PortalPolicyConfig(PolicyContract):
+    names: tuple[PolicyName, ...] = Field(min_length=1, max_length=32)
+    publication: PolicyPublicationRequirements
+    initial_source: GpuAllocationPolicy | None = None
+
+    @model_validator(mode="after")
+    def one_boundary(self) -> "PortalPolicyConfig":
+        if len(set(self.names)) != len(self.names) or (
+            self.initial_source is not None and self.initial_source.metadata.name not in self.names
+        ):
+            raise ValueError("policy workspace names must be unique and contain its initial draft")
+        return self
+
+
+class PortalPolicyInput(PolicyContract):
+    action: Literal[
+        "status",
+        "catalog",
+        "detail",
+        "validate_draft",
+        "windows",
+        "prepare_history",
+        "history_records",
+        "prepare_approval",
+        "approvals",
+        "publications",
+        "prepare_publication",
+    ]
+    query: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class PolicyPublicationHistoryInput(PolicyContract):
+    name: PolicyName
+    before_revision: int | None = Field(default=None, ge=1, strict=True)
+    limit: int = Field(default=10, ge=1, le=50, strict=True)
+
+
+class PolicySourceDetailInput(PolicyContract):
+    reference: PolicySourceReference
+    expected_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class PreparedPolicyChange(PolicyContract):
+    command: Literal[
+        "policy.record_draft",
+        "policy.record_historical_review",
+        "policy.approve_source",
+        "policy.publish_shadow",
+    ]
+    parameters: dict[str, JsonValue] = Field(repr=False)
+    title: str
+    lines: tuple[str, ...]
+
+
+class PortalPolicyStatus(PolicyContract):
+    names: tuple[str, ...]
+    nodes: tuple[str, ...]
+    can_approve: bool
+    can_publish: bool
+    approval_requirements_fingerprint: str
+    publication_requirements_fingerprint: str
+    implementation_ref: str
+    minimum_approvers: int
+    initial_source: GpuAllocationPolicy | None = None
+    mode: Literal["shadow"] = "shadow"
+
+
+class PortalPolicySurface:
+    def __init__(
+        self,
+        login: LoginSessionService,
+        config: PortalPolicyConfig,
+        history: PolicyHistoricalUsage,
+        publications: PolicyPublicationService,
+    ) -> None:
+        if (
+            login.namespace != config.publication.review.namespace
+            or publications.requirements != config.publication
+        ):
+            raise ValueError("policy workspace requires matching login and publication boundaries")
+        if history.nodes != publications.reviews.approvals.history.configuration.nodes:
+            raise ValueError("policy workspace historical methods differ")
+        self.login, self.config, self.history, self.publications = (
+            login,
+            config,
+            history,
+            publications,
+        )
+        self.catalog = publications.catalog
+        self.approvals = publications.reviews.approvals
+        self.records = self.approvals.history
+
+    def _permission(self, db: Session, actor: ActorContext, name: str) -> bool:
+        try:
+            self.catalog.access.require_in_transaction(
+                db,
+                AccessRequest(
+                    user_id=actor.actor_id,
+                    permission=name,
+                    scope=GLOBAL_SCOPE,
+                ),
+            )
+        except DomainError as error:
+            if error.code != "PERMISSION_DENIED":
+                raise
+            return False
+        return True
+
+    def available(self, actor: ActorContext) -> bool:
+        with self.catalog.sessions() as db, db.no_autoflush:
+            transaction_budget(db, 100, 1000, 3000)
+            return self._permission(db, actor, DRAFT_PERMISSION)
+
+    def _name(self, name: str) -> None:
+        if name not in self.config.names:
+            raise DomainError("PERMISSION_DENIED", "Policy name is outside this workspace", 403)
+
+    def _status(self, actor: ActorContext) -> PortalPolicyStatus:
+        with self.catalog.sessions() as db, db.no_autoflush:
+            transaction_budget(db, 100, 1000, 3000)
+            self.catalog.access.require_in_transaction(
+                db,
+                AccessRequest(
+                    user_id=actor.actor_id, permission=DRAFT_PERMISSION, scope=GLOBAL_SCOPE
+                ),
+            )
+            return PortalPolicyStatus(
+                names=self.config.names,
+                nodes=self.history.accessible_nodes(db, actor),
+                can_approve=self._permission(db, actor, "policy.approve"),
+                can_publish=self._permission(db, actor, "policy.publish"),
+                approval_requirements_fingerprint=self.approvals.requirements.fingerprint,
+                publication_requirements_fingerprint=self.config.publication.fingerprint,
+                implementation_ref=self.records.configuration.implementation_ref,
+                minimum_approvers=self.config.publication.review.minimum_distinct_approvers,
+                initial_source=compile_policy(self.config.initial_source).source
+                if self.config.initial_source is not None
+                else None,
+            )
+
+    def read(self, token: str, request_id: str, payload: dict[str, JsonValue]) -> BaseModel:
+        started = monotonic()
+        try:
+            request = PortalPolicyInput.model_validate(payload)
+        except ValidationError:
+            raise DomainError("VALIDATION_ERROR", "Invalid policy workspace request", 422) from None
+        current = self.login.current(token)
+        actor = ActorContext(actor_id=current.principal.user_id, request_id=request_id)
+        if not self.available(actor):
+            raise DomainError("PERMISSION_DENIED", "Policy workspace access is unavailable", 403)
+        try:
+            result = self._read(actor, request)
+        except (ValidationError, UnicodeError):
+            raise DomainError(
+                "VALIDATION_ERROR", "Invalid policy workspace parameters", 422
+            ) from None
+        after = self.login.current(token)
+        if (
+            after.principal.user_id != actor.actor_id
+            or after.subject != current.subject
+            or not self.available(actor)
+        ):
+            raise DomainError("PERMISSION_DENIED", "Policy workspace identity changed", 403)
+        if monotonic() - started >= 8:
+            raise DomainError(
+                "RETRYABLE_DATABASE_ERROR", "Policy workspace read budget exceeded", 503
+            )
+        return result
+
+    def _read(self, actor: ActorContext, request: PortalPolicyInput) -> BaseModel:
+        data, action = request.query, request.action
+        if action == "status":
+            if data:
+                raise DomainError("VALIDATION_ERROR", "Unexpected policy status parameters", 422)
+            return self._status(actor)
+        if action == "catalog":
+            query = PolicySourceListQuery.model_validate(data)
+            self._name(query.name)
+            return self.catalog.sources(actor, query)
+        if action == "detail":
+            detail = PolicySourceDetailInput.model_validate(data)
+            self._name(detail.reference.name)
+            result = self.catalog.exact(actor, detail.reference)
+            if result.fingerprint != detail.expected_fingerprint:
+                raise DomainError("CONFLICT", "Policy source fingerprint changed", 409)
+            return result
+        if action == "validate_draft":
+            draft = PolicyDraftInput.model_validate(data)
+            compiled = compile_policy(parse_policy_source(draft.source_text.encode()))
+            self._name(compiled.source.metadata.name)
+            difference = None
+            if draft.base is not None:
+                self._name(draft.base.name)
+                original = self.catalog.exact(actor, draft.base)
+                if original.fingerprint != draft.expected_base_fingerprint:
+                    raise DomainError("CONFLICT", "Draft base fingerprint changed", 409)
+                if original.source.metadata.name != compiled.source.metadata.name:
+                    raise DomainError("CONFLICT", "Draft base refers to another policy name", 409)
+                difference = policy_difference(compile_policy(original.source), compiled)
+            draft_value = RecordPolicyDraft(source=compiled.source, reason=draft.reason)
+            return PreparedPolicyChange(
+                command="policy.record_draft",
+                parameters=draft_value.model_dump(mode="json"),
+                title="保存策略草稿",
+                lines=(
+                    f"{compiled.source.metadata.name} · 版本 {compiled.source.metadata.version}",
+                    "保存后仍需审核与选择试运行；当前预约规则不变。",
+                    f"与基准相比有 {len(difference.changes)} 项差异。"
+                    if difference is not None
+                    else "保存第一个可审阅版本。",
+                ),
+            )
+        if action == "windows":
+            return self.history.windows(actor, PolicyHistoryWindowsInput.model_validate(data))
+        if action == "prepare_history":
+            sample = PolicyHistoryReviewInput.model_validate(data)
+            self._name(sample.reference.name)
+            if sample.assumed_roles:
+                raise DomainError("VALIDATION_ERROR", "Approval samples cannot assume roles", 422)
+            view = self.history.review(actor, sample, self.records.configuration.implementation_ref)
+            domain_query = self.history.query(actor, sample)
+            history_value = RecordHistoricalPolicyReview(
+                query=domain_query,
+                expected_implementation_ref=view.implementation_ref,
+                expected_context_fingerprint=view.context_fingerprint,
+                reason="Historical sample reviewed from the member policy workspace.",
+            )
+            return PreparedPolicyChange(
+                command="policy.record_historical_review",
+                parameters=history_value.model_dump(mode="json"),
+                title="保存审核样本",
+                lines=(
+                    f"{sample.node_id} · {sample.reference.name} 版本 {sample.reference.version}",
+                    "样本覆盖："
+                    + {"complete": "完整", "partial": "部分覆盖", "unknown": "未知"}[
+                        view.evidence.coverage
+                    ],
+                    "历史额度评估："
+                    + {
+                        "within_limit": "在额度内",
+                        "exhausted": "达到额度",
+                        "unlimited": "不限额",
+                        "not_evaluated": "样本不足以评估整周额度",
+                    }[view.assessment.state],
+                    "只保存本人固定历史样本，不批准或发布策略。",
+                ),
+            )
+        if action == "history_records":
+            records = HistoricalReviewListQuery.model_validate(data)
+            self._name(records.source.name)
+            return self.records.list(actor, records)
+        if action == "prepare_approval":
+            approve = ApprovePolicySource.model_validate(data)
+            self._name(approve.source.name)
+            approval_preview = self.approvals.preview(actor, approve)
+            return PreparedPolicyChange(
+                command="policy.approve_source",
+                parameters=approve.model_dump(mode="json"),
+                title="批准此策略草稿",
+                lines=(
+                    f"{approve.source.name} · 版本 {approve.source.version}",
+                    "审核节点："
+                    + "、".join(item.reference.node_id for item in approval_preview.samples),
+                    "只追加本人的批准；试运行版本仍需明确选择。",
+                ),
+            )
+        if action == "approvals":
+            approvals = PolicyApprovalListQuery.model_validate(data)
+            self._name(approvals.source.name)
+            return self.approvals.list(actor, approvals)
+        if action == "publications":
+            history = PolicyPublicationHistoryInput.model_validate(data)
+            self._name(history.name)
+            return self.publications.history(
+                actor, history.name, before=history.before_revision, limit=history.limit
+            )
+        publication = PolicyPublicationQuery.model_validate(data)
+        self._name(publication.source.name)
+        publication_preview = self.publications.preview(actor, publication)
+        if publication_preview.review.outcome != "minimum_met":
+            raise DomainError(
+                "POLICY_REVIEW_INCOMPLETE", "Required current approvals are not met", 409
+            )
+        publication_value = PublishPolicy(
+            **publication.model_dump(mode="json"),
+            expected_review_fingerprint=publication_preview.review.fingerprint,
+            reason="Shadow policy selected from the member policy workspace.",
+        )
+        return PreparedPolicyChange(
+            command="policy.publish_shadow",
+            parameters=publication_value.model_dump(mode="json"),
+            title="回退试运行版本" if publication.rollback_to else "选择试运行版本",
+            lines=(
+                f"{publication.source.name} · 版本 {publication.source.version}",
+                "已满足 "
+                + str(self.config.publication.review.minimum_distinct_approvers)
+                + " 位当前审核人的要求。",
+                "试运行不会更改当前预约、扣减配额或停止 GPU 程序。",
+            ),
+        )

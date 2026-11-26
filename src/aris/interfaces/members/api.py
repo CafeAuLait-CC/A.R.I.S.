@@ -18,14 +18,17 @@ from aris.core.access.password_schemas import (
 )
 from aris.core.access.schemas import AccessContract
 from aris.core.access.sessions import SessionGrant, authentication_required
+from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError, ErrorDetail, ErrorResponse
 from aris.interfaces.commands.api import authorization, bounded_input
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
+from aris.interfaces.members.assets import script_dependencies
 from aris.interfaces.members.live import PREVIEW_MEDIA_TYPE, PreviewQuery, preview_stream
 from aris.interfaces.members.service import GeneralQuery, MemberPortalSurface
 from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE, WorkspaceReader
+from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicySurface
 from aris.interfaces.web_paths import INTERNAL_PATHS, BrowserPaths
-from aris.interfaces.workbench import page_shell, script, stylesheet
+from aris.interfaces.workbench import page_shell, stylesheet
 
 COOKIE = "aris_member_session"
 COOKIE_PATH = "/internal"
@@ -143,6 +146,7 @@ def build_router(
     paths: BrowserPaths = INTERNAL_PATHS,
     *,
     workspace_reader: WorkspaceReader | None = None,
+    policy_workspace: PortalPolicySurface | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["member-portal"])
 
@@ -253,6 +257,11 @@ def build_router(
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
                 "workspace_overview_available": workspace_reader is not None,
+                "policy_workspace_available": policy_workspace is not None
+                and await run_in_threadpool(
+                    policy_workspace.available,
+                    ActorContext(actor_id=identity.user_id, request_id=request.state.request_id),
+                ),
                 "reservation_history_available": workspace_reader is not None
                 and await run_in_threadpool(surface.can_read_reservations, identity.user_id),
                 "reservation_actions": await run_in_threadpool(
@@ -302,6 +311,23 @@ def build_router(
 
     @router.post(paths.account + "/general")
     async def general(request: Request) -> Response:
+        if request.headers.getlist("accept") == [POLICY_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if policy_workspace is None:
+                raise DomainError("NOT_FOUND", "Policy workspace is not enabled", 404)
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected policy parameters", 422)
+            payload = await bounded_input(request, RootModel[dict[str, JsonValue]])
+            result = await run_in_threadpool(
+                policy_workspace.read, raw, request.state.request_id, payload.root
+            )
+            return JSONResponse(
+                result.model_dump(mode="json"),
+                media_type=POLICY_MEDIA_TYPE,
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+            )
         if request.headers.get("accept") == PREVIEW_MEDIA_TYPE:
             token, csrf = cookie(request), request.headers.get("x-csrf-token")
             if not token or not csrf:
@@ -357,7 +383,7 @@ def build_router(
     @router.get(paths.member_assets + "/{name}")
     def asset(name: Literal["members.js", "members.css"]) -> Response:
         source = (ASSETS / name).read_text()
-        shared = script() if name.endswith(".js") else stylesheet(portrait=True)
+        shared = script_dependencies() if name.endswith(".js") else stylesheet(portrait=True)
         return Response(
             paths.render(shared + "\n" + source),
             media_type="text/javascript" if name.endswith(".js") else "text/css",

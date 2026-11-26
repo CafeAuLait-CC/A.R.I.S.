@@ -332,7 +332,7 @@ class PolicyHistoricalUsage:
             actor, QuotaEvidenceListQuery(**query.model_dump(), owner_id=actor.actor_id)
         )
 
-    def _query(
+    def query(
         self, actor: ActorContext, query: PolicyHistoryAssessmentInput
     ) -> HistoricalQuotaQuery:
         node = self._node(query.node_id)
@@ -359,14 +359,14 @@ class PolicyHistoricalUsage:
     ) -> PolicyHistoryReviewView:
         if query.expected_implementation_ref != implementation_ref:
             raise DomainError("CONFLICT", "Historical review implementation reference changed", 409)
-        result = self.assessments.review(actor, self._query(actor, query))
+        result = self.assessments.review(actor, self.query(actor, query))
         return PolicyHistoryReviewView.of(result, implementation_ref)
 
     def record_request(
         self, actor: ActorContext, value: PolicyHistoryRecordInput
     ) -> RecordHistoricalPolicyReview:
         return RecordHistoricalPolicyReview(
-            query=self._query(actor, value),
+            query=self.query(actor, value),
             expected_implementation_ref=value.expected_implementation_ref,
             expected_context_fingerprint=value.expected_context_fingerprint,
             reason=value.reason,
@@ -375,5 +375,5 @@ class PolicyHistoricalUsage:
     def assess(
         self, actor: ActorContext, query: PolicyHistoryAssessmentInput
     ) -> PolicyHistoryAssessmentView:
-        result = self.assessments.assess(actor, self._query(actor, query))
+        result = self.assessments.assess(actor, self.query(actor, query))
         return PolicyHistoryAssessmentView.of(result)

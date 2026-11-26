@@ -12,6 +12,7 @@
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryVisited:false, directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
+  const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
   function reviewNotice(value,error=false,working=false) {if($('review-status').textContent!==value)$('review-status').textContent=value;$('review-status').classList.toggle('error',error);$('review-status').classList.toggle('working',working);$('review-dialog').setAttribute('aria-busy',String(working));}
@@ -26,6 +27,7 @@
     $('resume-review').disabled=state.busy;
     $('sign-out').disabled=state.busy || state.accountBusy;
     $('bulk-controls').hidden=!state.selected.size;
+    policyWorkspace.controls();
     $('selection-count').textContent='已选 '+state.selected.size+' 人';
     const selected=[...state.selected].map(id=>state.rows.get(id));
     $('bulk-member').disabled=disabled || !selected.some(row=>row?.user);
@@ -42,13 +44,14 @@
       const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'X-CSRF-Token':state.csrf,'X-Request-ID':crypto.randomUUID(),...(body!==undefined?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{}),...(accept?{Accept:accept}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:controller.signal});
       if(epoch!==state.epoch)throw new Error('The session changed.');
       const data=await response.json();if(epoch!==state.epoch)throw new Error('The session changed.');
-      if(!response.ok){const error=new Error(data.error?.message || 'The request could not be verified.');error.status=response.status;throw error;}
+      if(!response.ok){const error=new Error(data.error?.message || 'The request could not be verified.');error.status=response.status;error.code=data.error?.code;throw error;}
       return data;
     } finally {clearTimeout(timeout);}
   }
   function clear() {
     resetPersonalWorkspace();
     resetRetentionStatus();
+    policyWorkspace.clear();
     stopLivePreview(false);
     overviewSnapshot=[];renderedHardware='';openGpu=null;
     clearTimeout(reviewTimer);reviewTimer=null;
@@ -75,22 +78,25 @@
   }
   function tab(name) {
     if(name==='members' && state.session.actor.role!=='admin')name='general';
+    if(name==='policy' && !state.session.policy_workspace_available)name='general';
     if(name!=='general')stopLivePreview();
     if(state.view!==name)notice('');
     state.view=name;
-    for(const value of ['members','profile','general']) {
+    for(const value of ['members','profile','general','policy']) {
       $(value+'-panel').hidden=value!==name;
     }
     workbench.view(name);
     if(name==='general' && !$('general-data').childElementCount)refreshOverview();
     if(name==='members' && !state.directoryVisited)load('registered');
+    if(name==='policy')policyWorkspace.open();
   }
   function currentView() {
     const view=window.location.hash.slice(1);
-    return view==='members' || view==='profile' ? view : 'general';
+    return ['members','profile','policy'].includes(view)?view:'general';
   }
   function configureWorkspace(actor) {
     workbench.session(actor);
+    workbench.policy(Boolean(state.session?.policy_workspace_available));
     workbench.usage(null);
     archiveNodes=[];
     $('welcome-title').textContent='欢迎回来，'+actor.display_name.trim().split(/\s+/)[0];
@@ -526,19 +532,20 @@
     if(result.length>30)throw new Error('This selection is too large. Split it into smaller batches.');
     return result;
   }
-  function begin(command,parameters,selected,reservation=null) {
+  function begin(command,parameters,selected,reservation=null,policy=null) {
     if(state.busy || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
     clearTimeout(reviewTimer);reviewTimer=null;
     state.intent={command,parameters:structuredClone(parameters),selected:[...selected],users:new Set([...selected].map(id=>state.rows.get(id)?.user).filter(Boolean)),key:crypto.randomUUID(),confirmKey:crypto.randomUUID(),withdrawKey:crypto.randomUUID(),commandId:null,proof:null,busy:false,terminal:false,needsRefresh:false,successApplied:false,pollCount:0,confirmedAt:null,pendingOperation:null,uncertain:false,awaitingUser:true,requestedSave:false};
     state.intent.reviewParameters=structuredClone(parameters);
-    state.intent.reservation=reservation;
+    state.intent.reservation=reservation;state.intent.policy=policy;
     const reservationChange=command.startsWith('reservation.');
-    $('review-dialog').lang=reservationChange?'zh-CN':'en';
-    $('review-title').textContent=reservationChange?'确认预约变更':'Confirm changes';
-    $('confirm-review').textContent=reservationChange?'确认变更':'Confirm changes';
-    $('withdraw-review').textContent=reservationChange?'取消':'Cancel';
+    const policyChange=command.startsWith('policy.');
+    $('review-dialog').lang=reservationChange || policyChange?'zh-CN':'en';
+    $('review-title').textContent=reservationChange?'确认预约变更':policyChange?'确认策略变更':'Confirm changes';
+    $('confirm-review').textContent=reservationChange || policyChange?'确认变更':'Confirm changes';
+    $('withdraw-review').textContent=reservationChange || policyChange?'取消':'Cancel';
     const content=$('review-content');content.replaceChildren();describeReview(content,state.intent,parameters);
-    reviewView('confirmation',reservationChange?'核对这笔预约后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
+    reviewView('confirmation',reservationChange?'核对这笔预约后确认。':policyChange?'核对策略及操作范围后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
     $('review-dialog').showModal();controls();
   }
   function reviewMemberChanges(selected,values) {
@@ -560,7 +567,7 @@
     const delay=immediate?250:Math.min(5000,500*2**Math.min(intent.pollCount++,4));
     reviewTimer=setTimeout(()=>{reviewTimer=null;advanceReview();},delay);
   }
-  function savingText(intent) {if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
+  function savingText(intent) {if(intent.command.startsWith('policy.'))return '正在保存策略变更…';if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
   function safeTarget(change,intent) {
     if(change.type==='register_identity')return change.subject.provider==='slack' && change.subject.namespace===state.session.workspace_namespace && intent.selected.includes(change.subject.external_id) && change.mappings.every(link=>state.session.nodes.includes(link.node_id));
     if(change.type==='remove_node_user')return intent.users.has(change.expected_user_id) && state.session.nodes.includes(change.node_id);
@@ -585,6 +592,9 @@
       if(intent.command==='reservation.create')content.append(el('p','用途：'+parameters.purpose));
       else if(intent.command==='reservation.extend')content.append(el('p','延长后将保留新的结束时刻；不会启动或停止 GPU 上的程序。'));
       else content.append(el('p',intent.command==='reservation.cancel'?'取消后，这个预约时段将不再保留。':'释放剩余预约时段；不会停止 GPU 上的程序。'));
+    } else if(intent.command.startsWith('policy.')) {
+      content.append(el('h3',intent.policy?.title || '策略变更'));
+      for(const line of intent.policy?.lines || [])content.append(el('p',line));
     } else if(intent.command==='lyra.retry_week_retention') {
       content.append(el('h3','重试数据整理'),el('p',parameters.node_id+' · '+parameters.week+' 起自然周'),el('p','从已保存的进度继续；所有来源与保留条件会重新检查。'));
     } else if(intent.command==='identity.edit_own_profile') {
@@ -623,6 +633,9 @@
   }
   async function applySavedChanges(intent) {
     intent.needsRefresh=true;
+    if(intent.command.startsWith('policy.')) {
+      await policyWorkspace.saved(intent);intent.needsRefresh=false;intent.successApplied=true;notice(policySuccess(intent));return;
+    }
     if(intent.command.startsWith('reservation.')) {
       if(['reservation.create','reservation.extend'].includes(intent.command))resetBookingDialog();
       reservationCursor=null;reservationBack=[];
@@ -648,7 +661,9 @@
     } else if(!$('members-panel').hidden) {tab('profile');}
     intent.needsRefresh=false;notice('Changes saved.');
   }
+  function policySuccess(intent) {return {'policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
   function failedMessage(code,intent) {
+    if(intent?.command.startsWith('policy.'))return {CONFLICT:'策略或审核状态已变化，请刷新后重新核对。',PERMISSION_DENIED:'当前账号没有此项策略权限。',POLICY_REVIEW_INCOMPLETE:'当前审核样本或批准尚未满足要求。',POLICY_REVIEW_EXPIRED:'审核样本或批准已过期，请重新核对。',POLICY_NOT_SUPPORTED:'这类规则暂未接入试运行。',VALIDATION_ERROR:'部分策略参数无效，请核对后重试。'}[code] || '策略变更未能保存，请稍后重试。';
     if(['reservation.create','reservation.extend'].includes(intent?.command))return {CONFLICT:'时段冲突或预约已变化，请重新核对。',PERMISSION_DENIED:'当前账号无权执行这项预约操作。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_FOUND:'设备或本人的预约已不可用。'}[code] || '预约未能保存，请稍后重试。';
     if(intent?.command.startsWith('reservation.'))return code==='CONFLICT'?'预约状态或版本已变化，请刷新后重新核对。':code==='PERMISSION_DENIED'?'当前账号无权修改这笔预约。':code==='NOT_FOUND'?'这笔本人预约已不可用。':'预约未能保存，请刷新记录后重试。';
     if(intent?.command==='lyra.retry_week_retention')return code==='CONFLICT'?'整理状态已变化，请刷新后再试。':code==='PERMISSION_DENIED'?'当前账号无权恢复这项整理任务。':'暂时无法恢复整理任务，请稍后再试。';
@@ -668,9 +683,9 @@
       }
       const data=await request('/internal/commands/'+encodeURIComponent(intent.commandId)+'/review',undefined,'GET');
       const expectedScope=intent.reservation?.scope || {type:'global',id:'*'};
-      if(data.command_id!==intent.commandId || data.outcome.command_id!==intent.commandId || data.request.command!==intent.command || data.request.scope.type!==expectedScope.type || data.request.scope.id!==expectedScope.id){const error=new Error('The canonical request target differs. Confirmation is blocked.');error.localTerminal=intent.command.startsWith('reservation.');throw error;}
+      if(data.command_id!==intent.commandId || data.outcome.command_id!==intent.commandId || data.request.command!==intent.command || data.request.scope.type!==expectedScope.type || data.request.scope.id!==expectedScope.id){const error=new Error('The canonical request target differs. Confirmation is blocked.');error.localTerminal=intent.command.startsWith('reservation.') || intent.command.startsWith('policy.');throw error;}
       const parameters=data.request.parameters;
-      if(intent.command.startsWith('reservation.') && reviewFingerprint(parameters)!==reviewFingerprint(intent.parameters)){const error=new Error('预约目标已变化，已阻止确认。请关闭窗口并刷新预约记录。');error.localTerminal=true;throw error;}
+      if((intent.command.startsWith('reservation.') || intent.command.startsWith('policy.')) && reviewFingerprint(parameters)!==reviewFingerprint(intent.parameters)){const error=new Error(intent.command.startsWith('policy.')?'策略操作内容已变化，已阻止确认。请关闭窗口后重新核对。':'预约目标已变化，已阻止确认。请关闭窗口并刷新预约记录。');error.localTerminal=true;throw error;}
       intent.reviewParameters=structuredClone(parameters);
       if(intent.command==='identity.manage_members' && !parameters.changes.every(change=>safeTarget(change,intent)))throw new Error('The canonical member selection differs. Confirmation is blocked.');
       const signature=JSON.stringify(parameters);
@@ -679,7 +694,7 @@
       if(['succeeded','failed','expired','cancelled'].includes(outcome.state)) {
         intent.terminal=true;intent.pendingOperation=null;
         if(outcome.state==='succeeded') {
-          try {await applySavedChanges(intent);reviewView('terminal',intent.command.startsWith('reservation.')?reservationSuccess(intent):intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
+          try {intent.outcome=outcome;await applySavedChanges(intent);reviewView('terminal',intent.command.startsWith('policy.')?policySuccess(intent):intent.command.startsWith('reservation.')?reservationSuccess(intent):intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
           catch(error){reviewView('terminal',error.message || 'Changes saved. Retrying the page update automatically.',true,true);}
         } else if(outcome.state==='failed')reviewView('terminal',failedMessage(outcome.code,intent),true);
         else if(outcome.state==='expired')reviewView('terminal','These changes expired before they could be saved. Your edits are kept.',true);

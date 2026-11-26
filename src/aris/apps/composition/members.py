@@ -11,6 +11,7 @@ from pydantic import Field, SecretStr, model_validator
 from sqlalchemy.orm import Session, sessionmaker
 
 from aris.apps.composition.functional_reads import build_functional_reads
+from aris.apps.composition.portal_policy import build_portal_policy
 from aris.apps.composition.reservation_booking import (
     PortalBookingConfig,
     validate_booking_authority,
@@ -42,6 +43,7 @@ from aris.interfaces.members.general_hardware import GeneralHardwareQueries
 from aris.interfaces.members.live import dashboard_origin
 from aris.interfaces.members.retention_status import RetentionStatusReader
 from aris.interfaces.members.service import MemberPortalSurface
+from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
 from aris.interfaces.reservations.schemas import ReservationQueryLimits
 from aris.interfaces.reservations.service import PersonalReservationQueries
 from aris.interfaces.slack.client import SlackClient
@@ -135,11 +137,20 @@ class MemberRuntimeConfig(AccessContract):
     workspace_overview: bool = Field(default=False, strict=True)
     own_reservation_changes: bool = Field(default=False, strict=True)
     booking: PortalBookingConfig | None = None
+    policy_workspace: PortalPolicyConfig | None = None
     retention_status: tuple[RetentionStatusBinding, ...] = Field(default=(), max_length=8)
     retention_retries: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
+        if self.policy_workspace is not None and (
+            self.policy_workspace.publication.review.namespace != self.namespace
+            or any(
+                node.node_id not in self.node_ids
+                for node in self.policy_workspace.publication.review.approval.history.nodes
+            )
+        ):
+            raise ValueError("policy workspace must use this portal namespace and nodes")
         if self.booking is not None and not self.own_reservation_changes:
             raise ValueError("Portal booking requires the owner reservation interface")
         if self.own_reservation_changes and not self.workspace_overview:
@@ -238,6 +249,7 @@ class MemberComponents:
     portal: MemberPortalSurface
     worker: CommandWorker
     functional_reads: FunctionalReadRuntime | None = None
+    policy_workspace: PortalPolicySurface | None = None
 
 
 def build_member_components(
@@ -323,6 +335,13 @@ def build_member_components(
                 ),
             )
         )
+    policy = (
+        build_portal_policy(sessions, login, config.policy_workspace, clock=clock)
+        if config.policy_workspace is not None
+        else None
+    )
+    if policy is not None:
+        definitions.extend(policy.commands)
     commands = CommandService(
         sessions,
         definitions,
@@ -453,4 +472,5 @@ def build_member_components(
         portal=portal,
         worker=CommandWorker(intake, config.worker_limits),
         functional_reads=functional_reads,
+        policy_workspace=policy.surface if policy is not None else None,
     )
