@@ -1,0 +1,152 @@
+"""A compact historical source header, never a replacement for interval facts."""
+
+import json
+from collections.abc import Sequence
+from datetime import UTC
+from typing import Literal
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from pydantic import AwareDatetime, Field, model_validator
+
+from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
+from aris.modules.lyra.ledger_schemas import UsageLedgerHead
+from aris.modules.lyra.source_prefix_schemas import SourcePrefixSelection, prefix_excludes_window
+from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
+from aris.modules.lyra.usage_history import calendar_boundaries
+from aris.modules.lyra.usage_intervals import IntervalContract
+from aris.modules.lyra.window_schemas import MICROSECOND, UsageWindowQuery
+from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHead
+
+MAX_DAY_PROVENANCE_BYTES = 65536
+
+
+class DaySnapshotProvenance(SourcePrefixSelection):
+    assessment_scope: Literal["fixed_day_snapshot_provenance"] = "fixed_day_snapshot_provenance"
+    interval_details_available: Literal[False] = False
+    deletion_enabled: Literal[False] = False
+    snapshot_id: UUID
+    snapshot_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    event_id: UUID
+    created_at: AwareDatetime
+    query: UsageWindowQuery
+    configuration: ProcessingCoverageConfiguration
+    source: UsageArchiveHead
+    ledger: UsageLedgerHead
+    identity_revision: int | None = Field(ge=1)
+    source_prefix_complete: bool
+    coverage: Literal["complete", "partial", "unknown"]
+    recorded_microseconds: int = Field(ge=0)
+    verified_usage_microseconds: int = Field(ge=0)
+    total_usage_microseconds: int | None = Field(ge=0)
+    covered_gpu_microseconds: int = Field(ge=0)
+    unknown_gpu_microseconds: int = Field(ge=0)
+    uncovered_gpu_microseconds: int = Field(ge=0)
+    read_at: AwareDatetime
+    interval_cells: int = Field(ge=1, le=8192)
+    interval_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    manifest_count: int = Field(ge=0, le=4096)
+    manifests_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    original_canonical_bytes: int = Field(ge=1, le=8388608)
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    def content_fingerprint(self) -> str:
+        return trace_fingerprint(
+            "day_snapshot_provenance", canonical_trace(self, exclude={"fingerprint"})
+        )
+
+    @model_validator(mode="after")
+    def exact_header(self) -> "DaySnapshotProvenance":
+        query = self.query
+        day = query.start_at.astimezone(ZoneInfo(query.timezone)).date()
+        bounds = calendar_boundaries(day, day, query.timezone)
+        complete = (
+            self.source_prefix_complete
+            and self.unknown_gpu_microseconds == self.uncovered_gpu_microseconds == 0
+        )
+        expected_coverage = (
+            "complete" if complete else "partial" if self.covered_gpu_microseconds else "unknown"
+        )
+        if (
+            query.owner_id is not None
+            or (query.start_at, query.end_at) != (bounds[0], bounds[-1])
+            or query.node_id != self.configuration.trace.node_id
+            or self.ledger.node_id != query.node_id
+            or (self.source.query.agent_id, self.source.query.node_id)
+            != (self.configuration.trace.agent_id, query.node_id)
+            or self.created_at < self.read_at
+            or self.read_at < max(query.end_at, self.source.read_at)
+            or self.covered_gpu_microseconds
+            + self.unknown_gpu_microseconds
+            + self.uncovered_gpu_microseconds
+            != len(self.configuration.gpu_uuids) * ((query.end_at - query.start_at) // MICROSECOND)
+            or self.verified_usage_microseconds > self.covered_gpu_microseconds
+            or self.verified_usage_microseconds > self.recorded_microseconds
+            or self.coverage != expected_coverage
+            or self.total_usage_microseconds
+            != (self.verified_usage_microseconds if complete else None)
+            or not prefix_excludes_window(
+                self.prefix_checkpoint,
+                configuration_fingerprint=self.configuration.trace.fingerprint,
+                start_at=query.start_at,
+                ceiling=self.source.highest_committed_seq,
+                read_at=self.read_at,
+            )
+            or self.fingerprint != self.content_fingerprint()
+            or len(canonical_trace(self).encode()) > MAX_DAY_PROVENANCE_BYTES
+        ):
+            raise ValueError("Daily provenance differs from its fixed source header")
+        return self
+
+
+def _rows_fingerprint(kind: str, rows: Sequence[IntervalContract]) -> str:
+    raw = json.dumps(
+        [row.model_dump(mode="json") for row in rows],
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    return trace_fingerprint(kind, raw)
+
+
+def capture_day_provenance(snapshot: StoredUsageWindow) -> DaySnapshotProvenance:
+    # Revalidate even model_copy/model_construct inputs before preserving their authority.
+    snapshot = StoredUsageWindow.model_validate(snapshot.model_dump(mode="json"))
+    window = snapshot.window
+    fields = {
+        name: getattr(window, name)
+        for name in (
+            "query",
+            "configuration",
+            "source",
+            "ledger",
+            "identity_revision",
+            "source_prefix_complete",
+            "coverage",
+            "recorded_microseconds",
+            "verified_usage_microseconds",
+            "total_usage_microseconds",
+            "covered_gpu_microseconds",
+            "unknown_gpu_microseconds",
+            "uncovered_gpu_microseconds",
+            "read_at",
+        )
+    }
+    draft = DaySnapshotProvenance.model_construct(
+        **fields,
+        prefix_checkpoint=window.prefix_checkpoint,
+        snapshot_id=snapshot.request.id,
+        snapshot_fingerprint=snapshot.fingerprint,
+        event_id=snapshot.event_id,
+        created_at=snapshot.created_at.astimezone(UTC),
+        interval_cells=len(window.cells),
+        interval_fingerprint=_rows_fingerprint("day_snapshot_intervals", window.cells),
+        manifest_count=len(window.manifests),
+        manifests_fingerprint=_rows_fingerprint("day_snapshot_manifests", window.manifests),
+        original_canonical_bytes=len(canonical_trace(snapshot).encode()),
+        fingerprint="0" * 64,
+    )
+    return DaySnapshotProvenance.model_validate(
+        {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
+    )

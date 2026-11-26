@@ -62,6 +62,28 @@ def test_week_builds_from_saved_local_days_without_source_messages(saved_ui, mon
         )
         request = original.model_copy(update={"id": uuid4(), "query": window})
         snapshot = state.service.capture(CONTEXT, request).snapshot
+        from aris.modules.lyra.day_provenance import DaySnapshotProvenance, capture_day_provenance
+        from aris.modules.lyra.trace_consumer_schemas import canonical_trace
+
+        header = capture_day_provenance(snapshot)
+        assert header.snapshot_fingerprint == snapshot.fingerprint
+        assert header.query == snapshot.window.query and header.source == snapshot.window.source
+        assert (
+            header.ledger == snapshot.window.ledger
+            and header.prefix_checkpoint == snapshot.window.prefix_checkpoint
+        )
+        assert header.interval_cells == len(snapshot.window.cells)
+        assert not header.interval_details_available and not header.deletion_enabled
+        assert header.original_canonical_bytes == len(canonical_trace(snapshot).encode())
+        assert len(canonical_trace(header).encode()) < header.original_canonical_bytes
+        assert "cells" not in header.model_dump() and "manifests" not in header.model_dump()
+        assert DaySnapshotProvenance.model_validate_json(header.model_dump_json()) == header
+        with pytest.raises(ValueError):
+            capture_day_provenance(snapshot.model_copy(update={"fingerprint": "f" * 64}))
+        with pytest.raises(ValueError):
+            DaySnapshotProvenance.model_validate(
+                {**header.model_dump(), "interval_cells": header.interval_cells + 1}
+            )
         reference = DailyWindowReference(
             snapshot_id=request.id, snapshot_fingerprint=snapshot.fingerprint
         )
