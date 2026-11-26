@@ -70,6 +70,17 @@ class PolicyCatalogRepository:
         ).one_or_none()
         return PolicySourceRecord(*row) if row is not None else None
 
+    def lock_source(self, reference: PolicySourceReference) -> None:
+        """Serialize endorsements, retractions and publication for one source."""
+        self.session.execute(
+            select(PolicySourceVersion.id)
+            .where(
+                PolicySourceVersion.name == reference.name,
+                PolicySourceVersion.source_version == reference.version,
+            )
+            .with_for_update()
+        ).one_or_none()
+
     def page(self, query: PolicySourceListQuery) -> tuple[PolicySourceSummaryRecord, ...]:
         rows = self.session.execute(
             select(

@@ -89,9 +89,11 @@ class PolicyApprovalReviewService:
         actor: ActorContext,
         query: PolicyApprovalReviewQuery,
         requirements: PolicyApprovalReviewRequirements,
+        *,
+        publication: bool = False,
     ) -> PolicySourceView:
         self._configured(query, requirements)
-        if not self._subjects(db, (actor.actor_id,), (), requirements):
+        if not self._requester(db, actor, requirements, publication=publication):
             raise DomainError(
                 "PERMISSION_DENIED", "Approval reviewer is unavailable in this workspace", 403
             )
@@ -122,6 +124,179 @@ class PolicyApprovalReviewService:
                 latest.append(item)
         return tuple(latest)
 
+    def _requester(
+        self,
+        db: Session,
+        actor: ActorContext,
+        requirements: PolicyApprovalReviewRequirements,
+        *,
+        publication: bool,
+    ) -> bool:
+        if not publication:
+            return bool(self._subjects(db, (actor.actor_id,), (), requirements))
+        return bool(
+            self.catalog.access.permitted_users_in_transaction(
+                db,
+                AuthorizedUsersQuery(
+                    user_ids=(actor.actor_id,),
+                    provider=requirements.namespace.provider,
+                    namespace=requirements.namespace.namespace,
+                    requirements=(
+                        AccessRequirement(permission="policy.publish", scope=GLOBAL_SCOPE),
+                        AccessRequirement(permission=DRAFT_PERMISSION, scope=GLOBAL_SCOPE),
+                    ),
+                ),
+            )
+        )
+
+    def _load(
+        self,
+        db: Session,
+        actor: ActorContext,
+        query: PolicyApprovalReviewQuery,
+        requirements: PolicyApprovalReviewRequirements,
+        *,
+        publication: bool = False,
+    ) -> tuple[PolicySourceView, tuple[PolicyApprovalSummary, ...], frozenset[UUID]]:
+        source = self._source(db, actor, query, requirements, publication=publication)
+        candidates = PolicyApprovalRepository(db).review_candidates(source.id)
+        if any(
+            (item.source, item.source_fingerprint) != (query.source, source.fingerprint)
+            for item in candidates
+        ):
+            raise inconsistent_approval()
+        values = candidates[:APPROVAL_REVIEW_LIMIT]
+        now = self.catalog._now()
+        if any(item.approved_at > now for item in values):
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Approval timestamps are ahead of the current clock", 503
+            )
+        possible = tuple(
+            item
+            for item in self._latest(values)
+            if item.revocation_id is None
+            and item.expires_at > now
+            and item.requirements_fingerprint == requirements.approval.fingerprint
+        )
+        originals = PolicyApprovalRepository(db).review_originals(source.id, possible)
+        for item in possible:
+            value = originals.get(item.id)
+            if value is None or (
+                value.preview.source_id,
+                value.preview.source_author,
+                value.approved_by,
+                value.fingerprint,
+                value.preview.requirements,
+            ) != (
+                source.id,
+                source.created_by,
+                item.approved_by,
+                item.fingerprint,
+                requirements.approval,
+            ):
+                raise inconsistent_approval()
+        return source, candidates, frozenset(originals)
+
+    def _result(
+        self,
+        db: Session,
+        actor: ActorContext,
+        query: PolicyApprovalReviewQuery,
+        requirements: PolicyApprovalReviewRequirements,
+        source: PolicySourceView,
+        candidates: tuple[PolicyApprovalSummary, ...],
+        originals: frozenset[UUID],
+        *,
+        publication: bool = False,
+    ) -> PolicyApprovalReview:
+        quota = source.source.spec.quota
+        assert quota.scope == "per_node"
+        values = candidates[:APPROVAL_REVIEW_LIMIT]
+        nodes = tuple(sorted(item.node_id for item in quota.node_limits))
+        qualified = {
+            item.user_id: item
+            for item in self._subjects(
+                db, tuple(item.approved_by for item in self._latest(values)), nodes, requirements
+            )
+        }
+        now = self.catalog._now()
+        entries = []
+        seen: set[UUID] = set()
+        for item in values:
+            state = (
+                "superseded"
+                if item.approved_by in seen
+                else "revoked"
+                if item.revocation_id is not None
+                else "expired"
+                if item.expires_at <= now
+                else "different_requirements"
+                if item.requirements_fingerprint != requirements.approval.fingerprint
+                else "approver_unavailable"
+                if item.approved_by not in qualified
+                else "counted"
+            )
+            if state == "counted" and item.id not in originals:
+                raise DomainError("CONFLICT", "Approval timing changed during review; refresh", 409)
+            seen.add(item.approved_by)
+            principal = qualified.get(item.approved_by)
+            entries.append(
+                ApprovalReviewEntry(
+                    approval=item,
+                    approver_label=principal.display_name if principal else None,
+                    state=state,
+                )
+            )
+        if not self._requester(db, actor, requirements, publication=publication):
+            raise DomainError("PERMISSION_DENIED", "Approval reviewer access changed", 403)
+        count = sum(item.state == "counted" for item in entries)
+        truncated = len(candidates) > APPROVAL_REVIEW_LIMIT
+        draft = PolicyApprovalReview.model_construct(
+            query=query,
+            source_id=source.id,
+            requirements=requirements,
+            as_of=now,
+            truncated=truncated,
+            entries=tuple(entries),
+            qualifying_signers=count,
+            outcome="minimum_met"
+            if count >= requirements.minimum_distinct_approvers
+            else "unknown"
+            if truncated
+            else "minimum_not_met",
+            fingerprint="0" * 64,
+        )
+        return PolicyApprovalReview.model_validate(
+            {
+                **draft.model_dump(mode="json"),
+                "fingerprint": approval_fingerprint(
+                    "review_result", draft, exclude={"fingerprint", "as_of"}
+                ),
+            }
+        )
+
+    def publication_review_in_transaction(
+        self,
+        db: Session,
+        actor: ActorContext,
+        query: PolicyApprovalReviewQuery,
+    ) -> PolicyApprovalReview:
+        """The publisher needs publish access; signers still need approve access.
+
+        The publication writer serializes source endorsements before calling this;
+        this method never opens a new transaction or grants publication authority.
+        """
+        query = PolicyApprovalReviewQuery.model_validate(query.model_dump(mode="json"))
+        requirements = self.requirements
+        source, candidates, originals = self._load(db, actor, query, requirements, publication=True)
+        result = self._result(
+            db, actor, query, requirements, source, candidates, originals, publication=True
+        )
+        if PolicyApprovalRepository(db).review_candidates(source.id) != candidates:
+            raise DomainError("CONFLICT", "Approval statements changed during review; refresh", 409)
+        self._source(db, actor, query, requirements, publication=True)
+        return result
+
     def review(self, actor: ActorContext, query: PolicyApprovalReviewQuery) -> PolicyApprovalReview:
         query = PolicyApprovalReviewQuery.model_validate(query.model_dump(mode="json"))
         requirements = self.requirements
@@ -131,49 +306,7 @@ class PolicyApprovalReviewService:
                 if db.get_bind().dialect.name == "postgresql":
                     db.execute(text("SET TRANSACTION READ ONLY"))
                 transaction_budget(db, 100, 1000, 3000)
-                source = self._source(db, actor, query, requirements)
-                quota = source.source.spec.quota
-                assert quota.scope == "per_node"
-                repo = PolicyApprovalRepository(db)
-                candidates = repo.review_candidates(source.id)
-                if any(
-                    (item.source, item.source_fingerprint) != (query.source, source.fingerprint)
-                    for item in candidates
-                ):
-                    raise inconsistent_approval()
-                values = candidates[:APPROVAL_REVIEW_LIMIT]
-                latest = self._latest(values)
-                now = self.catalog._now()
-                if any(item.approved_at > now for item in values):
-                    raise DomainError(
-                        "DEPENDENCY_UNAVAILABLE",
-                        "Approval timestamps are ahead of the current clock",
-                        503,
-                    )
-                possible = tuple(
-                    item
-                    for item in latest
-                    if item.revocation_id is None
-                    and item.expires_at > now
-                    and item.requirements_fingerprint == requirements.approval.fingerprint
-                )
-                originals = repo.review_originals(source.id, possible)
-                for item in possible:
-                    value = originals.get(item.id)
-                    if value is None or (
-                        value.preview.source_id,
-                        value.preview.source_author,
-                        value.approved_by,
-                        value.fingerprint,
-                        value.preview.requirements,
-                    ) != (
-                        source.id,
-                        source.created_by,
-                        item.approved_by,
-                        item.fingerprint,
-                        requirements.approval,
-                    ):
-                        raise inconsistent_approval()
+                source, candidates, originals = self._load(db, actor, query, requirements)
             with self.sessions() as db, db.no_autoflush:
                 if db.get_bind().dialect.name == "postgresql":
                     db.execute(text("SET TRANSACTION READ ONLY"))
@@ -183,78 +316,13 @@ class PolicyApprovalReviewService:
                     raise DomainError(
                         "CONFLICT", "Approval statements changed during review; refresh", 409
                     )
-                nodes = tuple(sorted(item.node_id for item in quota.node_limits))
-                qualified = {
-                    item.user_id: item
-                    for item in self._subjects(
-                        db, tuple(item.approved_by for item in latest), nodes, requirements
-                    )
-                }
-                now = self.catalog._now()
-                entries = []
-                seen: set[UUID] = set()
-                for item in values:
-                    state = (
-                        "superseded"
-                        if item.approved_by in seen
-                        else "revoked"
-                        if item.revocation_id is not None
-                        else "expired"
-                        if item.expires_at <= now
-                        else "different_requirements"
-                        if item.requirements_fingerprint != requirements.approval.fingerprint
-                        else "approver_unavailable"
-                        if item.approved_by not in qualified
-                        else "counted"
-                    )
-                    if state == "counted" and item.id not in originals:
-                        raise DomainError(
-                            "CONFLICT", "Approval timing changed during review; refresh", 409
-                        )
-                    seen.add(item.approved_by)
-                    principal = qualified.get(item.approved_by)
-                    entries.append(
-                        ApprovalReviewEntry(
-                            approval=item,
-                            approver_label=principal.display_name
-                            if principal is not None
-                            else None,
-                            state=state,
-                        )
-                    )
-                # Current requester access is separate from the people being counted.
-                if not self._subjects(db, (actor.actor_id,), (), requirements):
-                    raise DomainError("PERMISSION_DENIED", "Approval reviewer access changed", 403)
+                result = self._result(db, actor, query, requirements, source, candidates, originals)
             self._configured(query, requirements)
             if monotonic() - started >= 3:
                 raise DomainError(
                     "RETRYABLE_DATABASE_ERROR", "Approval review read budget exceeded", 503
                 )
-            count = sum(item.state == "counted" for item in entries)
-            truncated = len(candidates) > APPROVAL_REVIEW_LIMIT
-            draft = PolicyApprovalReview.model_construct(
-                query=query,
-                source_id=source.id,
-                requirements=requirements,
-                as_of=now,
-                truncated=truncated,
-                entries=tuple(entries),
-                qualifying_signers=count,
-                outcome="minimum_met"
-                if count >= requirements.minimum_distinct_approvers
-                else "unknown"
-                if truncated
-                else "minimum_not_met",
-                fingerprint="0" * 64,
-            )
-            return PolicyApprovalReview.model_validate(
-                {
-                    **draft.model_dump(mode="json"),
-                    "fingerprint": approval_fingerprint(
-                        "review_result", draft, exclude={"fingerprint", "as_of"}
-                    ),
-                }
-            )
+            return result
         except DBAPIError as error:
             code = database_failure(error)
             raise DomainError(

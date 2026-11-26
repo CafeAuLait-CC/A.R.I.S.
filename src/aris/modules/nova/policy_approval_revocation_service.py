@@ -25,6 +25,7 @@ from aris.modules.nova.policy_approval_schemas import (
     approval_fingerprint,
 )
 from aris.modules.nova.policy_approval_service import PolicyApprovalService
+from aris.modules.nova.policy_catalog_repo import PolicyCatalogRepository
 from aris.modules.nova.policy_catalog_service import GLOBAL_SCOPE
 
 
@@ -131,6 +132,8 @@ class PolicyApprovalRevocationService:
         request = RevokePolicySourceApproval.model_validate(request.model_dump(mode="json"))
         transaction_budget(db, 100, 1000, 5000)
         with transaction_savepoint(db):
+            self._current(db, execution, request)
+            PolicyCatalogRepository(db).lock_source(request.source)
             self._current(db, execution, request)
             actor = ActorContext(actor_id=execution.actor_id, request_id=execution.request_id)
             approval = self._original(db, actor, request)

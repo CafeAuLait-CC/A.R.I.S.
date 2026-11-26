@@ -31,6 +31,7 @@ from aris.modules.nova.policy_approval_schemas import (
     StoredPolicyApproval,
     approval_fingerprint,
 )
+from aris.modules.nova.policy_catalog_repo import PolicyCatalogRepository
 from aris.modules.nova.policy_catalog_schemas import PolicySourceReference, PolicySourceView
 from aris.modules.nova.policy_catalog_service import GLOBAL_SCOPE, PolicyCatalogService
 from aris.modules.nova.policy_history_record_schemas import HistoricalReviewDetailQuery
@@ -262,6 +263,8 @@ class PolicyApprovalService:
         request = ApprovePolicySource.model_validate(request.model_dump(mode="json"))
         transaction_budget(db, 100, 1000, 8000)
         with transaction_savepoint(db):
+            self._execution_current(db, execution, request)
+            PolicyCatalogRepository(db).lock_source(request.source)
             self._execution_current(db, execution, request)
             actor = ActorContext(actor_id=execution.actor_id, request_id=execution.request_id)
             preview = self.preview(actor, request)

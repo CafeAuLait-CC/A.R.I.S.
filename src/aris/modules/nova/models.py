@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -66,6 +67,33 @@ class ReservationEvent(Base):
     actor: Mapped[str] = mapped_column(String(128))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class PolicyPublicationRow(Base):
+    __tablename__ = "policy_publications"
+    __table_args__ = (
+        UniqueConstraint("namespace", "name", "revision", name="uq_policy_publication_revision"),
+        UniqueConstraint("command_id", name="uq_policy_publication_command"),
+        CheckConstraint("revision>0 AND source_version>0", name="ck_policy_publication_revision"),
+        CheckConstraint(
+            "length(fingerprint)=64 AND length(source_fingerprint)=64 "
+            "AND length(canonical_publication)>0 AND length(canonical_publication)<=65536",
+            name="ck_policy_publication_size",
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    namespace: Mapped[str] = mapped_column(String(128))
+    name: Mapped[str] = mapped_column(String(64))
+    revision: Mapped[int] = mapped_column(BigInteger)
+    source_id: Mapped[str] = mapped_column(ForeignKey("policy_versions.id"))
+    source_version: Mapped[int] = mapped_column(Integer)
+    source_fingerprint: Mapped[str] = mapped_column(String(64))
+    previous_id: Mapped[str | None] = mapped_column(ForeignKey("policy_publications.id"))
+    published_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    command_id: Mapped[str] = mapped_column(ForeignKey("commands.id"))
+    published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    canonical_publication: Mapped[str] = mapped_column(Text)
 
 
 class PolicySourceVersion(Base):
