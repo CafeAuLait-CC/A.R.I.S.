@@ -16,8 +16,8 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
   function clear() {
     version++;data=null;busy=false;
     if(fields)fields.clear();
-    ['policy-versions','policy-source-summary','policy-sample-nodes','policy-publication-history','policy-approval-history'].forEach(id=>$(id).replaceChildren());
-    ['policy-detail','policy-samples','policy-publication','policy-history','policy-editor','policy-own-approvals'].forEach(id=>$(id).hidden=true);
+    ['policy-versions','policy-source-summary','policy-sample-nodes','policy-publication-history','policy-approval-history','policy-current-usage-results'].forEach(id=>$(id).replaceChildren());
+    ['policy-detail','policy-samples','policy-publication','policy-history','policy-editor','policy-own-approvals','policy-current-usage'].forEach(id=>$(id).hidden=true);
     $('policy-current').textContent='';$('policy-source-json').textContent='';message('');controls();
   }
   function errorText(error) {
@@ -84,10 +84,12 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
         return;
       }
       data={access,name,selected:null,current:null,nodes:new Map(),preparedApproval:null,preparedPublication:null,editor:null,approvalVersion:0};
-      $('policy-sample-nodes').replaceChildren();$('policy-approval-history').replaceChildren();['policy-detail','policy-editor','policy-samples','policy-own-approvals'].forEach(id=>$(id).hidden=true);
+      $('policy-sample-nodes').replaceChildren();$('policy-approval-history').replaceChildren();$('policy-current-usage-results').replaceChildren();['policy-detail','policy-editor','policy-samples','policy-own-approvals','policy-current-usage'].forEach(id=>$(id).hidden=true);
       const [page,published]=await Promise.all([read('catalog',{name,limit:20}),access.can_publish?read('publications',{name,limit:10}):Promise.resolve(null)]);if(!valid(token,epoch))return;
       catalogue(page);
       data.current=published?.current || null;
+      $('policy-current-usage').hidden=!data.current || !access.current_usage_available;
+      $('policy-current-usage-note').textContent=data.current?'按当前试运行版本 '+data.current.source.version+'，仅核对本人的已记录进程驻留量。尚未计入短空档，完整剩余额度尚未评估。':'';
       $('policy-current').textContent=data.current?'当前试运行：版本 '+data.current.source.version+' · '+moment(data.current.published_at):access.can_publish?'尚未选择试运行版本。':'当前账号没有试运行发布权限。';
       $('policy-history').hidden=!access.can_publish;if(published)publicationHistory(published);
       const selected=preferred || (data.current?{reference:data.current.source,fingerprint:data.current.source_fingerprint}:page.versions.length?{reference:page.versions[page.versions.length-1].reference,fingerprint:page.versions[page.versions.length-1].fingerprint}:null);
@@ -130,6 +132,27 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
     if(busy || held() || !data?.nextApproval)return;
     const token=version,epoch=session().epoch;busy=true;controls();
     try{await loadApprovals(token,epoch,true);}catch(error){if(valid(token,epoch))message(errorText(error),true);}finally{if(valid(token,epoch)){busy=false;controls();}}
+  }
+  async function currentUsage() {
+    if(busy || held() || !data?.current || !data.access.current_usage_available)return;
+    const token=version,epoch=session().epoch;busy=true;controls();$('policy-current-usage-results').replaceChildren();
+    $('policy-current-usage-note').textContent='正在核对当前周已记录用量…';
+    try {
+      const values=await Promise.all(data.access.nodes.map(node_id=>read('current_usage',{name:data.name,node_id,expected_current:data.current.reference})));
+      if(!valid(token,epoch))return;
+      const hours=value=>Number(value.numerator)/Number(value.denominator)/3600;
+      for(const value of values) {
+        const card=text('section',undefined,'policy-sample-node');card.append(text('h3',value.node_id));
+        const amount=value.recorded_weighted_gpu_seconds,summary=text('dl',undefined,'policy-rules');
+        summary.append(text('dt','已记录用量'),text('dd',amount?hours(amount).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时':'暂不可评估'));
+        summary.append(text('dt','当前周额度'),text('dd',value.limit?.kind==='limited'?value.limit.gpu_seconds/3600+' GPU 小时':value.limit?.kind==='unlimited'?'不限额':'待评估'));
+        summary.append(text('dt','完整剩余额度'),text('dd','尚未评估'));card.append(summary);
+        const explanation={RECORDED_LOWER_BOUND_ONLY:'已记录部分低于额度；这不代表完整用量或可预约结论。',RECORDED_LIMIT_REACHED:'已记录部分已达到额度；试运行尚未实施预约限制。',QUOTA_UNLIMITED:'当前规则未设使用额度上限。',USAGE_METHOD_MISMATCH:'记录使用了不同的计时方法，暂不比较额度。',ROLE_OVERRIDES_NOT_EVALUATED:'此规则还包含角色例外，暂不比较额度。',PERIOD_JUST_STARTED:'新周期刚开始，稍后可再次核对。'};
+        card.append(text('p',explanation[value.reason] || '暂不可评估。','muted small'),text('small','核对于 '+moment(value.assessed_at),'muted'));$('policy-current-usage-results').append(card);
+      }
+      $('policy-current-usage-note').textContent='仅按当前试运行版本核对本人的已记录进程驻留量。尚未计入短空档，不扣减配额或改变预约规则。';
+    }catch(error){if(valid(token,epoch)){$('policy-current-usage-results').replaceChildren();$('policy-current-usage-note').textContent=errorText(error);}}
+    finally{if(valid(token,epoch)){busy=false;controls();}}
   }
   async function loadSamples(token,epoch) {
     const spec=data.selected.source.spec;
@@ -199,6 +222,7 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
   $('policy-more').addEventListener('click',()=>open({appendVersions:true}));
   $('policy-history-more').addEventListener('click',()=>open({appendHistory:true}));
   $('policy-approval-more').addEventListener('click',moreApprovals);
+  $('policy-check-current-usage').addEventListener('click',currentUsage);
   $('policy-publish').addEventListener('click',()=>choose(data?.preparedPublication));
   $('policy-approve').addEventListener('click',()=>choose(data?.preparedApproval));
   function startDraft(source) {

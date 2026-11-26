@@ -384,3 +384,33 @@ def test_postgresql_history_is_select_only_and_rechecks_current_permissions(
             output="csv",
         )
     assert denied.value.code == "PERMISSION_DENIED"
+
+
+def test_model_totals_preserve_methods_own_scope_and_recheck_after_snapshot(readings, monkeypatch):
+    from aris.modules.lyra.ledger_schemas import UsageLedgerHead
+
+    state, (original, actor, other, ids), _ = readings
+    reader = IndexedUsageHistoryService(original.sessions, clock=original.clock)
+    before = counts(state)
+    result = reader.model_totals(actor, selection())
+    assert result.recorded_microseconds == 30000000
+    assert len(result.amounts) == 1 and result.amounts[0].posting_configuration_fingerprint
+    assert result.owner_id == actor.actor_id and str(other) not in result.model_dump_json()
+    assert result.source_coverage == "unknown" and not result.quota_usage_available
+    assert counts(state) == before
+    empty = reader.model_totals(
+        actor, selection(snapshot=UsageLedgerHead(node_id="node-a", revision=0))
+    )
+    assert empty.recorded_microseconds == 0 and empty.total_usage_microseconds is None
+    actual = reader._authorized_read
+
+    def revoke_after_snapshot(*args, **kwargs):
+        value = actual(*args, **kwargs)
+        with reader.sessions.begin() as db:
+            db.execute(delete(RoleBinding).where(RoleBinding.id == ids["binding"]))
+        return value
+
+    monkeypatch.setattr(reader, "_authorized_read", revoke_after_snapshot)
+    with pytest.raises(DomainError) as denied:
+        reader.model_totals(actor, selection())
+    assert denied.value.code == "PERMISSION_DENIED"

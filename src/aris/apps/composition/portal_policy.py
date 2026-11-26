@@ -14,7 +14,9 @@ from aris.core.commands.service import DatabaseCommand
 from aris.core.contracts import DomainError
 from aris.interfaces.policy.history import PolicyHistoricalUsage
 from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
+from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.quota_evidence_service import HistoricalQuotaEvidenceService
+from aris.modules.nova.current_policy_usage import CurrentPolicyUsageService
 from aris.modules.nova.policy_approval_commands import (
     ApprovePolicySourceCommand,
     RevokePolicySourceApprovalCommand,
@@ -109,6 +111,14 @@ def build_portal_policy(
             config,
             PolicyHistoricalUsage(assessments, evidence, requirements.history.nodes),
             publications,
+            current_usage=CurrentPolicyUsageService(
+                publications,
+                IndexedUsageHistoryService(sessions, clock=clock),
+                config.current_usage_nodes,
+                clock=clock,
+            )
+            if config.current_usage_nodes
+            else None,
         ),
         commands=tuple(
             _NamedPolicyCommand(command, config.names)

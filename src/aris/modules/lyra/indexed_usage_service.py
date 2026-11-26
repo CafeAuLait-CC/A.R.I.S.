@@ -6,6 +6,7 @@ from time import monotonic
 from typing import Literal, TypeVar
 from uuid import UUID
 
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -29,6 +30,7 @@ from aris.modules.lyra.ledger_segment_schemas import (
 )
 from aris.modules.lyra.ledger_window_read import LedgerWindowQuery, LedgerWindowRead
 from aris.modules.lyra.ledger_window_service import LedgerWindowReader
+from aris.modules.lyra.recorded_model_totals import RecordedModelTotals, recorded_model_totals
 from aris.modules.lyra.usage_history import UsageHistory, UsageHistoryQuery
 from aris.modules.lyra.usage_history_service import UsageHistoryService
 
@@ -48,6 +50,39 @@ class IndexedUsageHistoryService(UsageHistoryService):
     ) -> None:
         super().__init__(sessions, clock=clock, timeout_ms=timeout_ms)
         self.index_configuration = index_configuration
+
+    def model_totals(self, actor: ActorContext, query: UsageHistoryQuery) -> RecordedModelTotals:
+        """Public own-only model evidence, with a fresh authorization after its snapshot."""
+        actor = ActorContext.model_validate(actor.model_dump(mode="json"))
+        query = UsageHistoryQuery.model_validate(query.model_dump(mode="json"))
+        deadline = monotonic() + self.timeout_ms / 1000
+        try:
+            with self.sessions() as db:
+                if db.get_bind().dialect.name == "postgresql":
+                    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+                result = self._authorized_read(
+                    db,
+                    actor,
+                    query,
+                    mode="mine",
+                    owner_id=None,
+                    reduce=lambda view: recorded_model_totals(query, view),
+                )
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, self.timeout_ms)
+                self.access.require_in_transaction(db, self.access_request(actor, query, "mine"))
+            if monotonic() >= deadline:
+                raise DomainError(
+                    "RETRYABLE_DATABASE_ERROR", "Model total read budget exceeded", 503
+                )
+            return result
+        except DBAPIError as error:
+            code = database_failure(error)
+            raise DomainError(
+                code if code == "RETRYABLE_DATABASE_ERROR" else "DEPENDENCY_UNAVAILABLE",
+                "Recorded model database is unavailable",
+                503,
+            ) from None
 
     def _window_in_transaction(
         self,

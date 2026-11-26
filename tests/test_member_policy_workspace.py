@@ -1,17 +1,30 @@
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 
 from aris.apps.api.main import create_app
 from aris.apps.composition.members import MemberRuntimeConfig, build_member_components
 from aris.apps.composition.portal_policy import POLICY_PORTAL_COMMANDS
 from aris.core.access.models import ExternalIdentity, Permission, Role, RoleBinding, RolePermission
+from aris.core.contracts import DomainError
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicyConfig
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
+from aris.modules.lyra.ledger_schemas import UsageLedgerHead
+from aris.modules.lyra.recorded_model_totals import RecordedModelAmount, RecordedModelTotals
+from aris.modules.nova.current_policy_usage import (
+    CurrentPolicyUsageQuery,
+    CurrentPolicyUsageService,
+    CurrentUsageNode,
+    assess_current_recorded_usage,
+)
+from aris.modules.nova.policy_source import compile_policy
+from aris.modules.nova.policy_units import policy_quota_window
 from tests.test_policy_publications import (
     adjustments,
     admin_state,
@@ -26,8 +39,10 @@ from tests.test_policy_publications import (
     history_state,
     history_surface,
     ledger,
+    propose,
     publication,
     publication_counts,
+    publish,
     recording,
     review_surface,
     windows,
@@ -376,3 +391,189 @@ def test_policy_workspace_rejects_no_csrf_foreign_names_and_current_permission_l
         assert denied.status_code == 403
         assert not client.get(paths.account + "/session").json()["policy_workspace_available"]
         assert publication_counts(p.publication) == (0, 0)
+
+
+def own_model_evidence(query, owner, method, amount=1000000):
+    draft = RecordedModelTotals.model_construct(
+        owner_id=owner,
+        query=query,
+        ledger=UsageLedgerHead(node_id=query.node_id, revision=1, fingerprint="a" * 64),
+        read_at=query.end_at + timedelta(seconds=1),
+        selection_fingerprint="b" * 64,
+        recorded_microseconds=amount,
+        amounts=(
+            RecordedModelAmount(
+                model="fixture GPU",
+                timing_fingerprint=method.expected_timing_fingerprint,
+                posting_configuration_fingerprint=method.expected_posting_configuration_fingerprint,
+                recorded_microseconds=amount,
+            ),
+        ),
+        fingerprint="0" * 64,
+    )
+    return RecordedModelTotals.model_validate(
+        {
+            **draft.model_dump(mode="json"),
+            "fingerprint": draft.content_fingerprint(),
+        }
+    )
+
+
+def test_current_trial_reads_own_server_period_and_rechecks_selected_version(
+    publication, monkeypatch
+):
+    p = publication
+    assert publish(p, propose(p)).state == "succeeded"
+    current = p.service.history(p.actor, p.query.source.name).current
+    source = p.service.catalog.exact(p.actor, current.source).source
+    method = CurrentUsageNode(
+        node_id=source.spec.quota.node_limits[0].node_id,
+        expected_timing_fingerprint="c" * 64,
+        expected_posting_configuration_fingerprint="d" * 64,
+    )
+    seen = []
+
+    def read(actor, query):
+        seen.append((actor, query))
+        return own_model_evidence(query, actor.actor_id, method)
+
+    usage = CurrentPolicyUsageService(
+        p.service, SimpleNamespace(model_totals=read), (method,), clock=p.service.catalog.clock
+    )
+    query = CurrentPolicyUsageQuery(
+        name=current.source.name, node_id=method.node_id, expected_current=current.reference
+    )
+    result = usage.read(p.actor, query)
+    assert seen[0][0] == p.actor and result.owner_id == p.actor.actor_id
+    assert seen[0][1].snapshot is None and seen[0][1].start_at == result.period.start_at
+    assert not result.admission_authorized and not result.quota_usage_available
+    assert result.remaining_gpu_seconds is None
+    assert result.reason == "RECORDED_LOWER_BOUND_ONLY" and result.limit is not None
+    with pytest.raises(ValidationError):
+        CurrentPolicyUsageQuery.model_validate({**query.model_dump(), "owner_id": uuid4()})
+    original = p.service.history
+    calls = []
+
+    def changed(*args, **kwargs):
+        value = original(*args, **kwargs)
+        calls.append(1)
+        return value if len(calls) == 1 else value.model_copy(update={"current": None})
+
+    monkeypatch.setattr(p.service, "history", changed)
+    with pytest.raises(DomainError) as denied:
+        usage.read(p.actor, query)
+    assert denied.value.code == "CONFLICT"
+
+
+def test_current_recorded_calculation_is_exact_and_never_invents_remaining_quota(publication):
+    from aris.modules.lyra.usage_history import UsageHistoryQuery
+
+    p = publication
+    assert publish(p, propose(p)).state == "succeeded"
+    current = p.service.history(p.actor, p.query.source.name).current
+    source = p.service.catalog.exact(p.actor, current.source).source
+    compiled = compile_policy(
+        source.model_copy(update={"spec": source.spec.model_copy(update={"role_overrides": ()})})
+    )
+    # Synthetic source identity for a pure calculator; this is no stored publication.
+    current = current.model_copy(update={"source_fingerprint": compiled.fingerprint})
+    at = p.service.catalog.clock()
+    period = policy_quota_window(compiled.source.spec, at)
+    method = CurrentUsageNode(
+        node_id=compiled.source.spec.quota.node_limits[0].node_id,
+        expected_timing_fingerprint="c" * 64,
+        expected_posting_configuration_fingerprint="d" * 64,
+    )
+    query = UsageHistoryQuery(
+        node_id=method.node_id,
+        start_at=period.start_at,
+        end_at=at,
+        timezone=compiled.source.spec.timezone,
+    )
+    evidence = own_model_evidence(query, p.actor.actor_id, method)
+    result = assess_current_recorded_usage(compiled, current, p.actor, method, at, evidence)
+    assert (
+        result.recorded_weighted_gpu_seconds.numerator,
+        result.recorded_weighted_gpu_seconds.denominator,
+    ) == (1, 3)
+    assert result.state == "recorded_below_limit" and result.remaining_gpu_seconds is None
+    large = own_model_evidence(query, p.actor.actor_id, method, amount=500 * 86400 * 1000000)
+    assert (
+        assess_current_recorded_usage(compiled, current, p.actor, method, at, large).state
+        == "recorded_limit_reached"
+    )
+    wrong = method.model_copy(update={"expected_timing_fingerprint": "f" * 64})
+    mismatch = assess_current_recorded_usage(compiled, current, p.actor, wrong, at, evidence)
+    assert mismatch.state == "not_evaluated" and mismatch.recorded_weighted_gpu_seconds is None
+    from aris.modules.nova.policy_schemas import GpuAllocationPolicy
+
+    rules = compiled.source.model_dump(mode="json")
+    rules["spec"]["role_overrides"] = [
+        {
+            "role": "fixture-reviewer",
+            "priority": 1,
+            "limits": {"quota_limit": {"kind": "limited", "gpu_seconds": 2}},
+        }
+    ]
+    role_source = compile_policy(GpuAllocationPolicy.model_validate(rules))
+    unknown_role = assess_current_recorded_usage(
+        role_source,
+        current.model_copy(update={"source_fingerprint": role_source.fingerprint}),
+        p.actor,
+        method,
+        at,
+        evidence,
+    )
+    assert unknown_role.reason == "ROLE_OVERRIDES_NOT_EVALUATED" and unknown_role.limit is None
+    with pytest.raises(DomainError, match="selection differs"):
+        assess_current_recorded_usage(
+            compiled, current, p.actor, method, at, own_model_evidence(query, uuid4(), method)
+        )
+
+
+def test_current_usage_uses_existing_session_route_without_client_owner_or_period(policy_portal):
+    p = policy_portal
+    assert publish(p.publication, propose(p.publication)).state == "succeeded"
+    current = p.publication.service.history(
+        p.publication.actor, p.publication.query.source.name
+    ).current
+    history_node = p.config.policy_workspace.publication.review.approval.history.nodes[0]
+    method = CurrentUsageNode(
+        node_id=history_node.node_id,
+        expected_timing_fingerprint=history_node.expected_timing_fingerprint,
+        expected_posting_configuration_fingerprint="d" * 64,
+    )
+    p.config = p.config.model_copy(
+        update={
+            "policy_workspace": p.config.policy_workspace.model_copy(
+                update={"current_usage_nodes": (method,)}
+            )
+        }
+    )
+    p.graph = build_member_components(
+        p.publication.service.sessions,
+        p.settings,
+        p.slack,
+        p.config,
+        clock=p.publication.service.catalog.clock,
+    )
+    with TestClient(app_for(p, True)) as client:
+        headers = sign_in(client, p, PUBLIC_PATHS)
+        query = {
+            "name": current.source.name,
+            "node_id": method.node_id,
+            "expected_current": current.reference.model_dump(mode="json"),
+        }
+        response = read(client, PUBLIC_PATHS, headers, "current_usage", query)
+        assert response.status_code == 200, response.text
+        assert response.json()["owner_id"] == str(p.publication.actor.actor_id)
+        assert not response.json()["admission_authorized"]
+        assert response.json()["remaining_gpu_seconds"] is None
+        for extra in ({"owner_id": str(uuid4())}, {"period_at": "2026-01-01T00:00:00Z"}):
+            assert (
+                read(client, PUBLIC_PATHS, headers, "current_usage", {**query, **extra}).status_code
+                == 422
+            )
+        with p.publication.service.sessions.begin() as db:
+            db.execute(delete(RoleBinding).where(RoleBinding.id == p.publication.binding))
+        assert read(client, PUBLIC_PATHS, headers, "current_usage", query).status_code == 403

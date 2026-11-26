@@ -17,6 +17,11 @@ from aris.interfaces.policy.history import (
     PolicyHistoryReviewInput,
     PolicyHistoryWindowsInput,
 )
+from aris.modules.nova.current_policy_usage import (
+    CurrentPolicyUsageQuery,
+    CurrentPolicyUsageService,
+    CurrentUsageNode,
+)
 from aris.modules.nova.policy_approval_schemas import (
     ApprovePolicySource,
     PolicyApprovalListQuery,
@@ -48,6 +53,7 @@ class PortalPolicyConfig(PolicyContract):
     names: tuple[PolicyName, ...] = Field(min_length=1, max_length=32)
     publication: PolicyPublicationRequirements
     initial_source: GpuAllocationPolicy | None = None
+    current_usage_nodes: tuple[CurrentUsageNode, ...] = Field(default=(), max_length=8)
 
     @model_validator(mode="after")
     def one_boundary(self) -> "PortalPolicyConfig":
@@ -55,6 +61,16 @@ class PortalPolicyConfig(PolicyContract):
             self.initial_source is not None and self.initial_source.metadata.name not in self.names
         ):
             raise ValueError("policy workspace names must be unique and contain its initial draft")
+        configured = {node.node_id: node for node in self.publication.review.approval.history.nodes}
+        if len({node.node_id for node in self.current_usage_nodes}) != len(
+            self.current_usage_nodes
+        ) or any(
+            node.node_id not in configured
+            or node.expected_timing_fingerprint
+            != configured[node.node_id].expected_timing_fingerprint
+            for node in self.current_usage_nodes
+        ):
+            raise ValueError("Current usage methods must match the workspace's historical nodes")
         return self
 
 
@@ -71,6 +87,7 @@ class PortalPolicyInput(PolicyContract):
         "approvals",
         "publications",
         "prepare_publication",
+        "current_usage",
     ]
     query: dict[str, JsonValue] = Field(default_factory=dict)
 
@@ -107,6 +124,7 @@ class PortalPolicyStatus(PolicyContract):
     publication_requirements_fingerprint: str
     implementation_ref: str
     minimum_approvers: int
+    current_usage_available: bool = False
     initial_source: GpuAllocationPolicy | None = None
     mode: Literal["shadow"] = "shadow"
 
@@ -118,6 +136,8 @@ class PortalPolicySurface:
         config: PortalPolicyConfig,
         history: PolicyHistoricalUsage,
         publications: PolicyPublicationService,
+        *,
+        current_usage: CurrentPolicyUsageService | None = None,
     ) -> None:
         if (
             login.namespace != config.publication.review.namespace
@@ -135,6 +155,11 @@ class PortalPolicySurface:
         self.catalog = publications.catalog
         self.approvals = publications.reviews.approvals
         self.records = self.approvals.history
+        if (current_usage is None) != (not config.current_usage_nodes) or (
+            current_usage is not None and current_usage.publications is not publications
+        ):
+            raise ValueError("Current usage requires the same configured shadow channel")
+        self.current_usage = current_usage
 
     def _permission(self, db: Session, actor: ActorContext, name: str) -> bool:
         try:
@@ -179,6 +204,8 @@ class PortalPolicySurface:
                 publication_requirements_fingerprint=self.config.publication.fingerprint,
                 implementation_ref=self.records.configuration.implementation_ref,
                 minimum_approvers=self.config.publication.review.minimum_distinct_approvers,
+                current_usage_available=self.current_usage is not None
+                and self._permission(db, actor, "policy.publish"),
                 initial_source=compile_policy(self.config.initial_source).source
                 if self.config.initial_source is not None
                 else None,
@@ -320,6 +347,12 @@ class PortalPolicySurface:
             return self.publications.history(
                 actor, history.name, before=history.before_revision, limit=history.limit
             )
+        if action == "current_usage":
+            current_query = CurrentPolicyUsageQuery.model_validate(data)
+            self._name(current_query.name)
+            if self.current_usage is None:
+                raise DomainError("NOT_FOUND", "Current usage is not configured", 404)
+            return self.current_usage.read(actor, current_query)
         publication = PolicyPublicationQuery.model_validate(data)
         self._name(publication.source.name)
         publication_preview = self.publications.preview(actor, publication)
