@@ -1,4 +1,5 @@
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -12,6 +13,8 @@ from aris.modules.lyra.coverage_stream_service import CoverageStreamService
 from aris.modules.lyra.current_period_repo import CurrentPeriodCoverageRepository
 from aris.modules.lyra.current_period_schemas import CurrentPeriodCoverageRequest
 from aris.modules.lyra.current_period_service import CurrentPeriodCoverageService
+from aris.modules.lyra.daily_session_occupancy import DailySessionOccupancy
+from aris.modules.lyra.session_occupancy import SessionOccupancyRule
 from aris.modules.lyra.window_schemas import UsageWindowQuery
 from tests.test_administration import NOW
 from tests.test_coverage_streams import (
@@ -152,3 +155,54 @@ def test_current_period_rechecks_current_authority_after_reading_its_fixed_journ
         with pytest.raises(DomainError) as error:
             reader.read(actor, request)
         assert error.value.code == "PERMISSION_DENIED"
+
+
+def test_current_period_binds_session_evidence_and_keeps_unavailable_separate_from_zero(fragments):
+    _, state, stream, initial, reader, request, actor, _, _ = setup(fragments)
+    state.writer.record(POST, state.incoming)
+    first = stream.advance(CONTEXT, incoming(initial))
+    final = stream.advance(CONTEXT, incoming(first.state))
+    selected = []
+
+    def read_sessions(subject, query, **kwargs):
+        selected.append((subject, query))
+        assert kwargs["deadline"] > 0
+        return DailySessionOccupancy(
+            start_at=query.query.start_at,
+            end_at=query.query.end_at,
+            rule=SessionOccupancyRule(),
+            adjacent_context_loaded=True,
+            history_fingerprint="a" * 64,
+            evidence_fingerprint="b" * 64,
+            recorded_microseconds=30_000_000,
+            unverified_gap_microseconds=0,
+            retained_gaps=(),
+        )
+
+    reader.current_sessions = SimpleNamespace(read=read_sessions)
+    result = reader.read(actor, request)
+    assert selected[0][0] == actor
+    assert selected[0][1].origin_fingerprint == final.state.position.fingerprint
+    assert selected[0][1].query.end_at == final.state.position.covered_until
+    assert result.verified_short_gaps_included
+    assert result.own_verified_retained_gap_microseconds == 0
+    assert result.own_verified_session_microseconds == 30_000_000
+    assert result.session_evidence_state == "assessed" and not result.quota_usage_available
+
+    def unavailable(*args, **kwargs):
+        raise DomainError("DEPENDENCY_UNAVAILABLE", "Session source unavailable", 503)
+
+    reader.current_sessions = SimpleNamespace(read=unavailable)
+    partial = reader.read(actor, request)
+    assert partial.own_verified_microseconds == result.own_verified_microseconds
+    assert partial.own_verified_retained_gap_microseconds is None
+    assert partial.own_verified_session_microseconds is None
+    assert partial.session_evidence_state == "not_assessed"
+
+    def denied(*args, **kwargs):
+        raise DomainError("PERMISSION_DENIED", "Current authority was revoked", 403)
+
+    reader.current_sessions = SimpleNamespace(read=denied)
+    with pytest.raises(DomainError) as error:
+        reader.read(actor, request)
+    assert error.value.code == "PERMISSION_DENIED"

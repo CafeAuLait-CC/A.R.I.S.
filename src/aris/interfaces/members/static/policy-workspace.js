@@ -155,16 +155,21 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
         }
         const coverage=value.period_coverage;
         if(coverage) {
+          if(coverage.verified_short_gaps_included) {
+            const duration=time=>time===null?'暂不可评估':(time/3600000000).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时';
+            summary.append(text('dt','核实短空档'),text('dd',duration(coverage.own_verified_retained_gap_microseconds)),text('dt','已核实会话占用'),text('dd',duration(coverage.own_verified_session_microseconds)));
+          }
           const known=coverage.known_gpu_microseconds,total=known+coverage.unknown_gpu_microseconds+coverage.uncovered_gpu_microseconds+coverage.pending_gpu_microseconds;
           const labels=['本周节点采样覆盖 '+(total?Math.floor(known*1000/total)/10:0)+'%'];
           for(const [field,label] of [['pending_gpu_microseconds','待整理'],['unknown_gpu_microseconds','未知'],['uncovered_gpu_microseconds','未覆盖']])if(coverage[field]>0)labels.push(label+' '+(coverage[field]/3600000000).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时');
           if(coverage.requires_review)labels.push('部分来源需要核对');
+          if(coverage.session_evidence_state==='partial')labels.push('部分短空档仍待核实');
           card.append(text('p',labels.join(' · '),'muted small'));
         }
         const explanation={RECORDED_LOWER_BOUND_ONLY:'已记录部分低于额度；这不代表完整用量或可预约结论。',RECORDED_LIMIT_REACHED:'已记录部分已达到额度；试运行尚未实施预约限制。',QUOTA_UNLIMITED:'当前规则未设使用额度上限。',USAGE_METHOD_MISMATCH:'记录使用了不同的计时方法，暂不比较额度。',ROLE_OVERRIDES_NOT_EVALUATED:'此规则还包含角色例外，暂不比较额度。',PERIOD_JUST_STARTED:'新周期刚开始，稍后可再次核对。'};
         card.append(text('p',explanation[value.reason] || '暂不可评估。','muted small'),text('small','核对于 '+moment(value.assessed_at),'muted'));$('policy-current-usage-results').append(card);
       }
-      $('policy-current-usage-note').textContent='仅按当前试运行版本核对本人的已记录进程驻留量。尚未计入短空档，不扣减配额或改变预约规则。';
+      $('policy-current-usage-note').textContent=values.some(value=>value.period_coverage?.verified_short_gaps_included)?'已记录量为进程驻留；核实短空档和会话占用另列。不扣减配额或改变预约规则。':'仅按当前试运行版本核对本人的已记录进程驻留量。尚未计入短空档，不扣减配额或改变预约规则。';
     }catch(error){if(valid(token,epoch)){$('policy-current-usage-results').replaceChildren();$('policy-current-usage-note').textContent=errorText(error);}}
     finally{if(valid(token,epoch)){busy=false;controls();}}
   }

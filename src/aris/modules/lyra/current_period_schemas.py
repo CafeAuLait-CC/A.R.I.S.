@@ -64,6 +64,9 @@ class CurrentCoveragePart(IntervalContract):
     uncovered_gpu_microseconds: int = Field(ge=0, strict=True)
     pending_gpu_microseconds: int = Field(ge=0, strict=True)
     requires_review: bool = Field(strict=True)
+    own_verified_retained_gap_microseconds: int | None = Field(default=None, ge=0, strict=True)
+    gap_assessment_complete: bool | None = Field(default=None, strict=True)
+    session_evidence_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @model_validator(mode="after")
     def source_and_time(self) -> "CurrentCoveragePart":
@@ -80,6 +83,11 @@ class CurrentCoveragePart(IntervalContract):
                     or self.uncovered_gpu_microseconds
                 )
             )
+            or (self.own_verified_retained_gap_microseconds is None)
+            != (self.gap_assessment_complete is None)
+            or (self.own_verified_retained_gap_microseconds is None)
+            != (self.session_evidence_fingerprint is None)
+            or (self.source_fingerprint is None and self.session_evidence_fingerprint is not None)
             or (
                 self.own_verified_microseconds is not None
                 and self.own_verified_microseconds > self.known_gpu_microseconds
@@ -95,7 +103,10 @@ class CurrentPeriodCoverage(IntervalContract):
     )
     quota_usage_available: Literal[False] = False
     current_identity_applied: Literal[False] = False
-    verified_short_gaps_included: Literal[False] = False
+    verified_short_gaps_included: bool = Field(default=False, strict=True)
+    session_evidence_state: Literal["not_assessed", "partial", "assessed"] = "not_assessed"
+    own_verified_retained_gap_microseconds: int | None = Field(default=None, ge=0, strict=True)
+    own_verified_session_microseconds: int | None = Field(default=None, ge=0, strict=True)
     query: UsageWindowQuery
     configuration_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     gpu_count: int = Field(ge=1, le=128, strict=True)
@@ -118,6 +129,7 @@ class CurrentPeriodCoverage(IntervalContract):
     def exact_partition(self) -> "CurrentPeriodCoverage":
         position = self.query.start_at
         amounts = []
+        gaps = []
         for part in self.parts:
             if part.start_at != position or part.end_at > self.query.end_at:
                 raise ValueError("Current period parts must partition the selected time")
@@ -134,11 +146,31 @@ class CurrentPeriodCoverage(IntervalContract):
                 raise ValueError("Current period part has an incomplete GPU time partition")
             if part.own_verified_microseconds is not None:
                 amounts.append(part.own_verified_microseconds)
+            if part.own_verified_retained_gap_microseconds is not None:
+                gaps.append(part.own_verified_retained_gap_microseconds)
+                if (
+                    part.own_verified_microseconds or 0
+                ) + part.own_verified_retained_gap_microseconds > self.gpu_count * (
+                    (part.processed_until - part.start_at) // MICROSECOND
+                ):
+                    raise ValueError("Own session evidence exceeds the captured GPU time")
         if (
             self.query.owner_id is None
             or position != self.query.end_at
             or self.query.end_at > self.read_at
             or self.own_verified_microseconds != (sum(amounts) if amounts else None)
+            or self.own_verified_retained_gap_microseconds != (sum(gaps) if gaps else None)
+            or self.verified_short_gaps_included != bool(gaps)
+            or self.own_verified_session_microseconds
+            != (sum(amounts) + sum(gaps) if amounts and gaps else None)
+            or self.session_evidence_state
+            != (
+                "not_assessed"
+                if not gaps
+                else "assessed"
+                if all(part.gap_assessment_complete is True for part in self.parts)
+                else "partial"
+            )
             or any(
                 getattr(self, name) != sum(getattr(part, name) for part in self.parts)
                 for name in (

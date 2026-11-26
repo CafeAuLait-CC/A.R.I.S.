@@ -11,13 +11,20 @@ from sqlalchemy import delete, event, select, text, update
 from sqlalchemy.orm import sessionmaker
 
 from aris.apps.api.main import create_app
+from aris.core.access.models import RoleBinding
 from aris.core.contracts import DomainError
 from aris.interfaces.slack.config import SlackSettings
 from aris.modules.lyra.continuous_usage import continuous_usage_history
+from aris.modules.lyra.current_session_service import (
+    CapturedSessionRequest,
+    CurrentCapturedSessionService,
+)
 from aris.modules.lyra.daily_session_occupancy import clip_session_occupancy
+from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.session_occupancy import assess_gap_sources
 from aris.modules.lyra.session_occupancy_service import SessionOccupancyService
 from aris.modules.lyra.usage_history import UsageHistoryQuery
+from aris.modules.lyra.window_schemas import UsageWindowQuery
 from aris.modules.vega.models import AgentMessage, Node
 from aris.modules.vega.usage_archive_schemas import ArchivedUsageReference
 from aris.modules.vega.usage_span import (
@@ -199,7 +206,9 @@ def test_source_span_verifies_original_heartbeats_missing_sequences_and_cutoff(c
         reader.span_in_transaction(db, query)
 
 
-def test_session_quantity_uses_real_ledger_derivations_and_historical_mapping(readings, settings):
+def test_session_quantity_uses_real_ledger_derivations_and_historical_mapping(
+    readings, settings, monkeypatch
+):
     state, _, _ = readings
     assert (
         beat(
@@ -274,6 +283,22 @@ def test_session_quantity_uses_real_ledger_derivations_and_historical_mapping(re
         assert first.retained_gaps[-1].end_at == second.retained_gaps[0].start_at == midnight
         assert not first.adjacent_context_loaded and not second.adjacent_context_loaded
     assert counts(state) == before
+    captured_reader = CurrentCapturedSessionService(
+        IndexedUsageHistoryService(surface.history.sessions, clock=lambda: view.history.read_at),
+        service,
+        clock=lambda: view.history.read_at,
+    )
+    captured_request = CapturedSessionRequest(
+        query=UsageWindowQuery(node_id=query.node_id, start_at=midnight, end_at=query.end_at),
+        ledger=view.history.snapshot,
+        captured_at=view.history.read_at,
+        identity_revision=result.identity_revision,
+        origin_fingerprint=view.history.fingerprint,
+    )
+    clipped = captured_reader.read(actor, captured_request, deadline=monotonic() + 3)
+    assert clipped.retained_microseconds == 75_000_000
+    assert clipped.unverified_gap_microseconds == 0
+    assert clipped.start_at == midnight and clipped.end_at == query.end_at
     with TestClient(
         create_app(settings, SlackSettings(_env_file=None), usage_history=surface)
     ) as client:
@@ -332,6 +357,9 @@ def test_session_quantity_uses_real_ledger_derivations_and_historical_mapping(re
         assert client.post("/internal/usage/query", headers=headers, json=future).status_code == 422
     with surface.history.sessions.begin() as db:
         db.execute(delete(AgentMessage).where(AgentMessage.seq == 9))
+    partial = captured_reader.read(actor, captured_request, deadline=monotonic() + 3)
+    assert partial.retained_microseconds == 60_000_000
+    assert partial.unverified_gap_microseconds == 15_000_000
     with surface.history.sessions() as db:
         unverified = service.read_in_transaction(db, view, deadline=monotonic() + 3)
         assert (
@@ -343,3 +371,15 @@ def test_session_quantity_uses_real_ledger_derivations_and_historical_mapping(re
         second = clip_session_occupancy(view, unverified, midnight, view.history.end_at)
         assert first.unverified_gap_microseconds == second.unverified_gap_microseconds == 15000000
         assert first.retained_microseconds == 0 and second.retained_microseconds == 60000000
+    original = service.read_in_transaction
+
+    def revoked(db, *args, **kwargs):
+        value = original(db, *args, **kwargs)
+        with surface.history.sessions.begin() as changed:
+            changed.execute(delete(RoleBinding).where(RoleBinding.user_id == str(actor.actor_id)))
+        return value
+
+    monkeypatch.setattr(service, "read_in_transaction", revoked)
+    with pytest.raises(DomainError) as denied:
+        captured_reader.read(actor, captured_request, deadline=monotonic() + 3)
+    assert denied.value.code == "PERMISSION_DENIED"

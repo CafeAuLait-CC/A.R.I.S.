@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
 from time import monotonic
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -22,8 +23,15 @@ from aris.modules.lyra.current_period_schemas import (
     CurrentPeriodCoverage,
     CurrentPeriodCoverageRequest,
 )
+from aris.modules.lyra.current_session_service import (
+    CapturedSessionRequest,
+    CurrentCapturedSessionService,
+    captured_session_fingerprint,
+)
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
+from aris.modules.lyra.daily_session_occupancy import DailySessionOccupancy
 from aris.modules.lyra.recorded_usage import MICROSECOND
+from aris.modules.lyra.trace_consumer_schemas import trace_fingerprint
 from aris.modules.lyra.window_schemas import UsageWindowQuery
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 
@@ -41,6 +49,8 @@ def _part(
     unknown: int = 0,
     uncovered: int = 0,
     review: bool = False,
+    sessions: DailySessionOccupancy | None = None,
+    owner_id: UUID | None = None,
 ) -> CurrentCoveragePart:
     processed = processed or start
     return CurrentCoveragePart.model_validate(
@@ -56,16 +66,97 @@ def _part(
             "uncovered_gpu_microseconds": uncovered,
             "pending_gpu_microseconds": count * ((end - processed) // MICROSECOND),
             "requires_review": review,
+            **(
+                _session_fields(sessions, start, processed, owner_id, fingerprint)
+                if sessions is not None
+                else {}
+            ),
         }
+    )
+
+
+def _session_fields(
+    evidence: DailySessionOccupancy,
+    start: datetime,
+    end: datetime,
+    owner_id: UUID | None,
+    origin: str | None,
+) -> dict[str, int | bool | str]:
+    evidence = DailySessionOccupancy.model_validate(evidence.model_dump(mode="json"))
+    if (evidence.start_at, evidence.end_at) != (start, end) or owner_id is None or origin is None:
+        raise DomainError("CONFLICT", "Session evidence differs from its captured period", 409)
+    return {
+        "own_verified_retained_gap_microseconds": sum(
+            gap.microseconds for gap in evidence.retained_gaps if gap.owner_id == owner_id
+        ),
+        "gap_assessment_complete": evidence.adjacent_context_loaded
+        and evidence.unverified_gap_microseconds == 0,
+        "session_evidence_fingerprint": trace_fingerprint(
+            "current_period_session", origin + ":" + captured_session_fingerprint(evidence)
+        ),
+    }
+
+
+def _assemble(
+    query: UsageWindowQuery,
+    configuration_fingerprint: str,
+    count: int,
+    parts: tuple[CurrentCoveragePart, ...],
+    read_at: datetime,
+) -> CurrentPeriodCoverage:
+    amounts = [
+        part.own_verified_microseconds
+        for part in parts
+        if part.own_verified_microseconds is not None
+    ]
+    gaps = [
+        part.own_verified_retained_gap_microseconds
+        for part in parts
+        if part.own_verified_retained_gap_microseconds is not None
+    ]
+    draft = CurrentPeriodCoverage.model_construct(
+        query=query,
+        configuration_fingerprint=configuration_fingerprint,
+        gpu_count=count,
+        parts=parts,
+        own_verified_microseconds=sum(amounts) if amounts else None,
+        own_verified_retained_gap_microseconds=sum(gaps) if gaps else None,
+        own_verified_session_microseconds=sum(amounts) + sum(gaps) if amounts and gaps else None,
+        verified_short_gaps_included=bool(gaps),
+        session_evidence_state="not_assessed"
+        if not gaps
+        else "assessed"
+        if all(part.gap_assessment_complete is True for part in parts)
+        else "partial",
+        **{
+            name: sum(getattr(part, name) for part in parts)
+            for name in (
+                "known_gpu_microseconds",
+                "unknown_gpu_microseconds",
+                "uncovered_gpu_microseconds",
+                "pending_gpu_microseconds",
+            )
+        },
+        requires_review=any(part.requires_review for part in parts),
+        read_at=read_at,
+        fingerprint="0" * 64,
+    )
+    return CurrentPeriodCoverage.model_validate(
+        {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
     )
 
 
 class CurrentPeriodCoverageService:
     def __init__(
-        self, sessions: sessionmaker[Session], *, clock: Callable[[], datetime] | None = None
+        self,
+        sessions: sessionmaker[Session],
+        *,
+        clock: Callable[[], datetime] | None = None,
+        current_sessions: CurrentCapturedSessionService | None = None,
     ) -> None:
         self.sessions, self.access = sessions, AccessService(sessions)
         self.clock = clock or (lambda: datetime.now(UTC))
+        self.current_sessions = current_sessions
 
     def _read(
         self,
@@ -73,10 +164,11 @@ class CurrentPeriodCoverageService:
         actor: ActorContext,
         request: CurrentPeriodCoverageRequest,
         deadline: float,
-    ) -> CurrentPeriodCoverage:
+    ) -> tuple[CurrentPeriodCoverage, CapturedSessionRequest | None]:
         query, config = request.query, request.configuration
         count = len(config.gpu_uuids)
         parts = []
+        session_request = None
         periods = request.periods()
         snapshots = UsageWindowRepository(db)
         repository = CurrentPeriodCoverageRepository(db)
@@ -139,6 +231,8 @@ class CurrentPeriodCoverageService:
                         row.microseconds for row in durations if row.state == "uncovered"
                     ),
                     review=not saved.source_prefix_complete,
+                    sessions=saved.daily_session,
+                    owner_id=actor.actor_id,
                 )
             )
             if monotonic() >= deadline:
@@ -159,6 +253,10 @@ class CurrentPeriodCoverageService:
                 parts.append(_part(start, end, "current_day", count))
             else:
                 fragments = repository.fragments(state)
+                if not fragments:
+                    raise DomainError(
+                        "DEPENDENCY_UNAVAILABLE", "Captured day has no matching fragments", 503
+                    )
                 processed = min(end, state.position.covered_until)
                 own = known = unknown = uncovered = 0
                 for capture in fragments:
@@ -191,33 +289,27 @@ class CurrentPeriodCoverageService:
                         review=state.position.requires_rebuild,
                     )
                 )
-        amounts = [
-            part.own_verified_microseconds
-            for part in parts
-            if part.own_verified_microseconds is not None
-        ]
-        draft = CurrentPeriodCoverage.model_construct(
-            query=query.model_copy(update={"owner_id": actor.actor_id}),
-            configuration_fingerprint=config.fingerprint,
-            gpu_count=count,
-            parts=tuple(parts),
-            own_verified_microseconds=sum(amounts) if amounts else None,
-            **{
-                name: sum(getattr(part, name) for part in parts)
-                for name in (
-                    "known_gpu_microseconds",
-                    "unknown_gpu_microseconds",
-                    "uncovered_gpu_microseconds",
-                    "pending_gpu_microseconds",
-                )
-            },
-            requires_review=any(part.requires_review for part in parts),
-            read_at=self.clock(),
-            fingerprint="0" * 64,
-        )
-        return CurrentPeriodCoverage.model_validate(
-            {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
-        )
+                latest = fragments[-1].fragment
+                if not state.position.requires_rebuild:
+                    session_request = CapturedSessionRequest(
+                        query=UsageWindowQuery(
+                            node_id=query.node_id,
+                            start_at=start,
+                            end_at=processed,
+                            timezone=query.timezone,
+                        ),
+                        ledger=latest.ledger,
+                        captured_at=latest.read_at,
+                        identity_revision=latest.identity_revision,
+                        origin_fingerprint=state.position.fingerprint,
+                    )
+        return _assemble(
+            query.model_copy(update={"owner_id": actor.actor_id}),
+            config.fingerprint,
+            count,
+            tuple(parts),
+            self.clock(),
+        ), session_request
 
     def read(
         self, actor: ActorContext, request: CurrentPeriodCoverageRequest
@@ -238,7 +330,44 @@ class CurrentPeriodCoverageService:
                     db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
                 transaction_budget(db, 100, 1000, 10000)
                 self.access.require_in_transaction(db, access)
-                result = self._read(db, actor, request, deadline)
+                result, session_request = self._read(db, actor, request, deadline)
+            if session_request is not None and self.current_sessions is not None:
+                try:
+                    evidence = self.current_sessions.read(
+                        actor, session_request, deadline=min(deadline - 0.25, monotonic() + 6)
+                    )
+                except DomainError as error:
+                    if error.code not in {
+                        "RETRYABLE_DATABASE_ERROR",
+                        "DEPENDENCY_UNAVAILABLE",
+                        "USAGE_REPORT_TOO_LARGE",
+                    }:
+                        raise
+                else:
+                    if any(gap.owner_id != actor.actor_id for gap in evidence.retained_gaps):
+                        raise DomainError(
+                            "CONFLICT", "Captured own sessions contain another owner", 409
+                        )
+                    part = result.parts[-1]
+                    updated = CurrentCoveragePart.model_validate(
+                        {
+                            **part.model_dump(mode="json"),
+                            **_session_fields(
+                                evidence,
+                                part.start_at,
+                                part.processed_until,
+                                actor.actor_id,
+                                part.source_fingerprint,
+                            ),
+                        }
+                    )
+                    result = _assemble(
+                        result.query,
+                        result.configuration_fingerprint,
+                        result.gpu_count,
+                        (*result.parts[:-1], updated),
+                        self.clock(),
+                    )
             with self.sessions() as db:
                 transaction_budget(db, 100, 1000, 3000)
                 self.access.require_in_transaction(db, access)

@@ -7,6 +7,7 @@ from datetime import datetime
 from pydantic import JsonValue
 from sqlalchemy.orm import Session, sessionmaker
 
+from aris.core.access.history_service import NodeUserHistoryService
 from aris.core.access.schemas import AccessScope, UserPrincipal
 from aris.core.access.sessions import LoginSessionService
 from aris.core.commands.schemas import CommandExecution
@@ -16,8 +17,10 @@ from aris.interfaces.policy.history import PolicyHistoricalUsage
 from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
 from aris.modules.lyra.current_coverage_progress_service import CurrentDayCoverageService
 from aris.modules.lyra.current_period_service import CurrentPeriodCoverageService
+from aris.modules.lyra.current_session_service import CurrentCapturedSessionService
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.quota_evidence_service import HistoricalQuotaEvidenceService
+from aris.modules.lyra.session_occupancy_service import SessionOccupancyService
 from aris.modules.nova.current_policy_usage import CurrentPolicyUsageService
 from aris.modules.nova.policy_approval_commands import (
     ApprovePolicySourceCommand,
@@ -33,6 +36,7 @@ from aris.modules.nova.policy_history_record_service import PolicyHistoricalRevi
 from aris.modules.nova.policy_publication_commands import PublishShadowPolicyCommand
 from aris.modules.nova.policy_publication_service import PolicyPublicationService
 from aris.modules.nova.quota_history_service import HistoricalQuotaAssessmentService
+from aris.modules.vega.usage_span import VegaUsageSpans
 
 POLICY_PORTAL_COMMANDS = (
     "policy.record_draft",
@@ -119,7 +123,17 @@ def build_portal_policy(
                 config.current_usage_nodes,
                 clock=clock,
                 day_progress=CurrentDayCoverageService(sessions, clock=clock),
-                period_coverage=CurrentPeriodCoverageService(sessions, clock=clock),
+                period_coverage=CurrentPeriodCoverageService(
+                    sessions,
+                    clock=clock,
+                    current_sessions=CurrentCapturedSessionService(
+                        IndexedUsageHistoryService(sessions, clock=clock, timeout_ms=6000),
+                        SessionOccupancyService(
+                            VegaUsageSpans(), NodeUserHistoryService(sessions, clock=clock)
+                        ),
+                        clock=clock,
+                    ),
+                ),
             )
             if config.current_usage_nodes
             else None,
