@@ -32,7 +32,7 @@ from aris.modules.lyra.weekly_report_schemas import (
 )
 from aris.modules.nova.combined_coverage_week import CombinedCoverageWeek
 from aris.modules.nova.coverage_report_directory import CoverageReportCursor, CoverageReportPage
-from aris.modules.nova.coverage_schedule_reader import WeeklyCoverageReportView
+from aris.modules.nova.coverage_schedule_reader import WeeklyCoverageReportView, WeeklyDailySources
 from aris.modules.nova.weekly_plan_schemas import WeeklyPlanPage
 from aris.modules.vega.target_schemas import GpuLabelQuery
 
@@ -79,7 +79,14 @@ class CombinedWeeklyUsageRead(AccessContract):
         return value
 
 
-WeeklyReportRead = RootModel[WeeklyUsageRead | CombinedWeeklyUsageRead]
+class WeeklyDailySourcesRead(AccessContract):
+    source: Literal["daily_sources"]
+    node_id: str = Field(min_length=1, max_length=128)
+    mode: Literal["mine", "node"] = "mine"
+    id: UUID
+
+
+WeeklyReportRead = RootModel[WeeklyUsageRead | CombinedWeeklyUsageRead | WeeklyDailySourcesRead]
 
 
 class WeeklyPlanRead(AccessContract):
@@ -231,7 +238,7 @@ def weekly_usage(
     surface: UsageHistorySurface,
     authorization: str | None,
     request_id: str,
-    query: WeeklyUsageQuery | WeeklyUsageRead | CombinedWeeklyUsageRead,
+    query: WeeklyUsageQuery | WeeklyUsageRead | CombinedWeeklyUsageRead | WeeklyDailySourcesRead,
     *,
     output: Literal["json", "html", "csv"] = "json",
 ) -> (
@@ -240,11 +247,36 @@ def weekly_usage(
     | StoredWeeklyReport
     | WeeklyCoverageReportView
     | WeeklyCoverageDetail
+    | WeeklyDailySources
     | CombinedCoverageWeek
     | bytes
 ):
     if isinstance(query, CombinedWeeklyUsageRead):
         return _combined_weekly_usage(surface, authorization, request_id, query, output)
+    if isinstance(query, WeeklyDailySourcesRead):
+        if output != "json":
+            raise DomainError("VALIDATION_ERROR", "Day links are on-screen metadata", 422)
+        if query.node_id not in surface.node_ids or surface.coverage_plans is None:
+            raise DomainError("PERMISSION_DENIED", "Weekly day links are unavailable", 403)
+        subject = surface.authenticator.authenticate(authorization)
+        try:
+            with surface.history.sessions() as session:
+                transaction_budget(session, 100, 1000, min(surface.history.timeout_ms, 3000))
+                principal = surface.history.access.resolve_external_in_transaction(session, subject)
+                if principal is None:
+                    raise DomainError("PERMISSION_DENIED", "Current identity is unavailable", 403)
+                actor = ActorContext(actor_id=principal.user_id, request_id=request_id)
+                links = surface.coverage_plans.daily_sources_in_transaction(
+                    session, actor, query.id, node_id=query.node_id, mode=query.mode
+                )
+                after = surface.history.access.resolve_external_in_transaction(session, subject)
+                if after is None or after.user_id != principal.user_id:
+                    raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
+                return links
+        except DBAPIError:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Weekly day links are unavailable", 503
+            ) from None
     subject = surface.authenticator.authenticate(authorization)
     if query.node_id not in surface.node_ids:
         raise DomainError("PERMISSION_DENIED", "Node is outside this usage interface", 403)

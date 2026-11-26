@@ -971,6 +971,15 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
         assert [str(day.snapshot_id) for day in page.historical_results[0].days] == [
             day["snapshot_id"] for day in result["report"]["days"]
         ]
+        day_links = historical_reader.daily_sources_in_transaction(
+            db, actor, UUID(result["id"]), node_id="node-a", mode="node"
+        )
+        assert len(day_links.days) == 7 and all(
+            day.storage.daily_summary_available and day.storage.intervals_available
+            for day in day_links.days
+        )
+        assert owner not in day_links.model_dump_json()
+
     overlapping = definition.model_copy(
         update={"calendar": definition.calendar.model_copy(update={"namespace": "history-overlap"})}
     )
@@ -1012,6 +1021,12 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
                     db, actor, original.id, node_id="node-a", mode="node"
                 )
             assert hidden_history.value.code == "NOT_FOUND"
+            with pytest.raises(DomainError) as hidden_links:
+                unconfigured.daily_sources_in_transaction(
+                    db, actor, original.id, node_id="node-a", mode="node"
+                )
+            assert hidden_links.value.code == "NOT_FOUND"
+
         partial = combine_coverage_week(
             week, definition.calendar.timezone, {"node-b": None, "node-a": original}
         )
@@ -1059,6 +1074,52 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
             assert not client.post("/internal/usage/session", headers=regular).json()[
                 "recorded_weekly_reports_available"
             ]
+            event.remove(engine, "before_cursor_execute", only_report)
+
+            def metadata_only(conn, cursor, sql, *args):
+                assert not any(
+                    table in sql.lower()
+                    for table in (
+                        "agent_messages",
+                        "usage_ledger_entries",
+                        "canonical_snapshot",
+                        "canonical_rollup",
+                    )
+                )
+
+            event.listen(engine, "before_cursor_execute", metadata_only)
+            try:
+                links_payload = {**payload, "source": "daily_sources", "mode": "mine"}
+                links_response = client.post(
+                    "/internal/usage/weekly/read", headers=regular, json=links_payload
+                )
+                assert links_response.status_code == 200, links_response.text
+                assert len(links_response.json()["days"]) == 7 and owner not in links_response.text
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/read",
+                        headers=regular,
+                        json={**links_payload, "mode": "node"},
+                    ).status_code
+                    == 403
+                )
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/read",
+                        headers=regular,
+                        json={**links_payload, "owner_id": owner},
+                    ).status_code
+                    == 422
+                )
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/csv", headers=regular, json=links_payload
+                    ).status_code
+                    == 422
+                )
+            finally:
+                event.remove(engine, "before_cursor_execute", metadata_only)
+                event.listen(engine, "before_cursor_execute", only_report)
             directory_input = {
                 "source": "daily_rollups",
                 "node_id": "node-a",

@@ -74,18 +74,20 @@
   const weekly = window.createWeeklyUsage({el:$,request,lock,message,isBusy:()=>busy,
     dailyReportsAvailable:()=>Boolean(session?.daily_weekly_reports_available),
     recordedReportsAvailable:()=>Boolean(session?.recorded_weekly_reports_available ?? session?.weekly_reports_available),
+    openSavedDay:async input=>{if(busy || !session?.saved_snapshots_available)return;$('node').value=input.node_id;$('mode').value=input.mode;if(browserSessions)history.replaceState(null,'','#saved');await tab('saved',false);await saved.openDay({id:input.id,source:input.source},{node_id:input.node_id,mode:input.mode});},
     plansAvailable:()=>Boolean(session?.weekly_plans_available),
     selection:()=>({node_id:$('node').value,mode:$('mode').value,window:{kind:'calendar',start_date:$('start').value,end_date:$('end').value,timezone:session.actor.timezone}})});
   const group=window.createGroupUsage({el:$,request,lock,message,isBusy:()=>busy,
     selection:()=>({mode:$('mode').value,window:{kind:'calendar',start_date:$('start').value,end_date:$('end').value,timezone:session.actor.timezone}})});
   const activity=window.createActivityUsage({el:$,request,lock,message,isBusy:()=>busy,selection:()=>$('node').value,timezone:()=>session.actor.timezone});
   const tabs=['records','saved','weekly','group','activity'];
-  async function tab(value){if(busy)return;if(value==='weekly' && !weeklyVisited){weeklyVisited=true;if($('range').value==='week'){$('range').value='previous_week';dates();}}clearDrill();saved.active=value==='saved';weekly.active=value==='weekly';group.active=value==='group';activity.active=value==='activity';$('results').hidden=activity.active || saved.active || weekly.active || group.active || !current;modes();
+  async function tab(value,loadData=true){if(busy)return;if(value==='weekly' && !weeklyVisited){weeklyVisited=true;if($('range').value==='week'){$('range').value='previous_week';dates();}}clearDrill();saved.active=value==='saved';weekly.active=value==='weekly';group.active=value==='group';activity.active=value==='activity';$('results').hidden=activity.active || saved.active || weekly.active || group.active || !current;modes();
     const view=saved.active || weekly.active?'reports':activity.active?'activity':'records';
     const title={reports:'快照与周报',activity:'归档观测',records:'用量统计'}[view];
     $('usage-title').textContent=title;
     if(browserSessions)workbench.view(view);
     for(const name of ['records','saved','weekly','group','activity'])$(`tab-${name}`).setAttribute('aria-selected',String(value===name));
+    if(!loadData)return;
     if(activity.active)await activity.load();else if(group.active){group.refreshNodes();await group.load();}else if(weekly.active)await weekly.load();else if(saved.active)await saved.load();else{$('results').hidden=true;await load();}}
   function chooseTab(value) {
     if(busy)return;

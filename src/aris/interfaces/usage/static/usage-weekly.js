@@ -1,5 +1,5 @@
 "use strict";
-window.createWeeklyUsage = function ({el, request, lock, message, isBusy, selection, plansAvailable, dailyReportsAvailable=()=>false, recordedReportsAvailable=()=>true}) {
+window.createWeeklyUsage = function ({el, request, lock, message, isBusy, selection, plansAvailable, dailyReportsAvailable=()=>false, recordedReportsAvailable=()=>true, openSavedDay=null}) {
   let active=false, cursor={recorded:null,daily_rollups:null}, selectedQuery=null, chosen=null, version=0;
   const directory=new Map();
   const node=(tag,value,className)=>{const item=document.createElement(tag);item.textContent=value;if(className)item.className=className;return item;};
@@ -71,6 +71,21 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     const report=await (await request('weekly/read',{...query,...(source==='daily_rollups'?{include_labels:true}:{})})).json();if(ticket!==version)return;
     chosen=query;source==='daily_rollups'?renderDaily(report):render(report);
     for(const button of el('weekly-list').querySelectorAll('button'))button.setAttribute('aria-current',String(button.dataset.report===item.id && button.dataset.source===source));
+    if(source==='daily_rollups' && openSavedDay) {
+      try {
+        const links=await(await request('weekly/read',{...query,source:'daily_sources'})).json();
+        if(ticket!==version || chosen?.id!==query.id || chosen?.mode!==query.mode)return;
+        if(links.id!==query.id || links.node_id!==query.node_id || links.scope!==query.mode)throw new Error('Day links differ from the selected report');
+        const byDate=new Map(links.days.map(day=>[day.day,day]));
+        el('weekly-days').replaceChildren(...report.view.days.map(day=>{
+          const row=node('div','','weekly-day daily-linked'),actions=node('span','','weekly-day-actions'),saved=byDate.get(day.day);
+          row.append(node('span',day.day.slice(5)),node('span',coverage[day.coverage],'coverage-badge '+day.coverage));
+          for(const [kind,available,label] of [['intervals',saved?.storage?.intervals_available,'明细'],['daily_summary',saved?.storage?.daily_summary_available,'汇总']])if(available){const button=node('button',label,'secondary');button.type='button';button.title=day.day+' · '+label;button.addEventListener('click',()=>{if(!isBusy())openSavedDay({node_id:query.node_id,mode:query.mode,id:saved.snapshot_id,source:kind});});actions.append(button);}
+          if(!actions.children.length)actions.append(node('small','无日明细','muted'));row.append(actions);return row;
+        }));
+      }catch(error){if(ticket===version && chosen?.id===query.id)el('weekly-days-unit').textContent='日明细入口暂不可用';}
+    }
+
   }
   async function open(item,input){if(isBusy())return;const ticket=version;lock(true);message('正在读取周报…');try{await openItem(item,input,ticket);if(ticket===version)message('');}catch(error){if(ticket===version){el('weekly-detail').hidden=true;chosen=null;message(error.message,true);}}finally{if(ticket===version)lock(false);}}
   async function load(more=false){

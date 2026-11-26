@@ -104,6 +104,16 @@ class HistoricalCoverageDayView(AccessContract):
     coverage: Literal["complete", "partial", "unknown"]
 
 
+class WeeklyDailySources(AccessContract):
+    assessment_scope: Literal["saved_weekly_daily_sources"] = "saved_weekly_daily_sources"
+    id: UUID
+    node_id: str
+    scope: Literal["mine", "node"]
+    week: date
+    timezone: str
+    days: tuple[HistoricalCoverageDayView, ...] = Field(max_length=7)
+
+
 class WeeklyCoverageDate(AccessContract):
     day: date
     coverage: Literal["complete", "partial", "unknown"]
@@ -179,7 +189,7 @@ class CoverageScheduleReader:
             self, session, actor, query, mode=mode, before=before, limit=limit
         )
 
-    def report_in_transaction(
+    def _published_report(
         self,
         session: Session,
         actor: ActorContext,
@@ -187,7 +197,7 @@ class CoverageScheduleReader:
         *,
         node_id: str,
         mode: Literal["mine", "node"],
-    ) -> WeeklyCoverageReportView:
+    ) -> DailyCoveragePeriodResult:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
         self.require_report_in_transaction(session, actor, node_id, mode)
         repo = CoverageScheduleRepository(session)
@@ -207,6 +217,18 @@ class CoverageScheduleReader:
             or status.definition.calendar.timezone != result.report.query.timezone
         ):
             raise DomainError("CONFLICT", "Weekly report schedule differs", 409)
+        return result
+
+    def report_in_transaction(
+        self,
+        session: Session,
+        actor: ActorContext,
+        id: UUID,
+        *,
+        node_id: str,
+        mode: Literal["mine", "node"],
+    ) -> WeeklyCoverageReportView:
+        result = self._published_report(session, actor, id, node_id=node_id, mode=mode)
         report = result.report
         durations = tuple(
             row for row in report.durations if mode == "node" or row.owner_id == actor.actor_id
@@ -241,6 +263,27 @@ class CoverageScheduleReader:
             verified_retained_gap_microseconds=gaps,
             verified_session_microseconds=verified + gaps if gaps is not None else None,
             durations=durations,
+        )
+
+    def daily_sources_in_transaction(
+        self,
+        session: Session,
+        actor: ActorContext,
+        id: UUID,
+        *,
+        node_id: str,
+        mode: Literal["mine", "node"],
+    ) -> WeeklyDailySources:
+        result = self._published_report(session, actor, id, node_id=node_id, mode=mode)
+        days = self._saved_days(session, actor, node_id, mode, result.report.days)
+        self.require_report_in_transaction(session, actor, node_id, mode)
+        return WeeklyDailySources(
+            id=id,
+            node_id=node_id,
+            scope=mode,
+            week=result.week,
+            timezone=result.report.query.timezone,
+            days=days,
         )
 
     def combined_report_in_transaction(

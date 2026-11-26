@@ -73,3 +73,8 @@
 .daily-day-actions { display: inline-flex; align-items: center; gap: 5px; padding: 4px; border: 1px solid var(--line); border-radius: 7px; }
 .daily-day-actions > span { padding-inline: 4px; }
 .daily-day-actions button { padding: 5px 7px; min-height: 30px; font-size: .75rem; }
+
+.weekly-day.daily-linked { grid-template-columns: 54px minmax(0,1fr) auto; gap: 8px; }
+.weekly-day-actions { display: inline-flex; gap: 4px; }
+.weekly-day-actions button { padding: 4px 6px; font-size: .75rem; }
+.snapshot-grain { color: var(--muted); font-weight: 500; }

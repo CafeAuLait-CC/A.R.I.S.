@@ -156,7 +156,7 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
     if(!more)reset();const ticket=version;
     try{
       const response=await (await request('snapshots/query',input)).json();if(ticket!==version)return;const result=input.include_plans?response.snapshots:response;if(input.include_plans)plans(response.plans,input);selectedQuery=input;cursor=result.next_cursor;
-      const cards=result.items.map(item=>{const li=document.createElement('li'),button=node('button','');button.type='button';button.dataset.snapshot=item.id;button.setAttribute('aria-current',String(chosen===item.id));button.append(node('strong',`${format(item.start_at)} – ${format(item.end_at)}`),badge(item.coverage),node('small',`保存于 ${format(item.created_at)}`));button.addEventListener('click',()=>open(item,input));li.append(button);return li;});
+      const cards=result.items.map(item=>{const li=document.createElement('li'),button=node('button','');button.type='button';button.dataset.snapshot=item.id;button.setAttribute('aria-current',String(chosen===item.id));const days=(new Date(item.end_at)-new Date(item.start_at))/86400000;const grain=days>6.9 && days<7.1?'整周快照':days>.95 && days<1.05?'日明细':'区间快照';button.append(node('strong',`${format(item.start_at)} – ${format(item.end_at)}`),node('small',grain,'snapshot-grain'),badge(item.coverage),node('small',`保存于 ${format(item.created_at)}`));button.addEventListener('click',()=>open(item,input));li.append(button);return li;});
       el('saved-list').append(...cards);el('saved-more').hidden=!cursor;el('saved-empty').hidden=el('saved-list').children.length!==0;
       if(!more && result.items.length)await openItem(result.items[0],input,ticket);
       if(ticket===version)message('');
@@ -172,5 +172,5 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
   el('saved-summary-report').addEventListener('click',()=>download('html'));el('saved-summary-csv').addEventListener('click',()=>download('csv'));
   el('saved-more').addEventListener('click',()=>load(true));
   el('saved-report').addEventListener('click',()=>download('html'));el('saved-csv').addEventListener('click',()=>download('csv'));
-  return {get active(){return active;},set active(value){active=value;el('saved-results').hidden=!value;},load,reset};
+  return {get active(){return active;},set active(value){active=value;el('saved-results').hidden=!value;},load,reset,openDay:open};
 };
