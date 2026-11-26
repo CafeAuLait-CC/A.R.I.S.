@@ -676,3 +676,89 @@ def test_postgresql_reverification_works_in_a_read_only_transaction(coverage):
         session.execute(text("SET TRANSACTION READ ONLY"))
         assert service.reverify_in_transaction(session, result.analysis.request.id) == result
     assert snapshot(service) == before
+
+
+def test_compact_fragment_reuses_endpoint_rules_and_preserves_pending_scope(coverage):
+    from dataclasses import replace
+
+    from pydantic import ValidationError
+
+    from aris.modules.lyra.coverage_fragment import (
+        SampledCoverageFragment,
+        sampled_coverage_fragment,
+    )
+    from aris.modules.lyra.ledger_segment_schemas import ledger_read_configuration
+    from aris.modules.lyra.ledger_window_read import LedgerWindowQuery
+    from aris.modules.lyra.ledger_window_service import LedgerWindowReader
+    from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
+
+    state = coverage
+    service = state.service
+    service.configuration = service.configuration.model_copy(
+        update={"method": "indexed_sampled_residency_edges"}
+    )
+
+    def fragment(analysis):
+        reader = LedgerWindowReader(
+            service.sessions,
+            ledger_read_configuration(analysis.request.ledger.node_id),
+            clock=service.clock,
+        )
+        view = reader.read(
+            LedgerWindowQuery(
+                node_id=analysis.request.ledger.node_id,
+                start_at=analysis.request.start_at,
+                end_at=analysis.request.end_at,
+                snapshot=analysis.request.ledger,
+            ),
+            read_at=analysis.read_at,
+        )
+        return sampled_coverage_fragment(analysis, view), view
+
+    pending = service.record(CONTEXT, incoming(state)).manifest.analysis
+    first, _ = fragment(pending)
+    assert first.unknown_gpu_microseconds == 30_000_000 and not first.locally_complete
+    state.writer.record(POST, state.incoming)
+    captured = service.record(CONTEXT, incoming(state)).manifest.analysis
+    known, view = fragment(captured)
+    assert known.locally_complete and known.recorded_microseconds == 30_000_000
+    assert (
+        len(known.cells) == 1
+        and not known.source_prefix_complete
+        and not known.quota_usage_available
+    )
+    assert fragment(pending)[0] == first
+    with pytest.raises(DomainError, match="exact all-owner"):
+        sampled_coverage_fragment(
+            captured,
+            replace(
+                view, query=view.query.model_copy(update={"owner_id": known.cells[0].owner_id})
+            ),
+        )
+    broken = known.model_copy(
+        update={
+            "cells": (
+                known.cells[0].model_copy(
+                    update={"start_at": known.query.start_at + timedelta(microseconds=1)}
+                ),
+            )
+        }
+    )
+    with pytest.raises(ValidationError):
+        SampledCoverageFragment.model_validate(
+            {**broken.model_dump(mode="json"), "fingerprint": broken.content_fingerprint()}
+        )
+    with service.sessions() as db:
+        record = UsageTraceRepository(db).get(state.last.request.record_id)
+    boundary = service.record(
+        CONTEXT,
+        capture_request(
+            service,
+            state.last,
+            record.before.trace.anchor.reference.compute_observed_at,
+            record.after_trace.last.reference.compute_observed_at,
+        ),
+    ).manifest.analysis
+    edge, _ = fragment(boundary)
+    assert edge.locally_complete and {cell.state for cell in edge.cells} == {"observed_idle"}
+    assert {cell.reason for cell in edge.cells} == {"SAMPLED_IDLE"}

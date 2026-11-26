@@ -14,6 +14,7 @@ from aris.modules.lyra.coverage_ledger import (
 )
 from aris.modules.lyra.coverage_schemas import (
     CoverageIdentity,
+    ProcessingCoverageAnalysis,
     ProcessingCoverageConfiguration,
     StoredProcessingCoverage,
     coverage_identity_key,
@@ -128,24 +129,20 @@ def _prefix(
 
 
 def _candidates(
-    manifests: tuple[StoredProcessingCoverage, ...],
+    manifests: tuple[StoredProcessingCoverage | ProcessingCoverageAnalysis, ...],
     active: tuple[CoverageLedgerEntry, ...],
     identities: tuple[CoverageIdentity, ...],
     identity_revision: int | None,
     read_at: datetime,
     config: ProcessingCoverageConfiguration,
 ) -> tuple[tuple[_Candidate, ...], tuple[tuple[datetime, datetime], ...]]:
-    invalid = sorted(
-        {time for value in manifests for time in value.analysis.invalid_observation_times}
+    analyses = tuple(
+        value if isinstance(value, ProcessingCoverageAnalysis) else value.analysis
+        for value in manifests
     )
+    invalid = sorted({time for value in analyses for time in value.invalid_observation_times})
     hazards = tuple(
-        sorted(
-            {
-                (hazard.start_at, hazard.end_at)
-                for value in manifests
-                for hazard in value.analysis.hazards
-            }
-        )
+        sorted({(hazard.start_at, hazard.end_at) for value in analyses for hazard in value.hazards})
     )
     by_identity = {coverage_identity_key(value.run): value for value in identities}
     for value in identities:
@@ -158,8 +155,7 @@ def _candidates(
         raise DomainError("CONFLICT", "Window identity snapshot is inconsistent", 409)
     by_entry = {entry.id: entry for entry in active}
     result = []
-    for manifest in manifests:
-        analysis = manifest.analysis
+    for analysis in analyses:
         for cell in analysis.cells:
             if cell.state == "uncovered":
                 continue  # A local source boundary may be filled by a neighbouring segment.
