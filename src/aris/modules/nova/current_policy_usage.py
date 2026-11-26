@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from fractions import Fraction
 from typing import Literal, Protocol
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, Field, model_validator
 
@@ -14,8 +15,15 @@ from aris.modules.lyra.current_coverage_progress import (
     CurrentDayCoverageProgress,
     CurrentDayCoverageQuery,
 )
+from aris.modules.lyra.current_period_schemas import (
+    CurrentPeriodCoverage,
+    CurrentPeriodCoverageRequest,
+)
 from aris.modules.lyra.recorded_model_totals import RecordedModelTotals
 from aris.modules.lyra.usage_history import UsageHistoryQuery
+from aris.modules.lyra.window_schemas import UsageWindowQuery
+from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
+from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.policy_approval_schemas import approval_fingerprint
 from aris.modules.nova.policy_publication_schemas import (
     PolicyPublicationSummary,
@@ -40,6 +48,23 @@ class CurrentUsageNode(PolicyContract):
     expected_coverage_configuration_fingerprint: str | None = Field(
         default=None, pattern=r"^[a-f0-9]{64}$"
     )
+    coverage_schedule: CoverageScheduleDefinition | None = None
+
+    @model_validator(mode="after")
+    def bound_daily_calendar(self) -> "CurrentUsageNode":
+        schedule = self.coverage_schedule
+        if schedule is not None and (
+            not schedule.daily_rollups
+            or schedule.calendar.scope.id != self.node_id
+            or schedule.configuration.fingerprint
+            != self.expected_coverage_configuration_fingerprint
+            or schedule.configuration.recording.fingerprint
+            != self.expected_posting_configuration_fingerprint
+            or schedule.configuration.recording.timing_fingerprint
+            != self.expected_timing_fingerprint
+        ):
+            raise ValueError("Current daily sources must match their explicit usage method")
+        return self
 
 
 class CurrentPolicyUsageQuery(PolicyContract):
@@ -60,6 +85,12 @@ class DayProgressReader(Protocol):
     ) -> CurrentDayCoverageProgress: ...
 
 
+class CurrentPeriodReader(Protocol):
+    def read(
+        self, actor: ActorContext, request: CurrentPeriodCoverageRequest
+    ) -> CurrentPeriodCoverage: ...
+
+
 class CurrentPolicyUsage(PolicyContract):
     assessment_scope: Literal["shadow_current_recorded_usage"] = "shadow_current_recorded_usage"
     admission_authorized: Literal[False] = False
@@ -75,6 +106,7 @@ class CurrentPolicyUsage(PolicyContract):
     evidence: RecordedModelTotals | None
     recorded_weighted_gpu_seconds: ExactGpuSeconds | None
     day_progress: CurrentDayCoverageProgress | None = None
+    period_coverage: CurrentPeriodCoverage | None = None
     state: Literal["recorded_below_limit", "recorded_limit_reached", "unlimited", "not_evaluated"]
     reason: Literal[
         "RECORDED_LOWER_BOUND_ONLY",
@@ -93,6 +125,15 @@ class CurrentPolicyUsage(PolicyContract):
             or self.assessed_at < self.publication.published_at
             or (self.evidence is None and self.assessed_at != self.period.start_at)
             or self.publication.mode != "shadow"
+            or (
+                self.period_coverage is not None
+                and (
+                    self.period_coverage.query.node_id != self.node_id
+                    or self.period_coverage.query.owner_id != self.owner_id
+                    or self.period_coverage.query.start_at != self.period.start_at
+                    or self.period_coverage.query.end_at != self.assessed_at
+                )
+            )
             or (
                 self.day_progress is not None
                 and (
@@ -126,6 +167,7 @@ def assess_current_recorded_usage(
     at: datetime,
     evidence: RecordedModelTotals | None,
     day_progress: CurrentDayCoverageProgress | None = None,
+    period_coverage: CurrentPeriodCoverage | None = None,
 ) -> CurrentPolicyUsage:
     compiled_source = compile_policy(compiled.source)
     if compiled_source != compiled or (
@@ -160,6 +202,17 @@ def assess_current_recorded_usage(
     ):
         raise DomainError(
             "CONFLICT", "Current day progress differs from its configured source", 409
+        )
+    if period_coverage is not None and (
+        period_coverage.configuration_fingerprint
+        != method.expected_coverage_configuration_fingerprint
+        or period_coverage.query.node_id != method.node_id
+        or period_coverage.query.owner_id != actor.actor_id
+        or period_coverage.query.timezone != spec.timezone
+        or (period_coverage.query.start_at, period_coverage.query.end_at) != (period.start_at, at)
+    ):
+        raise DomainError(
+            "CONFLICT", "Current period coverage differs from its configured source", 409
         )
     state: Literal["recorded_below_limit", "recorded_limit_reached", "unlimited", "not_evaluated"]
     reason: Literal[
@@ -218,6 +271,7 @@ def assess_current_recorded_usage(
         evidence=evidence,
         recorded_weighted_gpu_seconds=used,
         day_progress=day_progress,
+        period_coverage=period_coverage,
         state=state,
         reason=reason,
         fingerprint="0" * 64,
@@ -241,12 +295,14 @@ class CurrentPolicyUsageService:
         *,
         clock: Callable[[], datetime] | None = None,
         day_progress: DayProgressReader | None = None,
+        period_coverage: CurrentPeriodReader | None = None,
     ) -> None:
         if not 1 <= len(nodes) <= 8 or len({node.node_id for node in nodes}) != len(nodes):
             raise ValueError("Current usage requires explicit unique node methods")
         self.publications, self.usage, self.nodes = publications, usage, nodes
         self.clock = clock or (lambda: datetime.now(UTC))
         self.day_progress = day_progress
+        self.period_coverage = period_coverage
 
     def read(self, actor: ActorContext, query: CurrentPolicyUsageQuery) -> CurrentPolicyUsage:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
@@ -294,8 +350,45 @@ class CurrentPolicyUsageService:
                     expected_configuration_fingerprint=method.expected_coverage_configuration_fingerprint,
                 ),
             )
+        coverage = None
+        if method.coverage_schedule is not None and at > period.start_at:
+            if self.period_coverage is None:
+                raise DomainError(
+                    "USAGE_NOT_CONFIGURED", "Current period coverage reader is unavailable", 503
+                )
+            definition = method.coverage_schedule
+            if definition.calendar.timezone != compiled.source.spec.timezone:
+                raise DomainError(
+                    "POLICY_NOT_SUPPORTED",
+                    "Current coverage calendar differs from this policy",
+                    409,
+                )
+            first = period.start_at.astimezone(ZoneInfo(definition.calendar.timezone)).date()
+            current = at.astimezone(ZoneInfo(definition.calendar.timezone)).date()
+            try:
+                request = CurrentPeriodCoverageRequest(
+                    query=UsageWindowQuery(
+                        node_id=method.node_id,
+                        start_at=period.start_at,
+                        end_at=at,
+                        timezone=definition.calendar.timezone,
+                    ),
+                    configuration=definition.configuration,
+                    daily_snapshot_ids=tuple(
+                        day.snapshot_id
+                        for day in daily_coverage_targets(definition, first)
+                        if day.day < current
+                    ),
+                )
+            except ValueError:
+                raise DomainError(
+                    "POLICY_NOT_SUPPORTED",
+                    "Current coverage requires its configured natural week",
+                    409,
+                ) from None
+            coverage = self.period_coverage.read(actor, request)
         result = assess_current_recorded_usage(
-            compiled, before, actor, method, at, evidence, progress
+            compiled, before, actor, method, at, evidence, progress, coverage
         )
         after = self.publications.history(actor, query.name, limit=1).current
         if after != before:

@@ -85,10 +85,10 @@ class CurrentDayCoverageService:
                     status = (
                         "requires_review"
                         if state.position.requires_rebuild
-                        else "newer_than_usage_read"
-                        if state.position.updated_at > query.at
                         else "processing"
                         if pending or state.position.revision == 0
+                        else "newer_than_usage_read"
+                        if state.position.updated_at > query.at
                         else "captured"
                     )
                 draft = CurrentDayCoverageProgress.model_construct(

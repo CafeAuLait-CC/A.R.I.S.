@@ -153,6 +153,14 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
           const label=progress.processed_until?'今日采样处理至 '+moment(progress.processed_until):'今日采样处理进度暂不可用';
           card.append(text('p',label+' · '+(stateNote[progress.state] || '暂不可评估')+(progress.has_unknown?'；今日仍有无法确认的时段。':''),'muted small'));
         }
+        const coverage=value.period_coverage;
+        if(coverage) {
+          const known=coverage.known_gpu_microseconds,total=known+coverage.unknown_gpu_microseconds+coverage.uncovered_gpu_microseconds+coverage.pending_gpu_microseconds;
+          const labels=['本周节点采样覆盖 '+(total?Math.floor(known*1000/total)/10:0)+'%'];
+          for(const [field,label] of [['pending_gpu_microseconds','待整理'],['unknown_gpu_microseconds','未知'],['uncovered_gpu_microseconds','未覆盖']])if(coverage[field]>0)labels.push(label+' '+(coverage[field]/3600000000).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时');
+          if(coverage.requires_review)labels.push('部分来源需要核对');
+          card.append(text('p',labels.join(' · '),'muted small'));
+        }
         const explanation={RECORDED_LOWER_BOUND_ONLY:'已记录部分低于额度；这不代表完整用量或可预约结论。',RECORDED_LIMIT_REACHED:'已记录部分已达到额度；试运行尚未实施预约限制。',QUOTA_UNLIMITED:'当前规则未设使用额度上限。',USAGE_METHOD_MISMATCH:'记录使用了不同的计时方法，暂不比较额度。',ROLE_OVERRIDES_NOT_EVALUATED:'此规则还包含角色例外，暂不比较额度。',PERIOD_JUST_STARTED:'新周期刚开始，稍后可再次核对。'};
         card.append(text('p',explanation[value.reason] || '暂不可评估。','muted small'),text('small','核对于 '+moment(value.assessed_at),'muted'));$('policy-current-usage-results').append(card);
       }

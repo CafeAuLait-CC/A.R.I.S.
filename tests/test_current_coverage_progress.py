@@ -52,7 +52,7 @@ def test_day_progress_is_scoped_nonpersonal_and_rechecks_permission_after_its_sn
     query = CurrentDayCoverageQuery(
         node_id="node-a",
         timezone="UTC",
-        at=NOW + timedelta(seconds=80),
+        at=NOW + timedelta(seconds=79),
         expected_configuration_fingerprint=config.fingerprint,
     )
     assert reader.read(actor, query).state == "not_started"
@@ -79,6 +79,7 @@ def test_day_progress_is_scoped_nonpersonal_and_rechecks_permission_after_its_sn
     progress = reader.read(actor, query)
     assert progress.processed_until == NOW + timedelta(seconds=40)
     assert progress.pending_batches == 1 and progress.has_unknown
+    assert progress.state == "processing"
     assert not progress.quota_usage_available
     assert (
         str(other) not in progress.model_dump_json()

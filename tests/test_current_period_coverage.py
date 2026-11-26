@@ -1,0 +1,154 @@
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete, event
+
+from aris.core.access.models import RoleBinding
+from aris.core.contracts import DomainError
+from aris.modules.lyra.coverage_stream_calendar import coverage_day_id, coverage_day_query
+from aris.modules.lyra.coverage_stream_schemas import CreateCoverageStream
+from aris.modules.lyra.coverage_stream_service import CoverageStreamService
+from aris.modules.lyra.current_period_repo import CurrentPeriodCoverageRepository
+from aris.modules.lyra.current_period_schemas import CurrentPeriodCoverageRequest
+from aris.modules.lyra.current_period_service import CurrentPeriodCoverageService
+from aris.modules.lyra.window_schemas import UsageWindowQuery
+from tests.test_administration import NOW
+from tests.test_coverage_streams import (
+    adjustments,
+    admin_state,
+    closed,
+    consumer,
+    coverage,
+    derivations,
+    fragments,
+    history_state,
+    incoming,
+    ledger,
+    partition_recording,
+)
+from tests.test_recorded_usage import reading_service
+from tests.test_trace_consumer import CONTEXT
+from tests.test_usage_ledger import POST
+
+__all__ = [
+    "adjustments",
+    "admin_state",
+    "closed",
+    "consumer",
+    "coverage",
+    "derivations",
+    "fragments",
+    "history_state",
+    "ledger",
+    "partition_recording",
+]
+
+
+def setup(fragments):
+    capture, state = fragments
+    _, actor, other, ids = reading_service(state.ledger)
+    config = capture.coverage.configuration
+    day = coverage_day_query("node-a", NOW.date(), "UTC")
+    stream = CoverageStreamService(capture)
+    initial = stream.create(
+        CONTEXT,
+        CreateCoverageStream(
+            id=coverage_day_id(config.fingerprint, day),
+            query=day,
+            expected_configuration_fingerprint=config.fingerprint,
+        ),
+    )
+    request = CurrentPeriodCoverageRequest(
+        query=UsageWindowQuery(
+            node_id="node-a", start_at=day.start_at, end_at=NOW + timedelta(seconds=80)
+        ),
+        configuration=config,
+        daily_snapshot_ids=(),
+    )
+    reader = CurrentPeriodCoverageService(capture.sessions, clock=capture.coverage.clock)
+    return capture, state, stream, initial, reader, request, actor, other, ids
+
+
+def test_current_period_reads_own_compacted_facts_with_explicit_missing_time(fragments):
+    capture, state, stream, initial, reader, request, actor, other, _ = setup(fragments)
+    absent = reader.read(actor, request)
+    assert absent.own_verified_microseconds is None
+    assert absent.pending_gpu_microseconds == 43280 * 1000000
+    state.writer.record(POST, state.incoming)
+    first = stream.advance(CONTEXT, incoming(initial))
+    stream.advance(CONTEXT, incoming(first.state))
+    statements = []
+
+    def consolidated_only(conn, cursor, sql, *args):
+        lower = sql.lower()
+        assert "agent_messages" not in lower and "usage_ledger_entries" not in lower
+        statements.append(sql)
+
+    engine = capture.sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", consolidated_only)
+    try:
+        result = reader.read(actor, request)
+    finally:
+        event.remove(engine, "before_cursor_execute", consolidated_only)
+    assert result.own_verified_microseconds == 30_000_000
+    assert result.parts[0].processed_until == NOW + timedelta(seconds=55)
+    assert result.pending_gpu_microseconds == 25_000_000
+    assert result.uncovered_gpu_microseconds > 0 and not result.quota_usage_available
+    assert not result.current_identity_applied and not result.verified_short_gaps_included
+    assert (
+        str(other) not in result.model_dump_json() and "linux-user" not in result.model_dump_json()
+    )
+    assert len(statements) < 25  # Batched journal decode, not one SQL read per source step.
+    tomorrow = request.model_copy(
+        update={
+            "query": request.query.model_copy(
+                update={"end_at": NOW + timedelta(days=1, seconds=80)}
+            ),
+            "daily_snapshot_ids": (uuid4(),),
+        }
+    )
+    reader.clock = lambda: NOW + timedelta(days=1, seconds=90)
+    missing_day = reader.read(actor, tomorrow)
+    assert len(missing_day.parts) == 2
+    assert missing_day.own_verified_microseconds is None
+    assert all(part.source_fingerprint is None for part in missing_day.parts)
+
+
+def test_current_period_never_skips_a_missing_capture_or_oversized_journal(fragments, monkeypatch):
+    _, state, stream, initial, reader, request, actor, _, _ = setup(fragments)
+    state.writer.record(POST, state.incoming)
+    first = stream.advance(CONTEXT, incoming(initial))
+    stream.advance(CONTEXT, incoming(first.state))
+    with monkeypatch.context() as patch:
+        patch.setattr("aris.modules.lyra.current_period_repo.MAX_CURRENT_JOURNAL_STEPS", 1)
+        with pytest.raises(DomainError) as error:
+            reader.read(actor, request)
+        assert error.value.code == "DEPENDENCY_UNAVAILABLE"
+    with monkeypatch.context() as patch:
+        patch.setattr(CurrentPeriodCoverageRepository, "_fragment", lambda *args: None)
+        with pytest.raises(DomainError) as error:
+            reader.read(actor, request)
+        assert error.value.code == "DEPENDENCY_UNAVAILABLE"
+    assert reader.read(actor, request).own_verified_microseconds == 30_000_000
+
+
+def test_current_period_rechecks_current_authority_after_reading_its_fixed_journal(
+    fragments, monkeypatch
+):
+    _, state, stream, initial, reader, request, actor, _, ids = setup(fragments)
+    state.writer.record(POST, state.incoming)
+    stream.advance(CONTEXT, incoming(initial))
+    original = CurrentPeriodCoverageRepository.fragments
+
+    def revoke(repo, value):
+        result = original(repo, value)
+        with reader.sessions.begin() as db:
+            db.execute(delete(RoleBinding).where(RoleBinding.id == ids["binding"]))
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CurrentPeriodCoverageRepository, "fragments", revoke)
+        with pytest.raises(DomainError) as error:
+            reader.read(actor, request)
+        assert error.value.code == "PERMISSION_DENIED"

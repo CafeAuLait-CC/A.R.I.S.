@@ -1,0 +1,155 @@
+"""Fixed consolidated current-week evidence, with missing time kept explicit."""
+
+from datetime import datetime, timedelta
+from typing import Literal
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from pydantic import AwareDatetime, Field, model_validator
+
+from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
+from aris.modules.lyra.recorded_usage import MICROSECOND
+from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
+from aris.modules.lyra.usage_history import calendar_boundaries
+from aris.modules.lyra.usage_intervals import IntervalContract
+from aris.modules.lyra.window_schemas import UsageWindowQuery
+
+
+class CurrentPeriodCoverageRequest(IntervalContract):
+    query: UsageWindowQuery
+    configuration: ProcessingCoverageConfiguration
+    daily_snapshot_ids: tuple[UUID, ...] = Field(max_length=6)
+
+    @model_validator(mode="after")
+    def current_calendar_week(self) -> "CurrentPeriodCoverageRequest":
+        query = self.query
+        zone = ZoneInfo(query.timezone)
+        first, current = (
+            query.start_at.astimezone(zone).date(),
+            query.end_at.astimezone(zone).date(),
+        )
+        bounds = calendar_boundaries(first, first + timedelta(days=6), query.timezone)
+        if (
+            first.weekday() != 0
+            or query.start_at != bounds[0]
+            or query.end_at >= bounds[-1]
+            or query.owner_id is not None
+            or query.node_id != self.configuration.trace.node_id
+            or self.configuration.method != "indexed_sampled_residency_edges"
+            or len(self.daily_snapshot_ids) != (current - first).days
+            or len(set(self.daily_snapshot_ids)) != len(self.daily_snapshot_ids)
+        ):
+            raise ValueError("Current coverage requires its explicit natural-week daily sources")
+        return self
+
+    def periods(self) -> tuple[tuple[datetime, datetime], ...]:
+        first = self.query.start_at.astimezone(ZoneInfo(self.query.timezone)).date()
+        bounds = calendar_boundaries(first, first + timedelta(days=6), self.query.timezone)
+        return tuple(
+            (start, min(end, self.query.end_at))
+            for start, end in zip(bounds, bounds[1:], strict=False)
+            if start < self.query.end_at
+        )
+
+
+class CurrentCoveragePart(IntervalContract):
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+    source: Literal["saved_day", "current_day"]
+    source_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    processed_until: AwareDatetime
+    own_verified_microseconds: int | None = Field(ge=0, strict=True)
+    known_gpu_microseconds: int = Field(ge=0, strict=True)
+    unknown_gpu_microseconds: int = Field(ge=0, strict=True)
+    uncovered_gpu_microseconds: int = Field(ge=0, strict=True)
+    pending_gpu_microseconds: int = Field(ge=0, strict=True)
+    requires_review: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def source_and_time(self) -> "CurrentCoveragePart":
+        if (
+            not self.start_at <= self.processed_until <= self.end_at
+            or self.start_at >= self.end_at
+            or (self.source_fingerprint is None) != (self.own_verified_microseconds is None)
+            or (
+                self.source_fingerprint is None
+                and (
+                    self.processed_until != self.start_at
+                    or self.known_gpu_microseconds
+                    or self.unknown_gpu_microseconds
+                    or self.uncovered_gpu_microseconds
+                )
+            )
+            or (
+                self.own_verified_microseconds is not None
+                and self.own_verified_microseconds > self.known_gpu_microseconds
+            )
+        ):
+            raise ValueError("Current coverage part differs from its captured source boundary")
+        return self
+
+
+class CurrentPeriodCoverage(IntervalContract):
+    assessment_scope: Literal["captured_current_period_coverage"] = (
+        "captured_current_period_coverage"
+    )
+    quota_usage_available: Literal[False] = False
+    current_identity_applied: Literal[False] = False
+    verified_short_gaps_included: Literal[False] = False
+    query: UsageWindowQuery
+    configuration_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    gpu_count: int = Field(ge=1, le=128, strict=True)
+    parts: tuple[CurrentCoveragePart, ...] = Field(min_length=1, max_length=7)
+    own_verified_microseconds: int | None = Field(ge=0, strict=True)
+    known_gpu_microseconds: int = Field(ge=0, strict=True)
+    unknown_gpu_microseconds: int = Field(ge=0, strict=True)
+    uncovered_gpu_microseconds: int = Field(ge=0, strict=True)
+    pending_gpu_microseconds: int = Field(ge=0, strict=True)
+    requires_review: bool = Field(strict=True)
+    read_at: AwareDatetime
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    def content_fingerprint(self) -> str:
+        return trace_fingerprint(
+            "current_period_coverage", canonical_trace(self, exclude={"fingerprint"})
+        )
+
+    @model_validator(mode="after")
+    def exact_partition(self) -> "CurrentPeriodCoverage":
+        position = self.query.start_at
+        amounts = []
+        for part in self.parts:
+            if part.start_at != position or part.end_at > self.query.end_at:
+                raise ValueError("Current period parts must partition the selected time")
+            position = part.end_at
+            if sum(
+                getattr(part, name)
+                for name in (
+                    "known_gpu_microseconds",
+                    "unknown_gpu_microseconds",
+                    "uncovered_gpu_microseconds",
+                    "pending_gpu_microseconds",
+                )
+            ) != self.gpu_count * ((part.end_at - part.start_at) // MICROSECOND):
+                raise ValueError("Current period part has an incomplete GPU time partition")
+            if part.own_verified_microseconds is not None:
+                amounts.append(part.own_verified_microseconds)
+        if (
+            self.query.owner_id is None
+            or position != self.query.end_at
+            or self.query.end_at > self.read_at
+            or self.own_verified_microseconds != (sum(amounts) if amounts else None)
+            or any(
+                getattr(self, name) != sum(getattr(part, name) for part in self.parts)
+                for name in (
+                    "known_gpu_microseconds",
+                    "unknown_gpu_microseconds",
+                    "uncovered_gpu_microseconds",
+                    "pending_gpu_microseconds",
+                )
+            )
+            or self.requires_review != any(part.requires_review for part in self.parts)
+            or self.fingerprint != self.content_fingerprint()
+        ):
+            raise ValueError("Current period totals differ from their fixed own evidence")
+        return self

@@ -1,6 +1,7 @@
 from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,8 +18,10 @@ from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
 from aris.modules.lyra.coverage_stream_calendar import coverage_day_query
 from aris.modules.lyra.current_coverage_progress import CurrentDayCoverageProgress
+from aris.modules.lyra.current_period_schemas import CurrentCoveragePart, CurrentPeriodCoverage
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.lyra.recorded_model_totals import RecordedModelAmount, RecordedModelTotals
+from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.current_policy_usage import (
     CurrentPolicyUsageQuery,
     CurrentPolicyUsageService,
@@ -27,6 +30,7 @@ from aris.modules.nova.current_policy_usage import (
 )
 from aris.modules.nova.policy_source import compile_policy
 from aris.modules.nova.policy_units import policy_quota_window
+from aris.modules.nova.report_calendar import WeeklyReportPlan
 from tests.test_policy_publications import (
     adjustments,
     admin_state,
@@ -467,16 +471,35 @@ def test_current_trial_reads_own_server_period_and_rechecks_selected_version(
     assert denied.value.code == "CONFLICT"
 
 
-def test_current_trial_includes_bound_day_progress_without_turning_it_into_quota(publication):
+def test_current_trial_includes_bound_day_progress_without_turning_it_into_quota(
+    publication, coverage
+):
     p = publication
     assert publish(p, propose(p)).state == "succeeded"
     current = p.service.history(p.actor, p.query.source.name).current
     source = p.service.catalog.exact(p.actor, current.source).source
+    config = coverage.service.configuration.model_copy(
+        update={"method": "indexed_sampled_residency_edges"}
+    )
+    day = p.service.catalog.clock().astimezone(ZoneInfo(source.spec.timezone)).date()
+    schedule = CoverageScheduleDefinition(
+        calendar=WeeklyReportPlan(
+            namespace="fixture-current-coverage",
+            report_type="usage.node",
+            owner_id=p.actor.actor_id,
+            scope={"type": "node", "id": config.trace.node_id},
+            timezone=source.spec.timezone,
+            first_week=day - timedelta(days=day.weekday()),
+        ),
+        configuration=config,
+        daily_rollups=True,
+    )
     method = CurrentUsageNode(
         node_id=source.spec.quota.node_limits[0].node_id,
-        expected_timing_fingerprint="c" * 64,
-        expected_posting_configuration_fingerprint="d" * 64,
-        expected_coverage_configuration_fingerprint="a" * 64,
+        expected_timing_fingerprint=config.recording.timing_fingerprint,
+        expected_posting_configuration_fingerprint=config.recording.fingerprint,
+        expected_coverage_configuration_fingerprint=config.fingerprint,
+        coverage_schedule=schedule,
     )
     seen = []
 
@@ -501,6 +524,44 @@ def test_current_trial_includes_bound_day_progress_without_turning_it_into_quota
             {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
         )
 
+    selected_periods = []
+
+    def captured_period(actor, request):
+        selected_periods.append((actor, request))
+        count = len(config.gpu_uuids)
+        parts = tuple(
+            CurrentCoveragePart(
+                start_at=start,
+                end_at=end,
+                source="saved_day" if index < len(request.daily_snapshot_ids) else "current_day",
+                processed_until=start,
+                own_verified_microseconds=None,
+                known_gpu_microseconds=0,
+                unknown_gpu_microseconds=0,
+                uncovered_gpu_microseconds=0,
+                pending_gpu_microseconds=count * ((end - start) // timedelta(microseconds=1)),
+                requires_review=False,
+            )
+            for index, (start, end) in enumerate(request.periods())
+        )
+        draft = CurrentPeriodCoverage.model_construct(
+            query=request.query.model_copy(update={"owner_id": actor.actor_id}),
+            configuration_fingerprint=config.fingerprint,
+            gpu_count=count,
+            parts=parts,
+            own_verified_microseconds=None,
+            known_gpu_microseconds=0,
+            unknown_gpu_microseconds=0,
+            uncovered_gpu_microseconds=0,
+            pending_gpu_microseconds=sum(part.pending_gpu_microseconds for part in parts),
+            requires_review=False,
+            read_at=request.query.end_at,
+            fingerprint="0" * 64,
+        )
+        return CurrentPeriodCoverage.model_validate(
+            {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
+        )
+
     usage = CurrentPolicyUsageService(
         p.service,
         SimpleNamespace(
@@ -509,6 +570,7 @@ def test_current_trial_includes_bound_day_progress_without_turning_it_into_quota
         (method,),
         clock=p.service.catalog.clock,
         day_progress=SimpleNamespace(read=progress),
+        period_coverage=SimpleNamespace(read=captured_period),
     )
     result = usage.read(
         p.actor,
@@ -517,6 +579,15 @@ def test_current_trial_includes_bound_day_progress_without_turning_it_into_quota
         ),
     )
     assert seen[0][0] == p.actor and result.day_progress.state == "not_started"
+    assert selected_periods[0][0] == p.actor
+    assert selected_periods[0][1].query.start_at == result.period.start_at
+    assert selected_periods[0][1].query.end_at == result.assessed_at
+    assert result.period_coverage.own_verified_microseconds is None
+    assert not result.period_coverage.quota_usage_available
+    with pytest.raises(ValidationError):
+        CurrentUsageNode.model_validate(
+            {**method.model_dump(), "expected_coverage_configuration_fingerprint": "f" * 64}
+        )
     assert (
         seen[0][1].expected_configuration_fingerprint
         == method.expected_coverage_configuration_fingerprint
