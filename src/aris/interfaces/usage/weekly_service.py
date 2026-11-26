@@ -23,6 +23,7 @@ from aris.interfaces.usage.service import (
     history_csv,
 )
 from aris.interfaces.usage.weekly_daily_export import weekly_daily_csv, weekly_daily_html
+from aris.interfaces.usage.weekly_daily_usage_export import weekly_daily_usage_csv
 from aris.modules.lyra.day_retention_preview import DayRetentionPreview
 from aris.modules.lyra.ledger_window_read import MAX_LEDGER_WINDOW_INDEX_BYTES
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
@@ -287,8 +288,10 @@ def weekly_usage(
     if isinstance(query, CombinedWeeklyUsageRead):
         return _combined_weekly_usage(surface, authorization, request_id, query, output)
     if isinstance(query, (WeeklyDailySourcesRead, WeeklyDayRetentionRead, WeeklyDailyUsageRead)):
-        if output != "json":
-            raise DomainError("VALIDATION_ERROR", "Day links are on-screen metadata", 422)
+        if output != "json" and not (isinstance(query, WeeklyDailyUsageRead) and output == "csv"):
+            raise DomainError(
+                "VALIDATION_ERROR", "This daily view does not support that format", 422
+            )
         if query.node_id not in surface.node_ids or surface.coverage_plans is None:
             raise DomainError("PERMISSION_DENIED", "Weekly day links are unavailable", 403)
         subject = surface.authenticator.authenticate(authorization)
@@ -316,10 +319,18 @@ def weekly_usage(
                     links = surface.coverage_plans.daily_sources_in_transaction(
                         session, actor, query.id, node_id=query.node_id, mode=query.mode
                     )
+                rendered = (
+                    weekly_daily_usage_csv(links)
+                    if isinstance(links, WeeklyDailyUsage) and output == "csv"
+                    else links
+                )
                 after = surface.history.access.resolve_external_in_transaction(session, subject)
                 if after is None or after.user_id != principal.user_id:
                     raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
-                return links
+                surface.coverage_plans.require_report_in_transaction(
+                    session, actor, query.node_id, query.mode
+                )
+                return rendered
         except DBAPIError:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Weekly day links are unavailable", 503

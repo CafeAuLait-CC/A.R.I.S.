@@ -93,7 +93,13 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
 
   function clearRetention(){for(const selector of ['.day-retention-panel','.weekly-daily-usage'])el('weekly-detail').querySelector(selector)?.remove();}
   function dailyUsagePanel(query,ticket){
-    const panel=node('section','','weekly-daily-usage'),button=node('button','查看每日用量','secondary'),content=node('div','');button.type='button';panel.append(button,content);el('weekly-detail').append(panel);
+    const panel=node('section','','weekly-daily-usage'),button=node('button','查看每日用量','secondary'),download=node('button','导出每日 CSV','secondary'),actions=node('div','','export-actions'),content=node('div','');button.type='button';download.type='button';download.dataset.export='daily-csv';actions.append(button,download);panel.append(actions,content);el('weekly-detail').append(panel);
+    download.addEventListener('click',async()=>{
+      if(isBusy() || ticket!==version)return;lock(true);button.disabled=true;download.disabled=true;
+      try{const blob=await(await request('weekly/csv',{...query,source:'daily_usage'})).blob();if(ticket!==version || chosen?.id!==query.id)return;const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='aris-weekly-daily-usage.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message('已导出已保存日汇总，缺失日保留为空值。');}
+      catch(error){if(ticket===version)message(error.message,true);}
+      finally{if(ticket===version){button.disabled=false;download.disabled=false;lock(false);}}
+    });
     button.addEventListener('click',async()=>{
       if(isBusy() || ticket!==version)return;lock(true);button.disabled=true;content.replaceChildren(node('p','正在读取日汇总…','muted'));
       try{

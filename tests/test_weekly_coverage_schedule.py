@@ -1228,12 +1228,30 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
                     ).status_code
                     == 422
                 )
+                exported_days = client.post(
+                    "/internal/usage/weekly/csv", headers=regular, json=usage_payload
+                )
+                assert exported_days.status_code == 200, exported_days.text
+                day_rows = list(csv.DictReader(io.StringIO(exported_days.text.lstrip("\ufeff"))))
+                assert len(day_rows) == 7 and all(
+                    row["resident_microseconds"] == "0" for row in day_rows
+                )
+                assert owner not in exported_days.text and member not in exported_days.text
                 assert (
                     client.post(
-                        "/internal/usage/weekly/csv", headers=regular, json=usage_payload
+                        "/internal/usage/weekly/report", headers=regular, json=usage_payload
                     ).status_code
                     == 422
                 )
+                assert (
+                    client.post(
+                        "/internal/usage/weekly/csv",
+                        headers=regular,
+                        json={**usage_payload, "mode": "node"},
+                    ).status_code
+                    == 403
+                )
+
                 from unittest.mock import patch
 
                 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
@@ -1243,6 +1261,17 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
                         "/internal/usage/weekly/read", headers=regular, json=usage_payload
                     )
                     assert missing_days.status_code == 200
+                    missing_csv = client.post(
+                        "/internal/usage/weekly/csv", headers=regular, json=usage_payload
+                    )
+                    assert missing_csv.status_code == 200
+                    missing_rows = list(
+                        csv.DictReader(io.StringIO(missing_csv.text.lstrip("\ufeff")))
+                    )
+                    assert all(
+                        row["available"] == "false" and row["resident_microseconds"] == ""
+                        for row in missing_rows
+                    )
                     assert all(
                         not day["available"]
                         and day["verified_usage_microseconds"] is None
