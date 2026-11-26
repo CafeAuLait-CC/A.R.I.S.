@@ -67,7 +67,7 @@
         <button id="open-combined-weekly" type="button" class="secondary" hidden>全部节点周报</button>
       </div>
       <section id="saved-plans" class="panel weekly-plans" hidden><details><summary>自动统计与历史周报</summary><div id="saved-plan-list" class="weekly-plan-list"></div><p id="saved-plan-note" class="muted"></p></details></section>
-      <div id="saved-empty" class="panel empty" hidden><h3>所选日期暂无区间快照</h3><p>可以切换节点、日期或视图。</p></div>
+      <div id="saved-empty" class="panel empty" hidden><h3>所选日期暂无区间快照</h3><p>可以切换节点、日期或视图；已保存日汇总可从上方日期入口查看。</p></div>
       <div class="saved-layout">
         <aside><ul id="saved-list" class="saved-list" aria-label="已保存的统计结果"></ul><button id="saved-more" class="secondary" type="button" hidden>查看更多</button></aside>
         <section id="saved-detail" class="panel saved-detail" aria-label="统计快照详情" hidden>
@@ -83,6 +83,19 @@
           <div class="table-scroll"><table><thead><tr><th>GPU</th><th>状态 / 用户</th><th>开始</th><th>结束</th><th class="number">时长</th></tr></thead><tbody id="saved-cells"></tbody></table></div>
           <p id="saved-scope-note" class="coverage-note"></p>
           <div class="export-actions"><button id="saved-report" class="secondary" type="button">下载报告</button><button id="saved-csv" class="secondary" type="button">下载 CSV</button></div>
+        </section>
+        <section id="saved-summary-detail" class="panel saved-detail" aria-labelledby="saved-summary-title" hidden>
+          <div class="section-head"><div><h2 id="saved-summary-title"></h2><p id="saved-summary-period" class="muted"></p></div><span id="saved-summary-status" class="coverage-badge"></span></div>
+          <div class="summary-grid saved-metrics">
+            <div class="metric"><p>已核实驻留</p><strong id="saved-summary-usage">—</strong><span>GPU 小时</span></div>
+            <div class="metric"><p>已核实会话占用</p><strong id="saved-summary-session">—</strong><span>GPU 小时</span></div>
+            <div class="metric"><p>完整用量</p><strong id="saved-summary-total">—</strong><span>GPU 小时</span></div>
+          </div>
+          <p id="saved-summary-gaps" class="muted"></p>
+          <h3>按 GPU 与用户合计</h3>
+          <div class="table-scroll"><table><thead><tr><th>GPU</th><th>用户</th><th class="number">已核实驻留（GPU 小时）</th></tr></thead><tbody id="saved-summary-rows"></tbody></table></div>
+          <p class="coverage-note">这是保存时的每日合并结果，不包含逐进程起止明细。完整用量未知时，仅代表已核实部分；不用于配额扣减。</p>
+          <div class="export-actions"><button id="saved-summary-report" class="secondary" type="button">下载日汇总</button><button id="saved-summary-csv" class="secondary" type="button">下载 CSV</button></div>
         </section>
       </div>
     </section>

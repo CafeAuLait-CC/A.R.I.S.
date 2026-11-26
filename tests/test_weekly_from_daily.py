@@ -219,3 +219,151 @@ def test_report_storage_distinguishes_saved_summary_missing_detail_and_missing_d
         assert denied.value.status == 403
     finally:
         event.remove(engine, "before_cursor_execute", metadata_only)
+
+
+def test_retained_daily_summary_reads_and_exports_without_intervals_or_ledger(
+    saved_ui, monkeypatch
+):
+    import csv
+    import io
+    from uuid import UUID
+
+    from aris.core.access.models import Role, RoleBinding
+    from aris.core.commands.schemas import ActorContext
+    from aris.interfaces.usage.daily_summary_report import daily_summary_csv, daily_summary_html
+    from aris.modules.lyra.coverage_rollup import SavedCoverageRollup
+    from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
+    from aris.modules.lyra.saved_daily_summary import SavedDailySummaryReader
+    from aris.modules.lyra.window_reader import UsageWindowReader
+    from tests.test_saved_usage_ui import HEADERS
+
+    state, client, surface, actor, other, ids = saved_ui
+    original = incoming_window(state)
+    start = datetime.combine(original.query.start_at.date(), time.min, UTC)
+    at = max(state.service._now(), start + timedelta(days=2))
+    monkeypatch.setattr(state.service, "clock", lambda: at)
+    monkeypatch.setattr(state.service.identities, "clock", lambda: at)
+    window = original.query.model_copy(
+        update={"start_at": start, "end_at": start + timedelta(days=1)}
+    )
+    request = original.model_copy(update={"id": uuid4(), "query": window})
+    captured = state.service.capture(CONTEXT, request).snapshot
+    saved = WeeklyFromDailyReader(state.service.reader).save_day(
+        actor,
+        window,
+        DailyWindowReference(snapshot_id=request.id, snapshot_fingerprint=captured.fingerprint),
+    )
+    retained = saved.model_copy(update={"snapshot_id": uuid4()})
+    retained = SavedCoverageRollup.model_validate(
+        {**retained.model_dump(mode="json"), "fingerprint": retained.content_fingerprint()}
+    )
+    with state.service.sessions.begin() as db:
+        DailyUsageRollupRepository(db).insert(retained)
+        role = Role(id=str(uuid4()), name="fixture-own-day-summary")
+        db.add(role)
+        db.flush()
+        db.add(RolePermission(role_id=role.id, permission_id=ids["own"]))
+        db.add(
+            RoleBinding(
+                id=str(uuid4()),
+                user_id=str(other),
+                role_id=role.id,
+                scope_type="node",
+                scope_id="node-a",
+            )
+        )
+    windows = UsageWindowReader(
+        state.service.sessions, personal_node_projection=True, clock=lambda: at
+    )
+    reader = SavedDailySummaryReader(windows)
+    surface.daily_summaries = reader
+    query = {
+        "source": "daily_summary",
+        "node_id": "node-a",
+        "mode": "node",
+        "id": str(retained.snapshot_id),
+    }
+    engine = state.service.sessions.kw["bind"]
+
+    def no_originals(conn, cursor, sql, *args):
+        assert not any(
+            table in sql.lower()
+            for table in ("agent_messages", "usage_ledger_entries", "usage_window_snapshots")
+        )
+
+    event.listen(engine, "before_cursor_execute", no_originals)
+    try:
+        with state.service.sessions() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET TRANSACTION READ ONLY"))
+            node = reader.read_in_transaction(
+                db, actor, retained.snapshot_id, node_id="node-a", mode="node"
+            )
+            own = reader.read_in_transaction(
+                db, actor, retained.snapshot_id, node_id="node-a", mode="mine"
+            )
+            empty = reader.read_in_transaction(
+                db,
+                ActorContext(actor_id=UUID(str(other)), request_id="own-day"),
+                retained.snapshot_id,
+                node_id="node-a",
+                mode="mine",
+            )
+        assert (
+            node.verified_usage_microseconds > 0
+            and own.verified_usage_microseconds == node.verified_usage_microseconds
+        )
+        assert own.query.owner_id == actor.actor_id and all(
+            row.owner_id == actor.actor_id for row in own.durations
+        )
+        assert empty.verified_usage_microseconds == 0 and empty.total_usage_microseconds is None
+        assert str(actor.actor_id) not in empty.model_dump_json()
+        assert all(row.state == "recorded" for row in node.durations)
+        assert not node.quota_usage_available and node.session_evidence_state == "not_assessed"
+        html = daily_summary_html(own, {str(actor.actor_id): "<script>own</script>"}, {})
+        assert b"<script>" not in html and b"&lt;script&gt;" in html
+        csv_body = daily_summary_csv(own, {str(actor.actor_id): "=formula"}, {})
+        rows = list(csv.DictReader(io.StringIO(csv_body.decode("utf-8-sig"))))
+        assert all(None not in row and None not in row.values() for row in rows)
+        assert rows[1]["display_name"] == "'=formula"
+        assert (
+            sum(int(row["usage_microseconds"]) for row in rows[1:])
+            == own.verified_usage_microseconds
+        )
+        for accept in ("application/json", "text/html", "text/csv"):
+            response = client.post(
+                "/internal/usage/snapshots/read",
+                headers={**HEADERS, "Accept": accept},
+                json={**query, "mode": "mine"},
+            )
+            assert response.status_code == 200, response.text
+            assert str(other) not in response.text
+            assert response.headers["cache-control"] == "no-store"
+        assert (
+            client.post(
+                "/internal/usage/snapshots/read",
+                headers=HEADERS,
+                json={**query, "owner_id": str(other)},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/internal/usage/snapshots/read", headers=HEADERS, json={**query, "grain": "day"}
+            ).status_code
+            == 422
+        )
+        with state.service.sessions.begin() as db:
+            db.execute(delete(RolePermission).where(RolePermission.permission_id == ids["all"]))
+        assert (
+            client.post("/internal/usage/snapshots/read", headers=HEADERS, json=query).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/internal/usage/snapshots/read", headers=HEADERS, json={**query, "mode": "mine"}
+            ).status_code
+            == 200
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", no_originals)

@@ -11,6 +11,7 @@ from aris.core.access.schemas import AccessContract, AccessRequest, AccessScope,
 from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
+from aris.interfaces.usage.daily_summary_report import daily_summary_csv, daily_summary_html
 from aris.interfaces.usage.saved_report import saved_csv, saved_report
 from aris.interfaces.usage.service import CalendarWindow, UsageHistorySurface, UTCWindow
 from aris.modules.lyra.coverage_rollup import (
@@ -19,6 +20,7 @@ from aris.modules.lyra.coverage_rollup import (
     roll_up_saved_coverage,
 )
 from aris.modules.lyra.ledger_window_read import MAX_LEDGER_WINDOW_INDEX_BYTES
+from aris.modules.lyra.saved_daily_summary import SavedDailySummary
 from aris.modules.lyra.usage_history import calendar_boundaries
 from aris.modules.lyra.window_reader_schemas import (
     SavedWindowPage,
@@ -47,10 +49,23 @@ class SavedUsageQuery(AccessContract):
 
 
 class SavedUsageRead(AccessContract):
+    source: Literal["intervals", "daily_summary"] = "intervals"
     node_id: str = Field(min_length=1, max_length=128)
     mode: Literal["mine", "node"] = "mine"
     id: UUID
     grain: CoverageGrain | None = None
+
+    @model_validator(mode="after")
+    def saved_grain(self) -> "SavedUsageRead":
+        if self.source == "daily_summary" and self.grain is not None:
+            raise ValueError("A saved daily summary already has a fixed calendar grain")
+        return self
+
+
+class SavedDailySummaryDetail(AccessContract):
+    summary: SavedDailySummary
+    labels: dict[str, str]
+    gpu_indices: dict[str, int] = Field(default_factory=dict)
 
 
 class SavedUsageDetail(AccessContract):
@@ -77,7 +92,14 @@ def saved_usage(
     query: SavedUsageQuery | SavedUsageRead,
     *,
     output: Literal["json", "html", "csv"] = "json",
-) -> SavedWindowPage | SavedUsagePlanPage | SavedUsageDetail | SavedUsageRollupDetail | bytes:
+) -> (
+    SavedWindowPage
+    | SavedUsagePlanPage
+    | SavedUsageDetail
+    | SavedUsageRollupDetail
+    | SavedDailySummaryDetail
+    | bytes
+):
     subject = surface.authenticator.authenticate(authorization)
     if query.node_id not in surface.node_ids:
         raise DomainError("PERMISSION_DENIED", "Node is outside this usage interface", 403)
@@ -99,9 +121,65 @@ def saved_usage(
                 | SavedUsagePlanPage
                 | SavedUsageDetail
                 | SavedUsageRollupDetail
+                | SavedDailySummaryDetail
                 | bytes
             )
-            if isinstance(query, SavedUsageRead):
+            if isinstance(query, SavedUsageRead) and query.source == "daily_summary":
+                summary_reader = surface.daily_summaries
+                if summary_reader is None:
+                    raise DomainError(
+                        "USAGE_NOT_CONFIGURED", "Daily summary reading is not enabled", 503
+                    )
+                summary = summary_reader.read_in_transaction(
+                    session, actor, query.id, node_id=query.node_id, mode=query.mode
+                )
+                summary_owners = tuple(
+                    sorted({row.owner_id for row in summary.durations if row.owner_id}, key=str)
+                )
+                labels = {}
+                for offset in range(0, len(summary_owners), 128):
+                    labels.update(
+                        {
+                            str(label.user_id): label.display_name
+                            for label in surface.history.access.labels_in_transaction(
+                                session,
+                                UserLabelQuery(user_ids=summary_owners[offset : offset + 128]),
+                            )
+                        }
+                    )
+                gpu_indices = {}
+                if surface.gpu_labels is not None:
+                    uuids = tuple(sorted({row.gpu_uuid for row in summary.durations}))
+                    for offset in range(0, len(uuids), 100):
+                        gpu_indices.update(
+                            {
+                                label.gpu_uuid: label.index
+                                for label in surface.gpu_labels.labels_in_transaction(
+                                    session, GpuLabelQuery(gpu_uuids=uuids[offset : offset + 100])
+                                )
+                                if label.node_id == query.node_id
+                            }
+                        )
+                if output == "json":
+                    result = SavedDailySummaryDetail(
+                        summary=summary, labels=labels, gpu_indices=gpu_indices
+                    )
+                else:
+                    result = (daily_summary_html if output == "html" else daily_summary_csv)(
+                        summary, labels, gpu_indices
+                    )
+                if isinstance(result, bytes) and len(result) > MAX_LEDGER_WINDOW_INDEX_BYTES:
+                    raise DomainError(
+                        "USAGE_REPORT_TOO_LARGE", "Daily summary export is too large", 503
+                    )
+                reader.require_in_transaction(
+                    session,
+                    actor,
+                    query.node_id,
+                    actor.actor_id if query.mode == "mine" else None,
+                    query.mode,
+                )
+            elif isinstance(query, SavedUsageRead):
                 if query.grain is not None and output != "json":
                     raise DomainError(
                         "VALIDATION_ERROR", "Calendar rollup requires JSON output", 422

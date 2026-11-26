@@ -1,5 +1,5 @@
 "use strict";
-window.createSavedUsage = function ({el, request, lock, message, isBusy, selection, timezone, plansAvailable=()=>false}) {
+window.createSavedUsage = function ({el, request, lock, message, isBusy, selection, timezone, plansAvailable=()=>false, summariesAvailable=()=>false}) {
   let active = false, cursor = null, chosen = null, selectedQuery = null, chosenRead = null, version = 0;
   const names = {complete:'完整', partial:'部分覆盖', unknown:'未知'};
   const states = {recorded:'已记录', observed_idle:'空闲', unknown:'未知', uncovered:'未覆盖'};
@@ -8,11 +8,19 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
   const node = (tag, value, className) => {const item=document.createElement(tag);item.textContent=value;if(className)item.className=className;return item;};
   function format(value) {return new Intl.DateTimeFormat('zh-CN',{timeZone:timezone(),month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(value));}
   function badge(status) {return node('span',names[status],`coverage-badge ${status}`);}
-  function reset() {version++;cursor=null;chosen=null;chosenRead=null;selectedQuery=null;el('saved-list').replaceChildren();el('saved-cells').replaceChildren();el('saved-timeline').replaceChildren();el('saved-plan-list').replaceChildren();el('saved-plans').hidden=true;el('saved-detail').hidden=true;el('saved-more').hidden=true;el('saved-empty').hidden=true;}
+  function reset() {clearSummary();version++;cursor=null;chosen=null;chosenRead=null;selectedQuery=null;el('saved-list').replaceChildren();el('saved-cells').replaceChildren();el('saved-timeline').replaceChildren();el('saved-plan-list').replaceChildren();el('saved-plans').hidden=true;el('saved-detail').hidden=true;el('saved-more').hidden=true;el('saved-empty').hidden=true;}
+  function clearSummary(){el('saved-summary-detail').hidden=true;el('saved-summary-rows').replaceChildren();for(const id of ['saved-summary-title','saved-summary-period','saved-summary-usage','saved-summary-session','saved-summary-total','saved-summary-gaps','saved-summary-status'])el(id).textContent='';}
+  function dayChoices(day,input) {
+    const group=node('span','','daily-day-actions');group.append(node('span',day.day.slice(5).replace('-','/'),'muted'));
+    for(const [source,available,label] of [['intervals',day.storage?.intervals_available,'明细'],['daily_summary',day.storage?.daily_summary_available,'汇总']])if(available){const button=node('button',label,'secondary');button.type='button';button.title=day.day+' · '+(source==='intervals'?'逐时段明细':'日汇总');button.addEventListener('click',()=>open({id:day.snapshot_id,source},input));group.append(button);}
+    if(group.children.length===1)group.append(node('span','不可用','muted'));
+    return group;
+  }
   function reportDays(card, days, input) {
     if(!days?.length)return;
     const holder=node('div','','daily-plan-days');
     for(const day of days) {
+      if(summariesAvailable() && day.storage){holder.append(dayChoices(day,input));continue;}
       const available=day.storage?.intervals_available!==false;
       const item=node(available?'button':'span',`${day.day.slice(5).replace('-','/')} ${available?'日报':'明细不可用'}`,available?'secondary':'muted');
       item.title=`${day.day} · ${names[day.coverage]} · ${available?'逐时段明细可查看':'逐时段明细不可用'}`;
@@ -40,6 +48,7 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
         card.append(node('p',`${item.next_week} 起的日报 · 已保存 ${daily.days.filter(day=>day.saved).length} / ${daily.days.length} 天`));
         const days=node('div','','daily-plan-days');
         for(const day of daily.days) {
+          if(day.saved && summariesAvailable() && day.storage){days.append(dayChoices(day,input));continue;}
           const date=day.day.slice(5).replace('-','/');
           const due=new Date(day.scheduled_for)<=new Date(page.read_at);
           const dayLabel=day.saved ? `${date} 已保存` : `${date} ${due ? '待生成':'未到期'}`;
@@ -93,6 +102,7 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
     el('saved-plan-note').textContent=cards.length ? `${page.items.some(item=>item.daily) ? '点击可用的日期查看逐时段明细。':''}日期筛选仅影响下方快照列表。` : '当前节点和视图没有已登记的自动统计计划。';
   }
   function detail(result) {
+    clearSummary();
     const view=result.view;const gpuLabel=id=>Object.hasOwn(result.gpu_indices||{},id)?`GPU ${result.gpu_indices[id]}`:id;
     el('saved-detail').hidden=false;
     el('saved-title').textContent=`${view.query.node_id} · ${view.detail_scope==='mine' ? '我的统计':'节点统计'}`;
@@ -122,13 +132,24 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
     }));
     el('saved-scope-note').textContent=`${view.projection==='personal_from_node' ? '从节点统计中整理本人的用量和区间；完整性按节点采样证据评估。':view.detail_scope==='mine' ? '本人视图展示自己的已验证区间；完整性按节点采样证据评估。':'状态区间按归档采样和驻留计时方法整理。'} 这是保存时的统计结果，生成后不会自动更新。`;
   }
+  function summaryDetail(result) {
+    const view=result.summary, amount=value=>value===null?'尚未评估':hours(value);
+    el('saved-detail').hidden=true;el('saved-empty').hidden=true;el('saved-summary-detail').hidden=false;
+    el('saved-summary-title').textContent=view.query.node_id+' · '+(view.scope==='mine'?'我的日汇总':'节点日汇总');
+    const stamp=new Intl.DateTimeFormat('zh-CN',{timeZone:view.query.timezone,dateStyle:'short',timeStyle:'medium'});el('saved-summary-period').textContent=stamp.format(new Date(view.query.start_at))+' – '+stamp.format(new Date(view.query.end_at))+' · '+view.query.timezone;
+    el('saved-summary-status').textContent=names[view.coverage];el('saved-summary-status').className='coverage-badge '+view.coverage;
+    el('saved-summary-usage').textContent=hours(view.verified_usage_microseconds);el('saved-summary-session').textContent=amount(view.verified_session_microseconds);el('saved-summary-total').textContent=view.total_usage_microseconds===null?'未知':hours(view.total_usage_microseconds);
+    el('saved-summary-gaps').textContent='核实短空档 '+amount(view.verified_retained_gap_microseconds)+(view.session_evidence_state==='not_assessed'?'':' GPU 小时')+(view.session_evidence_state==='partial'?' · 部分短空档仍待核实。':'');
+    const rows=view.durations.map(value=>{const row=node('tr',''),gpu=Object.hasOwn(result.gpu_indices,value.gpu_uuid)?'GPU '+result.gpu_indices[value.gpu_uuid]:'GPU ?';row.append(node('td',gpu),node('td',result.labels[value.owner_id] || 'Unknown'),node('td',hours(value.microseconds),'number'));return row;});
+    if(!rows.length){const row=node('tr',''),cell=node('td','这份日汇总没有已核实的使用。','muted');cell.colSpan=3;row.append(cell);rows.push(row);}el('saved-summary-rows').replaceChildren(...rows);
+  }
   async function openItem(item, input, ticket) {
-    const result=await (await request('snapshots/read',{node_id:input.node_id,mode:input.mode,id:item.id})).json();
-    if(ticket!==version)return;
-    chosen=item.id;chosenRead={node_id:input.node_id,mode:input.mode,id:item.id};detail(result);
+    const query={node_id:input.node_id,mode:input.mode,id:item.id,source:item.source || 'intervals'};
+    const result=await (await request('snapshots/read',query)).json();if(ticket!==version)return;
+    chosen=item.id;chosenRead=query;query.source==='daily_summary'?summaryDetail(result):detail(result);
     for(const button of el('saved-list').querySelectorAll('button'))button.setAttribute('aria-current',String(button.dataset.snapshot===chosen));
   }
-  async function open(item, input) {if(isBusy())return;const ticket=version;lock(true);message('正在读取统计快照…');try{await openItem(item,input,ticket);if(ticket===version)message('');}catch(error){if(ticket===version){el('saved-detail').hidden=true;chosenRead=null;message(error.message,true);}}finally{if(ticket===version)lock(false);}}
+  async function open(item, input) {if(isBusy())return;const ticket=version;lock(true);message('正在读取统计快照…');try{await openItem(item,input,ticket);if(ticket===version)message('');}catch(error){if(ticket===version){el('saved-detail').hidden=true;clearSummary();chosenRead=null;message(error.message,true);}}finally{if(ticket===version)lock(false);}}
   async function load(more=false) {
     if(isBusy())return;lock(true);message('正在读取统计快照…');
     const input=more && selectedQuery ? {...selectedQuery,before:cursor}:{...selection(),limit:16,...(plansAvailable()?{include_plans:true}:{})};
@@ -146,8 +167,9 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
     try{const blob=await (await request(path,input,extension==='html'?'text/html':'text/csv')).blob();if(ticket!==version)return;const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message('已导出。');}catch(error){if(ticket===version)message(error.message,true);}finally{if(ticket===version)lock(false);}
   }
   function download(extension){
-    if(chosenRead)return downloadFile('snapshots/read',{...chosenRead},`aris-saved-usage.${extension}`,extension);
+    if(chosenRead)return downloadFile('snapshots/read',{...chosenRead},`${chosenRead.source==='daily_summary'?'aris-daily-usage':'aris-saved-usage'}.${extension}`,extension);
   }
+  el('saved-summary-report').addEventListener('click',()=>download('html'));el('saved-summary-csv').addEventListener('click',()=>download('csv'));
   el('saved-more').addEventListener('click',()=>load(true));
   el('saved-report').addEventListener('click',()=>download('html'));el('saved-csv').addEventListener('click',()=>download('csv'));
   return {get active(){return active;},set active(value){active=value;el('saved-results').hidden=!value;},load,reset};

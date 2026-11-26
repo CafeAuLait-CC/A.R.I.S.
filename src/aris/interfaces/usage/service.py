@@ -31,6 +31,7 @@ from aris.modules.lyra.ledger_window_read import (
     MAX_LEDGER_WINDOW_ENTRIES,
     MAX_LEDGER_WINDOW_INDEX_BYTES,
 )
+from aris.modules.lyra.saved_daily_summary import SavedDailySummaryReader
 from aris.modules.lyra.session_occupancy import SessionOccupancySummary
 from aris.modules.lyra.session_occupancy_service import SessionOccupancyService
 from aris.modules.lyra.usage_history import (
@@ -126,6 +127,7 @@ class UsageSession(AccessContract):
     nodes: tuple[UsageNodeAccess, ...]
     credential_mode: Literal["development_bound_user", "member_session"] = "development_bound_user"
     saved_snapshots_available: bool = False
+    daily_summaries_available: bool = False
     weekly_reports_available: bool = False
     daily_weekly_reports_available: bool = False
     recorded_weekly_reports_available: bool = False
@@ -326,6 +328,11 @@ class UsageHistorySurface:
         self.weekly_reports = weekly_reports
         self.weekly_plans = weekly_plans
         self.coverage_plans = coverage_plans
+        self.daily_summaries = (
+            SavedDailySummaryReader(saved_windows)
+            if saved_windows is not None and coverage_plans is not None
+            else None
+        )
         if combined_weekly_reports and (coverage_plans is None or not 2 <= len(node_ids) <= 8):
             raise ValueError("combined weekly reports require two to eight configured nodes")
         self.combined_weekly_reports_configured = combined_weekly_reports
@@ -376,6 +383,7 @@ class UsageHistorySurface:
                     nodes=tuple(nodes),
                     session_occupancy_available=self.session_occupancy is not None,
                     saved_snapshots_available=self.saved_windows is not None,
+                    daily_summaries_available=self.daily_summaries is not None,
                     weekly_reports_available=self.weekly_reports is not None
                     or self.coverage_plans is not None,
                     daily_weekly_reports_available=self.coverage_plans is not None,
