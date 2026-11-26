@@ -8,6 +8,7 @@ from sqlalchemy import delete, text, update
 from sqlalchemy.exc import DBAPIError
 
 from aris.core.contracts import DomainError
+from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.models import StableDispatchStateRow
 from aris.modules.lyra.recording_job_schemas import RecordingWorkSelection
 from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
@@ -164,6 +165,22 @@ def test_automatic_batches_keep_qualified_prefixes_when_a_later_tail_needs_revie
     tail = dispatcher.dispatch_next(POST, selection, limit=8)
     assert tail.state == "blocked" and tail.attempt.last_error_code == "USAGE_NEEDS_REVIEW"
     assert pipeline.plans.progress(key).next_window == 3
+    with pipeline.sessions() as db:
+        assert CoverageStreamRepository(db).recording_work_pending(
+            pipeline.configuration.trace.node_id,
+            selection.recording_configuration_fingerprint,
+            selection.stable_method_fingerprint,
+        )
+    while claim := pipeline.plans.jobs.claim(POST, selection=selection):
+        assert pipeline.plans.jobs.execute(POST, claim).state == "completed"
+    # A terminal tail needs review; it is no longer runnable recording work.
+    # Coverage must preserve its unknown cells, rather than wait on it forever.
+    with pipeline.sessions() as db:
+        assert not CoverageStreamRepository(db).recording_work_pending(
+            pipeline.configuration.trace.node_id,
+            selection.recording_configuration_fingerprint,
+            selection.stable_method_fingerprint,
+        )
 
 
 def test_dispatch_attempt_migration_guards_and_atomic_marker_with_queue_progress(

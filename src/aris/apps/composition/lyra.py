@@ -10,9 +10,13 @@ from stat import S_ISREG
 from typing import Literal
 
 from pydantic import Field, JsonValue, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.access.history_service import NodeUserHistoryService
+from aris.core.commands.budgets import transaction_budget
+from aris.core.db import commit_owned_transaction
+from aris.core.db_wakeup import notify_database_work
 from aris.modules.lyra.derivation_service import UsageDerivationService
 from aris.modules.lyra.ledger_index_maintenance import LedgerIndexMaintenance
 from aris.modules.lyra.ledger_schemas import UsagePostingConfiguration, UsagePostingContext
@@ -236,7 +240,7 @@ class LyraComponents:
     clock: Callable[[], datetime]
     processing_mode: Literal["closed", "stable"] = "closed"
 
-    def run_once(self) -> dict[str, JsonValue]:
+    def run_once(self, *, coverage_hints: bool = False) -> dict[str, JsonValue]:
         if self.pump is None:
             return summarize_recording_tick(
                 StableRecordingPumpTick(paused=True, generated_at=self.clock())
@@ -244,10 +248,24 @@ class LyraComponents:
                 else RecordingPumpTick(paused=True, generated_at=self.clock()),
                 self.configuration_fingerprint,
             )
-        return summarize_recording_tick(
-            self.pump.tick(UsagePostingContext(request_id="lyra-recording-worker")),
-            self.configuration_fingerprint,
-        )
+        tick = self.pump.tick(UsagePostingContext(request_id="lyra-recording-worker"))
+        summary = summarize_recording_tick(tick, self.configuration_fingerprint)
+        if (
+            coverage_hints
+            and isinstance(self.pump, StableRecordingPump)
+            and (
+                (tick.source is not None and tick.source.state == "prepared")
+                or tick.claimed_job_id is not None
+            )
+        ):
+            try:
+                with self.pump.jobs.sessions() as db:
+                    transaction_budget(db, 100, 1000, 1000)
+                    notify_database_work(db, "aris_coverage_progress", "changed")
+                    commit_owned_transaction(db)
+            except SQLAlchemyError:
+                summary["current_coverage_wakeup"] = "unavailable"
+        return summary
 
 
 def build_lyra_components(

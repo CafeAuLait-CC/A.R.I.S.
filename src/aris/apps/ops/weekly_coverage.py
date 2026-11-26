@@ -41,12 +41,17 @@ from aris.apps.ops.weekly_retention import (
     WeeklyRetentionRunner,
     automatic_retention_runner,
 )
+from aris.apps.worker.current_coverage import (
+    CurrentCoverageRunner,
+    automatic_current_coverage_runner,
+)
 from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
 from aris.core.scheduler.schemas import SchedulerContext
 from aris.interfaces.slack.weekly_digest import combined_week_slack_preview
 from aris.interfaces.usage.combined_week_export import combined_week_csv, combined_week_html
+from aris.modules.lyra.current_coverage_service import CurrentCoverageRuntimeConfig
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
@@ -252,6 +257,7 @@ def run_periodic(
     emit: Callable[[dict[str, JsonValue]], None],
     digests: WeeklyDigestRunner | None = None,
     retentions: WeeklyRetentionRunner | None = None,
+    current_coverage: CurrentCoverageRunner | None = None,
 ) -> int:
     shutdown = Event()
     output_lock = Lock()
@@ -302,7 +308,10 @@ def run_periodic(
 
     needs_attention = False
     with ThreadPoolExecutor(
-        max_workers=len(config.plans) + (digests is not None) + (retentions is not None)
+        max_workers=len(config.plans)
+        + (digests is not None)
+        + (retentions is not None)
+        + (current_coverage is not None)
     ) as pool:
         workers = [pool.submit(run_plan, plan) for plan in config.plans]
         digest_worker = (
@@ -313,10 +322,15 @@ def run_periodic(
             if retentions is not None
             else None
         )
+        coverage_worker = (
+            pool.submit(current_coverage.run, stopping, emit_side_effect)
+            if current_coverage is not None
+            else None
+        )
         pending = set(workers)
         try:
             while pending and not stop_requested():
-                for companion in (digest_worker, retention_worker):
+                for companion in (digest_worker, retention_worker, coverage_worker):
                     if companion is not None and companion.done():
                         # A failed companion must not remain unnoticed while
                         # the report threads sleep until the next calendar day.
@@ -331,10 +345,14 @@ def run_periodic(
                 digests.notify()
             if retentions is not None:
                 retentions.notify()
+            if current_coverage is not None:
+                current_coverage.notify()
         if digest_worker is not None:
             digest_worker.result()
         if retention_worker is not None:
             retention_worker.result()
+        if coverage_worker is not None:
+            coverage_worker.result()
     for worker in pending:
         needs_attention |= worker.result()
     return int(needs_attention)
@@ -343,6 +361,11 @@ def run_periodic(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument(
+        "--current-coverage-config",
+        type=Path,
+        help="Explicit source-driven current-day companion configuration",
+    )
     parser.add_argument(
         "--from-daily-week",
         type=date.fromisoformat,
@@ -442,6 +465,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Save the checked draft without publishing it",
     )
     args = parser.parse_args(argv)
+    if args.current_coverage_config is not None and not (args.run or args.validate):
+        parser.error("Current-day companion requires --run or --validate")
     revision_day = args.prepare_day_revision or args.verify_day_revision or args.read_day_revision
     review = any(
         value is not None
@@ -487,6 +512,25 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = read_private(args.config, WeeklyCoverageConfig)
+        current_config = (
+            read_private(args.current_coverage_config, CurrentCoverageRuntimeConfig)
+            if args.current_coverage_config is not None
+            else None
+        )
+        if current_config is not None and any(
+            not any(
+                node == plan.configuration and current_config.timezone == plan.calendar.timezone
+                for plan in config.plans
+            )
+            for node in current_config.nodes
+        ):
+            raise ValueError("Current-day coverage differs from the reporting source scope")
+        if (
+            current_config is not None
+            and current_config.enabled
+            and (not config.enabled or not all(plan.daily_rollups for plan in config.plans))
+        ):
+            raise ValueError("Current-day coverage requires the active daily calendar coordinator")
         retention_config = None
         if config.weekly_retention_config is not None:
             retention_config = read_private(config.weekly_retention_config, WeeklyRetentionConfig)
@@ -720,6 +764,11 @@ def main(argv: list[str] | None = None) -> int:
                     lambda result: print(json.dumps(result), flush=True),
                     digests,
                     retentions,
+                    automatic_current_coverage_runner(
+                        current_config, schedules.sessions, config.database_url.get_secret_value()
+                    )
+                    if current_config is not None and current_config.enabled
+                    else None,
                 )
         while True:
             result = run_tick(

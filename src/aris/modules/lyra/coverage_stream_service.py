@@ -263,12 +263,22 @@ class CoverageStreamService:
                             high = max(high, time) if high is not None else time
                     if record.after_trace is not None and record.after_trace.blocked_at is not None:
                         rebuild = True
+                    times = [
+                        source.observation.reference.compute_observed_at
+                        for source in record.sources
+                        if source.observation is not None
+                    ]
+                    if record.before.trace is not None:
+                        times.append(record.before.trace.anchor.reference.compute_observed_at)
+                    if before.max_observed_at is not None:
+                        times.append(before.max_observed_at)
                     draft = StoredCoverageStreamStep.model_construct(
                         request=request,
                         before=before,
                         source=proof,
                         fragment=fragment,
                         covered_until=until,
+                        max_observed_at=max(times) if times else None,
                         requires_rebuild=rebuild,
                         event_id=uuid4(),
                         created_at=self.coverage._now(),

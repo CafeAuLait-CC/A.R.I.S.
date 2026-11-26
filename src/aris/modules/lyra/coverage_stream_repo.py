@@ -3,7 +3,7 @@
 import hashlib
 from uuid import UUID
 
-from sqlalchemy import select, text, update
+from sqlalchemy import JSON, cast, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
@@ -19,6 +19,12 @@ from aris.modules.lyra.coverage_stream_schemas import (
     StreamFragmentReference,
     initial_stream_position,
 )
+from aris.modules.lyra.models import (
+    StableDispatchStateRow,
+    StableWindowAcceptanceRow,
+    StableWindowPlanRow,
+    UsageRecordingJobRow,
+)
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 
 
@@ -29,6 +35,74 @@ def inconsistent_stream() -> DomainError:
 class CoverageStreamRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def recent_ids(self, node_id: str, consumer_id: str, limit: int) -> tuple[UUID, ...]:
+        if not 1 <= limit <= 8:
+            raise ValueError("Recent coverage stream selection requires a bounded limit")
+        return tuple(
+            UUID(id)
+            for id in self.session.scalars(
+                select(CoverageStreamRow.id)
+                .where(
+                    CoverageStreamRow.node_id == node_id,
+                    CoverageStreamRow.consumer_id == consumer_id,
+                )
+                .order_by(CoverageStreamRow.start_at.desc(), CoverageStreamRow.id)
+                .limit(limit)
+            )
+        )
+
+    def recording_work_pending(
+        self, node_id: str, posting_fingerprint: str, method_fingerprint: str
+    ) -> bool:
+        """Let already registered measurement work settle before capturing source windows."""
+        jobs, accepted, plans = UsageRecordingJobRow, StableWindowAcceptanceRow, StableWindowPlanRow
+        attempt = StableDispatchStateRow
+        key = (
+            func.json_extract_path_text(cast(jobs.canonical_request, JSON), "key")
+            if self.session.get_bind().dialect.name == "postgresql"
+            else func.json_extract(jobs.canonical_request, "$.key")
+        )
+        return (
+            self.session.scalar(
+                select(jobs.id)
+                .outerjoin(accepted, accepted.key == key)
+                .where(
+                    jobs.state.in_(("queued", "running")),
+                    jobs.canonical_request.contains('"kind":"stable_window"'),
+                    jobs.canonical_request.contains(
+                        '"expected_recording_configuration_fingerprint":"'
+                        + posting_fingerprint
+                        + '"',
+                        autoescape=True,
+                    ),
+                    jobs.canonical_request.contains(
+                        '"expected_method_fingerprint":"' + method_fingerprint + '"',
+                        autoescape=True,
+                    ),
+                    or_(accepted.node_id == node_id, accepted.key.is_(None)),
+                )
+                .limit(1)
+            )
+            is not None
+            or self.session.scalar(
+                select(plans.key)
+                .outerjoin(attempt, attempt.key == plans.key)
+                .where(
+                    plans.node_id == node_id,
+                    plans.configuration_fingerprint == posting_fingerprint,
+                    plans.method_fingerprint == method_fingerprint,
+                    plans.next_window < plans.planned_windows,
+                    or_(
+                        attempt.key.is_(None),
+                        plans.version > attempt.observed_plan_version,
+                        attempt.blocked.is_(False),
+                    ),
+                )
+                .limit(1)
+            )
+            is not None
+        )
 
     def lock(self, id: UUID) -> None:
         if self.session.get_bind().dialect.name == "postgresql":

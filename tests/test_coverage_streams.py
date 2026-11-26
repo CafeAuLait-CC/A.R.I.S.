@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from aris.core.audit import AuditEntry
@@ -15,6 +15,7 @@ from aris.core.contracts import DomainError
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
 from aris.modules.lyra.coverage_stream_models import CoverageStreamRow, CoverageStreamStepRow
+from aris.modules.lyra.coverage_stream_prefix import StreamSourcePrefixService
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.coverage_stream_schemas import AdvanceCoverageStream, CreateCoverageStream
 from aris.modules.lyra.coverage_stream_service import CoverageStreamService
@@ -25,6 +26,7 @@ from aris.modules.lyra.source_prefix_schemas import AdvanceSourcePrefix
 from aris.modules.lyra.source_prefix_service import SourcePrefixService
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeRequest
 from aris.modules.lyra.window_schemas import UsageWindowQuery
+from aris.modules.vega.models import AgentMessage
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 from tests.test_administration import NOW
 from tests.test_coverage_fragments import (
@@ -294,3 +296,49 @@ def test_stream_registration_and_advancement_hold_shared_retirement_gate(fragmen
         initial = create(service)
         service.advance(CONTEXT, incoming(initial))
     assert len(checked) == 2
+
+
+def test_stream_prefix_matches_original_replay_then_checkpoints_without_raw_packets(fragments):
+    capture, _ = fragments
+    service = CoverageStreamService(capture)
+    initial = create(service, end=55)
+    first = service.advance(CONTEXT, incoming(initial))
+    second = service.advance(CONTEXT, incoming(first.state))
+    config = service.coverage.configuration.trace
+    assert second.state.position.max_observed_at == NOW + timedelta(seconds=55)
+    original = SourcePrefixService(
+        service.sessions,
+        service.coverage.attestations,
+        configuration=config,
+        clock=service.coverage.clock,
+    ).advance(
+        CONTEXT,
+        AdvanceSourcePrefix(
+            id=uuid4(),
+            expected_configuration_fingerprint=config.fingerprint,
+            limit=2,
+        ),
+    )
+    with service.sessions.begin() as db:
+        db.execute(delete(AgentMessage))
+    statements = []
+
+    def queried(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    engine = service.sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", queried)
+    try:
+        request = AdvanceSourcePrefix(
+            id=uuid4(),
+            expected_configuration_fingerprint=config.fingerprint,
+            limit=2,
+        )
+        prefixes = StreamSourcePrefixService(service)
+        saved = prefixes.advance(CONTEXT, initial.plan.request.id, request)
+        assert saved.proofs == original.proofs
+        assert saved.max_observed_at == original.max_observed_at
+        assert prefixes.advance(CONTEXT, initial.plan.request.id, request) == saved
+    finally:
+        event.remove(engine, "before_cursor_execute", queried)
+    assert not any("FROM agent_messages" in statement for statement in statements)

@@ -108,6 +108,7 @@ class CoverageStreamPosition(IntervalContract):
     revision: int = Field(ge=0, strict=True)
     last_step: StreamStepReference | None
     source: StreamSourceCursor | None
+    max_observed_at: AwareDatetime | None
     covered_until: AwareDatetime
     has_unknown: bool = Field(strict=True)
     requires_rebuild: bool = Field(strict=True)
@@ -119,6 +120,7 @@ class CoverageStreamPosition(IntervalContract):
         if (
             (self.revision == 0) != (self.last_step is None)
             or self.covered_until > self.updated_at
+            or (self.max_observed_at is not None and self.max_observed_at > self.updated_at)
             or self.fingerprint != stream_fingerprint("coverage_stream_position", self)
         ):
             raise ValueError("Coverage stream progress differs from its journal head")
@@ -162,6 +164,7 @@ def initial_stream_position(plan: StoredCoverageStream) -> CoverageStreamPositio
         revision=0,
         last_step=None,
         source=source,
+        max_observed_at=prefix.max_observed_at if prefix else None,
         covered_until=plan.request.query.start_at,
         has_unknown=False,
         requires_rebuild=False,
@@ -213,6 +216,7 @@ class StoredCoverageStreamStep(IntervalContract):
     source: StoredTraceAttestation
     fragment: StreamFragmentReference | None
     covered_until: AwareDatetime
+    max_observed_at: AwareDatetime | None
     requires_rebuild: bool = Field(strict=True)
     event_id: UUID
     created_at: AwareDatetime
@@ -236,6 +240,12 @@ class StoredCoverageStreamStep(IntervalContract):
             or (previous is not None and source.first_seq != previous.last_seq + 1)
             or not before.covered_until <= self.covered_until <= self.created_at
             or self.created_at < max(before.updated_at, source.created_at)
+            or (self.max_observed_at is not None and self.max_observed_at > self.created_at)
+            or (
+                before.max_observed_at is not None
+                and (self.max_observed_at is None or self.max_observed_at < before.max_observed_at)
+            )
+            or (source.telemetry_count > 0 and self.max_observed_at is None)
             or ((fragment is None) != (self.covered_until == before.covered_until))
             or (
                 fragment is not None
@@ -259,6 +269,7 @@ class StoredCoverageStreamStep(IntervalContract):
             revision=self.before.revision + 1,
             last_step=StreamStepReference(id=self.request.id, fingerprint=self.fingerprint),
             source=StreamSourceCursor.of(self.source),
+            max_observed_at=self.max_observed_at,
             covered_until=self.covered_until,
             has_unknown=self.before.has_unknown
             or (self.fragment is not None and not self.fragment.locally_complete),

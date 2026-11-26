@@ -25,7 +25,11 @@ def _existing_target(settings: Settings) -> None:
 
 
 def run_lyra_worker(
-    config: LyraRuntimeConfig, once: bool = False, *, settings: Settings | None = None
+    config: LyraRuntimeConfig,
+    once: bool = False,
+    *,
+    settings: Settings | None = None,
+    coverage_hints: bool = False,
 ) -> None:
     config = LyraRuntimeConfig.model_validate(config.model_dump(mode="json"))
     stable = isinstance(config.method, StableResidencyLayoutMethod)
@@ -48,7 +52,11 @@ def run_lyra_worker(
         cycle_unsuccessful = False
         while True:
             try:
-                report = components.run_once()
+                report = (
+                    components.run_once(coverage_hints=True)
+                    if coverage_hints
+                    else components.run_once()
+                )
                 unsuccessful = bool(report["failures"])
             except Exception as error:
                 report = {

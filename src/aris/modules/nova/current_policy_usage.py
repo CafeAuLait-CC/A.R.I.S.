@@ -10,6 +10,10 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
+from aris.modules.lyra.current_coverage_progress import (
+    CurrentDayCoverageProgress,
+    CurrentDayCoverageQuery,
+)
 from aris.modules.lyra.recorded_model_totals import RecordedModelTotals
 from aris.modules.lyra.usage_history import UsageHistoryQuery
 from aris.modules.nova.policy_approval_schemas import approval_fingerprint
@@ -33,6 +37,9 @@ class CurrentUsageNode(PolicyContract):
     node_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
     expected_posting_configuration_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     expected_timing_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expected_coverage_configuration_fingerprint: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$"
+    )
 
 
 class CurrentPolicyUsageQuery(PolicyContract):
@@ -45,6 +52,12 @@ class RecordedModelsReader(Protocol):
     def model_totals(
         self, actor: ActorContext, query: UsageHistoryQuery
     ) -> RecordedModelTotals: ...
+
+
+class DayProgressReader(Protocol):
+    def read(
+        self, actor: ActorContext, query: CurrentDayCoverageQuery
+    ) -> CurrentDayCoverageProgress: ...
 
 
 class CurrentPolicyUsage(PolicyContract):
@@ -61,6 +74,7 @@ class CurrentPolicyUsage(PolicyContract):
     limit: QuotaLimit | None
     evidence: RecordedModelTotals | None
     recorded_weighted_gpu_seconds: ExactGpuSeconds | None
+    day_progress: CurrentDayCoverageProgress | None = None
     state: Literal["recorded_below_limit", "recorded_limit_reached", "unlimited", "not_evaluated"]
     reason: Literal[
         "RECORDED_LOWER_BOUND_ONLY",
@@ -79,6 +93,13 @@ class CurrentPolicyUsage(PolicyContract):
             or self.assessed_at < self.publication.published_at
             or (self.evidence is None and self.assessed_at != self.period.start_at)
             or self.publication.mode != "shadow"
+            or (
+                self.day_progress is not None
+                and (
+                    self.day_progress.query.node_id != self.node_id
+                    or self.day_progress.query.at != self.assessed_at
+                )
+            )
             or (
                 self.evidence is not None
                 and (
@@ -104,6 +125,7 @@ def assess_current_recorded_usage(
     method: CurrentUsageNode,
     at: datetime,
     evidence: RecordedModelTotals | None,
+    day_progress: CurrentDayCoverageProgress | None = None,
 ) -> CurrentPolicyUsage:
     compiled_source = compile_policy(compiled.source)
     if compiled_source != compiled or (
@@ -129,6 +151,16 @@ def assess_current_recorded_usage(
             "POLICY_NOT_SUPPORTED", "This node has no quota in the selected source", 409
         )
     period = policy_quota_window(spec, at)
+    if day_progress is not None and (
+        day_progress.query.expected_configuration_fingerprint
+        != method.expected_coverage_configuration_fingerprint
+        or day_progress.query.node_id != method.node_id
+        or day_progress.query.at != at
+        or day_progress.query.timezone != spec.timezone
+    ):
+        raise DomainError(
+            "CONFLICT", "Current day progress differs from its configured source", 409
+        )
     state: Literal["recorded_below_limit", "recorded_limit_reached", "unlimited", "not_evaluated"]
     reason: Literal[
         "RECORDED_LOWER_BOUND_ONLY",
@@ -185,6 +217,7 @@ def assess_current_recorded_usage(
         limit=limit,
         evidence=evidence,
         recorded_weighted_gpu_seconds=used,
+        day_progress=day_progress,
         state=state,
         reason=reason,
         fingerprint="0" * 64,
@@ -207,11 +240,13 @@ class CurrentPolicyUsageService:
         nodes: tuple[CurrentUsageNode, ...],
         *,
         clock: Callable[[], datetime] | None = None,
+        day_progress: DayProgressReader | None = None,
     ) -> None:
         if not 1 <= len(nodes) <= 8 or len({node.node_id for node in nodes}) != len(nodes):
             raise ValueError("Current usage requires explicit unique node methods")
         self.publications, self.usage, self.nodes = publications, usage, nodes
         self.clock = clock or (lambda: datetime.now(UTC))
+        self.day_progress = day_progress
 
     def read(self, actor: ActorContext, query: CurrentPolicyUsageQuery) -> CurrentPolicyUsage:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
@@ -244,7 +279,24 @@ class CurrentPolicyUsageService:
             if at > period.start_at
             else None
         )
-        result = assess_current_recorded_usage(compiled, before, actor, method, at, evidence)
+        progress = None
+        if method.expected_coverage_configuration_fingerprint is not None:
+            if self.day_progress is None:
+                raise DomainError(
+                    "USAGE_NOT_CONFIGURED", "Current day progress reader is unavailable", 503
+                )
+            progress = self.day_progress.read(
+                actor,
+                CurrentDayCoverageQuery(
+                    node_id=method.node_id,
+                    timezone=compiled.source.spec.timezone,
+                    at=at,
+                    expected_configuration_fingerprint=method.expected_coverage_configuration_fingerprint,
+                ),
+            )
+        result = assess_current_recorded_usage(
+            compiled, before, actor, method, at, evidence, progress
+        )
         after = self.publications.history(actor, query.name, limit=1).current
         if after != before:
             raise DomainError("CONFLICT", "The trial policy changed during the read", 409)

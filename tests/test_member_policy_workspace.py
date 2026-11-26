@@ -15,6 +15,8 @@ from aris.core.contracts import DomainError
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicyConfig
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
+from aris.modules.lyra.coverage_stream_calendar import coverage_day_query
+from aris.modules.lyra.current_coverage_progress import CurrentDayCoverageProgress
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.lyra.recorded_model_totals import RecordedModelAmount, RecordedModelTotals
 from aris.modules.nova.current_policy_usage import (
@@ -463,6 +465,67 @@ def test_current_trial_reads_own_server_period_and_rechecks_selected_version(
     with pytest.raises(DomainError) as denied:
         usage.read(p.actor, query)
     assert denied.value.code == "CONFLICT"
+
+
+def test_current_trial_includes_bound_day_progress_without_turning_it_into_quota(publication):
+    p = publication
+    assert publish(p, propose(p)).state == "succeeded"
+    current = p.service.history(p.actor, p.query.source.name).current
+    source = p.service.catalog.exact(p.actor, current.source).source
+    method = CurrentUsageNode(
+        node_id=source.spec.quota.node_limits[0].node_id,
+        expected_timing_fingerprint="c" * 64,
+        expected_posting_configuration_fingerprint="d" * 64,
+        expected_coverage_configuration_fingerprint="a" * 64,
+    )
+    seen = []
+
+    def progress(actor, query):
+        from zoneinfo import ZoneInfo
+
+        seen.append((actor, query))
+        day = coverage_day_query(
+            query.node_id, query.at.astimezone(ZoneInfo(query.timezone)).date(), query.timezone
+        )
+        draft = CurrentDayCoverageProgress.model_construct(
+            query=query,
+            day=day,
+            processed_until=None,
+            pending_batches=None,
+            has_unknown=None,
+            state="not_started",
+            read_at=query.at,
+            fingerprint="0" * 64,
+        )
+        return CurrentDayCoverageProgress.model_validate(
+            {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
+        )
+
+    usage = CurrentPolicyUsageService(
+        p.service,
+        SimpleNamespace(
+            model_totals=lambda actor, query: own_model_evidence(query, actor.actor_id, method)
+        ),
+        (method,),
+        clock=p.service.catalog.clock,
+        day_progress=SimpleNamespace(read=progress),
+    )
+    result = usage.read(
+        p.actor,
+        CurrentPolicyUsageQuery(
+            name=current.source.name, node_id=method.node_id, expected_current=current.reference
+        ),
+    )
+    assert seen[0][0] == p.actor and result.day_progress.state == "not_started"
+    assert (
+        seen[0][1].expected_configuration_fingerprint
+        == method.expected_coverage_configuration_fingerprint
+    )
+    assert (
+        result.remaining_gpu_seconds is None
+        and not result.quota_usage_available
+        and not result.admission_authorized
+    )
 
 
 def test_current_recorded_calculation_is_exact_and_never_invents_remaining_quota(publication):

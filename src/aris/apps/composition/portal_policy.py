@@ -14,6 +14,7 @@ from aris.core.commands.service import DatabaseCommand
 from aris.core.contracts import DomainError
 from aris.interfaces.policy.history import PolicyHistoricalUsage
 from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
+from aris.modules.lyra.current_coverage_progress_service import CurrentDayCoverageService
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.quota_evidence_service import HistoricalQuotaEvidenceService
 from aris.modules.nova.current_policy_usage import CurrentPolicyUsageService
@@ -116,6 +117,7 @@ def build_portal_policy(
                 IndexedUsageHistoryService(sessions, clock=clock),
                 config.current_usage_nodes,
                 clock=clock,
+                day_progress=CurrentDayCoverageService(sessions, clock=clock),
             )
             if config.current_usage_nodes
             else None,
