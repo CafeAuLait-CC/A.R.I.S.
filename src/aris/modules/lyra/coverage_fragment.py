@@ -10,6 +10,7 @@ from aris.modules.lyra.coverage_ledger import indexed_coverage_ledger
 from aris.modules.lyra.coverage_schemas import (
     ProcessingCoverageAnalysis,
     ProcessingCoverageConfiguration,
+    ProcessingCoverageRequest,
 )
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.lyra.ledger_window_read import LedgerWindowRead, window_read_fingerprint
@@ -179,3 +180,42 @@ def sampled_coverage_fragment(
     return SampledCoverageFragment.model_validate(
         {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
     )
+
+
+MAX_FRAGMENT_BYTES = 4 * 1024 * 1024
+
+
+class StoredCoverageFragment(IntervalContract):
+    request: ProcessingCoverageRequest
+    fragment: SampledCoverageFragment
+    event_id: UUID
+    created_at: AwareDatetime
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    def content_fingerprint(self) -> str:
+        return trace_fingerprint(
+            "stored_sampled_coverage_fragment", canonical_trace(self, exclude={"fingerprint"})
+        )
+
+    @model_validator(mode="after")
+    def bound_capture(self) -> "StoredCoverageFragment":
+        request, fragment = self.request, self.fragment
+        if (
+            request.id != fragment.analysis_id
+            or request.attestation_id != fragment.source.id
+            or request.expected_attestation_fingerprint != fragment.source.fingerprint
+            or request.expected_configuration_fingerprint != fragment.configuration.fingerprint
+            or request.ledger != fragment.ledger
+            or (request.start_at, request.end_at)
+            != (fragment.query.start_at, fragment.query.end_at)
+            or self.created_at < fragment.read_at
+            or self.fingerprint != self.content_fingerprint()
+            or len(canonical_trace(self).encode()) > MAX_FRAGMENT_BYTES
+        ):
+            raise ValueError("Stored fragment differs from its fixed capture request")
+        return self
+
+
+class CoverageFragmentReceipt(IntervalContract):
+    stored: StoredCoverageFragment
+    duplicate: bool = Field(strict=True)
