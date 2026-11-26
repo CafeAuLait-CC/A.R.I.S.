@@ -95,7 +95,7 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
         if(access.initial_source)editor(access.initial_source);
         $('policy-publication').hidden=true;message('还没有策略版本。可先保存第一份草稿。');return;
       }
-      const source=await read('detail',selected);if(!valid(token,epoch))return;
+      const source=await read('detail',{reference:selected.reference,expected_fingerprint:selected.fingerprint});if(!valid(token,epoch))return;
       data.selected=source;$('policy-detail').hidden=false;$('policy-source-title').textContent=source.source.metadata.name+' · 版本 '+source.source.metadata.version;
       $('policy-source-state').textContent=data.current?.source_fingerprint===source.fingerprint?'当前试运行':'草稿';rules(source.source);editor(source.source);
       for(const button of $('policy-versions').querySelectorAll('button'))button.setAttribute('aria-pressed',String(Number(button.dataset.version)===source.source.metadata.version));
