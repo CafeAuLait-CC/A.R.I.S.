@@ -2,7 +2,7 @@ import hashlib
 from datetime import date, datetime, timedelta
 from uuid import UUID, uuid5
 
-from sqlalchemy import select, text, update
+from sqlalchemy import LargeBinary, and_, cast, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -182,6 +182,10 @@ class CoverageScheduleRepository:
         row = self.session.get(DailyCoveragePeriodResultRow, str(id))
         if row is None:
             return None
+        return self._daily_value(row)
+
+    @staticmethod
+    def _daily_value(row: DailyCoveragePeriodResultRow) -> DailyCoveragePeriodResult:
         try:
             raw = row.canonical_result
             if len(raw.encode()) > 262144:
@@ -198,6 +202,58 @@ class CoverageScheduleRepository:
             return value
         except (ValueError, TypeError, KeyError, RecursionError):
             raise inconsistent() from None
+
+    def daily_directory(
+        self,
+        ranges: tuple[tuple[UUID, date, date], ...],
+        first_week: date,
+        last_week: date,
+        before: tuple[date, UUID] | None,
+        limit: int,
+    ) -> tuple[DailyCoveragePeriodResult, ...]:
+        if not 1 <= len(ranges) <= 8 or type(limit) is not int or not 1 <= limit <= 32:
+            raise ValueError("Daily report directory requires bounded configured ranges")
+        row = DailyCoveragePeriodResultRow
+        clauses = [
+            or_(
+                *(
+                    and_(row.schedule_id == str(id), row.week >= start, row.week < stop)
+                    for id, start, stop in ranges
+                )
+            ),
+            row.week >= first_week,
+            row.week <= last_week,
+        ]
+        if before is not None:
+            clauses.append(
+                or_(row.week < before[0], and_(row.week == before[0], row.id < str(before[1])))
+            )
+        size = (
+            func.octet_length(row.canonical_result)
+            if self.session.get_bind().dialect.name == "postgresql"
+            else func.length(cast(row.canonical_result, LargeBinary))
+        )
+        metadata = tuple(
+            self.session.execute(
+                select(row.id, size)
+                .where(*clauses)
+                .order_by(row.week.desc(), row.id.desc())
+                .limit(limit + 1)
+            )
+        )
+        if any(count > 262144 for _, count in metadata):
+            raise inconsistent()
+        if not metadata:
+            return ()
+        values = {
+            item.id: self._daily_value(item)
+            for item in self.session.scalars(
+                select(row).where(row.id.in_(tuple(id for id, _ in metadata)))
+            )
+        }
+        if len(values) != len(metadata):
+            raise DomainError("CONFLICT", "Weekly report directory changed; refresh it", 409)
+        return tuple(values[id] for id, _ in metadata)
 
     def published_daily_weeks(
         self, schedule_id: UUID, after_week: date, before_week: date, limit: int

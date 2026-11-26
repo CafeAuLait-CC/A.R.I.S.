@@ -26,8 +26,14 @@ from aris.modules.lyra.reporting_status import (
     DailyReportingProgress,
     reporting_day_progress,
 )
+from aris.modules.lyra.usage_history import UsageHistoryQuery
 from aris.modules.lyra.weekly_from_daily import WeeklySourceDay
 from aris.modules.nova.combined_coverage_week import CombinedCoverageWeek, combine_coverage_week
+from aris.modules.nova.coverage_report_directory import (
+    CoverageReportCursor,
+    CoverageReportPage,
+    daily_report_directory,
+)
 from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
 from aris.modules.nova.coverage_schedule_schemas import (
     CoveragePeriodResult,
@@ -158,6 +164,20 @@ class CoverageScheduleReader:
         if mode == "mine" and not self.include_node_for_personal:
             raise DomainError("PERMISSION_DENIED", "Personal weekly results are unavailable", 403)
         self.access.require_in_transaction(session, self._request(actor, node_id, mode))
+
+    def list_reports_in_transaction(
+        self,
+        session: Session,
+        actor: ActorContext,
+        query: UsageHistoryQuery,
+        *,
+        mode: Literal["mine", "node"],
+        before: CoverageReportCursor | None = None,
+        limit: int = 16,
+    ) -> CoverageReportPage:
+        return daily_report_directory(
+            self, session, actor, query, mode=mode, before=before, limit=limit
+        )
 
     def report_in_transaction(
         self,

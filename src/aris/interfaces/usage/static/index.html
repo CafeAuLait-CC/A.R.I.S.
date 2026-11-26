@@ -110,15 +110,16 @@
       <div class="saved-layout">
         <aside><ul id="weekly-list" class="saved-list" aria-label="已保存的周报"></ul><button id="weekly-more" class="secondary" type="button" hidden>查看更多</button></aside>
         <section id="weekly-detail" class="panel saved-detail" aria-label="周报详情" hidden>
-          <div class="section-head"><div><h2 id="weekly-title"></h2><p id="weekly-period" class="muted"></p></div><span class="coverage-badge">已记录用量</span></div>
+          <div class="section-head"><div><h2 id="weekly-title"></h2><p id="weekly-period" class="muted"></p></div><span id="weekly-status" class="coverage-badge">已记录用量</span></div>
           <div class="summary-grid saved-metrics">
             <div class="metric"><p>已记录 GPU 小时</p><strong id="weekly-total">—</strong><span>驻留时间累加</span></div>
             <div class="metric"><p>使用过的 GPU</p><strong id="weekly-gpus">—</strong><span>有记录的显卡</span></div>
-            <div class="metric"><p>使用记录段</p><strong id="weekly-segments">—</strong><span>按计量区间整理</span></div>
+            <div class="metric"><p id="weekly-segments-label">使用记录段</p><strong id="weekly-segments">—</strong><span id="weekly-segments-note">按计量区间整理</span></div>
           </div>
-          <div class="weekly-charts"><div><div class="section-head"><h2>每日用量</h2><span>GPU 小时</span></div><div id="weekly-days"></div></div><div><h2>用户汇总</h2><div id="weekly-owners"></div></div></div>
+          <div class="weekly-charts"><div><div class="section-head"><h2 id="weekly-days-title">每日用量</h2><span id="weekly-days-unit">GPU 小时</span></div><div id="weekly-days"></div></div><div><h2>用户汇总</h2><div id="weekly-owners"></div></div></div>
           <p id="weekly-generated" class="muted"></p>
-          <p class="coverage-note">这份周报保留生成时的已记录用量。完整观测覆盖尚未确认，因此不代表全部实际用量，也不用于配额扣减。</p>
+          <p id="weekly-session" class="muted" hidden></p>
+          <p id="weekly-note" class="coverage-note">这份周报保留生成时的已记录用量。完整观测覆盖尚未确认，因此不代表全部实际用量，也不用于配额扣减。</p>
           <div class="export-actions"><button id="weekly-report" class="secondary" type="button">下载报告</button><button id="weekly-csv" class="secondary" type="button">下载 CSV</button></div>
         </section>
       </div>

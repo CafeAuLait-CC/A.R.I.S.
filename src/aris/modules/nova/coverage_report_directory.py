@@ -1,0 +1,158 @@
+"""A bounded directory of published weekly results, with own totals only for members."""
+
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Literal
+from uuid import UUID, uuid5
+from zoneinfo import ZoneInfo
+
+from pydantic import AwareDatetime, Field, field_validator
+from sqlalchemy.orm import Session
+
+from aris.core.commands.schemas import ActorContext
+from aris.core.contracts import DomainError
+from aris.modules.lyra.usage_history import UsageHistoryQuery
+from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
+from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleStatus
+from aris.modules.nova.policy_schemas import PolicyContract
+
+if TYPE_CHECKING:
+    from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
+
+
+class CoverageReportCursor(PolicyContract):
+    week: date
+    id: UUID
+
+    @field_validator("week")
+    @classmethod
+    def monday(cls, value: date) -> date:
+        if value.weekday() != 0:
+            raise ValueError("Weekly directory cursor requires a Monday")
+        return value
+
+
+class CoverageReportSummary(PolicyContract):
+    source: Literal["daily_rollups"] = "daily_rollups"
+    id: UUID
+    node_id: str
+    week: date
+    timezone: str
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+    created_at: AwareDatetime
+    recorded_microseconds: int = Field(ge=0)
+    coverage: Literal["complete", "partial", "unknown"]
+
+
+class CoverageReportPage(PolicyContract):
+    source: Literal["daily_rollups"] = "daily_rollups"
+    items: tuple[CoverageReportSummary, ...] = Field(max_length=32)
+    next_cursor: CoverageReportCursor | None
+
+
+def daily_report_directory(
+    reader: "CoverageScheduleReader",
+    db: Session,
+    actor: ActorContext,
+    query: UsageHistoryQuery,
+    *,
+    mode: Literal["mine", "node"],
+    before: CoverageReportCursor | None = None,
+    limit: int = 16,
+) -> CoverageReportPage:
+    query = UsageHistoryQuery.model_validate(query.model_dump(mode="json"))
+    if before is not None:
+        before = CoverageReportCursor.model_validate(before.model_dump(mode="json"))
+    if type(limit) is not int or not 1 <= limit <= 32:
+        raise DomainError("VALIDATION_ERROR", "Invalid weekly report page size", 422)
+    reader.require_report_in_transaction(db, actor, query.node_id, mode)
+    repo = CoverageScheduleRepository(db)
+    active = tuple(
+        status
+        for id in reader.plan_ids
+        if (status := repo.get(id)) is not None
+        and status.definition.daily_rollups
+        and status.definition.calendar.scope.id == query.node_id
+    )
+    if len(active) > 1:
+        raise DomainError("CONFLICT", "Multiple daily report schedules for this node", 409)
+    if not active:
+        reader.require_report_in_transaction(db, actor, query.node_id, mode)
+        return CoverageReportPage(items=(), next_cursor=None)
+    current = active[0]
+    earlier = tuple(
+        sorted(
+            reader._historical_plans(repo, current), key=lambda s: s.definition.calendar.first_week
+        )
+    )
+    statuses = (*earlier, current)
+    if len({s.definition.calendar.first_week for s in statuses}) != len(statuses):
+        raise DomainError("CONFLICT", "Historical weekly report calendars overlap", 409)
+    ranges = []
+    by_id: dict[UUID, CoverageScheduleStatus] = {}
+    for index, status in enumerate(statuses):
+        start = status.definition.calendar.first_week
+        stop = (
+            min(status.next_week, statuses[index + 1].definition.calendar.first_week)
+            if index + 1 < len(statuses)
+            else status.next_week
+        )
+        if start < stop:
+            ranges.append((status.definition.id, start, stop))
+            by_id[status.definition.id] = status
+    if not ranges:
+        reader.require_report_in_transaction(db, actor, query.node_id, mode)
+        return CoverageReportPage(items=(), next_cursor=None)
+    zone = ZoneInfo(current.definition.calendar.timezone)
+    first, last = (
+        query.start_at.astimezone(zone).date(),
+        (query.end_at - timedelta(microseconds=1)).astimezone(zone).date(),
+    )
+    first -= timedelta(days=first.weekday())
+    last -= timedelta(days=last.weekday())
+    values = repo.daily_directory(
+        tuple(ranges), first, last, (before.week, before.id) if before else None, limit
+    )
+    now = reader.clock()
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("Weekly directory clock requires a timezone")
+    items = []
+    for value in values:
+        status = by_id[value.schedule_id]
+        report = value.report
+        if (
+            value.definition_fingerprint != status.definition.fingerprint
+            or report.query.node_id != query.node_id
+            or report.query.timezone != zone.key
+            or value.created_at > now
+            or value.id != uuid5(value.schedule_id, value.week.isoformat())
+            or report.end_at <= query.start_at
+            or report.start_at >= query.end_at
+        ):
+            raise DomainError("CONFLICT", "Saved weekly report differs from its directory", 409)
+        items.append(
+            CoverageReportSummary(
+                id=value.id,
+                node_id=query.node_id,
+                week=value.week,
+                timezone=report.query.timezone,
+                start_at=report.start_at,
+                end_at=report.end_at,
+                created_at=value.created_at,
+                coverage=report.coverage,
+                recorded_microseconds=sum(
+                    row.microseconds
+                    for row in report.durations
+                    if row.state == "recorded"
+                    and (mode == "node" or row.owner_id == actor.actor_id)
+                ),
+            )
+        )
+    reader.require_report_in_transaction(db, actor, query.node_id, mode)
+    page = tuple(items[:limit])
+    return CoverageReportPage(
+        items=page,
+        next_cursor=CoverageReportCursor(week=page[-1].week, id=page[-1].id)
+        if len(items) > limit
+        else None,
+    )

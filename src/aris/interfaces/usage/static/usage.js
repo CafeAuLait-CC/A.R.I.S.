@@ -71,6 +71,8 @@
       window:{kind:'calendar',start_date:$('start').value,end_date:$('end').value,timezone:session.actor.timezone}}),
     timezone:()=>session.actor.timezone});
   const weekly = window.createWeeklyUsage({el:$,request,lock,message,isBusy:()=>busy,
+    dailyReportsAvailable:()=>Boolean(session?.daily_weekly_reports_available),
+    recordedReportsAvailable:()=>Boolean(session?.recorded_weekly_reports_available ?? session?.weekly_reports_available),
     plansAvailable:()=>Boolean(session?.weekly_plans_available),
     selection:()=>({node_id:$('node').value,mode:$('mode').value,window:{kind:'calendar',start_date:$('start').value,end_date:$('end').value,timezone:session.actor.timezone}})});
   const group=window.createGroupUsage({el:$,request,lock,message,isBusy:()=>busy,

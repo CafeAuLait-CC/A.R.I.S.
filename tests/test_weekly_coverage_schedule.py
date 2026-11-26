@@ -943,6 +943,7 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
             tuple(plan.id for plan in current_plans),
             historical_plan_ids=(definition.id, second.id),
             include_node_for_personal=True,
+            clock=schedules.clock,
         ),
         combined_weekly_reports=True,
     )
@@ -1052,6 +1053,88 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
             assert not client.post("/internal/usage/session", headers=regular).json()[
                 "combined_weekly_reports_available"
             ]
+            assert client.post("/internal/usage/session", headers=regular).json()[
+                "daily_weekly_reports_available"
+            ]
+            assert not client.post("/internal/usage/session", headers=regular).json()[
+                "recorded_weekly_reports_available"
+            ]
+            directory_input = {
+                "source": "daily_rollups",
+                "node_id": "node-a",
+                "mode": "node",
+                "limit": 1,
+                "window": {
+                    "kind": "calendar",
+                    "start_date": week.isoformat(),
+                    "end_date": (week + timedelta(days=6)).isoformat(),
+                    "timezone": definition.calendar.timezone,
+                },
+            }
+            directory_page = client.post(
+                "/internal/usage/weekly/query", headers=admin, json=directory_input
+            )
+            assert directory_page.status_code == 200, directory_page.text
+            entry = directory_page.json()["items"][0]
+            assert entry["id"] == result["id"] and entry["recorded_microseconds"] > 0
+            assert directory_page.json()["next_cursor"] is None
+            own_page = client.post(
+                "/internal/usage/weekly/query",
+                headers=regular,
+                json={**directory_input, "mode": "mine"},
+            )
+            assert (
+                own_page.status_code == 200
+                and own_page.json()["items"][0]["recorded_microseconds"] == 0
+            )
+            assert owner not in own_page.text
+            after = client.post(
+                "/internal/usage/weekly/query",
+                headers=admin,
+                json={**directory_input, "before": {"week": week.isoformat(), "id": entry["id"]}},
+            )
+            assert after.status_code == 200 and after.json()["items"] == []
+            assert (
+                client.post(
+                    "/internal/usage/weekly/query", headers=regular, json=directory_input
+                ).status_code
+                == 403
+            )
+            assert (
+                client.post(
+                    "/internal/usage/weekly/query",
+                    headers=admin,
+                    json={
+                        **directory_input,
+                        "before": {"created_at": result["created_at"], "id": entry["id"]},
+                    },
+                ).status_code
+                == 422
+            )
+            assert (
+                client.post(
+                    "/internal/usage/weekly/query",
+                    headers=regular,
+                    json={**directory_input, "mode": "mine", "owner_id": owner},
+                ).status_code
+                == 422
+            )
+            detail = client.post(
+                "/internal/usage/weekly/read",
+                headers=admin,
+                json={**payload, "mode": "node", "include_labels": True},
+            )
+            assert detail.status_code == 200 and str(owner) in detail.json()["labels"]
+            own_detail = client.post(
+                "/internal/usage/weekly/read",
+                headers=regular,
+                json={**payload, "mode": "mine", "include_labels": True},
+            )
+            assert (
+                own_detail.status_code == 200
+                and own_detail.json()["labels"] == {}
+                and owner not in own_detail.text
+            )
             combined_input = {"source": "combined_daily_rollups", "week": week.isoformat()}
             for route in ("read", "report", "csv"):
                 path = "/internal/usage/weekly/" + route

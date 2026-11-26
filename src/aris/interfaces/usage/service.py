@@ -127,6 +127,8 @@ class UsageSession(AccessContract):
     credential_mode: Literal["development_bound_user", "member_session"] = "development_bound_user"
     saved_snapshots_available: bool = False
     weekly_reports_available: bool = False
+    daily_weekly_reports_available: bool = False
+    recorded_weekly_reports_available: bool = False
     weekly_plans_available: bool = False
     coverage_plans_available: bool = False
     combined_weekly_reports_available: bool = False
@@ -374,7 +376,10 @@ class UsageHistorySurface:
                     nodes=tuple(nodes),
                     session_occupancy_available=self.session_occupancy is not None,
                     saved_snapshots_available=self.saved_windows is not None,
-                    weekly_reports_available=self.weekly_reports is not None,
+                    weekly_reports_available=self.weekly_reports is not None
+                    or self.coverage_plans is not None,
+                    daily_weekly_reports_available=self.coverage_plans is not None,
+                    recorded_weekly_reports_available=self.weekly_reports is not None,
                     weekly_plans_available=self.weekly_plans is not None,
                     coverage_plans_available=self.coverage_plans is not None,
                     combined_weekly_reports_available=(

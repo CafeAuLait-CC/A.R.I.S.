@@ -5,7 +5,7 @@ from time import monotonic
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, RootModel, field_validator
+from pydantic import Field, RootModel, field_validator, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -31,17 +31,26 @@ from aris.modules.lyra.weekly_report_schemas import (
     WeeklyReportPage,
 )
 from aris.modules.nova.combined_coverage_week import CombinedCoverageWeek
+from aris.modules.nova.coverage_report_directory import CoverageReportCursor, CoverageReportPage
 from aris.modules.nova.coverage_schedule_reader import WeeklyCoverageReportView
 from aris.modules.nova.weekly_plan_schemas import WeeklyPlanPage
 from aris.modules.vega.target_schemas import GpuLabelQuery
 
 
 class WeeklyUsageQuery(AccessContract):
+    source: Literal["recorded", "daily_rollups"] = "recorded"
     node_id: str = Field(min_length=1, max_length=128)
     mode: Literal["mine", "node"] = "mine"
     window: Annotated[CalendarWindow | UTCWindow, Field(discriminator="kind")]
-    before: WeeklyReportCursor | None = None
+    before: WeeklyReportCursor | CoverageReportCursor | None = None
     limit: int = Field(default=16, ge=1, le=32, strict=True)
+
+    @model_validator(mode="after")
+    def source_cursor(self) -> "WeeklyUsageQuery":
+        expected = CoverageReportCursor if self.source == "daily_rollups" else WeeklyReportCursor
+        if self.before is not None and not isinstance(self.before, expected):
+            raise ValueError("Weekly directory cursor must match its source")
+        return self
 
 
 class WeeklyUsageRead(AccessContract):
@@ -49,6 +58,12 @@ class WeeklyUsageRead(AccessContract):
     mode: Literal["mine", "node"] = "mine"
     id: UUID
     source: Literal["recorded", "daily_rollups"] = "recorded"
+    include_labels: bool = Field(default=False, strict=True)
+
+
+class WeeklyCoverageDetail(AccessContract):
+    view: WeeklyCoverageReportView
+    labels: dict[str, str]
 
 
 class CombinedWeeklyUsageRead(AccessContract):
@@ -107,7 +122,7 @@ def _daily_report(
     actor: ActorContext,
     query: WeeklyUsageRead,
     output: Literal["json", "html", "csv"],
-) -> WeeklyCoverageReportView | bytes:
+) -> WeeklyCoverageReportView | WeeklyCoverageDetail | bytes:
     reader = surface.coverage_plans
     if reader is None:
         raise DomainError("USAGE_NOT_CONFIGURED", "Coverage plan reading is not enabled", 503)
@@ -115,8 +130,10 @@ def _daily_report(
     view = reader.report_in_transaction(
         session, actor, query.id, node_id=query.node_id, mode=query.mode
     )
-    result: WeeklyCoverageReportView | bytes = view
-    if output != "json":
+    if query.include_labels and output != "json":
+        raise DomainError("VALIDATION_ERROR", "Detailed labels are for on-screen reports", 422)
+    result: WeeklyCoverageReportView | WeeklyCoverageDetail | bytes = view
+    if output != "json" or query.include_labels:
         owners = tuple(sorted({row.owner_id for row in view.durations if row.owner_id}, key=str))
         labels = {}
         for offset in range(0, len(owners), 128):
@@ -128,6 +145,13 @@ def _daily_report(
                     )
                 }
             )
+        if output == "json":
+            reader.require_report_in_transaction(session, actor, query.node_id, query.mode)
+            if monotonic() >= deadline:
+                raise DomainError(
+                    "RETRYABLE_DATABASE_ERROR", "Weekly report read budget exceeded", 503
+                )
+            return WeeklyCoverageDetail(view=view, labels=labels)
         gpu_names = {}
         if surface.gpu_labels is not None:
             uuids = tuple(sorted({row.gpu_uuid for row in view.durations}))
@@ -211,7 +235,13 @@ def weekly_usage(
     *,
     output: Literal["json", "html", "csv"] = "json",
 ) -> (
-    WeeklyReportPage | StoredWeeklyReport | WeeklyCoverageReportView | CombinedCoverageWeek | bytes
+    WeeklyReportPage
+    | CoverageReportPage
+    | StoredWeeklyReport
+    | WeeklyCoverageReportView
+    | WeeklyCoverageDetail
+    | CombinedCoverageWeek
+    | bytes
 ):
     if isinstance(query, CombinedWeeklyUsageRead):
         return _combined_weekly_usage(surface, authorization, request_id, query, output)
@@ -220,7 +250,8 @@ def weekly_usage(
         raise DomainError("PERMISSION_DENIED", "Node is outside this usage interface", 403)
     reader = surface.weekly_reports
     daily = isinstance(query, WeeklyUsageRead) and query.source == "daily_rollups"
-    if reader is None and not daily:
+    daily_list = isinstance(query, WeeklyUsageQuery) and query.source == "daily_rollups"
+    if reader is None and not (daily or daily_list):
         raise DomainError("USAGE_NOT_CONFIGURED", "Weekly report reading is not enabled", 503)
     try:
         with surface.history.sessions() as session:
@@ -229,10 +260,21 @@ def weekly_usage(
             if principal is None:
                 raise DomainError("PERMISSION_DENIED", "Current identity is unavailable", 403)
             actor = ActorContext(actor_id=principal.user_id, request_id=request_id)
-            result: WeeklyReportPage | StoredWeeklyReport | WeeklyCoverageReportView | bytes
+            result: (
+                WeeklyReportPage
+                | CoverageReportPage
+                | StoredWeeklyReport
+                | WeeklyCoverageReportView
+                | WeeklyCoverageDetail
+                | bytes
+            )
             if daily and isinstance(query, WeeklyUsageRead):
                 result = _daily_report(surface, session, actor, query, output)
             elif isinstance(query, WeeklyUsageRead):
+                if query.include_labels:
+                    raise DomainError(
+                        "VALIDATION_ERROR", "Labels require a daily coverage report", 422
+                    )
                 assert reader is not None
                 if output == "json":
                     result = reader.read_in_transaction(
@@ -254,7 +296,6 @@ def weekly_usage(
                 # Export rendering must not bypass a concurrent current permission change.
                 reader.require_in_transaction(session, actor, query.node_id, query.mode)
             else:
-                assert reader is not None
                 if output != "json":
                     raise DomainError("VALIDATION_ERROR", "Export requires an existing report", 422)
                 if isinstance(query.window, CalendarWindow):
@@ -275,14 +316,33 @@ def weekly_usage(
                     raise DomainError(
                         "VALIDATION_ERROR", "Invalid weekly report date range", 422
                     ) from None
-                result = reader.list_in_transaction(
-                    session,
-                    actor,
-                    selection,
-                    mode=query.mode,
-                    before=query.before,
-                    limit=query.limit,
-                )
+                if daily_list:
+                    coverage_reader = surface.coverage_plans
+                    if coverage_reader is None:
+                        raise DomainError(
+                            "USAGE_NOT_CONFIGURED", "Weekly coverage reports are unavailable", 503
+                        )
+                    assert query.before is None or isinstance(query.before, CoverageReportCursor)
+                    result = coverage_reader.list_reports_in_transaction(
+                        session,
+                        actor,
+                        selection,
+                        mode=query.mode,
+                        before=query.before,
+                        limit=query.limit,
+                    )
+                else:
+                    assert reader is not None
+                    assert query.before is None or isinstance(query.before, WeeklyReportCursor)
+                    result = reader.list_in_transaction(
+                        session,
+                        actor,
+                        selection,
+                        mode=query.mode,
+                        before=query.before,
+                        limit=query.limit,
+                    )
+
             current = surface.history.access.resolve_external_in_transaction(session, subject)
             if current is None or current.user_id != principal.user_id:
                 raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
