@@ -43,6 +43,7 @@ from aris.interfaces.policy.service import PolicyReadSurface
 from aris.interfaces.reservations.api import build_router as build_reservation_router
 from aris.interfaces.reservations.service import UserReservationSurface
 from aris.interfaces.slack.api import build_router as build_slack_router
+from aris.interfaces.slack.assistant import SlackAssistant
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.home_reservations import HomeReservationSource
 from aris.interfaces.slack.reservation_drafts import SlackReservationDrafts
@@ -96,6 +97,7 @@ def create_app(
     own_quota: OwnQuotaSurface | None = None,
     m2_config: M2RuntimeConfig | None = None,
     model_workspace: ModelPortal | None = None,
+    slack_assistant: SlackAssistant | None = None,
 ) -> FastAPI:
     config = settings or Settings()
     slack_config = slack_settings or SlackSettings()
@@ -242,20 +244,27 @@ def create_app(
     app.include_router(build_router(vega, config))
     app.state.live_hub = LiveHub()
     app.include_router(build_live_router(app.state.live_hub, config))
-    app.include_router(
-        build_slack_router(
-            SlackService(
-                sessions,
-                slack_config,
-                vega,
-                command_adapter=slack_commands,
-                reservation_queries=slack_reservations,
-                reservation_drafts=slack_drafts,
-                home_reservations=home_reservations,
-                usage_queries=slack_usage,
-            )
-        )
+    slack_service = SlackService(
+        sessions,
+        slack_config,
+        vega,
+        command_adapter=slack_commands,
+        reservation_queries=slack_reservations,
+        reservation_drafts=slack_drafts,
+        home_reservations=home_reservations,
+        usage_queries=slack_usage,
+        assistant=slack_assistant,
     )
+    app.include_router(build_slack_router(slack_service))
+    if slack_assistant is not None:
+        if (
+            model_workspace is None
+            or slack_assistant.executor is not model_workspace.executor
+            or slack_assistant.team_id != slack_config.team_id
+            or not slack_config.configured
+        ):
+            raise ValueError("Slack assistant must use this model runtime")
+        app.include_router(build_slack_router(slack_service, assistant_bridge=True))
     if user_commands is not None:
         app.include_router(
             build_command_router(

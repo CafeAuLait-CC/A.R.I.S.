@@ -52,6 +52,9 @@ class SlackClient:
             payload["hash"] = handle.hash
         self._request("views.update", payload)
 
+    def update_external_modal(self, external_id: str, view: dict[str, Any]) -> None:
+        self._request("views.update", {"external_id": external_id, "view": view})
+
     def send_direct_message(self, user_id: str, message: str) -> None:
         self._request(
             "chat.postMessage",

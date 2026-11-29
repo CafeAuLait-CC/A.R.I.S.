@@ -30,6 +30,8 @@ from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
 from aris.interfaces.members.live import dashboard_origin
 from aris.interfaces.members.public import PublicPortalBoundary
+from aris.interfaces.slack.assistant import SlackAssistant
+from aris.interfaces.slack.client import SlackClient
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
 
@@ -79,6 +81,16 @@ def main(argv: list[str] | None = None) -> int:
             else SlackSettings(_env_file=None, team_id="", signing_secret="", bot_token="")
         )
         validate_member_configuration(settings, slack, config.members)
+        if (
+            config.models is not None
+            and config.models.slack_assistant_user_ids
+            and (
+                not slack.configured
+                or config.members.namespace.provider != "slack"
+                or config.members.namespace.namespace != slack.team_id
+            )
+        ):
+            raise ValueError("Slack assistant requires matching configured Slack authentication")
         preview = (
             dashboard_origin(args.vega_dashboard_origin)
             if args.vega_dashboard_origin is not None
@@ -181,12 +193,25 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 time.sleep(config.members.poll_seconds)
         model_workspace = None
+        slack_assistant = None
         if config.models is not None:
             if components.functional_reads is None:
                 raise ValueError("Model workspace requires the authorized read-tool runtime")
             model_workspace = build_model_portal(
                 config.models, components.portal.login, components.functional_reads
             )
+            if config.models.slack_assistant_user_ids:
+                if not slack.configured:
+                    raise ValueError("Slack assistant requires configured Slack authentication")
+                slack_assistant = SlackAssistant(
+                    model_workspace.service,
+                    model_workspace.executor,
+                    SlackClient(slack),
+                    team_id=slack.team_id,
+                    user_ids=config.models.slack_assistant_user_ids,
+                    portal_url=config.members.origin
+                    + ("/#models" if public else "/internal/members/ui#models"),
+                )
         app: ASGIApp = create_app(
             settings,
             slack,
@@ -198,9 +223,15 @@ def main(argv: list[str] | None = None) -> int:
             policy_workspace=components.policy_workspace,
             own_quota=components.own_quota,
             model_workspace=model_workspace,
+            slack_assistant=slack_assistant,
         )
         if public:
-            app = PublicPortalBoundary(app, config.members.origin, args.port)
+            app = PublicPortalBoundary(
+                app,
+                config.members.origin,
+                args.port,
+                slack_assistant_bridge=slack_assistant is not None,
+            )
         uvicorn.run(
             app,
             host="127.0.0.1",

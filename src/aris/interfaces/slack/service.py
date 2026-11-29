@@ -14,6 +14,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from aris.core.access.schemas import ExternalSubject
 from aris.core.audit import AuditEntry
 from aris.core.contracts import DomainError
+from aris.interfaces.slack.assistant import SlackAssistant
+from aris.interfaces.slack.assistant_contracts import assistant_command, assistant_interaction
+from aris.interfaces.slack.assistant_relay import SlackAssistantRelay
 from aris.interfaces.slack.client import ModalPublisher, SlackClient, SlackDeliveryError
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.home import (
@@ -72,6 +75,7 @@ class SlackService:
         reservation_drafts: SlackReservationDrafts | None = None,
         home_reservations: HomeReservationSource | None = None,
         usage_queries: SlackUsageQueries | None = None,
+        assistant: SlackAssistant | None = None,
     ) -> None:
         self.sessions = sessions
         self.config = config
@@ -82,6 +86,12 @@ class SlackService:
         self.reservation_drafts = reservation_drafts
         self.home_reservations = home_reservations
         self.usage_queries = usage_queries
+        self.assistant = assistant
+        self.assistant_relay = (
+            SlackAssistantRelay(config.assistant_relay_url)
+            if config.assistant_relay_url and assistant is None
+            else None
+        )
         self.usage_modal = (
             UsageModalAdapter(usage_queries.queries, self.modal) if usage_queries else None
         )
@@ -97,7 +107,13 @@ class SlackService:
             reservation_drafts.validate_configuration(config)
 
     def command(
-        self, body: bytes, timestamp: str | None, signature: str | None, request_id: str
+        self,
+        body: bytes,
+        timestamp: str | None,
+        signature: str | None,
+        request_id: str,
+        *,
+        assistant_only: bool = False,
     ) -> SlackReply:
         received = time.monotonic()
         verify_request(self.config, body, timestamp, signature)
@@ -106,6 +122,22 @@ class SlackService:
         except (ValueError, ValidationError) as exc:
             raise DomainError("VALIDATION_ERROR", "Invalid Slack command", 422) from exc
         require_workspace(self.config, command.team_id)
+        if assistant_command(command.command, command.text):
+            if self.assistant is not None:
+                return self.assistant.command(command, request_id, received)
+            if self.assistant_relay is not None:
+                return self.assistant_relay.forward(
+                    body,
+                    timestamp,
+                    signature,
+                    "commands",
+                    content_type="application/x-www-form-urlencoded",
+                )
+            raise DomainError(
+                "MODEL_UNAVAILABLE", "The assistant is not enabled; use the portal", 503
+            )
+        if assistant_only:
+            raise DomainError("NOT_FOUND", "Assistant entry was not found", 404)
         operation = command.text.split(maxsplit=1)
         if command.command == "/gpu" and operation and operation[0].lower() == "usage":
             if self.usage_queries is None:
@@ -144,12 +176,16 @@ class SlackService:
         timestamp: str | None,
         signature: str | None,
         request_id: str,
+        *,
+        assistant_only: bool = False,
     ) -> SlackReply:
         received = time.monotonic()
         verify_request(self.config, body, timestamp, signature)
         try:
             media_type = content_type.split(";", 1)[0].lower().strip()
             if media_type == "application/json":
+                if assistant_only:
+                    raise DomainError("NOT_FOUND", "Assistant callback was not found", 404)
                 payload = json_object(body)
                 if payload.get("type") == "url_verification":
                     challenge = payload.get("challenge")
@@ -181,6 +217,16 @@ class SlackService:
                 payload = json_object(form_fields(body)["payload"])
                 interaction = Interaction.model_validate(payload)
                 require_workspace(self.config, interaction.team.id)
+                if assistant_interaction(payload):
+                    if self.assistant is not None:
+                        return self.assistant.interact(interaction, payload, request_id)
+                    if self.assistant_relay is not None:
+                        return self.assistant_relay.forward(
+                            body, timestamp, signature, "events", content_type=content_type
+                        )
+                    raise DomainError("MODEL_UNAVAILABLE", "The assistant is not enabled", 503)
+                if assistant_only:
+                    raise DomainError("NOT_FOUND", "Assistant callback was not found", 404)
                 if UsageModalAdapter.handles(interaction, payload):
                     if self.usage_modal is None:
                         raise DomainError(

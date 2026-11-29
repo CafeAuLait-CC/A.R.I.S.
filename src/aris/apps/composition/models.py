@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import httpx
-from pydantic import field_validator
+from pydantic import Field, field_validator
 
 from aris.core.access.schemas import AccessContract
 from aris.core.access.sessions import LoginSessionService
@@ -18,6 +18,18 @@ from aris.interfaces.members.models import ModelPortal
 
 class ModelRuntimeConfig(AccessContract):
     private_directory: Path
+    slack_assistant_user_ids: tuple[str, ...] = Field(default=(), max_length=16)
+
+    @field_validator("slack_assistant_user_ids")
+    @classmethod
+    def explicit_slack_users(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        import re
+
+        if len(set(value)) != len(value) or any(
+            re.fullmatch(r"[UW][A-Z0-9]{1,127}", item) is None for item in value
+        ):
+            raise ValueError("Assistant requires distinct Slack member IDs")
+        return value
 
     @field_validator("private_directory")
     @classmethod

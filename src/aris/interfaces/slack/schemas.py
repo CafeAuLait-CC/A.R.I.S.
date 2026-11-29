@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -60,7 +60,9 @@ class GpuSelection(BaseModel):
 class SlackReply:
     payload: dict[str, Any]
     status_code: int = 200
-    after_ack: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+    after_ack: Callable[[], None | Awaitable[None]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)

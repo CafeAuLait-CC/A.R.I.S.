@@ -111,6 +111,15 @@ class ModelExecutor:
             self._tasks[run_id] = task
             task.add_done_callback(lambda _: self._tasks.pop(run_id, None))
 
+    async def wait(self, run_id: UUID) -> None:
+        task = self._tasks.get(run_id)
+        if task is not None:
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if not task.cancelled():
+                    raise
+
     async def cancel(self, actor: ExternalCommandActor, run_id: UUID) -> None:
         await asyncio.to_thread(self.service.cancel, actor, run_id)
         task = self._tasks.get(run_id)

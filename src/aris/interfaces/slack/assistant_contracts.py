@@ -1,0 +1,19 @@
+"""Exact assistant entry points shared by the signed ingress and local gateway."""
+
+from typing import Any
+
+FORM_CALLBACK = "aris.assistant.form"
+RESULT_CALLBACK = "aris.assistant.result"
+WAIT_CALLBACK = "aris.assistant.wait"
+STOP_ACTION = "aris.assistant.stop"
+BRIDGE_PREFIX = "/internal/slack-assistant"
+CALLBACKS = frozenset({FORM_CALLBACK, RESULT_CALLBACK, WAIT_CALLBACK})
+
+
+def assistant_command(command: str, text: str) -> bool:
+    return command == "/gpu" and text.split(maxsplit=1)[:1] in (["ask"], ["chat"])
+
+
+def assistant_interaction(payload: dict[str, Any]) -> bool:
+    view = payload.get("view")
+    return isinstance(view, dict) and view.get("callback_id") in CALLBACKS

@@ -8,6 +8,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from aris.core.contracts import DomainError
 from aris.interfaces.members.api import PAGE_HEADERS, origin
+from aris.interfaces.slack.assistant_contracts import BRIDGE_PREFIX
 
 PUBLIC_GET_PATHS = frozenset(
     {
@@ -70,8 +71,11 @@ def public_path_allowed(method: str, path: str) -> bool:
 
 
 class PublicPortalBoundary:
-    def __init__(self, app: ASGIApp, expected_origin: str, port: int) -> None:
+    def __init__(
+        self, app: ASGIApp, expected_origin: str, port: int, *, slack_assistant_bridge: bool = False
+    ) -> None:
         self.app, self.expected_origin, self.port = app, expected_origin, port
+        self.slack_assistant_bridge = slack_assistant_bridge
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -90,7 +94,17 @@ class PublicPortalBoundary:
             and request.headers.getlist("host") == [f"127.0.0.1:{self.port}"]
             and request.url.scheme == "http"
         )
-        if health:
+        assistant_bridge = (
+            self.slack_assistant_bridge
+            and method == "POST"
+            and path in {BRIDGE_PREFIX + "/commands", BRIDGE_PREFIX + "/events"}
+            and request.client is not None
+            and request.client.host in {"127.0.0.1", "::1"}
+            and request.headers.getlist("host") == [f"127.0.0.1:{self.port}"]
+            and request.url.scheme == "http"
+            and scope.get("raw_path", path.encode()) == path.encode()
+        )
+        if health or assistant_bridge:
             await self.app(scope, receive, send)
             return
         try:

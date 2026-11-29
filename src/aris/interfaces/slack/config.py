@@ -18,6 +18,27 @@ class SlackSettings(BaseSettings):
     job_max_attempts: int = Field(default=5, ge=1, le=20)
     home_asset_base_url: str | None = Field(default=None, max_length=2048, repr=False)
     home_layout: Literal["two-column", "single-column"] = "two-column"
+    assistant_relay_url: str | None = Field(default=None, max_length=128)
+
+    @field_validator("assistant_relay_url")
+    @classmethod
+    def local_assistant(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        url = urlsplit(value)
+        if (
+            url.scheme != "http"
+            or url.hostname != "127.0.0.1"
+            or url.username
+            or url.password
+            or url.query
+            or url.fragment
+            or url.path not in {"", "/"}
+            or url.port is None
+            or not 1024 <= url.port <= 65535
+        ):
+            raise ValueError("Assistant relay requires an explicit loopback HTTP port")
+        return value.rstrip("/")
 
     @field_validator("home_asset_base_url")
     @classmethod
