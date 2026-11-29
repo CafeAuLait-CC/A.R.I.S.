@@ -7,7 +7,7 @@
   let memberEditor = null;
   let overviewBusy = false, overviewVersion = 0, overviewPreset = 'week', archiveNodes = [];
   const usage = window.arisUsage;
-  const memberViews = ['general','members','profile','policy'];
+  const memberViews = ['general','members','profile','policy','models'];
   const loadingViews = new Map();
   const readyViews = new Set();
   const memberLists = new Map();
@@ -20,6 +20,7 @@
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
+  const models=window.ARISModels?.({$,request,session:()=>state});
   const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   window.arisReportCorrections=window.ARISReportCorrections({request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
@@ -78,7 +79,7 @@
     workbench.pending(false);
     resetPersonalWorkspace();
     resetRetentionStatus();
-    policyWorkspace.clear();ownQuota.clear();nodeAccess.clear();maintenance.clear();reservationAdmin.clear();
+    policyWorkspace.clear();ownQuota.clear();nodeAccess.clear();maintenance.clear();reservationAdmin.clear();models?.clear();
     stopLivePreview(false);
     overviewSnapshot=[];renderedHardware='';openGpu=null;
     clearTimeout(reviewTimer);reviewTimer=null;
@@ -105,12 +106,13 @@
   }
   function displayMember(name) {
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
+    if(name==='models')models?.present();
     return name;
   }
   function prepareMember(name) {
     if(readyViews.has(name))return;
     if(loadingViews.has(name))return loadingViews.get(name);
-    const loadView={general:refreshOverview,members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open}[name];
+    const loadView={general:refreshOverview,members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>models?.open()}[name];
     const epoch=state.epoch;
     const before=name==='policy'?loadingViews.get('members'):null;
     const pending=Promise.resolve(before).then(()=>{
@@ -131,6 +133,7 @@
     if(url.pathname==='/internal/usage/ui' && usage)return {module:'usage',hash};
     if(hash==='members' && state.session.actor.role==='admin')return {module:'members'};
     if(hash==='policy' && state.session.policy_workspace_available)return {module:'policy'};
+    if(hash==='models' && state.session.model_workspace_available)return {module:'models'};
     return {module:hash==='profile'?'profile':'general'};
   }
   function localUrl() {return new URL(window.location.href);}
@@ -142,13 +145,14 @@
       features.policy_workspace_available,features.retention_status_available,features.report_correction_nodes,features.node_reservation_access_available,features.maintenance_calendar_available,features.reservation_administration_available,
       features.own_quota_nodes,features.reservation_history_available,features.reservation_booking,
       features.reservation_booking_unavailable,
-      features.reservation_actions,features.workspace_overview_available,features.live_preview_available,
+      features.reservation_actions,features.workspace_overview_available,features.live_preview_available,features.model_workspace_available,
       features.slack_roster_available,features.usage_unavailable,usageGrants,
     ]);
   }
   function configureWorkspace(actor) {
     workbench.session(actor);
     workbench.policy(Boolean(state.session.policy_workspace_available));
+    workbench.models?.(Boolean(state.session.model_workspace_available));
     workbench.usage(state.session.usage_access);
     $('welcome-title').textContent='欢迎回来，'+actor.display_name.trim().split(/\s+/)[0];
   }
@@ -216,6 +220,7 @@
     };
     if(!destination.ready)showLoading(destination.view);
     if(state.view==='general' && target.module!=='general')stopLivePreview();
+    if(target.module!=='models')models?.leave();
     if(target.module!=='usage')usage?.close();
     workbench.pending(true);
     try {

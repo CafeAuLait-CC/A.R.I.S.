@@ -1,0 +1,357 @@
+"""Provider contract tests use in-memory HTTP transports, never real credentials or calls."""
+
+import asyncio
+import json
+
+import httpx
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from aris.intelligence.model_decode import usage_value
+from aris.intelligence.model_schemas import (
+    ModelConnection,
+    ModelMessage,
+    ModelRequest,
+    ModelTool,
+    ModelToolCall,
+    ModelToolResult,
+    Protocol,
+)
+from aris.intelligence.model_transport import ModelTransport
+from aris.intelligence.model_wire import encode_request
+
+
+def connection(protocol: Protocol) -> ModelConnection:
+    return ModelConnection(protocol=protocol, base_url="https://api.openai.com/v1", model="chosen")
+
+
+def request() -> ModelRequest:
+    return ModelRequest(
+        instructions="Use only authorized facts.",
+        messages=(ModelMessage(role="user", text="GPU status?"),),
+        tools=(
+            ModelTool(
+                name="hardware",
+                description="Read hardware",
+                parameters={"type": "object", "properties": {}},
+            ),
+        ),
+    )
+
+
+def invoke(protocol: Protocol, response: httpx.Response, *, expected=None):
+    sent = []
+
+    async def respond(raw):
+        sent.append(raw)
+        if expected:
+            expected(raw)
+        return response
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            return await ModelTransport(client).invoke(
+                connection(protocol), SecretStr("test-key"), request()
+            )
+
+    return asyncio.run(run()), sent
+
+
+def chat(*, finish="stop", usage=None, message=None):
+    return {
+        "id": "completion-1",
+        "choices": [
+            {
+                "finish_reason": finish,
+                "message": message or {"role": "assistant", "content": "Available"},
+            }
+        ],
+        "usage": usage,
+    }
+
+
+def response_body(*, status="completed", output=None, usage=None):
+    return {
+        "id": "response-1",
+        "status": status,
+        "output": output
+        if output is not None
+        else [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Available"}],
+            }
+        ],
+        "usage": usage,
+    }
+
+
+def sse(value, *, kind="response.completed", delimiter=True):
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream", "x-request-id": "req-1"},
+        content=(
+            "event: "
+            + kind
+            + "\r\ndata: "
+            + json.dumps({"type": kind, "response": value})
+            + ("\r\n\r\n" if delimiter else "")
+        ).encode(),
+    )
+
+
+def test_protocol_requests_preserve_tools_and_explicit_chatgpt_constraints():
+    req = request()
+    call = ModelToolCall(id="call-1", name="hardware", arguments={})
+    req = req.model_copy(
+        update={
+            "messages": (
+                *req.messages,
+                ModelMessage(role="assistant", calls=(call,)),
+                ModelMessage(
+                    role="user",
+                    text="Summarize",
+                    results=(ModelToolResult(call_id="call-1", content="{}"),),
+                ),
+            )
+        }
+    )
+    chat_body = encode_request(connection("chat_completions"), req)
+    assert chat_body["messages"][0]["role"] == "system"
+    assert chat_body["messages"][-1]["tool_call_id"] == "call-1"
+    anthropic = encode_request(connection("anthropic_messages"), req)
+    assert anthropic["messages"][-1]["content"][0]["type"] == "tool_result"
+    body = encode_request(connection("chatgpt_responses"), req)
+    assert body["store"] is False and body["stream"] is True
+    assert "max_tokens" not in body and "max_output_tokens" not in body
+    assert "previous_response_id" not in body
+    assert body["tools"][0]["type"] == "namespace"
+    assert body["input"][1]["namespace"] == "aris"
+
+
+def test_usage_missing_and_bad_counts_are_unknown_and_anthropic_cache_is_added_once():
+    assert not usage_value("chat_completions", None).complete
+    value = usage_value(
+        "anthropic_messages",
+        {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cache_creation_input_tokens": 30,
+            "cache_read_input_tokens": 50,
+        },
+    )
+    assert value.input_tokens == 90 and value.output_tokens == 5 and value.complete
+    assert value.cached_input_tokens == 50 and value.cache_write_input_tokens == 30
+    assert value.reported["input_tokens"] == 10
+    bad = usage_value("chat_completions", {"prompt_tokens": True, "completion_tokens": -1})
+    assert bad.input_tokens is None and bad.output_tokens is None
+    bad = usage_value("anthropic_messages", {"input_tokens": 10, "cache_read_input_tokens": "50"})
+    assert bad.input_tokens is None
+    value = usage_value(
+        "chat_completions",
+        {
+            "prompt_tokens": 90,
+            "completion_tokens": 5,
+            "prompt_tokens_details": {"cached_tokens": 50},
+        },
+    )
+    assert value.input_tokens == 90 and value.cached_input_tokens == 50
+
+
+def test_chat_completion_truncation_keeps_usage_and_never_becomes_success():
+    result, sent = invoke(
+        "chat_completions",
+        httpx.Response(
+            200, json=chat(finish="length", usage={"prompt_tokens": 40, "completion_tokens": 20})
+        ),
+    )
+    assert len(sent) == 1 and result.outcome == "incomplete" and result.usage.complete
+    assert result.usage.input_tokens == 40 and result.usage.output_tokens == 20
+    assert sent[0].url.path == "/v1/chat/completions"
+    assert sent[0].headers["authorization"] == "Bearer test-key"
+    assert "test-key" not in repr(result)
+
+
+def test_anthropic_tools_and_usage_are_decoded_from_an_explicit_terminal_reason():
+    body = {
+        "id": "message-1",
+        "content": [{"type": "tool_use", "id": "call-1", "name": "hardware", "input": {}}],
+        "stop_reason": "tool_use",
+        "usage": {
+            "input_tokens": 20,
+            "output_tokens": 3,
+            "cache_creation_input_tokens": 10,
+            "cache_read_input_tokens": 40,
+        },
+    }
+    result, sent = invoke("anthropic_messages", httpx.Response(200, json=body))
+    assert result.outcome == "tool_calls" and result.calls[0].name == "hardware"
+    assert result.usage.input_tokens == 70
+    assert sent[0].headers["anthropic-version"] == "2026-10-21"
+    body["stop_reason"] = "max_tokens"
+    result, _ = invoke("anthropic_messages", httpx.Response(200, json=body))
+    assert result.outcome == "incomplete" and not result.calls
+
+
+def test_chatgpt_requires_terminal_event_even_after_text_and_preserves_failure_usage():
+    result, sent = invoke(
+        "chatgpt_responses", sse(response_body(usage={"input_tokens": 15, "output_tokens": 6}))
+    )
+    assert len(sent) == 1 and result.outcome == "completed" and result.text == "Available"
+    assert result.usage.input_tokens == 15 and result.provider_request_id == "req-1"
+    result, _ = invoke(
+        "chatgpt_responses",
+        httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content='data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
+        ),
+    )
+    assert result.outcome == "interrupted" and result.text == "" and not result.usage.complete
+    result, _ = invoke(
+        "chatgpt_responses",
+        sse(
+            response_body(status="failed", usage={"input_tokens": 15, "output_tokens": 2}),
+            kind="response.failed",
+        ),
+    )
+    assert result.outcome == "failed" and result.usage.output_tokens == 2
+    result, _ = invoke("chatgpt_responses", sse(response_body(), delimiter=False))
+    assert result.outcome == "interrupted"
+
+
+def test_bad_tool_proposals_are_not_exposed_and_reported_usage_survives():
+    usage = {"prompt_tokens": 5, "completion_tokens": 2}
+    for tool in [
+        {"name": "shell", "arguments": "{}"},
+        {"name": "hardware", "arguments": "not-json"},
+        {"name": "hardware", "arguments": '{"value": NaN}'},
+    ]:
+        body = chat(
+            finish="tool_calls",
+            usage=usage,
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{"id": "call-1", "type": "function", "function": tool}],
+            },
+        )
+        result, _ = invoke("chat_completions", httpx.Response(200, json=body))
+        assert result.outcome == "failed" and not result.calls and result.usage.input_tokens == 5
+    body = response_body(
+        output=[
+            {
+                "type": "function_call",
+                "call_id": "call-1",
+                "name": "hardware",
+                "namespace": "shell",
+                "arguments": "{}",
+            }
+        ]
+    )
+    result, _ = invoke("chatgpt_responses", sse(body))
+    assert result.outcome == "failed" and not result.calls
+
+
+def test_http_authentication_rate_limit_and_redirect_do_not_retry_or_leak_body():
+    for status, code in [
+        (401, "authentication"),
+        (429, "rate_limit"),
+        (503, "provider_unavailable"),
+        (307, "provider_unavailable"),
+    ]:
+        result, sent = invoke(
+            "chat_completions",
+            httpx.Response(
+                status,
+                text="test-key and private prompt",
+                headers={"location": "https://other.example/steal"},
+            ),
+        )
+        assert len(sent) == 1 and result.outcome == "failed" and result.error_code == code
+        assert "private prompt" not in result.model_dump_json() and "test-key" not in repr(result)
+
+
+def test_sse_split_bytes_comments_multiple_data_lines_and_stream_close():
+    closed = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            raw = (
+                ': keepalive\r\n\r\ndata: {"type":"response.completed",\r\ndata: "response":'
+                + json.dumps(response_body(), ensure_ascii=False)
+                + "}\r\n\r\n"
+            ).encode()
+            for offset in range(0, len(raw), 7):
+                yield raw[offset : offset + 7]
+
+        async def aclose(self):
+            closed.append(True)
+
+    result, _ = invoke(
+        "chatgpt_responses",
+        httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stream()),
+    )
+    assert result.outcome == "completed" and closed == [True]
+
+
+def test_external_cancellation_propagates_and_closes_connection_without_retry():
+    entered = asyncio.Event()
+    closed = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            entered.set()
+            await asyncio.Event().wait()
+            yield b""
+
+        async def aclose(self):
+            closed.append(True)
+
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200, headers={"content-type": "text/event-stream"}, stream=Stream()
+                )
+            )
+        ) as client:
+            task = asyncio.create_task(
+                ModelTransport(client).invoke(
+                    connection("chatgpt_responses"), SecretStr("test-key"), request()
+                )
+            )
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(run())
+    assert closed == [True]
+
+
+def test_connection_and_transcript_reject_ambiguous_or_untrusted_shapes():
+    for endpoint in [
+        "http://remote.example/v1",
+        "https://user:secret@example.com/v1",
+        "https://example.com/v1?token=x",
+    ]:
+        with pytest.raises(ValidationError):
+            ModelConnection(protocol="chat_completions", base_url=endpoint, model="chosen")
+    with pytest.raises(ValidationError):
+        ModelConnection(
+            protocol="chatgpt_responses", base_url="https://chatgpt.com/backend-api", model="chosen"
+        )
+    call = ModelToolCall(id="call-1", name="hardware", arguments={})
+    with pytest.raises(ValidationError):
+        ModelRequest(instructions="Read", messages=(ModelMessage(role="assistant", calls=(call,)),))
+    with pytest.raises(ValueError):
+        ModelRequest(
+            instructions="Read",
+            messages=(
+                ModelMessage(
+                    role="user", results=(ModelToolResult(call_id="orphan", content="{}"),)
+                ),
+            ),
+        )

@@ -7,7 +7,17 @@ export UV_PYTHON_INSTALL_DIR="$ARIS_ROOT/.local/python"
 export UV_TOOL_DIR="$ARIS_ROOT/.local/tools"
 export UV_TOOL_BIN_DIR="$ARIS_ROOT/.local/bin"
 export UV_PYTHON_BIN_DIR="$ARIS_ROOT/.local/bin"
-export UV_PROJECT_ENVIRONMENT="$ARIS_ROOT/.venv"
+if test -n "${ARIS_UV_ENV_NAME:-}"; then
+    case "$ARIS_UV_ENV_NAME" in
+        *[!a-zA-Z0-9_-]*)
+            echo 'ARIS_UV_ENV_NAME must contain only letters, digits, _ or -.' >&2
+            exit 2
+            ;;
+    esac
+    export UV_PROJECT_ENVIRONMENT="$ARIS_ROOT/.local/venvs/$ARIS_UV_ENV_NAME"
+else
+    export UV_PROJECT_ENVIRONMENT="$ARIS_ROOT/.venv"
+fi
 unset VIRTUAL_ENV
 cd "$ARIS_ROOT"
 if test -x "$ARIS_ROOT/.local/bin/uv"; then

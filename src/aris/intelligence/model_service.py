@@ -1,0 +1,445 @@
+"""Authenticated model configuration and durable invocation boundaries, with short transactions."""
+
+import hashlib
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from pydantic import SecretStr
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from aris.core.access.admin_schemas import IdentityNamespace
+from aris.core.access.schemas import AccessRequest, AccessScope
+from aris.core.access.service import AccessService
+from aris.core.audit import AuditEntry
+from aris.core.commands.budgets import transaction_budget
+from aris.core.commands.gateway_schemas import ExternalCommandActor
+from aris.core.contracts import DomainError
+from aris.core.time import utc
+from aris.intelligence.credential_vault import PrivateModelVault
+from aris.intelligence.model_records import ModelConnectionRow, ModelInvocationRow, ModelRunRow
+from aris.intelligence.model_repo import ModelRepository
+from aris.intelligence.model_schemas import ModelConnection, ModelRequest, ModelResult
+from aris.intelligence.model_workspace_schemas import (
+    AskModel,
+    ModelConnectionView,
+    ModelRunSummary,
+    ModelRunView,
+    ModelUsageView,
+    ModelWorkspaceView,
+    SaveModelConnection,
+)
+
+
+def fingerprint(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class ModelExecution:
+    run: ModelRunView
+    owner_id: UUID
+    configuration: ModelConnection
+    credential: SecretStr = field(repr=False)
+
+
+class ModelWorkspaceService:
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        namespace: IdentityNamespace,
+        vault: PrivateModelVault,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self.sessions, self.namespace, self.vault, self.clock = sessions, namespace, vault, clock
+        self.access = AccessService(sessions)
+
+    def actor(self, db: Session, actor: ExternalCommandActor, *, admin: bool = False) -> UUID:
+        if (actor.subject.provider, actor.subject.namespace) != (
+            self.namespace.provider,
+            self.namespace.namespace,
+        ):
+            raise DomainError("PERMISSION_DENIED", "Model workspace identity differs", 403)
+        principal = self.access.resolve_external_in_transaction(db, actor.subject)
+        if principal is None:
+            raise DomainError(
+                "PERMISSION_DENIED", "Current model workspace identity is unavailable", 403
+            )
+        if admin:
+            self.access.require_in_transaction(
+                db,
+                AccessRequest(
+                    user_id=principal.user_id,
+                    permission="identity.manage",
+                    scope=AccessScope(type="global", id="*"),
+                ),
+            )
+        return principal.user_id
+
+    def _admin(self, db: Session, actor: ExternalCommandActor) -> bool:
+        try:
+            self.actor(db, actor, admin=True)
+            return True
+        except DomainError as error:
+            if error.code != "PERMISSION_DENIED":
+                raise
+            return False
+
+    @staticmethod
+    def connection_view(row: ModelConnectionRow, owner: UUID, admin: bool) -> ModelConnectionView:
+        configuration = ModelConnection.model_validate_json(row.configuration)
+        owned = row.owner_id == str(owner)
+        editable = owned or (admin and configuration.protocol != "chatgpt_responses")
+        return ModelConnectionView(
+            id=row.id,
+            label=row.label,
+            protocol=configuration.protocol,
+            model=configuration.model,
+            version=row.version,
+            enabled=row.enabled,
+            shared=row.shared,
+            owned=owned,
+            editable=editable,
+            configuration=configuration if editable else None,
+        )
+
+    def workspace(self, actor: ExternalCommandActor) -> ModelWorkspaceView:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner, admin = self.actor(db, actor), self._admin(db, actor)
+            rows = ModelRepository(db, self.namespace).connections(owner, admin=admin)
+            history = ModelRepository(db, self.namespace).history(owner)
+            return ModelWorkspaceView(
+                connections=tuple(self.connection_view(row, owner, admin) for row in rows),
+                can_manage_shared=admin,
+                active_run=next(
+                    (self.run_view(row) for row in history if row.state in {"pending", "running"}),
+                    None,
+                ),
+                recent_runs=tuple(
+                    ModelRunSummary(
+                        id=row.id,
+                        prompt_excerpt=row.prompt[:160],
+                        state=row.state,
+                        created_at=utc(row.created_at),
+                    )
+                    for row in history
+                ),
+            )
+
+    def save_connection(
+        self, actor: ExternalCommandActor, request: SaveModelConnection
+    ) -> ModelConnectionView:
+        request = SaveModelConnection.model_validate(request.model_dump())
+        if request.configuration.protocol == "chatgpt_responses":
+            raise DomainError(
+                "MODEL_OAUTH_REQUIRED", "Connect ChatGPT through its local authorization flow", 422
+            )
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor, admin=True)
+            repo = ModelRepository(db, self.namespace)
+            row = repo.connection(request.connection_id, lock=True)
+            if request.expected_version != (row.version if row is not None else 0):
+                raise DomainError("CONFLICT", "Model connection changed; review it again", 409)
+            if (
+                row is not None
+                and ModelConnection.model_validate_json(row.configuration).protocol
+                != request.configuration.protocol
+            ):
+                raise DomainError(
+                    "CONFLICT", "Create a separate connection for another protocol", 409
+                )
+            if row is None and len(repo.connections(owner, admin=True)) >= 32:
+                raise DomainError(
+                    "MODEL_CONNECTION_LIMIT", "Remove an unused model connection first", 422
+                )
+            credential_owner = UUID(row.owner_id) if row is not None else owner
+            credential_id = UUID(row.credential_id) if row is not None else uuid4()
+            if request.credential is not None:
+                credential_id = uuid4()
+                self.vault.write(
+                    credential_owner,
+                    credential_id,
+                    {"api_key": request.credential.get_secret_value()},
+                )
+            elif row is None:
+                raise DomainError("MODEL_CREDENTIAL_REQUIRED", "Enter the provider API key", 422)
+            now = self.clock()
+            if row is None:
+                row = ModelConnectionRow(
+                    id=str(request.connection_id),
+                    owner_id=str(owner),
+                    identity_provider=self.namespace.provider,
+                    identity_namespace=self.namespace.namespace,
+                    created_at=now,
+                    version=0,
+                )
+                db.add(row)
+            row.label, row.configuration = request.label, request.configuration.model_dump_json()
+            row.credential_id, row.shared, row.enabled = (
+                str(credential_id),
+                request.shared,
+                request.enabled,
+            )
+            row.version, row.updated_at = row.version + 1, now
+            db.add(
+                AuditEntry(
+                    id=str(uuid4()),
+                    actor=str(owner),
+                    action="model.connection_saved",
+                    target=row.id,
+                    request_id=actor.request_id,
+                    recorded_at=now,
+                    changes={
+                        "version": row.version,
+                        "protocol": request.configuration.protocol,
+                        "shared": row.shared,
+                        "enabled": row.enabled,
+                    },
+                )
+            )
+            db.flush()
+            return self.connection_view(row, owner, True)
+
+    @staticmethod
+    def run_view(row: ModelRunRow) -> ModelRunView:
+        return ModelRunView.model_validate(
+            {
+                "id": row.id,
+                "connection_id": row.connection_id,
+                "state": row.state,
+                "prompt": row.prompt,
+                "answer": row.answer,
+                "error_code": row.error_code,
+                "created_at": utc(row.created_at),
+                "finished_at": utc(row.finished_at) if row.finished_at is not None else None,
+            }
+        )
+
+    @staticmethod
+    def usable(row: ModelConnectionRow | None, owner: UUID) -> ModelConnectionRow:
+        if row is None or not row.enabled or (row.owner_id != str(owner) and not row.shared):
+            raise DomainError(
+                "MODEL_CONNECTION_UNAVAILABLE", "Choose an available model connection", 403
+            )
+        if (
+            ModelConnection.model_validate_json(row.configuration).protocol == "chatgpt_responses"
+            and row.shared
+        ):
+            raise DomainError(
+                "MODEL_CONNECTION_UNAVAILABLE", "ChatGPT connections are personal", 403
+            )
+        return row
+
+    def submit(self, actor: ExternalCommandActor, request: AskModel) -> tuple[ModelRunView, bool]:
+        digest = fingerprint(request.model_dump_json())
+        try:
+            with self.sessions.begin() as db:
+                transaction_budget(db, 100, 1500, 6000)
+                owner = self.actor(db, actor)
+                repo = ModelRepository(db, self.namespace)
+                previous = repo.request(owner, request.client_request_id)
+                if previous is not None:
+                    if previous.input_fingerprint != digest:
+                        raise DomainError(
+                            "CONFLICT", "This request identifier was already used", 409
+                        )
+                    return self.run_view(previous), False
+                connection = self.usable(repo.connection(request.connection_id), owner)
+                row = ModelRunRow(
+                    id=str(uuid4()),
+                    owner_id=str(owner),
+                    identity_provider=self.namespace.provider,
+                    identity_namespace=self.namespace.namespace,
+                    host_id=self.vault.host_id,
+                    client_request_id=str(request.client_request_id),
+                    connection_id=connection.id,
+                    connection_version=connection.version,
+                    input_fingerprint=digest,
+                    prompt=request.prompt,
+                    answer="",
+                    state="pending",
+                    created_at=self.clock(),
+                )
+                db.add(row)
+                db.flush()
+                return self.run_view(row), True
+        except IntegrityError:
+            # Re-enter through current authorization after a concurrent duplicate commit.
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1500, 6000)
+                owner = self.actor(db, actor)
+                previous = ModelRepository(db, self.namespace).request(
+                    owner, request.client_request_id
+                )
+                if previous is not None and previous.input_fingerprint == digest:
+                    return self.run_view(previous), False
+            raise DomainError(
+                "MODEL_BUSY", "Wait for your current answer before sending another question", 409
+            ) from None
+
+    def read_run(self, actor: ExternalCommandActor, run_id: UUID) -> ModelRunView:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            row = ModelRepository(db, self.namespace).run(self.actor(db, actor), run_id)
+            if row is None:
+                raise DomainError("NOT_FOUND", "Model answer was not found", 404)
+            return self.run_view(row)
+
+    def usage(
+        self,
+        actor: ExternalCommandActor,
+        start: datetime,
+        end: datetime,
+        *,
+        workspace: bool = False,
+    ) -> ModelUsageView:
+        if start.tzinfo is None or end.tzinfo is None or start >= end or end > self.clock():
+            raise DomainError("VALIDATION_ERROR", "Choose a valid model usage period", 422)
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor, admin=workspace)
+            totals, in_progress = ModelRepository(db, self.namespace).usage(
+                None if workspace else owner, start, end
+            )
+            return ModelUsageView(
+                start_at=start,
+                end_at=end,
+                scope="workspace" if workspace else "own",
+                totals=totals,
+                in_progress=in_progress,
+            )
+
+    def claim(self, actor: ExternalCommandActor, run_id: UUID) -> ModelExecution:
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            repo = ModelRepository(db, self.namespace)
+            row = repo.run(owner, run_id, lock=True)
+            if row is None or row.state != "pending" or row.host_id != self.vault.host_id:
+                raise DomainError("CONFLICT", "Model request is no longer waiting to start", 409)
+            connection = self.usable(repo.connection(UUID(row.connection_id)), owner)
+            if connection.version != row.connection_version:
+                raise DomainError(
+                    "CONFLICT", "Model connection changed before the request started", 409
+                )
+            configuration = ModelConnection.model_validate_json(connection.configuration)
+            if configuration.protocol == "chatgpt_responses":
+                raise DomainError(
+                    "MODEL_OAUTH_REQUIRED", "ChatGPT runtime is not connected yet", 503
+                )
+            value = self.vault.read(UUID(connection.owner_id), UUID(connection.credential_id))
+            key = value.get("api_key") if value is not None else None
+            if not isinstance(key, str) or not key:
+                raise DomainError(
+                    "MODEL_CREDENTIAL_REQUIRED", "Provider credentials are unavailable", 503
+                )
+            row.state = "running"
+            return ModelExecution(self.run_view(row), owner, configuration, SecretStr(key))
+
+    def begin_invocation(
+        self, actor: ExternalCommandActor, run_id: UUID, ordinal: int, request: ModelRequest
+    ) -> UUID:
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            repo = ModelRepository(db, self.namespace)
+            run = repo.run(owner, run_id, lock=True)
+            if run is None or run.state != "running":
+                raise DomainError("CONFLICT", "Model request has stopped", 409)
+            connection = self.usable(repo.connection(UUID(run.connection_id)), owner)
+            if connection.version != run.connection_version:
+                raise DomainError("CONFLICT", "Model connection changed during the request", 409)
+            config = ModelConnection.model_validate_json(connection.configuration)
+            row = ModelInvocationRow(
+                id=str(uuid4()),
+                run_id=run.id,
+                ordinal=ordinal,
+                owner_id=run.owner_id,
+                connection_id=connection.id,
+                connection_version=connection.version,
+                protocol=config.protocol,
+                model=config.model,
+                role_id="aris_orchestrator",
+                request_fingerprint=fingerprint(request.model_dump_json()),
+                state="started",
+                started_at=self.clock(),
+                usage_report="{}",
+            )
+            db.add(row)
+            db.flush()
+            return UUID(row.id)
+
+    def finish_invocation(self, invocation_id: UUID, result: ModelResult) -> None:
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            row = ModelRepository(db, self.namespace).invocation(invocation_id)
+            if row is None or row.state != "started":
+                raise DomainError("CONFLICT", "Model invocation already has an outcome", 409)
+            row.state, row.finished_at = result.outcome, self.clock()
+            row.input_tokens, row.output_tokens = (
+                result.usage.input_tokens,
+                result.usage.output_tokens,
+            )
+            row.usage_report = json.dumps(
+                result.usage.reported or {}, ensure_ascii=False, allow_nan=False
+            )
+            row.provider_request_id, row.response_id = (
+                result.provider_request_id,
+                result.response_id,
+            )
+            row.error_code = result.error_code
+
+    def finish_run(
+        self,
+        actor: ExternalCommandActor,
+        run_id: UUID,
+        *,
+        expected_owner: UUID,
+        answer: str = "",
+        error_code: str | None = None,
+        interrupted: bool = False,
+    ) -> None:
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            # Finish only the server-captured owner binding, even after revocation.
+            principal = self.access.resolve_external_in_transaction(db, actor.subject)
+            owner = principal.user_id if principal is not None else None
+            row = ModelRepository(db, self.namespace).run(expected_owner, run_id, lock=True)
+            if row is None or row.state not in {"pending", "running"}:
+                return
+            if (row.identity_provider, row.identity_namespace) != (
+                self.namespace.provider,
+                self.namespace.namespace,
+            ):
+                raise DomainError("PERMISSION_DENIED", "Model run namespace differs", 403)
+            if owner is None or str(owner) != row.owner_id:
+                answer, error_code = "", "identity_unavailable"
+            if len(answer) > 65536:
+                answer, error_code = "", "output_limit"
+            row.answer, row.error_code, row.finished_at = answer, error_code, self.clock()
+            row.state = "interrupted" if interrupted else "failed" if error_code else "completed"
+
+    def cancel(self, actor: ExternalCommandActor, run_id: UUID) -> ModelRunView:
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            row = ModelRepository(db, self.namespace).run(owner, run_id, lock=True)
+            if row is None:
+                raise DomainError("NOT_FOUND", "Model request was not found", 404)
+            if row.state in {"pending", "running"}:
+                row.state, row.finished_at = "cancelled", self.clock()
+            return self.run_view(row)
+
+    def recover(self) -> int:
+        """Call once after taking the exclusive runtime lock; never replay an invocation."""
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            return ModelRepository(db, self.namespace).interrupt_previous_runs(
+                self.vault.host_id, self.clock()
+            )

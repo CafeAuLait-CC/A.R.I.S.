@@ -1,4 +1,4 @@
-"""Manual loopback listener with optional public browser routes; no startup writes."""
+"""Manual browser listener with an explicit optional model runtime."""
 
 import argparse
 import json
@@ -20,6 +20,7 @@ from aris.apps.composition.members import (
     build_member_components,
     validate_member_configuration,
 )
+from aris.apps.composition.models import ModelRuntimeConfig, build_model_portal
 from aris.apps.composition.portal_policy import policy_command_names
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
@@ -39,6 +40,7 @@ class LocalMemberConfig(AccessContract):
     read_token: SecretStr = Field(min_length=32, repr=False)
     members: MemberRuntimeConfig
     slack: LocalSlackSettings | None = None
+    models: ModelRuntimeConfig | None = None
 
     def settings(self) -> Settings:
         url = make_url(self.database_url.get_secret_value())
@@ -178,6 +180,13 @@ def main(argv: list[str] | None = None) -> int:
                 if args.once:
                     return 0
                 time.sleep(config.members.poll_seconds)
+        model_workspace = None
+        if config.models is not None:
+            if components.functional_reads is None:
+                raise ValueError("Model workspace requires the authorized read-tool runtime")
+            model_workspace = build_model_portal(
+                config.models, components.portal.login, components.functional_reads
+            )
         app: ASGIApp = create_app(
             settings,
             slack,
@@ -188,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
             functional_reads=components.functional_reads,
             policy_workspace=components.policy_workspace,
             own_quota=components.own_quota,
+            model_workspace=model_workspace,
         )
         if public:
             app = PublicPortalBoundary(app, config.members.origin, args.port)

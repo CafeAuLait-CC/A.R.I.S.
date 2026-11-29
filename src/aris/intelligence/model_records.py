@@ -1,0 +1,133 @@
+"""Private persistence models for model connections and external invocation attempts."""
+
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from aris.core.db import Base
+
+
+class ModelConnectionRow(Base):
+    __tablename__ = "model_connections"
+    __table_args__ = (
+        CheckConstraint("version>0", name="ck_model_connection_version"),
+        CheckConstraint(
+            "length(configuration)>0 AND length(configuration)<=16384",
+            name="ck_model_connection_config",
+        ),
+        Index(
+            "ix_model_connections_workspace", "identity_provider", "identity_namespace", "enabled"
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    identity_provider: Mapped[str] = mapped_column(String(64))
+    identity_namespace: Mapped[str] = mapped_column(String(128))
+    label: Mapped[str] = mapped_column(String(96))
+    configuration: Mapped[str] = mapped_column(Text)
+    credential_id: Mapped[str] = mapped_column(String(36))
+    shared: Mapped[bool] = mapped_column(Boolean)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    version: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ModelRunRow(Base):
+    __tablename__ = "model_runs"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "client_request_id", name="uq_model_run_request"),
+        CheckConstraint(
+            "state IN ('pending','running','completed','failed','interrupted','cancelled')",
+            name="ck_model_run_state",
+        ),
+        CheckConstraint(
+            "length(prompt)>0 AND length(prompt)<=8192 AND length(answer)<=65536",
+            name="ck_model_run_content",
+        ),
+        CheckConstraint("length(input_fingerprint)=64", name="ck_model_run_input"),
+        Index("ix_model_runs_owner_time", "owner_id", "created_at"),
+        Index(
+            "uq_model_run_active_owner",
+            "owner_id",
+            unique=True,
+            postgresql_where=text("state IN ('pending','running')"),
+            sqlite_where=text("state IN ('pending','running')"),
+        ),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    identity_provider: Mapped[str] = mapped_column(String(64))
+    identity_namespace: Mapped[str] = mapped_column(String(128))
+    host_id: Mapped[str] = mapped_column(String(64))
+    client_request_id: Mapped[str] = mapped_column(String(36))
+    connection_id: Mapped[str] = mapped_column(ForeignKey("model_connections.id"))
+    connection_version: Mapped[int] = mapped_column(Integer)
+    input_fingerprint: Mapped[str] = mapped_column(String(64))
+    prompt: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(String(16))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ModelInvocationRow(Base):
+    __tablename__ = "model_invocations"
+    __table_args__ = (
+        UniqueConstraint("run_id", "ordinal", name="uq_model_invocation_step"),
+        CheckConstraint(
+            "ordinal>0 AND ordinal<=8 AND connection_version>0", name="ck_model_invocation_step"
+        ),
+        CheckConstraint(
+            "state IN ('started','completed','tool_calls','incomplete','refused',"
+            "'failed','interrupted')",
+            name="ck_model_invocation_state",
+        ),
+        CheckConstraint(
+            "(input_tokens IS NULL OR input_tokens>=0) "
+            "AND (output_tokens IS NULL OR output_tokens>=0) "
+            "AND (cost_usd IS NULL OR cost_usd>=0)",
+            name="ck_model_invocation_usage",
+        ),
+        CheckConstraint(
+            "length(request_fingerprint)=64 AND length(usage_report)<=16384",
+            name="ck_model_invocation_report",
+        ),
+        Index("ix_model_invocations_owner_time", "owner_id", "started_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("model_runs.id"))
+    ordinal: Mapped[int] = mapped_column(Integer)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    connection_id: Mapped[str] = mapped_column(ForeignKey("model_connections.id"))
+    connection_version: Mapped[int] = mapped_column(Integer)
+    protocol: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(256))
+    role_id: Mapped[str] = mapped_column(String(32))
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    input_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    output_tokens: Mapped[int | None] = mapped_column(BigInteger)
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(24, 9))
+    usage_report: Mapped[str] = mapped_column(Text)
+    provider_request_id: Mapped[str | None] = mapped_column(String(256))
+    response_id: Mapped[str | None] = mapped_column(String(256))
+    error_code: Mapped[str | None] = mapped_column(String(64))

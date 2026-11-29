@@ -65,6 +65,7 @@
       if (!actor) {this.usage(null);this.policy(false);}
     },
     policy(available) {$('workbench-policy').hidden=!available;},
+    models(available) {$('models-nav').hidden=!available;},
     reportTab(tab) {$('reports-nav').hash=tab;},
     pending(loading) {
       $('workbench-progress').hidden=!loading;

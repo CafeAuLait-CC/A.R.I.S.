@@ -26,6 +26,7 @@ from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.assets import script_dependencies
 from aris.interfaces.members.live import PREVIEW_MEDIA_TYPE, PreviewQuery, preview_stream
 from aris.interfaces.members.maintenance import MAINTENANCE_MEDIA_TYPE
+from aris.interfaces.members.models import MODEL_MEDIA_TYPE, ModelPortal
 from aris.interfaces.members.node_access import NODE_ACCESS_MEDIA_TYPE
 from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE, OwnQuotaSurface
 from aris.interfaces.members.report_corrections import CORRECTION_MEDIA_TYPE
@@ -156,6 +157,7 @@ def build_router(
     workspace_reader: WorkspaceReader | None = None,
     policy_workspace: PortalPolicySurface | None = None,
     own_quota: OwnQuotaSurface | None = None,
+    model_workspace: ModelPortal | None = None,
 ) -> APIRouter:
     router = APIRouter(tags=["member-portal"])
 
@@ -326,6 +328,7 @@ def build_router(
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
                 "workspace_overview_available": workspace_reader is not None,
+                "model_workspace_available": model_workspace is not None,
                 "own_quota_nodes": list(quota_nodes),
                 "policy_workspace_available": policy_available,
                 "report_correction_nodes": list(correction_nodes),
@@ -500,6 +503,21 @@ def build_router(
                 preview_stream(surface, source, token, csrf, query, actor),
                 media_type=PREVIEW_MEDIA_TYPE,
                 headers={**PAGE_HEADERS, "X-Accel-Buffering": "no"},
+            )
+        if request.headers.getlist("accept") == [MODEL_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if model_workspace is None:
+                raise DomainError("NOT_FOUND", "Model workspace is not enabled", 404)
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected model query parameters", 422)
+            payload = await bounded_input(request, RootModel[dict[str, JsonValue]])
+            result = await model_workspace.operate(raw, request.state.request_id, payload.root)
+            return JSONResponse(
+                result.model_dump(mode="json"),
+                media_type=MODEL_MEDIA_TYPE,
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
             )
         if request.headers.getlist("accept") == [WORKSPACE_MEDIA_TYPE]:
             raw = cookie(request)

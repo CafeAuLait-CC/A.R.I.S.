@@ -1,0 +1,364 @@
+"""Model workspace persistence, current access and no-retry execution boundaries."""
+
+import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import pytest
+from alembic import command
+from alembic.config import Config
+from pydantic import BaseModel, SecretStr
+from sqlalchemy import select, text
+
+from aris.core.access.schemas import ExternalSubject
+from aris.core.commands.gateway_schemas import ExternalCommandActor
+from aris.core.contracts import DomainError
+from aris.intelligence.credential_vault import CredentialUnavailable, PrivateModelVault
+from aris.intelligence.functional import FunctionalReadRuntime, bind_read_tool
+from aris.intelligence.model_executor import ModelExecutor
+from aris.intelligence.model_records import ModelInvocationRow, ModelRunRow
+from aris.intelligence.model_schemas import ModelConnection, ModelMessage, ModelRequest, ModelResult
+from aris.intelligence.model_service import ModelWorkspaceService
+from aris.intelligence.model_transport import ModelTransport
+from aris.intelligence.model_usage import ModelBudget, ModelUsageTotals
+from aris.intelligence.model_workspace_schemas import AskModel, SaveModelConnection
+from tests.test_member_portal_core import members as members
+from tests.test_member_portal_core import register
+
+
+@pytest.fixture
+def models(members, tmp_path):
+    manager, admin, subject, clock = members
+    member = register(manager, admin)
+    actor = ExternalCommandActor(subject=subject, request_id="model-admin")
+    member_actor = ExternalCommandActor(
+        subject=ExternalSubject(provider="slack", namespace="TDEMO", external_id="UMEMBER"),
+        request_id="model-member",
+    )
+    service = ModelWorkspaceService(
+        manager.sessions,
+        manager.administration.namespace,
+        PrivateModelVault(tmp_path / "models", create=True),
+        clock=lambda: clock[0],
+    )
+    request = SaveModelConnection(
+        connection_id=uuid4(),
+        expected_version=0,
+        label="Fixture API",
+        configuration=ModelConnection(
+            protocol="chat_completions", base_url="https://models.invalid/v1", model="fixture-model"
+        ),
+        credential=SecretStr("private-provider-credential"),
+        shared=True,
+    )
+    connection = service.save_connection(actor, request)
+    return SimpleNamespace(
+        service=service,
+        manager=manager,
+        admin=admin,
+        member=member,
+        actor=actor,
+        member_actor=member_actor,
+        clock=clock,
+        connection=connection,
+        request=request,
+    )
+
+
+def ask(models, *, actor=None, prompt="What is available?"):
+    request = AskModel(connection_id=models.connection.id, client_request_id=uuid4(), prompt=prompt)
+    return models.service.submit(actor or models.member_actor, request), request
+
+
+def chat(text="Fixture answer", *, usage=True):
+    body = {
+        "id": "fixture-response",
+        "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": text}}],
+    }
+    if usage:
+        body["usage"] = {"prompt_tokens": 100, "completion_tokens": 20}
+    return body
+
+
+async def execute(models, run, respond, *, tools=()):
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        runner = ModelExecutor(models.service, FunctionalReadRuntime(tools), ModelTransport(client))
+        await runner.start()
+        # Startup legitimately interrupts previously enqueued requests. Submit only after start.
+        try:
+            return await run(runner)
+        finally:
+            await runner.close()
+
+
+def test_zero_budget_still_accumulates_known_usage_and_tracks_missing_reports():
+    assert ModelBudget(daily_limit_usd=0).unlimited
+    totals = ModelUsageTotals().add(
+        ModelResult(
+            outcome="completed", text="answer", usage={"input_tokens": 20, "output_tokens": 5}
+        ),
+        cost_usd=Decimal("0.01"),
+    )
+    totals = totals.add(ModelResult(outcome="failed", error_code="provider_unavailable"))
+    assert totals.attempts == 2 and totals.completed == 1 and totals.failed == 1
+    assert totals.known_input_tokens == 20 and totals.known_output_tokens == 5
+    assert totals.missing_input_reports == totals.missing_output_reports == 1
+    assert totals.known_cost_usd == Decimal("0.01") and totals.full_cost_usd is None
+
+
+def test_connection_configuration_is_admin_only_and_members_never_receive_secrets(models):
+    m = models
+    view = m.service.workspace(m.member_actor)
+    assert not view.can_manage_shared and view.connections[0].configuration is None
+    assert not view.connections[0].editable and view.connections[0].model == "fixture-model"
+    with pytest.raises(DomainError) as denied:
+        m.service.save_connection(
+            m.member_actor, m.request.model_copy(update={"connection_id": uuid4()})
+        )
+    assert denied.value.status == 403
+    assert "private-provider-credential" not in m.service.workspace(m.actor).model_dump_json()
+    changed = m.service.save_connection(
+        m.actor,
+        m.request.model_copy(
+            update={"credential": None, "expected_version": 1, "label": "Changed"}
+        ),
+    )
+    assert changed.version == 2
+    with pytest.raises(DomainError) as conflict:
+        m.service.save_connection(m.actor, m.request.model_copy(update={"expected_version": 1}))
+    assert conflict.value.status == 409
+
+
+def test_external_attempt_is_committed_before_send_and_result_is_durable(models):
+    m = models
+    sent = []
+
+    def respond(request):
+        with m.service.sessions() as db:
+            rows = list(db.scalars(select(ModelInvocationRow)))
+            assert len(rows) == 1 and rows[0].state == "started"
+        sent.append(request)
+        return httpx.Response(200, json=chat())
+
+    async def run(runner):
+        (view, created), request = ask(m)
+        assert created
+        runner.launch(m.member_actor, m.member, view.id)
+        await runner._tasks[view.id]
+        saved = m.service.read_run(m.member_actor, view.id)
+        assert saved.state == "completed" and saved.answer == "Fixture answer"
+        duplicate, created = m.service.submit(m.member_actor, request)
+        assert not created and duplicate == saved
+        return saved
+
+    saved = asyncio.run(execute(m, run, respond))
+    assert len(sent) == 1
+    with m.service.sessions() as db:
+        invocation = db.scalars(select(ModelInvocationRow)).one()
+        assert invocation.input_tokens == 100 and invocation.output_tokens == 20
+        assert (
+            invocation.cost_usd is None
+            and "private-provider-credential" not in invocation.usage_report
+        )
+        assert db.get(ModelRunRow, str(saved.id)).state == "completed"
+    m.clock[0] += timedelta(seconds=1)
+    totals = m.service.usage(m.member_actor, m.clock[0] - timedelta(days=1), m.clock[0])
+    assert totals.totals.attempts == 1 and totals.totals.known_input_tokens == 100
+    assert totals.totals.missing_cost_reports == 1 and totals.budget.unlimited
+
+
+def test_member_run_and_workspace_usage_cannot_cross_user_boundaries(models):
+    m = models
+    (run, _), request = ask(m)
+    with pytest.raises(DomainError) as denied:
+        m.service.read_run(m.actor, run.id)
+    assert denied.value.status == 404
+    with pytest.raises(DomainError):
+        m.service.cancel(m.actor, run.id)
+    with pytest.raises(DomainError) as denied:
+        m.service.usage(m.member_actor, m.clock[0] - timedelta(days=1), m.clock[0], workspace=True)
+    assert denied.value.status == 403
+    with pytest.raises(DomainError) as conflict:
+        m.service.submit(m.member_actor, request.model_copy(update={"prompt": "Changed"}))
+    assert conflict.value.status == 409
+    with pytest.raises(DomainError) as busy:
+        ask(m)
+    assert busy.value.code == "MODEL_BUSY"
+
+
+def test_restart_interrupts_committed_attempt_without_reissuing_it(models):
+    m = models
+    (run, _), _ = ask(m)
+    m.service.claim(m.member_actor, run.id)
+    identifier = m.service.begin_invocation(
+        m.member_actor,
+        run.id,
+        1,
+        ModelRequest(
+            instructions="Read only", messages=(ModelMessage(role="user", text="Question"),)
+        ),
+    )
+    assert m.service.recover() == 1 and m.service.recover() == 0
+    assert m.service.read_run(m.member_actor, run.id).state == "interrupted"
+    with m.service.sessions() as db:
+        row = db.get(ModelInvocationRow, str(identifier))
+        assert row.state == "interrupted" and row.input_tokens is None
+    runner = ModelExecutor(m.service, FunctionalReadRuntime(()))
+
+    async def check_lock():
+        await runner.start()
+        second = ModelExecutor(m.service, FunctionalReadRuntime(()))
+        try:
+            with pytest.raises(CredentialUnavailable):
+                await second.start()
+        finally:
+            await runner.close()
+
+    asyncio.run(check_lock())
+
+
+def test_provider_failure_preserves_missing_usage_and_does_not_retry(models):
+    m = models
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(401, text="private-provider-credential")
+
+    async def run(runner):
+        (view, _), _ = ask(m)
+        runner.launch(m.member_actor, m.member, view.id)
+        await runner._tasks[view.id]
+        result = m.service.read_run(m.member_actor, view.id)
+        assert (
+            result.state == "failed"
+            and result.error_code == "authentication"
+            and result.answer == ""
+        )
+
+    asyncio.run(execute(m, run, respond))
+    assert len(calls) == 1
+    m.clock[0] += timedelta(seconds=1)
+    totals = m.service.usage(m.actor, m.clock[0] - timedelta(days=1), m.clock[0], workspace=True)
+    assert totals.totals.failed == 1 and totals.totals.missing_input_reports == 1
+    assert totals.totals.full_cost_usd is None
+
+
+def test_model_read_tool_loop_uses_bound_actor_and_keeps_unknown_facts(models):
+    m = models
+    read = []
+
+    class Input(BaseModel):
+        node_id: str
+
+    class Output(BaseModel):
+        state: str
+
+    def hardware(actor, query):
+        assert actor.subject == m.member_actor.subject and query.node_id == "node-a"
+        read.append(True)
+        return Output(state="unknown")
+
+    tool = bind_read_tool("vega.hardware.general", Input, Output, hardware)
+    calls = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        if len(calls) == 1:
+            assert body["tools"][0]["function"]["name"] == "vega_hardware_general"
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "read-1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "vega_hardware_general",
+                                            "arguments": '{"node_id":"node-a"}',
+                                        },
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+                },
+            )
+        assert json.loads(body["messages"][-1]["content"])["facts"]["state"] == "unknown"
+        return httpx.Response(200, json=chat("The observed GPU state is unknown."))
+
+    async def run(runner):
+        (view, _), _ = ask(m)
+        runner.launch(m.member_actor, m.member, view.id)
+        await runner._tasks[view.id]
+        assert (
+            m.service.read_run(m.member_actor, view.id).answer
+            == "The observed GPU state is unknown."
+        )
+
+    asyncio.run(execute(m, run, respond, tools=(tool,)))
+    assert len(calls) == 2 and read == [True]
+
+
+def test_cancellation_stops_stream_and_records_interrupted_attempt(models):
+    m = models
+    entered = asyncio.Event()
+    closed = []
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            entered.set()
+            await asyncio.Event().wait()
+            yield b""
+
+        async def aclose(self):
+            closed.append(True)
+
+    def respond(_):
+        return httpx.Response(200, stream=Stream())
+
+    async def run(runner):
+        (view, _), _ = ask(m)
+        runner.launch(m.member_actor, m.member, view.id)
+        task = runner._tasks[view.id]
+        await entered.wait()
+        await runner.cancel(m.member_actor, view.id)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert m.service.read_run(m.member_actor, view.id).state == "cancelled"
+
+    asyncio.run(execute(m, run, respond))
+    assert closed == [True]
+    with m.service.sessions() as db:
+        assert db.scalars(select(ModelInvocationRow)).one().state == "interrupted"
+
+
+def test_simultaneous_duplicate_submission_creates_one_request(models, settings):
+    if not settings.database_url.startswith("postgresql"):
+        pytest.skip("PostgreSQL concurrent uniqueness")
+    m = models
+    request = AskModel(connection_id=m.connection.id, client_request_id=uuid4(), prompt="Question")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: m.service.submit(m.member_actor, request), range(2)))
+    assert len({view.id for view, _ in results}) == 1
+    assert sum(created for _, created in results) == 1
+
+
+def test_model_configuration_and_usage_history_prevent_schema_downgrade(models):
+    with pytest.raises(RuntimeError, match="Model configuration or usage history"):
+        command.downgrade(Config("alembic.ini"), "0066")
+    with models.service.sessions() as db:
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0067"

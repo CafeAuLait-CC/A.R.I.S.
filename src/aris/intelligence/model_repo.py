@@ -1,0 +1,141 @@
+"""Private model queries; the owning service supplies current identity and transactions."""
+
+from datetime import datetime
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import case, func, or_, select, update
+from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
+
+from aris.core.access.admin_schemas import IdentityNamespace
+from aris.intelligence.model_records import ModelConnectionRow, ModelInvocationRow, ModelRunRow
+from aris.intelligence.model_usage import ModelUsageTotals
+
+
+class ModelRepository:
+    def __init__(self, session: Session, namespace: IdentityNamespace) -> None:
+        self.session, self.namespace = session, namespace
+
+    def _namespace(
+        self, model: type[ModelConnectionRow] | type[ModelRunRow]
+    ) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
+        return (
+            model.identity_provider == self.namespace.provider,
+            model.identity_namespace == self.namespace.namespace,
+        )
+
+    def connections(self, owner: UUID, *, admin: bool) -> tuple[ModelConnectionRow, ...]:
+        query = select(ModelConnectionRow).where(*self._namespace(ModelConnectionRow))
+        if not admin:
+            query = query.where(
+                or_(
+                    ModelConnectionRow.owner_id == str(owner),
+                    ModelConnectionRow.shared & ModelConnectionRow.enabled,
+                )
+            )
+        return tuple(
+            self.session.scalars(
+                query.order_by(ModelConnectionRow.created_at, ModelConnectionRow.id).limit(32)
+            )
+        )
+
+    def connection(self, identifier: UUID, *, lock: bool = False) -> ModelConnectionRow | None:
+        query = select(ModelConnectionRow).where(
+            ModelConnectionRow.id == str(identifier), *self._namespace(ModelConnectionRow)
+        )
+        return self.session.scalar(query.with_for_update() if lock else query)
+
+    def request(self, owner: UUID, client_id: UUID) -> ModelRunRow | None:
+        return self.session.scalar(
+            select(ModelRunRow).where(
+                ModelRunRow.owner_id == str(owner),
+                ModelRunRow.client_request_id == str(client_id),
+                *self._namespace(ModelRunRow),
+            )
+        )
+
+    def run(self, owner: UUID, identifier: UUID, *, lock: bool = False) -> ModelRunRow | None:
+        query = select(ModelRunRow).where(
+            ModelRunRow.id == str(identifier),
+            ModelRunRow.owner_id == str(owner),
+            *self._namespace(ModelRunRow),
+        )
+        return self.session.scalar(query.with_for_update() if lock else query)
+
+    def history(self, owner: UUID) -> tuple[ModelRunRow, ...]:
+        return tuple(
+            self.session.scalars(
+                select(ModelRunRow)
+                .where(ModelRunRow.owner_id == str(owner), *self._namespace(ModelRunRow))
+                .order_by(ModelRunRow.created_at.desc(), ModelRunRow.id.desc())
+                .limit(20)
+            )
+        )
+
+    def invocation(self, identifier: UUID) -> ModelInvocationRow | None:
+        return self.session.scalar(
+            select(ModelInvocationRow)
+            .join(ModelRunRow, ModelInvocationRow.run_id == ModelRunRow.id)
+            .where(ModelInvocationRow.id == str(identifier), *self._namespace(ModelRunRow))
+            .with_for_update()
+        )
+
+    def usage(
+        self, owner: UUID | None, start: datetime, end: datetime
+    ) -> tuple[ModelUsageTotals, int]:
+        row = ModelInvocationRow
+        query = (
+            select(
+                func.count(row.id).label("attempts"),
+                func.sum(case((row.state.in_(("completed", "tool_calls")), 1), else_=0)).label(
+                    "completed"
+                ),
+                func.sum(
+                    case((row.state.in_(("failed", "incomplete", "refused")), 1), else_=0)
+                ).label("failed"),
+                func.sum(case((row.state == "interrupted", 1), else_=0)).label("interrupted"),
+                func.sum(case((row.state == "started", 1), else_=0)).label("in_progress"),
+                func.sum(row.input_tokens).label("input_tokens"),
+                func.sum(row.output_tokens).label("output_tokens"),
+                func.sum(case((row.input_tokens.is_(None), 1), else_=0)).label("missing_input"),
+                func.sum(case((row.output_tokens.is_(None), 1), else_=0)).label("missing_output"),
+                func.sum(case((row.cost_usd.is_(None), 1), else_=0)).label("missing_cost"),
+                func.sum(row.cost_usd).label("cost"),
+            )
+            .join(ModelRunRow, row.run_id == ModelRunRow.id)
+            .where(*self._namespace(ModelRunRow), row.started_at >= start, row.started_at < end)
+        )
+        if owner is not None:
+            query = query.where(row.owner_id == str(owner))
+        result = self.session.execute(query).one()
+        return ModelUsageTotals(
+            attempts=result.attempts,
+            completed=result.completed or 0,
+            failed=result.failed or 0,
+            interrupted=result.interrupted or 0,
+            known_input_tokens=result.input_tokens or 0,
+            known_output_tokens=result.output_tokens or 0,
+            missing_input_reports=result.missing_input or 0,
+            missing_output_reports=result.missing_output or 0,
+            known_cost_usd=result.cost or Decimal(0),
+            missing_cost_reports=result.missing_cost or 0,
+        ), result.in_progress or 0
+
+    def interrupt_previous_runs(self, host_id: str, now: datetime) -> int:
+        host_runs = select(ModelRunRow.id).where(
+            *self._namespace(ModelRunRow),
+            ModelRunRow.host_id == host_id,
+        )
+        self.session.execute(
+            update(ModelInvocationRow)
+            .where(ModelInvocationRow.run_id.in_(host_runs), ModelInvocationRow.state == "started")
+            .values(state="interrupted", finished_at=now, error_code="process_restarted")
+        )
+        result = self.session.scalars(
+            update(ModelRunRow)
+            .where(ModelRunRow.id.in_(host_runs), ModelRunRow.state.in_(("pending", "running")))
+            .values(state="interrupted", finished_at=now, error_code="process_restarted")
+            .returning(ModelRunRow.id)
+        )
+        return len(result.all())

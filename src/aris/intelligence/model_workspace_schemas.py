@@ -1,0 +1,90 @@
+"""Bounded inputs and safe views for the authenticated model workspace."""
+
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import Field, SecretStr, field_validator
+
+from aris.intelligence.model_schemas import ModelConnection, ModelContract, Protocol
+from aris.intelligence.model_usage import ModelBudget, ModelUsageTotals
+
+
+class SaveModelConnection(ModelContract):
+    connection_id: UUID
+    expected_version: int = Field(ge=0, strict=True)
+    label: str = Field(min_length=1, max_length=96)
+    configuration: ModelConnection
+    credential: SecretStr | None = Field(default=None, min_length=1, max_length=8192, repr=False)
+    shared: bool = Field(default=False, strict=True)
+    enabled: bool = Field(default=True, strict=True)
+
+    @field_validator("label")
+    @classmethod
+    def nonblank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Enter a connection name")
+        return value.strip()
+
+
+class ModelConnectionView(ModelContract):
+    id: UUID
+    label: str
+    protocol: Protocol
+    model: str
+    version: int
+    enabled: bool
+    shared: bool
+    owned: bool
+    editable: bool
+    configuration: ModelConnection | None = None
+
+
+class ModelWorkspaceView(ModelContract):
+    connections: tuple[ModelConnectionView, ...]
+    can_manage_shared: bool
+    budget: ModelBudget = Field(default_factory=ModelBudget)
+    chatgpt_connection: Literal["local_setup_required"] = "local_setup_required"
+    active_run: "ModelRunView | None" = None
+    recent_runs: tuple["ModelRunSummary", ...] = Field(default=(), max_length=20)
+
+
+class AskModel(ModelContract):
+    connection_id: UUID
+    client_request_id: UUID
+    prompt: str = Field(min_length=1, max_length=8192, repr=False)
+
+    @field_validator("prompt")
+    @classmethod
+    def nonblank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Enter a question")
+        return value.strip()
+
+
+class ModelRunView(ModelContract):
+    id: UUID
+    connection_id: UUID
+    state: Literal["pending", "running", "completed", "failed", "interrupted", "cancelled"]
+    prompt: str = Field(repr=False)
+    answer: str = Field(repr=False)
+    error_code: str | None
+    created_at: datetime
+    finished_at: datetime | None
+    business_commands_executed: Literal[False] = False
+
+
+class ModelRunSummary(ModelContract):
+    id: UUID
+    prompt_excerpt: str = Field(max_length=160)
+    state: str
+    created_at: datetime
+
+
+class ModelUsageView(ModelContract):
+    start_at: datetime
+    end_at: datetime
+    scope: Literal["own", "workspace"]
+    totals: ModelUsageTotals
+    in_progress: int = Field(ge=0)
+    budget: ModelBudget = Field(default_factory=ModelBudget)

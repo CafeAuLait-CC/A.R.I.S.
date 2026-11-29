@@ -97,6 +97,23 @@
         </div>
       </div>
     </section>
+    <section id="models-panel" aria-labelledby="models-title" hidden>
+      <header class="workbench-page-heading"><div><h1 id="models-title">Aris 助手</h1><p>查询已授权的硬件、本人用量与预约。</p></div><button id="models-refresh" type="button" class="quiet">刷新连接与用量</button></header>
+      <p id="models-message" class="notice" role="status" aria-live="polite" hidden></p>
+      <div class="panel model-chat">
+        <form id="models-question-form"><label for="models-connection">模型连接<select id="models-connection"></select></label><label for="models-question">你的问题<textarea id="models-question" rows="4" maxlength="8192" required placeholder="例如：目前有哪些 GPU 空闲？"></textarea></label><div class="dialog-actions"><button id="models-send" type="submit">发送</button><button id="models-cancel" type="button" class="quiet" hidden>停止回答</button></div></form>
+        <p class="muted small">模型建议与采样事实分开；预约变更仍需在原预约界面确认。</p>
+        <div id="models-answer" class="model-answer" aria-live="polite" hidden><h2>回答</h2><div id="models-answer-text"></div></div>
+        <details id="models-history" hidden><summary>最近的问题</summary><div id="models-history-list"></div></details>
+      </div>
+      <section class="panel"><div class="model-usage-heading"><h2>模型累计用量</h2><label id="models-usage-scope-label" for="models-usage-scope" hidden>统计范围<select id="models-usage-scope"><option value="own">本人</option><option value="workspace">工作区</option></select></label></div><dl id="models-usage" class="own-quota-metrics"></dl><p id="models-usage-note" class="muted small"></p><p class="muted small">当前预算不限额；提供方的账户额度与速率限制仍适用。</p></section>
+      <details id="models-settings" class="panel" hidden><summary>管理 API 模型连接</summary>
+        <div class="model-settings-heading"><label for="models-edit">已保存连接<select id="models-edit"></select></label><button id="models-new" type="button" class="quiet">新增连接</button></div>
+        <form id="models-config-form" autocomplete="off"><div class="profile-fields"><label for="models-label">连接名称<input id="models-label" maxlength="96" required></label><label for="models-protocol">协议<select id="models-protocol"><option value="chat_completions">OpenAI-compatible API</option><option value="anthropic_messages">Anthropic API</option></select></label><label for="models-url">API Base URL<input id="models-url" type="url" maxlength="2048" required spellcheck="false"></label><label for="models-model">模型名称<input id="models-model" maxlength="256" required spellcheck="false"></label><label for="models-key">API key<input id="models-key" type="password" maxlength="8192" autocomplete="off" spellcheck="false"></label></div><label class="check"><input id="models-shared" type="checkbox">允许工作区成员使用此连接</label><label class="check"><input id="models-enabled" type="checkbox" checked>启用连接</label><button id="models-save" type="submit">Save Changes</button></form>
+        <details class="model-advanced"><summary>协议参数</summary><div class="profile-fields"><label for="models-chat-limit">Chat API 输出限制参数<select id="models-chat-limit"><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></label><label for="models-chat-role">Chat API 指令角色<select id="models-chat-role"><option value="system">system</option><option value="developer">developer</option></select></label><label for="models-anthropic-version">Anthropic API 版本<select id="models-anthropic-version"><option value="2026-10-21">2026-10-21</option><option value="2023-06-01">2023-06-01</option></select></label></div></details>
+        <p class="muted small">密钥加密保存在服务器私有目录，保存后不返回浏览器。已有连接留空表示保留原密钥。</p>
+      </details>
+    </section>
     <section id="profile-panel" aria-labelledby="profile-title" hidden>
       <header class="workbench-page-heading"><h1 id="profile-title">个人资料</h1></header>
       <div class="panel profile-card" lang="en"><h2>Account details</h2><form id="profile-form"><div class="profile-fields"><label for="profile-name">Display name<input id="profile-name" maxlength="128" required></label><label for="profile-email">Email<input id="profile-email" type="email" maxlength="254" autocomplete="email"></label></div><p class="muted small">Profile updates cannot change your role or account status.</p><button type="submit">Save Changes</button></form>
@@ -286,5 +303,6 @@
     <div class="dialog-actions"><button id="cancel-node-access" type="button" class="quiet">取消</button><button id="save-node-access" type="submit" disabled>核对并保存</button></div>
   </form>
 </dialog>
+<dialog id="models-confirm" aria-labelledby="models-confirm-title"><div class="dialog-header"><h2 id="models-confirm-title">Confirm Changes</h2><button id="models-confirm-close" type="button" class="quiet">Cancel</button></div><dl id="models-confirm-content" class="policy-rules"></dl><p id="models-confirm-status" class="muted small" role="status"></p><div class="dialog-actions"><button id="models-confirm-cancel" type="button" class="quiet">Cancel</button><button id="models-confirm-save" type="button">Confirm Changes</button></div></dialog>
 </body>
 </html>
