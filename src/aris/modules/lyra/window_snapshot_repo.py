@@ -3,13 +3,16 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, LargeBinary, and_, case, cast, func, or_, select
+from sqlalchemy import BigInteger, LargeBinary, and_, case, cast, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.day_detail_models import DayDetailRetirementRow
+from aris.modules.lyra.day_detail_repo import DayDetailRepository
+from aris.modules.lyra.day_provenance import DaySnapshotProvenance
 from aris.modules.lyra.models import UsageCoverageManifestRow, UsageWindowSnapshotRow
 from aris.modules.lyra.quota_evidence_schemas import (
     QuotaEvidenceListQuery,
@@ -30,6 +33,14 @@ class UsageWindowRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    @staticmethod
+    def available_detail() -> ColumnElement[bool]:
+        return ~exists(
+            select(DayDetailRetirementRow.id).where(
+                DayDetailRetirementRow.snapshot_id == UsageWindowSnapshotRow.id
+            )
+        )
+
     def stored_body_bytes(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, int]:
         row = UsageWindowSnapshotRow
         size = (
@@ -43,6 +54,7 @@ class UsageWindowRepository:
                 select(row.id, size).where(
                     row.node_id == node_id,
                     row.owner_id.is_(None),
+                    self.available_detail(),
                     row.id.in_(tuple(str(id) for id in ids)),
                 )
             )
@@ -59,11 +71,24 @@ class UsageWindowRepository:
         )
         return {UUID(id): fingerprint for id, fingerprint in selected}
 
+    def interval_fingerprints(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, str]:
+        row = UsageWindowSnapshotRow
+        selected = self.session.execute(
+            select(row.id, row.fingerprint).where(
+                row.node_id == node_id,
+                row.owner_id.is_(None),
+                row.id.in_(tuple(str(id) for id in ids)),
+                self.available_detail(),
+            )
+        )
+        return {UUID(id): fingerprint for id, fingerprint in selected}
+
     def quota_selections(self, query: QuotaEvidenceListQuery) -> tuple[QuotaEvidenceWindow, ...]:
         """Own-target metadata, including node snapshots projectable to that owner."""
         row = UsageWindowSnapshotRow
         clauses = [
             row.node_id == query.node_id,
+            self.available_detail(),
             or_(row.owner_id.is_(None), row.owner_id == str(query.owner_id)),
             row.start_at < query.end_at,
             row.end_at > query.start_at,
@@ -117,6 +142,7 @@ class UsageWindowRepository:
 
         clauses = [
             row.node_id == query.node_id,
+            self.available_detail(),
             row.end_at > query.start_at,
             row.start_at < query.end_at,
             or_(row.owner_id == str(query.owner_id), row.owner_id.is_(None))
@@ -229,6 +255,14 @@ class UsageWindowRepository:
             raw = row["canonical_snapshot"]
             if len(raw.encode()) > MAX_WINDOW_SNAPSHOT_BYTES:
                 raise ValueError("oversized window snapshot")
+            if raw.startswith('{"assessment_scope":"retired_day_detail",'):
+                if DayDetailRepository(self.session).completed(id) is None:
+                    raise ValueError("Retired detail has no exact completion receipt")
+                raise DomainError(
+                    "USAGE_DETAIL_EXPIRED",
+                    "Daily interval detail is past its retention period",
+                    410,
+                )
             result = StoredUsageWindow.model_validate_json(raw)
             query = result.request.query
             if canonical_trace(result) != raw or (
@@ -256,6 +290,19 @@ class UsageWindowRepository:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Stored window snapshot is inconsistent", 503
             ) from None
+
+    def retained(self, id: UUID) -> StoredUsageWindow | DaySnapshotProvenance | None:
+        try:
+            return self.get(id)
+        except DomainError as error:
+            if error.code != "USAGE_DETAIL_EXPIRED":
+                raise
+            value = DayDetailRepository(self.session).provenance(id)
+            if value is None:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Retained day header is missing", 503
+                ) from None
+            return value
 
     def append(self, value: StoredUsageWindow) -> None:
         query = value.request.query

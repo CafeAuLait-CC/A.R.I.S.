@@ -16,7 +16,7 @@ from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fing
 from aris.modules.lyra.usage_history import calendar_boundaries
 from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.lyra.window_schemas import MICROSECOND, UsageWindowQuery
-from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
+from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow, WindowManifestSelection
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHead
 
 MAX_DAY_PROVENANCE_BYTES = 65536
@@ -48,6 +48,7 @@ class DaySnapshotProvenance(SourcePrefixSelection):
     interval_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     manifest_count: int = Field(ge=0, le=4096)
     manifests_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    selected_manifests_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     original_canonical_bytes: int = Field(ge=1, le=8388608)
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
@@ -110,6 +111,11 @@ def _rows_fingerprint(kind: str, rows: Sequence[IntervalContract]) -> str:
     return trace_fingerprint(kind, raw)
 
 
+def selected_manifests_fingerprint(rows: Sequence[WindowManifestSelection]) -> str:
+    ordered: list[WindowManifestSelection] = sorted(rows, key=lambda row: str(row.id))
+    return _rows_fingerprint("day_snapshot_selected_manifests", ordered)
+
+
 def capture_day_provenance(snapshot: StoredUsageWindow) -> DaySnapshotProvenance:
     # Revalidate even model_copy/model_construct inputs before preserving their authority.
     snapshot = StoredUsageWindow.model_validate(snapshot.model_dump(mode="json"))
@@ -144,6 +150,7 @@ def capture_day_provenance(snapshot: StoredUsageWindow) -> DaySnapshotProvenance
         interval_fingerprint=_rows_fingerprint("day_snapshot_intervals", window.cells),
         manifest_count=len(window.manifests),
         manifests_fingerprint=_rows_fingerprint("day_snapshot_manifests", window.manifests),
+        selected_manifests_fingerprint=selected_manifests_fingerprint(snapshot.request.manifests),
         original_canonical_bytes=len(canonical_trace(snapshot).encode()),
         fingerprint="0" * 64,
     )

@@ -256,7 +256,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
 
 
 def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
-    verified_week, settings, tmp_path, capsys
+    verified_week, settings, tmp_path, capsys, on_time_weekly_recording
 ):
     schedules, definition, incoming, archive, graph, clock, client, _ = verified_week
     original = schedules.verify_daily_week(CONTEXT, definition, incoming.week)
@@ -296,6 +296,15 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
         payload["sent_at"] = datetime.now(UTC).isoformat()
         response = put(client, payload)
         assert response.status_code == 200, response.json()
+    response = beat(
+        client,
+        heartbeat(
+            seq=head.highest_committed_seq + 5,
+            observed_at=(start + timedelta(seconds=60)).isoformat(),
+            sent_at=datetime.now(UTC).isoformat(),
+        ),
+    )
+    assert response.status_code == 200, response.json()
     clock["now"] = max(clock["now"], datetime.now(UTC)) + timedelta(seconds=1)
     for _ in range(8):
         assert not graph.run_once()["failures"]
@@ -337,6 +346,116 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
     assert after_checks.replay_protected_before_at > before_checks.replay_protected_before_at
     assert after_checks.payload_received_before == after_checks.end_at
     assert schedules.verify_daily_week(CONTEXT, definition, incoming.week) == original
+
+    # The fixture also has an independent original consumer. Advance it to the
+    # successor source before asserting that every consumer releases the old week.
+    report_clock = clock["now"]
+    clock["now"] = later.report.end_at
+    evidence = on_time_weekly_recording[0].evidence
+    records, proofs = evidence.records, evidence.attestations
+    consumed = records.consume(
+        UsageTraceConsumeContext(request_id="fixture-successor-original-consumer"),
+        UsageTraceConsumeRequest(
+            id=uuid4(),
+            expected_configuration_fingerprint=records.configuration.fingerprint,
+            expected_revision=records.position().revision,
+            through_seq=archive.head(incoming.batch.source).highest_committed_seq,
+            limit=128,
+        ),
+    )
+    proofs.record(
+        UsageTraceConsumeContext(request_id="fixture-successor-original-proof"),
+        TraceAttestationRequest(
+            id=uuid4(),
+            record_id=consumed.id,
+            expected_record_fingerprint=records.exact(consumed.id).fingerprint,
+            source_cutoff=later.report.end_at,
+        ),
+    )
+    prefix = SourcePrefixService(
+        schedules.sessions, proofs, configuration=records.configuration, clock=schedules.clock
+    )
+    for _ in range(8):
+        progress = prefix.status(records.configuration, later.report.end_at)
+        if (
+            progress.latest is not None
+            and progress.latest.through_revision == progress.source_revision
+        ):
+            break
+        prefix.advance(
+            UsageTraceConsumeContext(request_id="fixture-successor-original-prefix"),
+            AdvanceSourcePrefix(
+                id=uuid4(),
+                expected_configuration_fingerprint=records.configuration.fingerprint,
+                previous=progress.latest,
+                limit=8,
+            ),
+        )
+    clock["now"] = report_clock
+
+    from aris.apps.composition.weekly_retention_workflow import WeeklyRetentionWorkflow
+    from aris.modules.lyra.day_detail_models import DayDetailRetirementRow
+    from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+
+    work = WeekRetentionWorkService(
+        schedules.sessions, (definition.id,), enabled=True, clock=schedules.clock
+    )
+    workflow = WeeklyRetentionWorkflow(schedules, work, (definition,), day_details_enabled=True)
+    assert workflow.discover()[0] == 2
+    retired_days = 0
+    for _ in range(96):
+        claim = work.claim()
+        if claim is None:
+            due = work.next_due_at()
+            assert due is not None and due <= clock["now"] + timedelta(minutes=5)
+            clock["now"] = due
+            claim = work.claim()
+        assert claim is not None, [
+            (item.request.week, item.state, item.stage, item.reason, item.detail)
+            for item in work.recent()
+        ]
+        outcome = workflow(claim.request)
+        if outcome.detail.get("action") == "retired_day_detail":
+            # Replay the committed deletion before persisting its cursor, as after a crash.
+            replay = workflow(claim.request)
+            assert replay.detail["retired_day_details"] == 0
+            assert replay.detail["detail_day_index"] == outcome.detail["detail_day_index"]
+            retired_days += outcome.detail["retired_day_details"]
+        assert work.finish(claim, outcome)
+        if claim.request.week == incoming.week and outcome.state == "completed":
+            break
+    else:
+        preview = preview_week_retention(schedules, definition, incoming.week)
+        pytest.fail(
+            "Expired week source and detail maintenance did not finish: "
+            + str(preview.pending_work)
+            + " / "
+            + str(preview.observations)
+            + " / "
+            + str(preview.payload_prefix)
+            + " / "
+            + str(preview.known_consumers)
+            + " / "
+            + str(outcome)
+        )
+    assert retired_days == 7
+    with schedules.sessions() as db:
+        assert len(db.scalars(select(DayDetailRetirementRow.snapshot_id)).all()) == 7
+    assert schedules.verify_daily_week(CONTEXT, definition, incoming.week) == original
+    assert schedules.verify_daily_week(CONTEXT, definition, next_week) == later
+    # Another source preview must continue using the compact headers, not expired bodies.
+    final = preview_week_retention(schedules, definition, incoming.week)
+    assert final.observations.messages == 0 and not (
+        set(final.blockers)
+        - {
+            "pending_recording_or_retained_build_source",
+            "week_overlaps_required_source",
+            "checkpoint_replay_anchor",
+            "active_trace_or_open_run",
+            "unprocessed_packets",
+            "reporting_history_not_scanned",
+        }
+    )
 
 
 def test_verified_week_refuses_a_different_report_or_a_batch_outside_its_binding(verified_week):

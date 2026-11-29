@@ -31,6 +31,7 @@ class RetentionJobView(AccessContract):
     next_due_at: AwareDatetime | None
     reason: str | None
     proof_days_completed: int | None = Field(default=None, ge=0, le=7)
+    detail_days_retired: int | None = Field(default=None, ge=0, le=7)
     can_retry: bool = False
 
 
@@ -107,6 +108,10 @@ class RetentionStatusReader:
                             proof_days_completed=cursor
                             if type(cursor := row.detail.get("proof_day_index")) is int
                             and 0 <= cursor <= 7
+                            else None,
+                            detail_days_retired=index
+                            if type(index := row.detail.get("detail_day_index")) is int
+                            and 0 <= index <= 7
                             else None,
                         )
                         for row in rows

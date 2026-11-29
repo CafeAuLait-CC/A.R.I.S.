@@ -65,7 +65,7 @@ class DailyReportStorageService:
         self.access.require_in_transaction(db, request)
         ids = tuple(day.snapshot_id for day in query.days)
         summaries = DailyUsageRollupRepository(db).reference_metadata(query.node_id, ids)
-        intervals = UsageWindowRepository(db).node_fingerprints(query.node_id, ids)
+        intervals = UsageWindowRepository(db).interval_fingerprints(query.node_id, ids)
         result = {}
         for day in query.days:
             summary = summaries.get(day.snapshot_id)

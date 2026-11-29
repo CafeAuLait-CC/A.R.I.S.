@@ -29,6 +29,7 @@ from aris.modules.lyra.build_seal_schemas import (
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
+from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
 
 ACTION = "lyra.coverage.working_proofs_retired"
 
@@ -64,14 +65,16 @@ class CompletedBuildMaintenance:
                 if seal is None:
                     if plan.target_revision == plan.start_revision:
                         # The existing dependency reader independently verifies empty builds.
-                        saved = UsageWindowRepository(db).get(plan.window_id)
+                        saved = UsageWindowRepository(db).retained(plan.window_id)
+                        window = saved.window if isinstance(saved, StoredUsageWindow) else saved
                         if saved is None or (
-                            saved.window.configuration != plan.configuration
-                            or saved.window.source != plan.source
-                            or saved.request.ledger != plan.request.ledger
-                            or saved.window.identity_revision != plan.identity_revision
-                            or saved.request.prefix_checkpoint != plan.request.prefix_checkpoint
-                            or saved.request.query != plan.request.query
+                            window is None
+                            or window.configuration != plan.configuration
+                            or window.source != plan.source
+                            or window.ledger != plan.request.ledger
+                            or window.identity_revision != plan.identity_revision
+                            or window.prefix_checkpoint != plan.request.prefix_checkpoint
+                            or window.query != plan.request.query
                         ):
                             raise DomainError("CONFLICT", "Empty saved build differs", 409)
                         return CompletedBuildMaintenanceStatus(
@@ -152,19 +155,25 @@ class CompletedBuildMaintenance:
                 plan = plans.get(request.plan_id)
                 if plan is None:
                     raise DomainError("NOT_FOUND", "Coverage build not found", 404)
-                saved = UsageWindowRepository(db).get(plan.window_id)
+                saved = UsageWindowRepository(db).retained(plan.window_id)
                 if saved is None:
                     raise DomainError("CONFLICT", "Save the completed snapshot first", 409)
+                window = saved.window if isinstance(saved, StoredUsageWindow) else saved
+                fingerprint = (
+                    saved.fingerprint
+                    if isinstance(saved, StoredUsageWindow)
+                    else saved.snapshot_fingerprint
+                )
                 if (
-                    saved.fingerprint != request.expected_snapshot_fingerprint
-                    or saved.request.query != plan.request.query
-                    or saved.window.configuration != plan.configuration
-                    or saved.window.source != plan.source
-                    or saved.request.ledger != plan.request.ledger
-                    or saved.window.identity_revision != plan.identity_revision
-                    or saved.request.prefix_checkpoint != plan.request.prefix_checkpoint
+                    fingerprint != request.expected_snapshot_fingerprint
+                    or window.query != plan.request.query
+                    or window.configuration != plan.configuration
+                    or window.source != plan.source
+                    or window.ledger != plan.request.ledger
+                    or window.identity_revision != plan.identity_revision
+                    or window.prefix_checkpoint != plan.request.prefix_checkpoint
                     or saved.created_at > now
-                    or saved.request.query.end_at > request.before
+                    or window.query.end_at > request.before
                 ):
                     raise DomainError(
                         "CONFLICT", "Saved build is outside this retention scope", 409
@@ -172,6 +181,8 @@ class CompletedBuildMaintenance:
                 existing = checked_build_seal(db, plan, saved)
                 if existing is not None:
                     return existing
+                if not isinstance(saved, StoredUsageWindow):
+                    raise DomainError("CONFLICT", "Retired build has no original proof seal", 409)
                 steps = plans.completed_steps(plan)
                 if not steps:
                     raise DomainError("CONFLICT", "Empty builds have no working proofs", 409)
@@ -244,7 +255,7 @@ class CompletedBuildMaintenance:
                 plans = CoverageBuildRepository(db)
                 plans.lock(request.plan_id)
                 plan = plans.get(request.plan_id)
-                saved = UsageWindowRepository(db).get(plan.window_id) if plan else None
+                saved = UsageWindowRepository(db).retained(plan.window_id) if plan else None
                 if plan is None or saved is None:
                     raise DomainError("NOT_FOUND", "Saved build is unavailable", 404)
                 seal = checked_build_seal(db, plan, saved)

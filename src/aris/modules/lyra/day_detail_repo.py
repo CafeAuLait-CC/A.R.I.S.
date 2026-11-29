@@ -1,0 +1,193 @@
+"""Exact provenance and retirement reads; never rebuild missing detail."""
+
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from aris.core.contracts import DomainError
+from aris.core.time import utc
+from aris.modules.lyra.daily_rollup_models import DailyUsageRollupRow
+from aris.modules.lyra.day_detail_models import DayDetailRetirementRow, DaySnapshotProvenanceRow
+from aris.modules.lyra.day_detail_schemas import (
+    DayDetailRetirementReceipt,
+    detail_tombstone,
+)
+from aris.modules.lyra.day_provenance import DaySnapshotProvenance
+from aris.modules.lyra.models import UsageWindowSnapshotRow
+from aris.modules.lyra.trace_consumer_schemas import canonical_trace
+
+
+def inconsistent_day_retirement() -> DomainError:
+    return DomainError(
+        "DEPENDENCY_UNAVAILABLE", "Stored day detail provenance is inconsistent", 503
+    )
+
+
+class DayDetailRepository:
+    def __init__(self, db: Session) -> None:
+        self.db = db
+
+    def provenance(self, id: UUID) -> DaySnapshotProvenance | None:
+        p, w, d = DaySnapshotProvenanceRow, UsageWindowSnapshotRow, DailyUsageRollupRow
+        row = self.db.execute(
+            select(
+                p,
+                w.event_id,
+                w.node_id,
+                w.owner_id,
+                w.start_at,
+                w.end_at,
+                w.created_at,
+                w.fingerprint,
+                d.snapshot_fingerprint,
+                d.fingerprint,
+            )
+            .join(w, w.id == p.snapshot_id)
+            .join(d, d.snapshot_id == p.snapshot_id)
+            .where(p.snapshot_id == str(id))
+        ).one_or_none()
+        if row is None:
+            return None
+        try:
+            saved = row[0]
+            if len(saved.canonical_provenance.encode()) > 65536:
+                raise ValueError("oversized provenance")
+            value = DaySnapshotProvenance.model_validate_json(saved.canonical_provenance)
+            if (
+                canonical_trace(value) != saved.canonical_provenance
+                or str(value.snapshot_id) != saved.snapshot_id
+                or value.snapshot_fingerprint != saved.snapshot_fingerprint
+                or value.fingerprint != saved.fingerprint
+                or (
+                    str(value.event_id),
+                    value.query.node_id,
+                    None,
+                    value.query.start_at,
+                    value.query.end_at,
+                    value.created_at,
+                    value.snapshot_fingerprint,
+                    value.snapshot_fingerprint,
+                    saved.rollup_fingerprint,
+                )
+                != (
+                    row[1],
+                    row[2],
+                    row[3],
+                    utc(row[4]),
+                    utc(row[5]),
+                    utc(row[6]),
+                    row[7],
+                    row[8],
+                    row[9],
+                )
+                or saved.node_id != value.query.node_id
+                or utc(saved.saved_at) < value.created_at
+            ):
+                raise ValueError("provenance binding differs")
+            return value
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise inconsistent_day_retirement() from None
+
+    def completed(self, snapshot_id: UUID) -> DayDetailRetirementReceipt | None:
+        r, w = DayDetailRetirementRow, UsageWindowSnapshotRow
+        row = self.db.execute(
+            select(r, w.canonical_snapshot, w.fingerprint, w.node_id)
+            .join(w, w.id == r.snapshot_id)
+            .where(r.snapshot_id == str(snapshot_id))
+        ).one_or_none()
+        if row is None:
+            return None
+        saved = row[0]
+        try:
+            if len(saved.canonical_receipt.encode()) > 8192:
+                raise ValueError("oversized day retirement receipt")
+            value = DayDetailRetirementReceipt.model_validate_json(saved.canonical_receipt)
+            request = value.request
+            if (
+                canonical_trace(value) != saved.canonical_receipt
+                or canonical_trace(request) != saved.canonical_request
+                or detail_tombstone(request) != saved.canonical_tombstone
+                or (
+                    str(request.id),
+                    str(request.snapshot_id),
+                    str(request.work_id),
+                    request.node_id,
+                    request.expected_snapshot_fingerprint,
+                    request.expected_rollup_fingerprint,
+                    request.expected_provenance_fingerprint,
+                    request.fingerprint,
+                    value.fingerprint,
+                    value.retired_at,
+                    str(value.authorizing_lease),
+                )
+                != (
+                    saved.id,
+                    saved.snapshot_id,
+                    saved.work_id,
+                    saved.node_id,
+                    saved.snapshot_fingerprint,
+                    saved.rollup_fingerprint,
+                    saved.provenance_fingerprint,
+                    saved.request_fingerprint,
+                    saved.fingerprint,
+                    utc(saved.retired_at),
+                    saved.lease_token,
+                )
+                or row[1] != saved.canonical_tombstone
+                or row[2] != request.expected_snapshot_fingerprint
+                or row[3] != request.node_id
+            ):
+                raise ValueError("retirement receipt binding differs")
+            provenance = self.provenance(snapshot_id)
+            if (
+                provenance is None
+                or provenance.fingerprint != request.expected_provenance_fingerprint
+                or provenance.original_canonical_bytes != value.original_canonical_bytes
+            ):
+                raise ValueError("retired provenance is unavailable")
+            return value
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise inconsistent_day_retirement() from None
+
+    def append_provenance(
+        self, value: DaySnapshotProvenance, rollup_fingerprint: str, *, saved_at: datetime
+    ) -> None:
+        self.db.add(
+            DaySnapshotProvenanceRow(
+                snapshot_id=str(value.snapshot_id),
+                node_id=value.query.node_id,
+                snapshot_fingerprint=value.snapshot_fingerprint,
+                rollup_fingerprint=rollup_fingerprint,
+                fingerprint=value.fingerprint,
+                canonical_provenance=canonical_trace(value),
+                saved_at=saved_at,
+            )
+        )
+        self.db.flush()
+
+    def retire(self, value: DayDetailRetirementReceipt) -> None:
+        request = value.request
+        self.db.add(
+            DayDetailRetirementRow(
+                id=str(request.id),
+                snapshot_id=str(request.snapshot_id),
+                work_id=str(request.work_id),
+                lease_token=str(value.authorizing_lease),
+                node_id=request.node_id,
+                snapshot_fingerprint=request.expected_snapshot_fingerprint,
+                rollup_fingerprint=request.expected_rollup_fingerprint,
+                provenance_fingerprint=request.expected_provenance_fingerprint,
+                request_fingerprint=request.fingerprint,
+                fingerprint=value.fingerprint,
+                canonical_request=canonical_trace(request),
+                canonical_receipt=canonical_trace(value),
+                canonical_tombstone=detail_tombstone(request),
+                retired_at=value.retired_at,
+            )
+        )
+        # INSERT atomically replaces only the matching original body via the database guard.
+        self.db.flush()
+        if self.completed(request.snapshot_id) != value:
+            raise inconsistent_day_retirement()

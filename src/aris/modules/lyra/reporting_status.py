@@ -50,7 +50,7 @@ def reporting_day_progress(
     ):
         raise DomainError("CONFLICT", "Report progress differs from its schedule", 409)
     if BuildSealRepository(session).get(plan_id) is not None:
-        saved = UsageWindowRepository(session).get(plan.window_id)
+        saved = UsageWindowRepository(session).retained(plan.window_id)
         seal = checked_build_seal(session, plan, saved) if saved is not None else None
         if seal is None:
             raise DomainError("CONFLICT", "Sealed report result is unavailable", 409)

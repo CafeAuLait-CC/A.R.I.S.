@@ -34,6 +34,8 @@ class WeeklyRetentionConfig(AccessContract):
     retry_seconds: int = Field(default=60, ge=1, le=3600, strict=True)
     transaction_timeout_ms: int = Field(default=30000, ge=1000, le=300000, strict=True)
     max_steps_per_tick: int = Field(default=8, ge=1, le=64, strict=True)
+    day_details_enabled: bool = Field(default=False, strict=True)
+    keep_complete_detail_weeks: int = Field(default=1, ge=1, le=52, strict=True)
 
     @model_validator(mode="after")
     def explicit_maintenance_scope(self) -> "WeeklyRetentionConfig":
@@ -69,7 +71,7 @@ class WeeklyRetentionRunner:
         self, stopping: Callable[[], bool] = lambda: False
     ) -> tuple[dict[str, JsonValue], datetime | None]:
         discovered, more = self.workflow.discover()
-        progressed = completed = failed = retired = compacted = proofs = 0
+        progressed = completed = failed = retired = compacted = proofs = details = detail_bytes = 0
         waiting: set[str] = set()
         for _ in range(self.max_steps):
             if stopping():
@@ -84,11 +86,19 @@ class WeeklyRetentionRunner:
                 waiting.add(result.reason)
             values = tuple(
                 result.detail.get(key)
-                for key in ("retired_payloads", "compacted_receipts", "retired_steps")
+                for key in (
+                    "retired_payloads",
+                    "compacted_receipts",
+                    "retired_steps",
+                    "retired_day_details",
+                    "retired_detail_bytes",
+                )
             )
             retired += values[0] if type(values[0]) is int else 0
             compacted += values[1] if type(values[1]) is int else 0
             proofs += values[2] if type(values[2]) is int else 0
+            details += values[3] if type(values[3]) is int else 0
+            detail_bytes += values[4] if type(values[4]) is int else 0
         else:
             more = True
         due = self.work.next_due_at()
@@ -103,6 +113,8 @@ class WeeklyRetentionRunner:
             "retired_payloads": retired,
             "compacted_receipts": compacted,
             "retired_working_proofs": proofs,
+            "retired_day_details": details,
+            "retired_detail_bytes": detail_bytes,
             "waiting_reasons": [str(reason) for reason in sorted(waiting)],
             "needs_attention": bool(failed),
             "next_due_at": due.isoformat() if due is not None else None,
@@ -193,6 +205,8 @@ def automatic_retention_runner(
         work,
         config.plans,
         transaction_timeout_ms=config.transaction_timeout_ms,
+        day_details_enabled=config.day_details_enabled,
+        keep_complete_detail_weeks=config.keep_complete_detail_weeks,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
     if sessions.kw["bind"].dialect.name == "postgresql":

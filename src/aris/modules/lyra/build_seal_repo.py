@@ -15,12 +15,13 @@ from aris.modules.lyra.build_seal_schemas import (
     unpack_build_proofs,
 )
 from aris.modules.lyra.coverage_build_schemas import StoredCoverageBuild
+from aris.modules.lyra.day_provenance import DaySnapshotProvenance, selected_manifests_fingerprint
 from aris.modules.lyra.models import (
     CompletedBuildSealRow,
     CoverageBuildStepRow,
     UsageCoverageManifestRow,
 )
-from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
+from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow, WindowManifestSelection
 
 
 def inconsistent_seal() -> DomainError:
@@ -163,9 +164,30 @@ class BuildSealRepository:
 
 
 def checked_build_seal(
-    session: Session, plan: StoredCoverageBuild, saved: StoredUsageWindow
+    session: Session, plan: StoredCoverageBuild, saved: StoredUsageWindow | DaySnapshotProvenance
 ) -> CompletedBuildSeal | None:
     seal = BuildSealRepository(session).get(plan.request.id)
+    fingerprint = (
+        saved.fingerprint if isinstance(saved, StoredUsageWindow) else saved.snapshot_fingerprint
+    )
+    manifests_match = True
+    if seal is not None:
+        if isinstance(saved, StoredUsageWindow):
+            manifests_match = {(p.manifest_id, p.manifest_fingerprint) for p in seal.proofs} == {
+                (manifest.id, manifest.fingerprint) for manifest in saved.request.manifests
+            }
+        else:
+            manifests_match = (
+                saved.selected_manifests_fingerprint
+                == selected_manifests_fingerprint(
+                    tuple(
+                        WindowManifestSelection(
+                            id=p.manifest_id, fingerprint=p.manifest_fingerprint
+                        )
+                        for p in seal.proofs
+                    )
+                )
+            )
     if seal is not None and (
         (
             seal.plan_id,
@@ -181,12 +203,11 @@ def checked_build_seal(
             plan.fingerprint,
             plan.configuration.trace.node_id,
             plan.window_id,
-            saved.fingerprint,
+            fingerprint,
             plan.start_revision + 1,
             plan.target_revision,
         )
-        or {(proof.manifest_id, proof.manifest_fingerprint) for proof in seal.proofs}
-        != {(manifest.id, manifest.fingerprint) for manifest in saved.request.manifests}
+        or not manifests_match
     ):
         raise inconsistent_seal()
     return seal

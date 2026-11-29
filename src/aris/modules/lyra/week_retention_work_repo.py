@@ -62,8 +62,13 @@ class RetentionWorkRepository:
         except (ValueError, TypeError, RecursionError):
             raise inconsistent_work() from None
 
-    def get(self, id: UUID) -> WeekRetentionWork | None:
-        row = self.session.get(WeekRetentionWorkRow, str(id), populate_existing=True)
+    def get(self, id: UUID, *, for_update: bool = False) -> WeekRetentionWork | None:
+        row = self.session.get(
+            WeekRetentionWorkRow,
+            str(id),
+            populate_existing=True,
+            with_for_update=True if for_update else None,
+        )
         return self.decode(row) if row is not None else None
 
     def add(self, request: WeekRetentionRequest, now: datetime) -> WeekRetentionWork:

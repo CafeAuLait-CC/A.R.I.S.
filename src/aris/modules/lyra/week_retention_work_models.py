@@ -15,7 +15,7 @@ class WeekRetentionWorkRow(Base):
         Index("ix_week_retention_work_plan_week", "plan_id", "week", unique=True),
         CheckConstraint(
             "state IN ('ready','running','waiting','completed','failed') "
-            "AND stage IN ('verify','proofs','payloads','receipts','done')",
+            "AND stage IN ('verify','proofs','payloads','receipts','done','details')",
             name="ck_week_retention_work_state",
         ),
         CheckConstraint(

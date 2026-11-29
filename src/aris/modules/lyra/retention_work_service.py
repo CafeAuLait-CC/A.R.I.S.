@@ -23,6 +23,7 @@ from aris.modules.lyra.stable_window_recording_schemas import StableWindowJobReq
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
+from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
 MAX_PENDING_WORK = 64
@@ -146,15 +147,16 @@ def recording_source_requirements_in_transaction(
         build = CoverageBuildRepository(db).get(id)
         if build is None or build.source.query != source:
             raise DomainError("CONFLICT", "Coverage build source differs", 409)
-        saved = UsageWindowRepository(db).get(build.window_id)
+        saved = UsageWindowRepository(db).retained(build.window_id)
         if saved is not None and build.target_revision == build.start_revision:
+            window = saved.window if isinstance(saved, StoredUsageWindow) else saved
             if (
-                saved.request.query != build.request.query
-                or saved.window.source != build.source
-                or saved.window.configuration != build.configuration
-                or saved.request.prefix_checkpoint != build.request.prefix_checkpoint
-                or saved.request.ledger != build.request.ledger
-                or saved.window.identity_revision != build.identity_revision
+                window.query != build.request.query
+                or window.source != build.source
+                or window.configuration != build.configuration
+                or window.prefix_checkpoint != build.request.prefix_checkpoint
+                or window.ledger != build.request.ledger
+                or window.identity_revision != build.identity_revision
             ):
                 raise DomainError("CONFLICT", "Empty saved build binding differs", 409)
             empty += 1

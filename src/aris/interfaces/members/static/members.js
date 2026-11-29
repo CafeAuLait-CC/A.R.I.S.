@@ -1441,12 +1441,13 @@
     const holder=$('retention-jobs');
     if(!state.session?.retention_status_available || $('retention-detail').hidden){holder.replaceChildren();return;}
     const states={ready:'待继续',running:'整理中',waiting:'等待条件满足',failed:'需要检查',completed:'已完成'};
-    const stages={verify:'核对日报',proofs:'整理报表构建数据',payloads:'退出原始采样',receipts:'合并去重凭据',done:'整理完成'};
+    const stages={verify:'核对日报',proofs:'整理报表构建数据',payloads:'退出原始采样',receipts:'合并去重凭据',details:'整理到期逐时段明细',done:'整理完成'};
     const reasons={
       WAITING_SUCCESSOR_CHECKPOINT:'保留恢复所需采样，等待后续一周核对完成。',
       WAITING_SUCCESSOR_CONTEXT:'保留跨周采样，等待后续一周核对完成。',
       WAITING_EARLIER_WEEK:'更早一周尚未整理，当前原始采样继续保留。',
       WAITING_SOURCE_PROGRESS:'仍有正在使用这些采样的任务，原始数据继续保留。',
+      WAITING_DETAIL_RETENTION_PERIOD:'保留当前周及前一个完整自然周的逐时段明细，到期后仅保留日、周汇总。',
       WEEK_EVIDENCE_REVIEW_REQUIRED:'发现需要复核的原始采样，暂不继续清理。',
       RETENTION_INVENTORY_INCOMPLETE:'尚未完整核对关联数据，暂不继续清理。',
     };
@@ -1474,6 +1475,9 @@
         row.append(heading,el('p',(stages[job.stage] || '整理进度待确认')+' · 更新于 '+stamp(job.updated_at),'muted small'));
         if(Number.isInteger(job.proof_days_completed) && job.proof_days_completed>=0 && job.proof_days_completed<=7){
           row.append(el('p','日报构建已整理 '+job.proof_days_completed+' / 7 天','muted small'));
+        }
+        if(Number.isInteger(job.detail_days_retired) && job.detail_days_retired>=0 && job.detail_days_retired<=7){
+          row.append(el('p','到期逐时段明细已整理 '+job.detail_days_retired+' / 7 天，日、周汇总保留。','muted small'));
         }
         if(job.reason)row.append(el('p',reasons[job.reason] || '本次整理尚未完成，原始数据继续保留。','muted small'));
         if(job.state==='waiting' && job.next_due_at)row.append(el('p','下次检查 '+stamp(job.next_due_at),'muted small'));

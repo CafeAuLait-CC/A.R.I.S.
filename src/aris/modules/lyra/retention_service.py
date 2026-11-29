@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import Contract, DomainError
 from aris.modules.lyra.coverage_build_schemas import completed_coverage_window_id
+from aris.modules.lyra.day_provenance import DaySnapshotProvenance
 from aris.modules.lyra.reporting_gap_history_schemas import ReportingGapScanPosition
 from aris.modules.lyra.reporting_gap_history_service import (
     covered_reporting_position_in_transaction,
@@ -113,23 +114,24 @@ def retained_day_archive_boundary_in_transaction(
     include_session_context: bool,
 ) -> UsageArchiveFreeze | None:
     """Use the stored interval snapshot's fixed reading boundary, without rebuilding it."""
-    saved = UsageWindowRepository(session).get(snapshot_id)
+    saved = UsageWindowRepository(session).retained(snapshot_id)
     if saved is None:
         return None
-    if (
-        saved.window.query != query
-        or saved.fingerprint != expected_fingerprint
-        or query.owner_id is not None
-    ):
+    window = saved.window if isinstance(saved, StoredUsageWindow) else saved
+    fingerprint = (
+        saved.fingerprint if isinstance(saved, StoredUsageWindow) else saved.snapshot_fingerprint
+    )
+    if window.query != query or fingerprint != expected_fingerprint or query.owner_id is not None:
         raise DomainError("CONFLICT", "Retention day has a different fixed source", 409)
     return daily_archive_freeze(saved, include_session_context=include_session_context)
 
 
 def daily_archive_freeze(
-    snapshot: StoredUsageWindow, *, include_session_context: bool
+    snapshot: StoredUsageWindow | DaySnapshotProvenance, *, include_session_context: bool
 ) -> UsageArchiveFreeze:
-    source = snapshot.window.source
-    query = snapshot.window.query
+    window = snapshot.window if isinstance(snapshot, StoredUsageWindow) else snapshot
+    source = window.source
+    query = window.query
     if source.read_at < query.end_at:
         raise DomainError("CONFLICT", "Daily archive was frozen before the day ended", 409)
     padding = timedelta(

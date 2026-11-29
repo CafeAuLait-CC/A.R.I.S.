@@ -11,7 +11,7 @@ from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
 WorkState = Literal["ready", "running", "waiting", "completed", "failed"]
-WorkStage = Literal["verify", "proofs", "payloads", "receipts", "done"]
+WorkStage = Literal["verify", "proofs", "payloads", "receipts", "done", "details"]
 RETRYABLE_RETENTION_REASONS = frozenset({"RETRYABLE_DATABASE_ERROR", "DEPENDENCY_UNAVAILABLE"})
 
 

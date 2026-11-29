@@ -1,9 +1,11 @@
 """One reversible cursor step around the domains' existing bounded maintenance actions."""
 
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
+from zoneinfo import ZoneInfo
 
 from aris.apps.composition.daily_coverage import verify_daily_coverage
+from aris.apps.composition.day_detail_retention import retire_verified_day_detail
 from aris.apps.composition.verified_week_retention import (
     PREFIX_LIMITS,
     retire_next_verified_week_batch,
@@ -11,6 +13,8 @@ from aris.apps.composition.verified_week_retention import (
 from aris.core.contracts import DomainError
 from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext, SealCompletedBuild
 from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
+from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, DayDetailTarget
+from aris.modules.lyra.day_detail_service import DayDetailMaintenance
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
@@ -29,6 +33,8 @@ class WeeklyRetentionWorkflow:
         plans: tuple[CoverageScheduleDefinition, ...],
         *,
         transaction_timeout_ms: int = 30000,
+        day_details_enabled: bool = False,
+        keep_complete_detail_weeks: int = 1,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -48,6 +54,13 @@ class WeeklyRetentionWorkflow:
         self.transaction_timeout_ms = transaction_timeout_ms
         self.builds = CompletedBuildMaintenance(work.sessions, clock=schedules.clock)
         self.receipts = VegaReceiptMaintenance(work.sessions)
+        self.day_details = DayDetailMaintenance(
+            work.sessions,
+            work.plan_ids,
+            enabled=day_details_enabled,
+            keep_complete_weeks=keep_complete_detail_weeks,
+            clock=schedules.clock,
+        )
 
     def discover(self) -> tuple[int, bool]:
         seen = 0
@@ -96,6 +109,8 @@ class WeeklyRetentionWorkflow:
         period = weekly_report_period(definition.calendar, request.week)
         targets = daily_coverage_targets(definition, request.week)
         stored = self.work.exact(request.id)
+        if stored.stage == "details":
+            return self._retire_day(request, definition)
         cursor = stored.detail.get("proof_day_index", 0)
         if type(cursor) is not int or not 0 <= cursor <= len(targets):
             raise DomainError("CONFLICT", "Retention proof cursor is inconsistent", 409)
@@ -181,6 +196,16 @@ class WeeklyRetentionWorkflow:
                 },
             )
         if result.state == "complete":
+            if self.day_details.enabled:
+                return RetentionStep(
+                    state="ready",
+                    stage="details",
+                    detail={
+                        "proof_day_index": cursor,
+                        "detail_day_index": 0,
+                        "action": "verified_week_source_complete",
+                    },
+                )
             return RetentionStep(
                 state="completed",
                 stage="done",
@@ -236,4 +261,75 @@ class WeeklyRetentionWorkflow:
             reason=reason,
             next_due_at=due,
             detail={"proof_day_index": cursor, "blockers": list(preview.blockers)},
+        )
+
+    def _retire_day(
+        self, request: WeekRetentionRequest, definition: CoverageScheduleDefinition
+    ) -> RetentionStep:
+        if not self.day_details.enabled:
+            raise DomainError("RETENTION_NOT_CONFIGURED", "Day detail maintenance is paused", 503)
+        stored = self.work.exact(request.id)
+        index = stored.detail.get("detail_day_index", 0)
+        targets = daily_coverage_targets(definition, request.week)
+        if type(index) is not int or not 0 <= index <= len(targets):
+            raise DomainError("CONFLICT", "Day detail cursor is inconsistent", 409)
+        detail = {"proof_day_index": 7, "detail_day_index": index}
+        eligible = datetime.combine(
+            request.week + timedelta(weeks=self.day_details.keep_complete_weeks + 1),
+            time.min,
+            ZoneInfo(definition.calendar.timezone),
+        )
+        if self.schedules.clock() < eligible:
+            return RetentionStep(
+                state="waiting",
+                stage="details",
+                reason="WAITING_DETAIL_RETENTION_PERIOD",
+                next_due_at=eligible,
+                detail=detail,
+            )
+        if index == len(targets):
+            return RetentionStep(
+                state="completed",
+                stage="done",
+                detail={**detail, "action": "verified_week_source_and_details_complete"},
+            )
+        target = targets[index]
+        review = self.schedules.evidence_review(definition, request.week)
+        checked = next((item for item in review.checked_days if item.day == target.day), None)
+        if checked is None or stored.lease_token is None:
+            raise DomainError("CONFLICT", "Day detail source or work lease is unavailable", 409)
+        result = retire_verified_day_detail(
+            self.schedules,
+            definition,
+            self.day_details,
+            DayDetailMaintenanceContext(
+                request_id="weekly-work-" + str(request.id),
+                lease_token=stored.lease_token,
+            ),
+            DayDetailTarget(
+                work_id=request.id,
+                node_id=request.source.node_id,
+                week=request.week,
+                timezone=definition.calendar.timezone,
+                build_plan_id=target.plan_id,
+                snapshot_id=target.snapshot_id,
+                expected_snapshot_fingerprint=checked.snapshot_fingerprint,
+                expected_rollup_fingerprint=checked.rollup_fingerprint,
+                expected_report_fingerprint=request.report_fingerprint,
+            ),
+            transaction_timeout_ms=self.transaction_timeout_ms,
+        )
+        return RetentionStep(
+            state="ready",
+            stage="details",
+            detail={
+                **detail,
+                "detail_day_index": index + 1,
+                "action": "retired_day_detail",
+                "retired_day_details": 0 if result.duplicate else 1,
+                "retired_detail_bytes": 0
+                if result.duplicate
+                else result.receipt.original_canonical_bytes
+                - result.receipt.replacement_canonical_bytes,
+            },
         )
