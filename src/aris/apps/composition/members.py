@@ -657,6 +657,7 @@ def build_member_components(
     functional_reads = None
     if config.workspace_overview:
         functional_reads = build_functional_reads(
+            reminders=reminders,
             reservation_changes=config.own_reservation_changes,
             booking=config.booking is not None,
             hardware=GeneralHardwareQueries(hardware, config.namespace, config.node_ids),

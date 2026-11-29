@@ -1,8 +1,9 @@
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import cast
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pydantic import JsonValue
 from sqlalchemy.exc import DBAPIError
@@ -13,6 +14,7 @@ from aris.core.access.schemas import AccessRequest, ExternalSubject, ExternalUse
 from aris.core.access.service import AccessService
 from aris.core.audit import AuditEntry
 from aris.core.commands.budgets import transaction_budget
+from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.commands.schemas import CommandExecution
 from aris.core.contracts import DomainError
 from aris.core.db_wakeup import notify_database_work
@@ -36,7 +38,10 @@ from aris.modules.reminders.schemas import (
     WAKE_CHANNEL,
     CancelReminder,
     CreateReminder,
+    PreviewReminderCancellation,
+    PreviewReminderCreation,
     ReminderPage,
+    ReminderPreview,
     ReminderQuery,
     ReminderView,
     event_id,
@@ -172,6 +177,100 @@ class ReminderService:
                 "DEPENDENCY_UNAVAILABLE", "Personal reminders are unavailable", 503
             ) from None
 
+    def preview_creation(
+        self, actor: ExternalCommandActor, query: PreviewReminderCreation
+    ) -> ReminderPreview:
+        return self._preview(actor, query)
+
+    def preview_cancellation(
+        self, actor: ExternalCommandActor, query: PreviewReminderCancellation
+    ) -> ReminderPreview:
+        return self._preview(actor, query)
+
+    def _preview(
+        self,
+        actor: ExternalCommandActor,
+        query: PreviewReminderCreation | PreviewReminderCancellation,
+    ) -> ReminderPreview:
+        actor = ExternalCommandActor.model_validate(actor.model_dump(mode="json"))
+        try:
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, 3000)
+                owner = self.actor(db, actor.subject)
+                repo = ReminderRepository(db)
+                now = utc(self.clock())
+                if isinstance(query, PreviewReminderCreation):
+                    query = PreviewReminderCreation.model_validate(query.model_dump(mode="json"))
+                    if not now + timedelta(minutes=1) <= query.due_at <= now + timedelta(days=30):
+                        raise DomainError(
+                            "REMINDER_TIME_INVALID",
+                            "Choose a time between one minute and thirty days from now",
+                            422,
+                        )
+                    encoded = json.dumps(
+                        query.model_dump(mode="json", exclude_none=True),
+                        sort_keys=True,
+                        ensure_ascii=False,
+                    )
+                    id = query.id or uuid5(
+                        NAMESPACE_URL,
+                        "aris.reminder.preview/"
+                        + str(owner)
+                        + "/"
+                        + actor.request_id
+                        + "/"
+                        + sha256(encoded.encode()).hexdigest(),
+                    )
+                    old = repo.get(id)
+                    if old is not None:
+                        if old.owner_id != str(owner) or old.namespace != self.namespace.namespace:
+                            raise DomainError("NOT_FOUND", "Reminder was not found", 404)
+                        raise DomainError("CONFLICT", "This reminder has already been saved", 409)
+                    if repo.scheduled_count(owner, self.namespace.namespace) >= 100:
+                        raise DomainError(
+                            "REMINDER_LIMIT",
+                            "You already have one hundred scheduled reminders",
+                            409,
+                        )
+                    result = ReminderPreview(
+                        operation="create",
+                        command="reminder.create_own",
+                        parameters=CreateReminder(id=id, due_at=query.due_at, text=query.text),
+                        generated_at=now,
+                    )
+                else:
+                    query = PreviewReminderCancellation.model_validate(
+                        query.model_dump(mode="json")
+                    )
+                    row = repo.get(query.id)
+                    if (
+                        row is None
+                        or row.owner_id != str(owner)
+                        or row.namespace != self.namespace.namespace
+                    ):
+                        raise DomainError("NOT_FOUND", "Reminder was not found", 404)
+                    view = self.view(row)
+                    if view.state != "scheduled":
+                        raise DomainError(
+                            "CONFLICT", "This reminder has changed or delivery has started", 409
+                        )
+                    result = ReminderPreview(
+                        operation="cancel",
+                        command="reminder.cancel_own",
+                        parameters=CancelReminder(id=view.id, expected_version=view.version),
+                        reminder=view,
+                        generated_at=now,
+                    )
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, 3000)
+                if self.actor(db, actor.subject) != owner:
+                    raise DomainError("PERMISSION_DENIED", "Reminder owner changed", 403)
+            return result
+        except DBAPIError:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Reminder preview is unavailable", 503
+            ) from None
+
     @staticmethod
     def audit(
         db: Session, execution: CommandExecution, row: ReminderRow, action: str, at: datetime
@@ -204,6 +303,8 @@ class ReminderService:
                 raise DomainError("NOT_FOUND", "Reminder was not found", 404)
             if old.fingerprint != fp:
                 raise DomainError("CONFLICT", "Reminder ID has different content", 409)
+            if old.state != "scheduled":
+                raise DomainError("CONFLICT", "This reminder has already been handled", 409)
             return self.view(old)
         now = utc(self.clock())
         if not now + timedelta(minutes=1) <= request.due_at <= now + timedelta(days=30):

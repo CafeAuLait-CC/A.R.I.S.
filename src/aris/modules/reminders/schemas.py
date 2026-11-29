@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from pydantic import AwareDatetime, Field, field_validator
+from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from aris.core.access.schemas import AccessContract, AccessScope
 
@@ -14,8 +14,7 @@ WAKE_CHANNEL = "aris_personal_reminders"
 GLOBAL = AccessScope(type="global", id="*")
 
 
-class CreateReminder(AccessContract):
-    id: UUID
+class ReminderContent(AccessContract):
     due_at: AwareDatetime
     text: str = Field(min_length=1, max_length=1000, repr=False)
 
@@ -31,6 +30,18 @@ class CreateReminder(AccessContract):
         if not value or any(ord(c) < 32 and c not in "\n\t" for c in value):
             raise ValueError("Enter readable reminder text")
         return value
+
+
+class CreateReminder(ReminderContent):
+    id: UUID
+
+
+class PreviewReminderCreation(ReminderContent):
+    id: UUID | None = None
+
+
+class PreviewReminderCancellation(AccessContract):
+    id: UUID
 
 
 class CancelReminder(AccessContract):
@@ -59,6 +70,36 @@ class ReminderPage(AccessContract):
     reminders: tuple[ReminderView, ...]
     next_cursor: UUID | None
     read_at: AwareDatetime
+
+
+class ReminderPreview(AccessContract):
+    operation: Literal["create", "cancel"]
+    command: Literal["reminder.create_own", "reminder.cancel_own"]
+    parameters: CreateReminder | CancelReminder = Field(repr=False)
+    reminder: ReminderView | None = None
+    generated_at: AwareDatetime
+    write_executed: Literal[False] = False
+
+    @model_validator(mode="after")
+    def matching_operation(self) -> "ReminderPreview":
+        if self.operation == "create":
+            valid = (
+                self.command == "reminder.create_own"
+                and isinstance(self.parameters, CreateReminder)
+                and self.reminder is None
+            )
+        else:
+            valid = (
+                self.command == "reminder.cancel_own"
+                and isinstance(self.parameters, CancelReminder)
+                and self.reminder is not None
+                and self.reminder.state == "scheduled"
+                and self.parameters.id == self.reminder.id
+                and self.parameters.expected_version == self.reminder.version
+            )
+        if not valid:
+            raise ValueError("Reminder preview differs from its operation")
+        return self
 
 
 def fingerprint(request: CreateReminder, owner: UUID, namespace: str) -> str:

@@ -32,6 +32,14 @@ from aris.modules.nova.reservation_schemas import (
     MineQuery,
     OwnerReservationPreviewQuery,
 )
+from aris.modules.reminders.schemas import (
+    PreviewReminderCancellation,
+    PreviewReminderCreation,
+    ReminderPage,
+    ReminderPreview,
+    ReminderQuery,
+)
+from aris.modules.reminders.service import ReminderService
 from aris.modules.vega.target_schemas import GpuCatalogPage
 
 
@@ -182,12 +190,13 @@ def build_functional_reads(
     hardware: GeneralHardwareQueries | None = None,
     reservation_changes: bool = False,
     booking: bool = False,
+    reminders: ReminderService | None = None,
 ) -> FunctionalReadRuntime:
     if (reservation_changes or booking) and reservations is None:
         raise ValueError("Reservation proposals require the original personal query service")
     bindings = [
         (service.namespace, service.sessions.kw.get("bind"))
-        for service in (usage, reservations, hardware)
+        for service in (usage, reservations, hardware, reminders)
         if service is not None
     ]
     if bindings and any(
@@ -253,4 +262,26 @@ def build_functional_reads(
             return hardware.read(actor, query.node_id)
 
         tools.append(bind_read_tool("vega.hardware.general", NodeReadInput, GeneralNode, read_node))
+    if reminders is not None:
+
+        def mine_reminders(actor: ExternalCommandActor, query: ReminderQuery) -> ReminderPage:
+            return reminders.read(actor.subject, query)
+
+        tools.extend(
+            (
+                bind_read_tool("nova.reminders.mine", ReminderQuery, ReminderPage, mine_reminders),
+                bind_read_tool(
+                    "nova.reminders.create_preview",
+                    PreviewReminderCreation,
+                    ReminderPreview,
+                    reminders.preview_creation,
+                ),
+                bind_read_tool(
+                    "nova.reminders.cancel_preview",
+                    PreviewReminderCancellation,
+                    ReminderPreview,
+                    reminders.preview_cancellation,
+                ),
+            )
+        )
     return FunctionalReadRuntime(tuple(tools))

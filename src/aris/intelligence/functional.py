@@ -22,6 +22,9 @@ ToolName = Literal[
     "nova.reservations.availability",
     "nova.reservations.create_preview",
     "nova.reservations.extend_preview",
+    "nova.reminders.mine",
+    "nova.reminders.create_preview",
+    "nova.reminders.cancel_preview",
 ]
 ROLE_NAMES: dict[RoleId, str] = {
     "aris_orchestrator": "Aris",
@@ -38,6 +41,9 @@ TOOL_ROLES: dict[ToolName, RoleId] = {
     "nova.reservations.availability": "nova",
     "nova.reservations.create_preview": "nova",
     "nova.reservations.extend_preview": "nova",
+    "nova.reminders.mine": "nova",
+    "nova.reminders.create_preview": "nova",
+    "nova.reminders.cancel_preview": "nova",
 }
 MAX_ARGUMENT_BYTES = 16384
 MAX_FACT_BYTES = 65536

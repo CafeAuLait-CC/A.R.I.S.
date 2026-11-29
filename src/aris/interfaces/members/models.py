@@ -23,6 +23,7 @@ from aris.intelligence.model_workspace_schemas import (
 )
 from aris.intelligence.oidc import OAuthUnavailable
 from aris.interfaces.members.model_proposals import recheck_proposal
+from aris.interfaces.members.model_reminder_proposals import recheck_reminder
 from aris.interfaces.members.model_rendering import render_conversation, render_model_run
 
 MODEL_MEDIA_TYPE = "application/vnd.aris.models+json"
@@ -78,6 +79,12 @@ class ReadReservationSuggestion(ModelContract):
     evidence_id: UUID
 
 
+class ReadReminderSuggestion(ModelContract):
+    action: Literal["reminder_suggestion"]
+    run_id: UUID
+    evidence_id: UUID
+
+
 class ChatGPTAction(ModelContract):
     action: Literal["chatgpt_status", "chatgpt_catalog", "chatgpt_disconnect"]
 
@@ -107,6 +114,7 @@ type ModelInput = Annotated[
     | ReadConversation
     | RenameConversation
     | ReadReservationSuggestion
+    | ReadReminderSuggestion
     | ChatGPTAction
     | ChatGPTStart
     | ChatGPTCancel
@@ -215,10 +223,10 @@ class ModelPortal:
                 query.conversation_id,
                 before_turn=query.before_turn,
             )
-        elif isinstance(query, ReadReservationSuggestion):
+        elif isinstance(query, ReadReservationSuggestion | ReadReminderSuggestion):
             run = await asyncio.to_thread(self.service.read_run, actor, query.run_id)
             result = await asyncio.to_thread(
-                recheck_proposal,
+                recheck_reminder if isinstance(query, ReadReminderSuggestion) else recheck_proposal,
                 run,
                 query.evidence_id,
                 actor,

@@ -7,6 +7,10 @@ from pydantic import Field
 
 from aris.intelligence.model_workspace_schemas import ModelConversationView, ModelRunView
 from aris.interfaces.members.model_proposals import ModelReservationSuggestion, captured_proposals
+from aris.interfaces.members.model_reminder_proposals import (
+    ModelReminderSuggestion,
+    captured_reminders,
+)
 
 # Use the documented safe preset, with every automatic URL-bearing feature disabled.
 # The model remains free to print a URL as text; it cannot load an image or inject a DOM ID.
@@ -20,6 +24,7 @@ class RenderedModelRun(ModelRunView):
     reservation_suggestions: tuple[ModelReservationSuggestion, ...] = Field(
         default=(), max_length=8
     )
+    reminder_suggestions: tuple[ModelReminderSuggestion, ...] = Field(default=(), max_length=8)
 
 
 def render_answer(value: str) -> str:
@@ -43,6 +48,7 @@ def render_model_run(value: ModelRunView) -> RenderedModelRun:
         **value.model_dump(),
         answer_html=render_answer(value.answer),
         reservation_suggestions=tuple(item[0] for item in captured_proposals(value)),
+        reminder_suggestions=tuple(item[0] for item in captured_reminders(value)),
     )
 
 

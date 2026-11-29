@@ -35,5 +35,5 @@ window.ARISPersonalReminders=({$,request,begin,session,held,localDateInput})=>{
   dialog.addEventListener('close',()=>{version++;busy=false;controls();});
   $('refresh-reminders').addEventListener('click',()=>load());$('reminder-filter').addEventListener('change',()=>{cursor=next=null;back=[];load();});
   $('next-reminders').addEventListener('click',()=>{if(!busy && !held() && next){back.push(cursor);cursor=next;load();}});$('previous-reminders').addEventListener('click',()=>{if(!busy && !held() && back.length){cursor=back.pop();load();}});
-  return {clear,configure,controls};
+  return {clear,configure,controls,refresh:()=>load(true)};
 };

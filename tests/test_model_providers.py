@@ -128,6 +128,26 @@ def test_protocol_requests_preserve_tools_and_explicit_chatgpt_constraints():
     assert "previous_response_id" not in body
     assert body["tools"][0]["type"] == "namespace"
     assert body["input"][1]["namespace"] == "aris"
+    # The full hardware/usage/booking/reminder catalog has eleven definitions;
+    # this does not raise the per-response or executor invocation budgets.
+    definitions = tuple(req.tools[0].model_copy(update={"name": f"read_{i}"}) for i in range(11))
+    expanded = ModelRequest(instructions=req.instructions, messages=req.messages, tools=definitions)
+    for protocol in (
+        "chat_completions",
+        "openai_responses",
+        "anthropic_messages",
+        "chatgpt_responses",
+    ):
+        encoded = encode_request(connection(protocol), expanded)
+        catalog = (
+            encoded["tools"][0]["tools"] if protocol == "chatgpt_responses" else encoded["tools"]
+        )
+        assert len(catalog) == 11
+    with pytest.raises(ValidationError):
+        ModelMessage(
+            role="assistant",
+            calls=tuple(call.model_copy(update={"id": f"call-{i}"}) for i in range(9)),
+        )
 
 
 def test_usage_missing_and_bad_counts_are_unknown_and_anthropic_cache_is_added_once():

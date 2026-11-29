@@ -105,7 +105,8 @@ class ModelMessage(ModelContract):
 class ModelRequest(ModelContract):
     instructions: str = Field(min_length=1, max_length=16384, repr=False)
     messages: tuple[ModelMessage, ...] = Field(min_length=1, max_length=64, repr=False)
-    tools: tuple[ModelTool, ...] = Field(default=(), max_length=8)
+    # Definitions are separate from the executor's unchanged eight-call budget.
+    tools: tuple[ModelTool, ...] = Field(default=(), max_length=16)
 
     @model_validator(mode="after")
     def bounded_context(self) -> "ModelRequest":

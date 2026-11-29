@@ -1,5 +1,5 @@
 "use strict";
-window.ARISModels = ({ $, request, session, reviewReservation, openReservations, held = () => false }) => {
+window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, openReservations, held = () => false }) => {
   const media = 'application/vnd.aris.models+json';
   const endpoint = '/internal/members/general';
   let version = 0, visible = false, busy = false, timer = null, run = null;
@@ -175,7 +175,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
       return node;
     }));
   }
-  const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览'};
+  const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览','nova.reminders.mine':'Nova · 本人提醒','nova.reminders.create_preview':'Nova · 新建提醒预览','nova.reminders.cancel_preview':'Nova · 取消提醒预览'};
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
   function appendSources(node, item) {
     if (item.purpose === 'chat') return;
@@ -193,7 +193,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
   }
   function renderCapturedFact(node, source) {
     const facts = source.facts;
-    if (source.tool === 'vega.hardware.general') {
+    if(source.tool==='nova.reminders.mine') {
+      node.append(element('h4','Nova · 本人的提醒'));
+      for(const row of (facts.reminders || []).slice(0,20))node.append(element('p',sourceTime(row.due_at)+' · '+({scheduled:'待提醒',cancelled:'已取消',expired:'已过期',dispatching:({delivered:'已发送',failed:'发送失败',uncertain:'投递结果待确认'}[row.delivery] || '正在投递')}[row.state] || '状态待确认')+' · '+row.text,'reminder-body'));
+      if(!facts.reminders?.length)node.append(element('p','当时没有匹配的本人提醒。','muted small'));
+    } else if(['nova.reminders.create_preview','nova.reminders.cancel_preview'].includes(source.tool)) {
+      const reminder=facts.reminder || facts.parameters;
+      node.append(element('p',sourceTime(reminder.due_at)+' · '+reminder.text,'reminder-body'),element('p','只读取了提醒预览，没有保存或取消提醒。','muted small'));
+    } else if (source.tool === 'vega.hardware.general') {
       node.append(element('p', facts.node_id + ' · ' + ({ONLINE:'当时在线',STALE:'当时状态陈旧',OFFLINE:'当时离线'}[facts.status] || '当时状态未知') + (facts.observed_at ? ' · 采样 ' + sourceTime(facts.observed_at) : ' · 无采样')));
       const wrap = element('div', undefined, 'model-answer-text'), table = element('table'), head = element('tr');
       for (const name of ['GPU','利用率','显存','温度']) head.append(element('th',name));
@@ -228,6 +235,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     } else node.append(element('p','已读取当时的预约查询结果。实际预约仍需在确认界面核对。','muted small'));
   }
   function appendSuggestions(node, item) {
+    for(const suggestion of item.reminder_suggestions || []) {
+      if(Date.now()>=new Date(suggestion.expires_at).getTime()){node.append(element('p','该提醒建议已过期，可以重新询问。','muted small'));continue;}
+      const button=element('button',suggestion.operation==='create'?'核对新建提醒':'核对取消提醒','quiet');button.type='button';button.dataset.modelProposal=suggestion.evidence_id;
+      button.addEventListener('click',()=>openReminderSuggestion(item.id,suggestion.evidence_id));node.append(button);
+    }
     for (const suggestion of item.reservation_suggestions || []) {
       if (Date.now() >= new Date(suggestion.expires_at).getTime()) { node.append(element('p','该预约建议已过期，可以重新询问。','muted small')); continue; }
       const button = element('button', ({cancel:'核对取消预约',release:'核对释放预约',create:'核对新建预约',extend:'核对延长预约'}[suggestion.operation] || '核对预约'), 'quiet');
@@ -246,6 +258,18 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
       reviewReservation(value.proposal); message('请在确认窗口核对；确认前不会更改预约。');
     } catch(error) { if(current(epoch)) message(error.status === 409 ? '这条建议已过期或预约已改变，请重新询问。' : error.message,true); }
     finally { if(current(epoch)) { busy = false; controls(); } }
+  }
+  async function openReminderSuggestion(runId,evidenceId) {
+    if(busy || active(run))return;
+    if(held()){message('请先完成或取消当前的确认。',true);return;}
+    const epoch=session().epoch;busy=true;controls();message('正在核对提醒…',false,true);
+    try {
+      const value=await call({action:'reminder_suggestion',run_id:runId,evidence_id:evidenceId});
+      if(!current(epoch))return;
+      if(held() || typeof reviewReminder!=='function')throw Error('请先完成当前确认，再核对这条提醒。');
+      reviewReminder(value.proposal);message('请核对提醒内容和时间；确认前不会保存变更。');
+    }catch(error){if(current(epoch))message(error.status===409?'这条建议已过期或提醒已改变，请重新询问。':error.message,true);}
+    finally{if(current(epoch)){busy=false;controls();}}
   }
   function acceptTurn(value) {
     run = value; branchDraft = null;

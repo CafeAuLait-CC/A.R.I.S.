@@ -21,7 +21,7 @@
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
-  const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,openReservations:openReservationBrowser,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
+  const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   window.arisReportCorrections=window.ARISReportCorrections({request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
@@ -1115,6 +1115,11 @@
       window:format(start)+' – '+format(end)+' · '+zone,
       ...(proposal.operation === 'create' && label ? {scope:{type:'node',id:label.node_id}} : {}),
     });
+  }
+  function reviewModelReminder(value) {
+    const reminder=value.reminder || value.parameters,zone=state.session.actor.timezone;
+    const time=new Date(reminder.due_at).toLocaleString('zh-CN',{timeZone:zone});
+    begin(value.command,value.parameters,[],null,{title:value.operation==='create'?'确认创建提醒':'确认取消提醒',scope:{type:'global',id:'*'},lines:[reminder.text,time+' · '+zone,value.operation==='create'?'到期后由 Slack bot 私信本人。':'取消后不会发送这条提醒。'],onSaved:()=>reminders.refresh()});
   }
   function localDateInput(value) {
     const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);
