@@ -221,7 +221,7 @@ def test_chatgpt_requires_terminal_event_even_after_text_and_preserves_failure_u
     assert result.outcome == "interrupted"
 
 
-def test_bad_tool_proposals_are_not_exposed_and_reported_usage_survives():
+def test_bad_tool_proposals_are_not_exposed_and_reported_usage_survives(caplog):
     usage = {"prompt_tokens": 5, "completion_tokens": 2}
     for tool in [
         {"name": "shell", "arguments": "{}"},
@@ -252,6 +252,22 @@ def test_bad_tool_proposals_are_not_exposed_and_reported_usage_survives():
     )
     result, _ = invoke("chatgpt_responses", sse(body))
     assert result.outcome == "failed" and not result.calls
+    invoke(
+        "chatgpt_responses",
+        sse(
+            response_body(
+                output=[
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "private_secret", "text": "do not log"}],
+                    }
+                ]
+            )
+        ),
+    )
+    assert "test-key" not in caplog.text and "arguments" not in caplog.text
+    assert "private_secret" not in caplog.text and "do not log" not in caplog.text
 
 
 def test_http_authentication_rate_limit_and_redirect_do_not_retry_or_leak_body():

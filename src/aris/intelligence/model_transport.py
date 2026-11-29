@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import re
 from typing import Any
 
@@ -17,6 +18,8 @@ from aris.intelligence.model_schemas import (
     Protocol,
 )
 from aris.intelligence.model_wire import encode_request
+
+_LOG = logging.getLogger(__name__)
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_FRAME_BYTES = 1024 * 1024
@@ -98,7 +101,8 @@ class ModelTransport:
             return ModelResult(outcome="interrupted", error_code="timeout")
         except httpx.HTTPError:
             return ModelResult(outcome="failed", error_code="provider_unavailable")
-        except (ValueError, ValidationError, RecursionError, UnicodeError):
+        except (ValueError, ValidationError, RecursionError, UnicodeError) as error:
+            _LOG.warning("ARIS_MODEL_RESPONSE invalid provider data: %s", type(error).__name__)
             return ModelResult(outcome="failed", error_code="invalid_response")
 
     async def _send(
@@ -125,6 +129,13 @@ class ModelTransport:
                     response.headers.get("content-type", "").split(";")[0].strip()
                     != "text/event-stream"
                 ):
+                    kind = response.headers.get("content-type", "").split(";")[0].strip()
+                    safe_kind = kind if re.fullmatch(r"[A-Za-z0-9.+/-]{1,80}", kind) else "unknown"
+                    _LOG.warning(
+                        "ARIS_MODEL_RESPONSE expected SSE but received HTTP %s (%s)",
+                        response.status_code,
+                        safe_kind,
+                    )
                     return ModelResult(outcome="failed", error_code="invalid_response")
                 return await self._responses(response, connection.protocol)
             raw = bytearray()
@@ -149,6 +160,7 @@ class ModelTransport:
         data: list[bytes] = []
         total = 0
         usage = ModelUsage()
+        events_seen: list[str] = []
         try:
             async for chunk in response.aiter_bytes(chunk_size=16384):
                 total += len(chunk)
@@ -164,6 +176,30 @@ class ModelTransport:
                     if not line:
                         if data:
                             event = _json(b"\n".join(data))
+                            tag = event.get("type")
+                            known_events = {
+                                "response.created",
+                                "response.in_progress",
+                                "response.queued",
+                                "response.output_item.added",
+                                "response.output_item.done",
+                                "response.content_part.added",
+                                "response.content_part.done",
+                                "response.output_text.delta",
+                                "response.output_text.done",
+                                "response.reasoning_summary_text.delta",
+                                "response.reasoning_summary_text.done",
+                                "response.function_call_arguments.delta",
+                                "response.function_call_arguments.done",
+                                "response.completed",
+                                "response.incomplete",
+                                "response.failed",
+                                "error",
+                            }
+                            events_seen = [
+                                *events_seen[-7:],
+                                tag if isinstance(tag, str) and tag in known_events else "other",
+                            ]
                             data.clear()
                             terminal, usage = self._event(
                                 event, usage, _request_id(response), protocol
@@ -180,7 +216,8 @@ class ModelTransport:
                     return ModelResult(
                         outcome="interrupted", error_code="output_limit", usage=usage
                     )
-        except (ValueError, ValidationError, UnicodeError, RecursionError):
+        except (ValueError, ValidationError, UnicodeError, RecursionError) as error:
+            _LOG.warning("ARIS_MODEL_RESPONSE invalid event stream: %s", type(error).__name__)
             return ModelResult(outcome="failed", error_code="invalid_response", usage=usage)
         # A final event without the SSE blank delimiter is not a committed terminal event.
         return ModelResult(
@@ -209,7 +246,45 @@ class ModelTransport:
         if kind == "response.completed":
             try:
                 return decode_result(protocol, value, request_id), usage
-            except (ValueError, ValidationError, RecursionError):
+            except (ValueError, ValidationError, RecursionError) as error:
+                output = value.get("output")
+                kinds = []
+                parts = []
+                if isinstance(output, list):
+                    for block in output[:64]:
+                        if not isinstance(block, dict):
+                            continue
+                        tag = block.get("type")
+                        kinds.append(
+                            tag
+                            if isinstance(tag, str)
+                            and tag
+                            in {
+                                "message",
+                                "reasoning",
+                                "function_call",
+                                "text",
+                                "tool_use",
+                                "refusal",
+                                "compaction",
+                            }
+                            else "other"
+                        )
+                        if isinstance(block.get("content"), list):
+                            for part in block["content"][:64]:
+                                tag = part.get("type") if isinstance(part, dict) else None
+                                parts.append(
+                                    tag
+                                    if isinstance(tag, str)
+                                    and tag in {"output_text", "refusal", "text"}
+                                    else "other"
+                                )
+                _LOG.warning(
+                    "ARIS_MODEL_RESPONSE invalid terminal (%s), output_types=%s content_types=%s",
+                    type(error).__name__,
+                    kinds,
+                    parts,
+                )
                 return ModelResult(
                     outcome="failed",
                     error_code="invalid_response",
