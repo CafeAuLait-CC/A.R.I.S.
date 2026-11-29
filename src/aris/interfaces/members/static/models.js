@@ -130,7 +130,8 @@ window.ARISModels = ({ $, request, session }) => {
       timeout: '回答超时，已停止等待。', process_restarted: '服务重启中断了这次回答，可以重新提问。',
       output_limit: '回答超过大小限制，请缩小问题范围。', cancelled: '已停止回答。' };
     $('models-answer').hidden = active(run) || !run.answer;
-    $('models-answer-text').textContent = run.answer || '';
+    if (run.answer_html !== undefined) $('models-answer-text').innerHTML = run.answer_html;
+    else $('models-answer-text').textContent = run.answer || '';
     if (active(run)) message('正在思考…', false, true);
     else if (run.state === 'completed') message('');
     else if (run.state === 'cancelled') message('已停止回答。');

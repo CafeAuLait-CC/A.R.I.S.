@@ -169,6 +169,7 @@ def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
     )
     assert response.status_code == 200 and response.json()["state"] == "completed"
     assert response.json()["answer"] == "Fixture answer"
+    assert response.json()["answer_html"] == "<p>Fixture answer</p>\n"
     duplicate = client.post("/internal/members/general", headers=headers, json=body)
     assert duplicate.status_code == 200 and duplicate.json()["id"] == run["id"]
     assert len(sent) == 1

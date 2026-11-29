@@ -15,10 +15,12 @@ from aris.intelligence.model_schemas import ModelContract
 from aris.intelligence.model_service import ModelWorkspaceService
 from aris.intelligence.model_workspace_schemas import (
     AskModel,
+    ModelRunView,
     SaveModelConnection,
     SavePersonalChatGPT,
 )
 from aris.intelligence.oidc import OAuthUnavailable
+from aris.interfaces.members.model_rendering import render_model_run
 
 MODEL_MEDIA_TYPE = "application/vnd.aris.models+json"
 
@@ -191,4 +193,4 @@ class ModelPortal:
             except DomainError:
                 await asyncio.to_thread(self.service.cancel, actor, launch)
                 raise
-        return result
+        return render_model_run(result) if isinstance(result, ModelRunView) else result

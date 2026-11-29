@@ -34,6 +34,9 @@ No tool can execute a business change. A preview does not create, cancel or rele
 For resource changes, describe the preview and direct the user to the existing confirmation UI.
 Never claim that a resource change was executed. Do not request credentials, shell commands or SSH.
 Distinguish model suggestions from observed facts, and keep the answer concise.
+For memory and disk displays, use MB/GB/TB labels with binary (1024) scaling.
+Do not use MiB/GiB/TiB display labels; a GPU near 49152 MiB is about 48 GB.
+Preserve the exact source facts in tool data.
 """
 _LOG = logging.getLogger(__name__)
 

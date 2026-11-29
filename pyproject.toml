@@ -23,6 +23,7 @@ server = [
   "psycopg[binary]>=3.2.4,<4",
   "argon2-cffi>=25.1,<26",
   "pyjwt[crypto]>=2.10,<3",
+  "markdown-it-py>=4,<5",
 ]
 
 [dependency-groups]

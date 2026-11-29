@@ -1,0 +1,38 @@
+"""Presentation-only Markdown; raw model text never becomes browser HTML or network loads."""
+
+from html import escape
+
+from markdown_it import MarkdownIt
+from pydantic import Field
+
+from aris.intelligence.model_workspace_schemas import ModelRunView
+
+# Use the documented safe preset, with every automatic URL-bearing feature disabled.
+# The model remains free to print a URL as text; it cannot load an image or inject a DOM ID.
+_MARKDOWN = MarkdownIt(
+    "js-default", {"html": False, "linkify": False, "typographer": False, "maxNesting": 20}
+).disable(("image", "link", "autolink"))
+
+
+class RenderedModelRun(ModelRunView):
+    answer_html: str = Field(max_length=1048576, repr=False)
+
+
+def render_answer(value: str) -> str:
+    if not value:
+        return ""
+    if len(value) > 65536:
+        raise ValueError("Model answer exceeds its presentation budget")
+    try:
+        markup = _MARKDOWN.render(value)
+        if not isinstance(markup, str):
+            raise ValueError("Markdown renderer did not return text")
+        if len(markup.encode()) <= 1048576:
+            return markup
+    except (ValueError, RecursionError):
+        pass
+    return "<pre>" + escape(value) + "</pre>"
+
+
+def render_model_run(value: ModelRunView) -> RenderedModelRun:
+    return RenderedModelRun(**value.model_dump(), answer_html=render_answer(value.answer))
