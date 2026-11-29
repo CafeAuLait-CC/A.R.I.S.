@@ -4,7 +4,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
   const endpoint = '/internal/members/general';
   let version = 0, visible = false, busy = false, timer = null, run = null;
   let connections = [], editId = null, editVersion = 0, proposed = null, saving = false;
-  let pendingAsk = null;
+  let pendingAsk = null, branchDraft = null;
   let recent = [];
   let conversation = null, conversations = [], turns = [], olderTurn = null, moreChats = false, canContinue = true;
   const active = value => value && ['pending', 'running'].includes(value.state);
@@ -25,11 +25,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
   }
   function controls() {
     $('models-send').disabled = busy || active(run) || !canContinue || !connections.some(item => item.enabled);
-    $('models-connection').disabled = busy || active(run) || Boolean(conversation);
-    $('models-purpose').disabled = busy || active(run) || Boolean(conversation);
+    $('models-connection').disabled = busy || active(run) || Boolean(conversation || branchDraft);
+    $('models-purpose').disabled = busy || active(run) || Boolean(conversation || branchDraft);
     $('models-question').disabled = busy || active(run) || !canContinue;
     for (const id of ['models-conversation', 'models-new-chat', 'models-more-chats', 'models-older-turns']) $(id).disabled = busy || active(run);
-    document.querySelectorAll('[data-model-proposal]').forEach(node => node.disabled = busy || active(run) || held());
+    document.querySelectorAll('[data-model-proposal], [data-model-fork]').forEach(node => node.disabled = busy || active(run) || held());
     $('models-cancel').hidden = !active(run);
     $('models-cancel').disabled = busy;
     document.querySelectorAll('#models-history-list button').forEach(node => node.disabled = busy || active(run));
@@ -39,7 +39,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
   function clearTimer() { clearTimeout(timer); timer = null; }
   function clear() {
     version++; visible = false; busy = saving = false; run = null; connections = [];
-    editId = null; proposed = null; pendingAsk = null; recent = []; clearTimer(); chatgpt.clear();
+    editId = null; proposed = null; pendingAsk = null; branchDraft = null; recent = []; clearTimer(); chatgpt.clear();
     conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
     $('models-purpose').value = 'resources';
     renderConversationList(); renderThread();
@@ -85,22 +85,43 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     controls();
   }
   function renderConversationList() {
-    $('models-conversation').replaceChildren(new Option('新对话', ''), ...conversations.map(item => new Option(item.title, item.id)));
+    const shown = conversation && !conversations.some(item => item.id === conversation.id) ? [conversation, ...conversations] : conversations;
+    $('models-conversation').replaceChildren(new Option('新对话', ''), ...shown.map(item => new Option(item.title, item.id)));
     if (conversation) $('models-conversation').value = conversation.id;
     $('models-more-chats').hidden = !moreChats;
   }
   function newChat() {
     if (busy || active(run)) return;
-    clearTimer(); conversation = null; turns = []; olderTurn = null; canContinue = true; run = null; pendingAsk = null;
+    clearTimer(); conversation = null; turns = []; olderTurn = null; canContinue = true; run = null; pendingAsk = null; branchDraft = null;
     $('models-question').value = ''; $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     renderConversationList(); renderThread(); message(''); controls();
+  }
+  function forkFrom(item) {
+    if (busy || active(run) || held()) return;
+    if (!connections.some(value => value.id === item.connection_id && value.enabled)) {
+      message('原模型连接当前不可用；请新建对话并选择模型。', true); return;
+    }
+    const sourceTitle = conversation?.title || '原对话';
+    newChat();
+    branchDraft = {conversation_id:item.conversation_id,turn:item.turn_index,connection_id:item.connection_id,purpose:item.purpose,title:sourceTitle};
+    $('models-connection').value = item.connection_id; $('models-purpose').value = item.purpose;
+    renderThread(); controls(); $('models-question').focus();
+    message('已选定分支位置。填写新问题并发送后才会保存；点击“新对话”可取消。');
   }
   function renderThread() {
     $('models-thread').hidden = !conversation;
     $('models-thread-title').textContent = conversation?.title || '';
     $('models-older-turns').hidden = !olderTurn;
+    const parent = turns.find(item => item.parent)?.parent;
+    $('models-parent-note').hidden = !parent;
+    $('models-parent-note').replaceChildren();
+    if (parent) {
+      const link = element('button', '打开原对话', 'quiet'); link.type = 'button';
+      link.addEventListener('click', () => chooseConversation(parent.conversation_id));
+      $('models-parent-note').append(document.createTextNode('从原对话第 '+parent.through_turn+' 轮新建 · 只继承此前文字，当前状态仍重新查询。 '),link);
+    }
     const general = $('models-purpose').value === 'chat';
-    $('models-conversation-note').textContent = !canContinue ? '此对话无法继续，请开始新对话。' : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。';
+    $('models-conversation-note').textContent = branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，保留原模型和用途。' : !canContinue ? '此对话无法继续，请开始新对话。' : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。';
     $('models-messages').replaceChildren(...turns.map(item => {
       const node = element('article', undefined, 'model-turn');
       node.append(element('h3', '你'), element('div', item.prompt, 'model-prompt'));
@@ -112,6 +133,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
       node.append(answer);
       appendSources(node, item);
       appendSuggestions(node, item);
+      if (item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
+        const fork = element('button','从这里新建对话','quiet'); fork.type = 'button'; fork.dataset.modelFork = item.id;
+        fork.addEventListener('click', () => forkFrom(item)); node.append(fork);
+      }
       if (item.context_omitted) node.append(element('p', '本次带入最近 ' + item.context_turns + ' 轮；更早的 ' + item.context_omitted + ' 轮未发送给模型。', 'muted small'));
       return node;
     }));
@@ -189,7 +214,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     finally { if(current(epoch)) { busy = false; controls(); } }
   }
   function acceptTurn(value) {
-    run = value;
+    run = value; branchDraft = null;
     if (!value.conversation_id) return;
     conversation = conversation?.id === value.conversation_id ? {...conversation, version:Math.max(conversation.version,value.turn_index)} : {id:value.conversation_id,connection_id:value.connection_id,title:value.prompt.slice(0,96),version:value.turn_index,updated_at:value.created_at};
     turns = [...turns.filter(item => item.id !== value.id), value].sort((a,b) => a.turn_index-b.turn_index);
@@ -203,7 +228,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     const epoch = session().epoch;
     const value = await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})});
     if (!current(epoch)) return;
-    conversation = value.conversation; canContinue = value.can_continue;
+    conversation = value.conversation; branchDraft = null; canContinue = value.can_continue;
     $('models-purpose').value = value.purpose;
     turns = older ? [...value.runs, ...turns] : value.runs;
     olderTurn = value.before_turn; run = turns.at(-1) || null; pendingAsk = null;
@@ -266,7 +291,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
       const value = await call({ action: 'connections' });
       if (!current(epoch) || token !== version) return;
       renderConnections(value);
-      const selected = value.active_run?.conversation_id || conversation?.id || conversations[0]?.id;
+      const selected = value.active_run?.conversation_id || conversation?.id || (!branchDraft ? conversations[0]?.id : null);
       if (selected) await loadConversation(selected);
       else if (!run && recent.length) await readHistory(recent[0].id, true);
       await refreshUsage();
@@ -314,7 +339,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     try {
       const value = await call({ action: 'run', run_id: id });
       if (!current(epoch)) return;
-      clearTimer(); conversation = null; turns = []; olderTurn = null; canContinue = true; run = value;
+      clearTimer(); conversation = null; branchDraft = null; turns = []; olderTurn = null; canContinue = true; run = value;
       $('models-purpose').value = value.purpose;
       renderConversationList(); renderThread(); $('models-question').value = value.prompt;
       renderRun(); schedule();
@@ -325,7 +350,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     const epoch = session().epoch, prompt = $('models-question').value.trim(), id = $('models-connection').value;
     if (!prompt || !id) return;
     const purpose = $('models-purpose').value;
-    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {}) };
+    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : branchDraft ? {parent_conversation_id:branchDraft.conversation_id,parent_turn:branchDraft.turn} : {}) };
     busy = true; controls(); message('正在思考…', false, true);
     $('models-answer').hidden = true;
     try {

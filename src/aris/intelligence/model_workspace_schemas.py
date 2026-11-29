@@ -7,7 +7,11 @@ from uuid import UUID
 from pydantic import Field, SecretStr, field_validator, model_validator
 
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
-from aris.intelligence.model_evidence import ConversationPurpose, ModelReadEvidence
+from aris.intelligence.model_evidence import (
+    ConversationPurpose,
+    ModelParentReference,
+    ModelReadEvidence,
+)
 from aris.intelligence.model_schemas import ModelConnection, ModelContract, Protocol
 from aris.intelligence.model_usage import ModelBudget, ModelUsageGroup, ModelUsageTotals
 
@@ -60,11 +64,17 @@ class AskModel(ModelContract):
     conversation_id: UUID | None = None
     expected_version: int | None = Field(default=None, ge=1, strict=True)
     purpose: ConversationPurpose | None = None
+    parent_conversation_id: UUID | None = None
+    parent_turn: int | None = Field(default=None, ge=1, le=2000, strict=True)
 
     @model_validator(mode="after")
     def conversation_version(self) -> "AskModel":
         if (self.conversation_id is None) != (self.expected_version is None):
             raise ValueError("Continuing a conversation requires its current version")
+        if (self.parent_conversation_id is None) != (self.parent_turn is None):
+            raise ValueError("A branch requires both source conversation and completed turn")
+        if self.parent_conversation_id is not None and self.conversation_id is not None:
+            raise ValueError("A branch starts a new conversation")
         return self
 
     @field_validator("prompt")
@@ -91,6 +101,7 @@ class ModelRunView(ModelContract):
     context_omitted: int = Field(default=0, ge=0)
     evidence: tuple[ModelReadEvidence, ...] = Field(default=(), max_length=8, repr=False)
     purpose: ConversationPurpose = "resources"
+    parent: ModelParentReference | None = None
 
 
 class ModelRunSummary(ModelContract):
@@ -120,6 +131,7 @@ class ModelConversationView(ModelContract):
     before_turn: int | None = Field(default=None, ge=1)
     can_continue: bool
     purpose: ConversationPurpose = "resources"
+    parent: ModelParentReference | None = None
 
 
 class ModelUsageView(ModelContract):

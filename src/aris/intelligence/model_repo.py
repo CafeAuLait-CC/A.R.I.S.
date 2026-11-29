@@ -146,6 +146,40 @@ class ModelRepository:
             query = query.where(row.turn_index < before)
         return tuple(self.session.scalars(query.order_by(row.turn_index.desc()).limit(5)))
 
+    def completed_count(self, owner: UUID, identifier: UUID, turn: int) -> int:
+        row = ModelRunRow
+        return (
+            self.session.scalar(
+                select(func.count())
+                .select_from(row)
+                .where(
+                    row.conversation_id == str(identifier),
+                    row.owner_id == str(owner),
+                    row.turn_index < turn,
+                    row.state == "completed",
+                    row.answer != "",
+                    *self._namespace(row),
+                )
+            )
+            or 0
+        )
+
+    def completed_turn(self, owner: UUID, identifier: UUID, turn: int) -> bool:
+        row = ModelRunRow
+        return (
+            self.session.scalar(
+                select(row.id).where(
+                    row.conversation_id == str(identifier),
+                    row.owner_id == str(owner),
+                    row.turn_index == turn,
+                    row.state == "completed",
+                    row.answer != "",
+                    *self._namespace(row),
+                )
+            )
+            is not None
+        )
+
     def completed_context(
         self, owner: UUID, identifier: UUID, turn: int
     ) -> tuple[tuple[ModelRunRow, ...], int]:
@@ -158,13 +192,16 @@ class ModelRepository:
             row.answer != "",
             *self._namespace(row),
         )
-        total = self.session.scalar(select(func.count()).select_from(row).where(*conditions)) or 0
         rows = tuple(
             self.session.scalars(
-                select(row).where(*conditions).order_by(row.turn_index.desc()).limit(16)
+                select(row)
+                .options(load_only(row.id, row.prompt, row.answer, row.turn_index))
+                .where(*conditions)
+                .order_by(row.turn_index.desc())
+                .limit(16)
             )
         )
-        return rows, total
+        return rows, self.completed_count(owner, identifier, turn)
 
     def conversation_details(self, owner: UUID, identifier: UUID) -> str | None:
         row = ModelRunRow

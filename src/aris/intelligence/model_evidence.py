@@ -35,8 +35,16 @@ class ModelReadEvidence(ModelContract):
         return self
 
 
+class ModelParentReference(ModelContract):
+    conversation_id: UUID
+    through_turn: int = Field(ge=1, le=2000, strict=True)
+    depth: int = Field(ge=1, le=8, strict=True)
+    history_turns: int = Field(ge=1, le=16000, strict=True)
+
+
 class ModelRunDetails(ModelContract):
     purpose: ConversationPurpose = "resources"
+    parent: ModelParentReference | None = None
     evidence: tuple[ModelReadEvidence, ...] = Field(default=(), max_length=8)
 
     @model_validator(mode="after")

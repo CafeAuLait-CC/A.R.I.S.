@@ -21,8 +21,14 @@ from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.intelligence.chatgpt_local import ChatGPTLocal
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
+from aris.intelligence.conversation_context import context_history
 from aris.intelligence.credential_vault import PrivateModelVault
-from aris.intelligence.model_evidence import ConversationPurpose, ModelReadEvidence, ModelRunDetails
+from aris.intelligence.model_evidence import (
+    ConversationPurpose,
+    ModelParentReference,
+    ModelReadEvidence,
+    ModelRunDetails,
+)
 from aris.intelligence.model_records import (
     ModelConnectionRow,
     ModelConversationRow,
@@ -347,6 +353,7 @@ class ModelWorkspaceService:
                 "context_omitted": row.context_omitted,
                 "evidence": details.evidence,
                 "purpose": details.purpose,
+                "parent": details.parent,
                 "state": row.state,
                 "prompt": row.prompt,
                 "answer": row.answer,
@@ -428,6 +435,7 @@ class ModelWorkspaceService:
                 before_turn=rows[3].turn_index if len(rows) > 4 else None,
                 can_continue=can_continue,
                 purpose=self.conversation_purpose(repo, owner, identifier),
+                parent=self.conversation_parent(repo, owner, identifier),
             )
 
     @staticmethod
@@ -438,6 +446,58 @@ class ModelWorkspaceService:
         if details is None:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Conversation purpose is unavailable", 503)
         return ModelRunDetails.model_validate_json(details).purpose
+
+    @staticmethod
+    def conversation_parent(
+        repo: ModelRepository, owner: UUID, identifier: UUID
+    ) -> ModelParentReference | None:
+        details = repo.conversation_details(owner, identifier)
+        if details is None:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Conversation ancestry is unavailable", 503)
+        return ModelRunDetails.model_validate_json(details).parent
+
+    def branch_parent(
+        self,
+        repo: ModelRepository,
+        owner: UUID,
+        request: AskModel,
+        connection: ModelConnectionRow,
+    ) -> tuple[ConversationPurpose, ModelParentReference]:
+        assert request.parent_conversation_id is not None and request.parent_turn is not None
+        source = repo.conversation(owner, request.parent_conversation_id)
+        if source is None:
+            raise DomainError("NOT_FOUND", "Source conversation was not found", 404)
+        if not repo.completed_turn(owner, request.parent_conversation_id, request.parent_turn):
+            raise DomainError(
+                "MODEL_CONVERSATION_CHANGED", "Choose a completed answer to branch", 409
+            )
+        if (
+            source.connection_id != connection.id
+            or source.connection_boundary != self.connection_boundary(connection)
+        ):
+            raise DomainError(
+                "MODEL_CONVERSATION_CHANGED",
+                "The source model changed; start a new conversation",
+                409,
+            )
+        purpose = self.conversation_purpose(repo, owner, request.parent_conversation_id)
+        if request.purpose is not None and request.purpose != purpose:
+            raise DomainError(
+                "MODEL_CONVERSATION_CHANGED", "A branch keeps the source purpose", 409
+            )
+        original_parent = self.conversation_parent(repo, owner, request.parent_conversation_id)
+        depth = original_parent.depth + 1 if original_parent else 1
+        if depth > 8:
+            raise DomainError(
+                "MODEL_CONVERSATION_CHANGED", "Branch depth reached; start a new conversation", 409
+            )
+        total = repo.completed_count(owner, request.parent_conversation_id, request.parent_turn + 1)
+        return purpose, ModelParentReference(
+            conversation_id=request.parent_conversation_id,
+            through_turn=request.parent_turn,
+            depth=depth,
+            history_turns=total + (original_parent.history_turns if original_parent else 0),
+        )
 
     @staticmethod
     def usable(row: ModelConnectionRow | None, owner: UUID) -> ModelConnectionRow:
@@ -472,7 +532,10 @@ class ModelWorkspaceService:
                 connection = self.usable(repo.connection(request.connection_id), owner)
                 now = self.clock()
                 if request.conversation_id is None:
+                    parent = None
                     purpose = request.purpose or "resources"
+                    if request.parent_conversation_id is not None:
+                        purpose, parent = self.branch_parent(repo, owner, request, connection)
                     conversation = ModelConversationRow(
                         id=str(uuid4()),
                         owner_id=str(owner),
@@ -493,6 +556,7 @@ class ModelWorkspaceService:
                         raise DomainError("NOT_FOUND", "Conversation was not found", 404)
                     conversation = existing
                     purpose = self.conversation_purpose(repo, owner, request.conversation_id)
+                    parent = self.conversation_parent(repo, owner, request.conversation_id)
                     if request.purpose is not None and request.purpose != purpose:
                         raise DomainError(
                             "MODEL_CONVERSATION_CHANGED",
@@ -537,7 +601,7 @@ class ModelWorkspaceService:
                     input_fingerprint=digest,
                     prompt=request.prompt,
                     answer="",
-                    result_details=ModelRunDetails(purpose=purpose).model_dump_json(
+                    result_details=ModelRunDetails(purpose=purpose, parent=parent).model_dump_json(
                         exclude_defaults=True
                     ),
                     state="pending",
@@ -623,24 +687,12 @@ class ModelWorkspaceService:
                         "MODEL_CONVERSATION_CHANGED", "Conversation model changed", 409
                     )
                 assert row.turn_index is not None
-                completed, total = repo.completed_context(
-                    owner, UUID(row.conversation_id), row.turn_index
+                parent = self.conversation_parent(repo, owner, UUID(row.conversation_id))
+                context = context_history(
+                    repo, owner, UUID(row.conversation_id), row.turn_index, parent
                 )
-                pairs = []
-                size = 0
-                for previous in completed:
-                    pair = (
-                        ModelMessage(role="user", text=previous.prompt),
-                        ModelMessage(role="assistant", text=previous.answer),
-                    )
-                    count = sum(len(message.model_dump_json().encode()) for message in pair)
-                    if size + count > 131072:
-                        break
-                    size += count
-                    pairs.append(pair)
-                history = [message for pair in reversed(pairs) for message in pair]
-                row.context_turns = len(pairs)
-                row.context_omitted = total - len(pairs)
+                history = list(context.messages)
+                row.context_turns, row.context_omitted = context.turns, context.omitted
             credential_id = UUID(connection.credential_id)
             credential = None
             if configuration.protocol != "chatgpt_responses":
@@ -738,7 +790,9 @@ class ModelWorkspaceService:
                     "TOOL_NOT_ALLOWED", "General conversations cannot use resource tools", 403
                 )
             updated = ModelRunDetails(
-                purpose=details.purpose, evidence=(*details.evidence, evidence)
+                purpose=details.purpose,
+                parent=details.parent,
+                evidence=(*details.evidence, evidence),
             )
             row.result_details = updated.model_dump_json(exclude_defaults=True)
 
