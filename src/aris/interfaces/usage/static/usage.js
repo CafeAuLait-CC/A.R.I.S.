@@ -1,23 +1,31 @@
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
-  const browserSessions = document.documentElement.dataset.memberSessions === 'true';
-  const workbench = window.arisWorkbench;
-  let portalActor = null, routePending = false, weeklyVisited = false;
-  let csrf = '';
-  let token = "", session = null, current = null, selection = null, busy = false, epoch = 0, drillParent = null;
+  const embedded = Boolean($('usage-module'));
+  let portalActor = null, navigate = null, expired = null;
+  let csrf = '', token = '', session = null, current = null, selection = null;
+  let busy = false, epoch = 0, drillParent = null, activeTab = null, staging = false;
+  let pendingMessage = null, preparedForm = null;
+  const views = new Map(), waiting = [];
   const text = (tag, value, className) => {const node = document.createElement(tag); node.textContent = value; if(className) node.className = className; return node;};
   const hours = value => (value / 3600000000).toLocaleString("zh-CN", {maximumFractionDigits:3});
   const duration = value => {const seconds = value / 1000000; return seconds >= 3600 ? `${hours(value)} 小时` : seconds >= 60 ? `${(seconds/60).toLocaleString("zh-CN",{maximumFractionDigits:2})} 分钟` : `${seconds.toLocaleString("zh-CN",{maximumFractionDigits:3})} 秒`;};
-  function message(value, error = false) {$('message').textContent = value; $('message').hidden = !value; $('message').classList.toggle('error', error);}
+  function message(value, error = false) {
+    if(staging){pendingMessage=error?[value,error]:null;return;}
+    const view=views.get(activeTab);
+    if(view && (error || !value))view.message=error?[value,error]:null;
+    $('message').textContent = value; $('message').hidden = !value; $('message').classList.toggle('error', error);}
   function lock(value) {busy = value; ['trend-back','query','export','previous','next','node','mode','range','start','end','owner','tab-records','tab-saved','saved-more','saved-report','saved-csv','saved-summary-report','saved-summary-csv','open-combined-weekly','tab-weekly','weekly-more','weekly-report','weekly-csv','combined-week-date','combined-week-query','combined-week-html','combined-week-csv','tab-group','group-report','group-csv','tab-activity'].forEach(id => $(id).disabled = value);group.setBusy(value);activity.setBusy(value);if(!value)$('node').disabled=group.active; if(!value && current){$('previous').disabled = current.offset === 0; $('next').disabled = !current.has_more;}
-    if(!value && routePending){routePending=false;queueMicrotask(()=>route());}
+    releaseWaiters();
+  }
+  function releaseWaiters() {
+    if(!busy && !staging)waiting.splice(0).forEach(resolve=>resolve());
   }
   async function request(path, body, accept="application/json") {
     const pendingEpoch = epoch;
-    const response = await fetch(`/internal/usage/${path}`, {method:'POST', cache:'no-store', credentials:browserSessions?'same-origin':'omit', headers:{Accept:accept,...(browserSessions?{'X-CSRF-Token':csrf}:{Authorization:`Bearer ${token}`}), ...(body ? {'Content-Type':'application/json'} : {})}, body:body ? JSON.stringify(body) : undefined});
+    const response = await fetch(`/internal/usage/${path}`, {method:'POST', cache:'no-store', credentials:embedded?'same-origin':'omit', headers:{Accept:accept,...(embedded?{'X-CSRF-Token':csrf}:{Authorization:`Bearer ${token}`}), ...(body ? {'Content-Type':'application/json'} : {})}, body:body ? JSON.stringify(body) : undefined, signal:AbortSignal.timeout(12000)});
     if(pendingEpoch !== epoch) throw new Error('连接已结束。');
-    if(!response.ok) {let code; try{code = (await response.json()).error.code;}catch{code = 'UNAVAILABLE';} const errors = {NOT_FOUND:path==='snapshots/read'?(body?.source==='daily_summary'?'这份日汇总已不可用。已保存的周报汇总仍可查看或下载。':'这份逐时段明细已不可用。日汇总或周报汇总仍可从上方入口查看。'):'没有找到这份已保存的记录。',PERMISSION_DENIED:'没有相应的使用记录读取权限，或凭据已失效。', VALIDATION_ERROR:'请检查日期范围与查询条件。', USAGE_REPORT_TOO_LARGE:'这份账本超出当前查询上限，请稍后再试或联系管理员。', CONFLICT:'这份查询快照暂时不可用，请重新查询。'}; throw new Error(errors[code] || '使用记录暂时不可用，请稍后重试。');}
+    if(!response.ok) {if(embedded && response.status===401)expired();let code; try{code = (await response.json()).error.code;}catch{code = 'UNAVAILABLE';} const errors = {NOT_FOUND:path==='snapshots/read'?(body?.source==='daily_summary'?'这份日汇总已不可用。已保存的周报汇总仍可查看或下载。':'这份逐时段明细已不可用。日汇总或周报汇总仍可从上方入口查看。'):'没有找到这份已保存的记录。',PERMISSION_DENIED:'没有相应的使用记录读取权限，或凭据已失效。', VALIDATION_ERROR:'请检查日期范围与查询条件。', USAGE_REPORT_TOO_LARGE:'这份账本超出当前查询上限，请稍后再试或联系管理员。', CONFLICT:'这份查询快照暂时不可用，请重新查询。'}; throw new Error(errors[code] || '使用记录暂时不可用，请稍后重试。');}
     return response;
   }
   function dates() {
@@ -27,7 +35,7 @@
     $('start').value=start;
     $('end').value=end;
   }
-  function modes() {const node = group.active ? {mine:session.nodes.some(value=>value.mine),node:session.nodes.some(value=>value.node)}:session.nodes.find(value => value.node_id === $('node').value); [...$('mode').options].forEach(option => option.disabled = !node[option.value === 'mine' ? 'mine':'node']); if($('mode').selectedOptions[0].disabled) $('mode').value = node.mine ? 'mine':'node'; $('owner-filter').hidden = activity.active || group.active || weekly.active || $('mode').value !== 'node';$('node-filter').hidden=group.active;$('node').disabled=group.active || busy;$('tab-activity').hidden=(browserSessions ? portalActor?.role!=='admin' : $('mode').value!=='node') || !session.activity_preview_nodes.includes($('node').value);['range','start','end'].forEach(id=>$(id).closest('label').hidden=activity.active);if(browserSessions)$('mode').closest('label').hidden=activity.active;}
+  function modes() {const node = group.active ? {mine:session.nodes.some(value=>value.mine),node:session.nodes.some(value=>value.node)}:session.nodes.find(value => value.node_id === $('node').value); [...$('mode').options].forEach(option => option.disabled = !node[option.value === 'mine' ? 'mine':'node']); if($('mode').selectedOptions[0].disabled) $('mode').value = node.mine ? 'mine':'node'; $('owner-filter').hidden = activity.active || group.active || weekly.active || $('mode').value !== 'node';$('node-filter').hidden=group.active;$('node').disabled=group.active || busy;$('tab-activity').hidden=(embedded ? portalActor?.role!=='admin' : $('mode').value!=='node') || !session.activity_preview_nodes.includes($('node').value);['range','start','end'].forEach(id=>$(id).closest('label').hidden=activity.active);if(embedded)$('mode').closest('label').hidden=activity.active;}
   const label = id => current.labels[id] || id;
   function clearDrill(){drillParent=null;$('trend-back').hidden=true;}
   function restoreForm(context,start,end,ownerName){
@@ -56,7 +64,7 @@
     $('trend').replaceChildren(svg); $('trend').setAttribute('aria-label',report.days.map(day=>`${day.date} ${duration(day.recorded_microseconds)}`).join('；')); $('trend-note').textContent=report.days.length > 31 ? '按日汇总，日期标签已简化显示。点击或用键盘选择某日，重新查询当天记录。' : '按所选时区的自然日汇总。点击或用键盘选择某日，重新查询当天记录。';
   }
   function render() {
-    const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; $('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count; $('segment-count').textContent=count;$('segment-label').textContent=continuous?'连续使用时段':'原始记账分段';$('segment-note').textContent=continuous?`来自 ${report.segment_count} 个原始记账分段${current.interruption_count ? ` · ${current.interruption_count} 次短间隔合并展示`:''}`:'分段数量不是任务数量';$('records-title').textContent=continuous?'连续使用记录':'逐段记录'; drawTrend(report);
+    const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; if(!staging)$('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count; $('segment-count').textContent=count;$('segment-label').textContent=continuous?'连续使用时段':'原始记账分段';$('segment-note').textContent=continuous?`来自 ${report.segment_count} 个原始记账分段${current.interruption_count ? ` · ${current.interruption_count} 次短间隔合并展示`:''}`:'分段数量不是任务数量';$('records-title').textContent=continuous?'连续使用记录':'逐段记录'; drawTrend(report);
     const occupancy=current.session_occupancy;
     $('session-summary').hidden=!occupancy;$('record-duration-label').textContent=occupancy?'会话占用时长':'已记录时长';
     if(occupancy)$('session-summary').textContent=`会话占用 ${occupancy.session_microseconds===null?'尚未完全核实':duration(occupancy.session_microseconds)} · 已核实短空档 ${duration(occupancy.retained_microseconds)}${occupancy.unverified_microseconds?` · 待核实 ${duration(occupancy.unverified_microseconds)}`:''}。原始进程驻留单独保留，未启用配额扣减。`;
@@ -68,83 +76,208 @@
   const saved = window.createSavedUsage({el:$, request, lock, message, isBusy:()=>busy,
     plansAvailable:()=>Boolean(session?.coverage_plans_available),
     summariesAvailable:()=>Boolean(session?.daily_summaries_available),
-    selection:()=>({node_id:$('node').value,mode:$('mode').value,owner_id:$('mode').value==='node' && $('owner').value ? $('owner').value:null,
-      window:{kind:'calendar',start_date:$('start').value,end_date:$('end').value,timezone:session.actor.timezone}}),
+    selection:()=>({node_id:filter('node'),mode:filter('mode'),owner_id:filter('mode')==='node'?filter('owner') || null:null,
+      window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone}}),
     timezone:()=>session.actor.timezone});
   const weekly = window.createWeeklyUsage({el:$,request,lock,message,isBusy:()=>busy,
     dailyReportsAvailable:()=>Boolean(session?.daily_weekly_reports_available),
     recordedReportsAvailable:()=>Boolean(session?.recorded_weekly_reports_available ?? session?.weekly_reports_available),
-    openSavedDay:async input=>{if(busy || !session?.saved_snapshots_available)return;$('node').value=input.node_id;$('mode').value=input.mode;if(browserSessions)history.replaceState(null,'','#saved');await tab('saved',false);await saved.openDay({id:input.id,source:input.source},{node_id:input.node_id,mode:input.mode});},
+    openSavedDay:async input=>{
+      if(busy || !session?.saved_snapshots_available)return;
+      await chooseTab('saved');
+      if(!session)return;
+      $('node').value=input.node_id;$('mode').value=input.mode;modes();
+      await saved.openDay({id:input.id,source:input.source},{node_id:input.node_id,mode:input.mode});
+    },
     plansAvailable:()=>Boolean(session?.weekly_plans_available),
-    selection:()=>({node_id:$('node').value,mode:$('mode').value,window:{kind:'calendar',start_date:$('start').value,end_date:$('end').value,timezone:session.actor.timezone}})});
+    selection:()=>({node_id:filter('node'),mode:filter('mode'),window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone}})});
   const group=window.createGroupUsage({el:$,request,lock,message,isBusy:()=>busy,
-    selection:()=>({mode:$('mode').value,window:{kind:'calendar',start_date:$('start').value,end_date:$('end').value,timezone:session.actor.timezone}})});
-  const activity=window.createActivityUsage({el:$,request,lock,message,isBusy:()=>busy,selection:()=>$('node').value,timezone:()=>session.actor.timezone});
+    selection:()=>({mode:filter('mode'),window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone}})});
+  const activity=window.createActivityUsage({el:$,request,lock,message,isBusy:()=>busy,selection:()=>filter('node'),timezone:()=>session.actor.timezone});
   const tabs=['records','saved','weekly','group','activity'];
-  async function tab(value,loadData=true){if(busy)return;if(value==='weekly' && !weeklyVisited){weeklyVisited=true;if($('range').value==='week'){$('range').value='previous_week';dates();}}clearDrill();saved.active=value==='saved';weekly.active=value==='weekly';group.active=value==='group';activity.active=value==='activity';$('results').hidden=activity.active || saved.active || weekly.active || group.active || !current;modes();
-    const view=saved.active || weekly.active?'reports':activity.active?'activity':'records';
-    const title={reports:'快照与周报',activity:'归档观测',records:'用量统计'}[view];
-    $('usage-title').textContent=title;
-    if(browserSessions)workbench.view(view);
-    for(const name of ['records','saved','weekly','group','activity'])$(`tab-${name}`).setAttribute('aria-selected',String(value===name));
-    if(!loadData)return;
-    if(activity.active)await activity.load();else if(group.active){group.refreshNodes();await group.load();}else if(weekly.active)await weekly.load();else if(saved.active)await saved.load();else{$('results').hidden=true;await load();}}
-  function chooseTab(value) {
-    if(busy)return;
-    if(browserSessions)history.replaceState(null,'',value==='records'?location.pathname:'#'+value);
-    return tab(value);
+  const sections={records:'results',saved:'saved-results',weekly:'weekly-results',group:'group-results',activity:'activity-results'};
+  const fields=['node','mode','range','start','end'];
+  function form() {
+    return {
+      values:Object.fromEntries(fields.map(id=>[id,$(id).value])),
+      owner:$('owner').value,
+      owners:[...$('owner').options],
+    };
   }
-  function route() {
-    if(!browserSessions || !session)return;
-    if(busy){routePending=true;return;}
-    let [target,query]=location.hash.slice(1).split('?',2);
-    if(target==='activity' && portalActor.role==='admin') {
-      const nodes=session.activity_preview_nodes;
-      const node=new URLSearchParams(query).get('node');
-      const selected=nodes.includes(node)?node:nodes.includes($('node').value)?$('node').value:nodes[0];
-      if(selected){$('node').value=selected;modes();}
+  function filter(id) {
+    return preparedForm?(id==='owner'?preparedForm.owner:preparedForm.values[id]):$(id).value;
+  }
+  function restore(values) {
+    fields.forEach(id=>$(id).value=values.values[id]);
+    $('owner').replaceChildren(...values.owners);
+    $('owner').value=values.owner;
+  }
+  function present(tab) {
+    const view=tab==='saved' || tab==='weekly'?'reports':tab==='activity'?'activity':'records';
+    $('usage-title').textContent={reports:'快照与周报',activity:'归档观测',records:'用量统计'}[view];
+    for(const name of tabs) {
+      $('tab-'+name).setAttribute('aria-selected',String(tab===name));
+      $(sections[name]).hidden=tab!==name || (name==='records' && !current);
     }
-    if(!tabs.includes(target) || $(`tab-${target}`).hidden)target='records';
-    return tab(target);
+    $('trend-back').hidden=tab!=='records' || !drillParent;
+    if(preparedForm){restore(preparedForm);preparedForm=null;}
+    if(session){
+      modes();
+      message(...(views.get(tab)?.message || ['']));
+    }
+    return view;
   }
-  for(const name of tabs)$(`tab-${name}`).addEventListener('click',()=>chooseTab(name));
+  function destination(hash) {
+    if(!session)return {target:'records',view:'records',ready:true};
+    const [name,query]=hash.split('?',2);
+    const requestedNode=new URLSearchParams(query).get('node');
+    const allowed=embedded && portalActor?.role!=='admin'?[]:session.activity_preview_nodes;
+    const target=tabs.includes(name) && (name==='activity'?allowed.length:!$('tab-'+name).hidden)?name:'records';
+    const archiveNode=target==='activity' && allowed.includes(requestedNode)?requestedNode:null;
+    const cached=views.get(target);
+    return {
+      target,archiveNode,allowed,
+      view:target==='saved' || target==='weekly'?'reports':target==='activity'?'activity':'records',
+      ready:Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node),
+    };
+  }
+  async function prepare(hash, stillCurrent=()=>true) {
+    while(busy || staging)await new Promise(resolve=>waiting.push(resolve));
+    if(!session || !stillCurrent())return 'records';
+    const {target,archiveNode,allowed}=destination(hash);
+    const cached=views.get(target);
+    if(activeTab===target && (!archiveNode || archiveNode===filter('node')))return target;
+    if(activeTab)views.get(activeTab).form=preparedForm || form();
+    saved.active=target==='saved';weekly.active=target==='weekly';group.active=target==='group';activity.active=target==='activity';
+    activeTab=target;
+    const base=cached?.form || form();
+    const values={...base.values};
+    if(!cached && target==='weekly' && values.range==='week'){
+      values.range='previous_week';
+      [values.start,values.end]=window.arisCalendarRange(session.actor.timezone,values.range);
+    }
+    if(target==='activity' && !allowed.includes(values.node))values.node=allowed[0];
+    const changeNode=archiveNode && archiveNode!==values.node;
+    if(changeNode)values.node=archiveNode;
+    const enabled=target==='group'?session.nodes:session.nodes.filter(node=>node.node_id===values.node);
+    const possible=enabled.some(node=>node[values.mode]);
+    if(!possible)values.mode=enabled.some(node=>node.mine)?'mine':'node';
+    preparedForm={...base,values};
+    if(cached && !changeNode)return target;
+    const operation=epoch;
+    staging=true;
+    pendingMessage=null;
+    views.set(target,{form:preparedForm,message:null});
+    try {
+      if(activity.active){
+        if(changeNode)activity.reset();
+        await activity.load();
+      }
+      else if(group.active){group.refreshNodes();await group.load();}
+      else if(weekly.active)await weekly.load();
+      else if(saved.active)await saved.load();
+      else await load();
+    } finally {
+      if(operation===epoch){
+        views.set(target,{form:preparedForm,message:pendingMessage});
+        staging=false;
+        releaseWaiters();
+      }
+    }
+    return target;
+  }
+  async function chooseTab(value) {
+    if(busy)return;
+    if(embedded)return navigate(value);
+    present(await prepare(value));
+  }
+  for(const name of tabs)$('tab-'+name).addEventListener('click',()=>chooseTab(name));
   $('open-combined-weekly').addEventListener('click',async()=>{
     await chooseTab('weekly');
     if(weekly.active)$('combined-week-date').focus();
   });
-  window.addEventListener('hashchange',route);
   async function load(offset=0, fixed=false) {
     if(activity.active)return activity.load();
     if(group.active)return group.load();
     if(weekly.active)return weekly.load();
     if(saved.active)return saved.load();
     if(busy)return;
-    if(!fixed && (!$('start').reportValidity() || !$('end').reportValidity() || $('start').value>$('end').value)){
+    if(!fixed && ((!staging && (!$('start').reportValidity() || !$('end').reportValidity())) || !filter('start') || !filter('end') || filter('start')>filter('end'))){
       message('请检查起止日期。',true);return false;
     }
     const operation=epoch;lock(true);message('正在读取使用记录…');
-    const input=fixed && selection ? {...selection,offset} : {node_id:$('node').value,mode:$('mode').value,owner_id:$('mode').value==='node' && $('owner').value ? $('owner').value:null, window:{kind:'calendar',start_date:$('start').value,end_date:$('end').value,timezone:session.actor.timezone},limit:25,offset:0,presentation:'continuous',include_sessions:session.session_occupancy_available===true};
-    try{const result=await (await request('query',input)).json();if(operation!==epoch)return false;current=result;selection={...input,window:{kind:'utc',start_at:result.report.start_at,end_at:result.report.end_at,timezone:result.report.timezone},snapshot:result.report.snapshot,offset:0,...(result.session_occupancy?{session_read_at:result.session_occupancy.as_of,session_identity_revision:result.session_occupancy.identity_revision}:{})};if(!input.owner_id){$('owner').replaceChildren(new Option('全部用户',''),...result.report.owners.map(owner=>new Option(result.labels[owner.owner_id] || owner.owner_id,owner.owner_id)));}render();message('');return true;}catch(error){if(operation!==epoch)return false;message(error.message,true);if(!fixed){$('results').hidden=true;current=null;selection=null;}return false;}finally{if(operation===epoch)lock(false);}
+    const input=fixed && selection ? {...selection,offset} : {node_id:filter('node'),mode:filter('mode'),owner_id:filter('mode')==='node'?filter('owner') || null:null, window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone},limit:25,offset:0,presentation:'continuous',include_sessions:session.session_occupancy_available===true};
+    try{const result=await (await request('query',input)).json();if(operation!==epoch)return false;current=result;selection={...input,window:{kind:'utc',start_at:result.report.start_at,end_at:result.report.end_at,timezone:result.report.timezone},snapshot:result.report.snapshot,offset:0,...(result.session_occupancy?{session_read_at:result.session_occupancy.as_of,session_identity_revision:result.session_occupancy.identity_revision}:{})};if(!input.owner_id){const owners=[new Option('全部用户',''),...result.report.owners.map(owner=>new Option(result.labels[owner.owner_id] || owner.owner_id,owner.owner_id))];if(preparedForm){preparedForm.owners=owners;preparedForm.owner='';}else $('owner').replaceChildren(...owners);}render();message('');return true;}catch(error){if(operation!==epoch)return false;message(error.message,true);if(!fixed){$('results').hidden=true;current=null;selection=null;}return false;}finally{if(operation===epoch)lock(false);}
   }
-  async function connect() {
-    if(busy)return;epoch++;const opening=epoch;lock(true);
-    token=browserSessions?'':$('credential').value.trim();$('credential').value='';
-    try{if(browserSessions){const response=await fetch('/internal/members/session',{cache:'no-store',credentials:'same-origin',headers:{'X-ARIS-Request':'usage-session'}});if(!response.ok)throw new Error('请先登录实验室工作台。');const identity=await response.json();if(opening!==epoch)return;csrf=identity.csrf_token;portalActor=identity.actor;workbench.session(portalActor);workbench.view('records');}
-      session=await (await request('session')).json();if(opening!==epoch)return;saved.active=false;saved.reset();weekly.active=false;weekly.reset();group.active=false;group.reset();activity.active=false;activity.reset();group.configure(session.nodes);
-      weekly.configureCombined(session.combined_weekly_reports_available, session.actor.timezone);
-      $('tab-saved').hidden=!session.saved_snapshots_available;$('tab-weekly').hidden=!session.weekly_reports_available;$('tab-group').hidden=!session.group_reports_available;$('tab-records').setAttribute('aria-selected','true');$('tab-saved').setAttribute('aria-selected','false');$('tab-weekly').setAttribute('aria-selected','false');$('tab-group').setAttribute('aria-selected','false');$('tab-activity').setAttribute('aria-selected','false');
-      $('node').replaceChildren(...session.nodes.map(node=>new Option(node.node_id,node.node_id)));$('identity').textContent=session.actor.display_name;
-      if(browserSessions)workbench.usage(session);
-      $('timezone').textContent=`时区 ${session.actor.timezone}`;$('connect-panel').hidden=true;$('workspace').hidden=false;modes();dates();lock(false);
-      if(browserSessions)await route();else await load();
-    }catch(error){if(opening===epoch){token='';message(error.message,true);}}finally{if(opening===epoch)lock(false);}
+  function configure(access, actor) {
+    session=access;
+    portalActor=actor;
+    $('usage-workspace').hidden=!access;
+    if(!access)return;
+    group.configure(session.nodes);
+    weekly.configureCombined(session.combined_weekly_reports_available,session.actor.timezone);
+    $('tab-saved').hidden=!session.saved_snapshots_available;
+    $('tab-weekly').hidden=!session.weekly_reports_available;
+    $('tab-group').hidden=!session.group_reports_available;
+    $('node').replaceChildren(...session.nodes.map(node=>new Option(node.node_id,node.node_id)));
+    $('identity').textContent=session.actor.display_name;
+    $('timezone').textContent='时区 '+session.actor.timezone;
+    $('range').value='week';
+    modes();dates();
   }
-  $('connect-form').addEventListener('submit',event=>{event.preventDefault();connect();});
-  function clearConnection(){clearDrill();epoch++;token='';csrf='';session=null;portalActor=null;current=null;selection=null;weeklyVisited=false;routePending=false;$('export-dialog').close();saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();lock(false);$('node-filter').hidden=false;
-    if(browserSessions)workbench.session(null);
-    $('workspace').hidden=true;$('results').hidden=true;$('connect-panel').hidden=false;$('identity').textContent='本地只读查询';message('');}
-  $('disconnect').addEventListener('click',clearConnection);
-  $('node').addEventListener('change',()=>{clearDrill();modes();activity.reset();if(activity.active && $('tab-activity').hidden)tab('records');$('owner').replaceChildren(new Option('全部用户',''));});$('mode').addEventListener('change',()=>{clearDrill();modes();activity.reset();if(activity.active && $('tab-activity').hidden)tab('records');$('owner').value='';if(group.active)group.refreshNodes();});$('range').addEventListener('change',()=>{clearDrill();dates();});['start','end'].forEach(id=>$(id).addEventListener('change',()=>{clearDrill();$('range').value='custom';}));$('query').addEventListener('click',()=>{clearDrill();load();});$('owner').addEventListener('change',()=>{clearDrill();load();});$('previous').addEventListener('click',()=>load(Math.max(0,current.offset-current.limit),true));$('next').addEventListener('click',()=>load(current.offset+current.limit,true));
+  function clearConnection() {
+    epoch++;token='';csrf='';session=null;portalActor=null;current=null;selection=null;activeTab=null;staging=false;pendingMessage=null;preparedForm=null;views.clear();
+    clearDrill();$('export-dialog').close();
+    saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();
+    $('trend').replaceChildren();$('owner-summary').replaceChildren();$('records').replaceChildren();
+    $('node').replaceChildren();$('owner').replaceChildren(new Option('全部用户',''));
+    $('start').value=$('end').value='';
+    $('usage-workspace').hidden=true;
+    for(const id of Object.values(sections))$(id).hidden=true;
+    lock(false);message('');$('identity').textContent='';
+    if(!embedded){$('connect-panel').hidden=false;$('identity').textContent='本地只读查询';}
+  }
+  if(!embedded){
+    $('connect-form').addEventListener('submit',async event=>{
+      event.preventDefault();if(busy)return;
+      if(session){
+        const credential=$('credential').value;
+        clearConnection();$('credential').value=credential;
+      }
+      const opening=++epoch;lock(true);
+      token=$('credential').value.trim();$('credential').value='';
+      try {
+        const access=await (await request('session')).json();
+        if(opening!==epoch)return;
+        configure(access,null);
+        $('connect-panel').hidden=true;
+        lock(false);
+        present(await prepare('records'));
+      } catch(error){
+        if(opening===epoch){token='';message(error.message,true);}
+      } finally {if(opening===epoch)lock(false);}
+    });
+    $('disconnect').addEventListener('click',clearConnection);
+  }
+  function updateActivityFilters() {
+    if(!activity.active)return;
+    activity.reset();
+    if($('tab-activity').hidden)chooseTab('records');
+  }
+  $('node').addEventListener('change',()=>{
+    clearDrill();modes();updateActivityFilters();
+    $('owner').replaceChildren(new Option('全部用户',''));
+  });
+  $('mode').addEventListener('change',()=>{
+    clearDrill();modes();updateActivityFilters();$('owner').value='';
+    if(group.active)group.refreshNodes();
+  });
+  $('range').addEventListener('change',()=>{clearDrill();dates();});
+  ['start','end'].forEach(id=>$(id).addEventListener('change',()=>{clearDrill();$('range').value='custom';}));
+  $('query').addEventListener('click',()=>{clearDrill();load();});
+  $('owner').addEventListener('change',()=>{clearDrill();load();});
+  $('previous').addEventListener('click',()=>load(Math.max(0,current.offset-current.limit),true));
+  $('next').addEventListener('click',()=>load(current.offset+current.limit,true));
   async function download(path,filename,success,presentation){if(!selection || busy)return;lock(true);try{const blob=await (await request(path,presentation?{...selection,presentation,include_sessions:false,session_read_at:null,session_identity_revision:null}:selection)).blob();const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message(success);}catch(error){message(error.message,true);}finally{lock(false);}}
   const exportsByFormat={
     csv:['export','aris-recorded-usage.csv','已导出当前快照的全部匹配记录。'],
@@ -166,18 +299,21 @@
     $('export-dialog').close();
     download(...exportsByFormat[format]);
   });
-  window.addEventListener('pagehide',clearConnection);
-  window.addEventListener('pageshow',event=>{if(browserSessions && event.persisted)connect();});
-  if(browserSessions){
-    $('connect-form').hidden=true;$('portal-login').hidden=false;$('disconnect').hidden=true;$('identity').hidden=true;
-    $('sign-out').addEventListener('click',async()=>{
-      const button=$('sign-out');button.disabled=true;
-      try{
-        const response=await fetch('/internal/members/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:'{}'});
-        if(!response.ok && response.status!==401)throw new Error('退出登录失败，请刷新后重试。');
-        clearConnection();location.assign('/internal/members/ui');
-      }catch(error){message(error.message,true);}finally{button.disabled=false;}
-    });
-    connect();
+  if(embedded) {
+    $('disconnect').hidden=true;$('identity').hidden=true;
+    window.arisUsage={
+      configure(identity,go,onExpired){
+        navigate=go;expired=onExpired;csrf=identity.csrf_token;
+        configure(identity.usage_access,identity.actor);
+        if(!session)message(identity.usage_unavailable?'暂时无法读取用量权限。请稍后重试。':'当前账号没有用量读取权限。',true);
+      },
+      prepare,
+      destination,
+      present,
+      close(){ $('export-dialog').close(); },
+      clear:clearConnection,
+    };
+  } else {
+    window.addEventListener('pagehide',clearConnection);
   }
 })();

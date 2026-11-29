@@ -1,4 +1,3 @@
-from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Request
@@ -9,10 +8,16 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from aris.core.contracts import DomainError
 from aris.interfaces.commands.api import authorization, bounded_input
 from aris.interfaces.usage.activity_service import ActivityPreviewInput, activity_usage
+from aris.interfaces.usage.assets import ASSETS, usage_dependencies
 from aris.interfaces.usage.group_service import GroupUsageInput, group_usage
 from aris.interfaces.usage.reporting_history import ReportingHistoryInput, reporting_history
 from aris.interfaces.usage.sampling_history import SamplingHistoryInput, sampling_history
-from aris.interfaces.usage.saved_service import SavedUsageQuery, SavedUsageRead, saved_usage
+from aris.interfaces.usage.saved_service import (
+    SavedCoveragePlanQuery,
+    SavedUsageQuery,
+    SavedUsageRead,
+    saved_usage,
+)
 from aris.interfaces.usage.service import UsageHistoryInput, UsageHistorySurface
 from aris.interfaces.usage.weekly_service import (
     CombinedWeeklyUsageRead,
@@ -23,9 +28,8 @@ from aris.interfaces.usage.weekly_service import (
     weekly_usage,
 )
 from aris.interfaces.web_paths import INTERNAL_PATHS, BrowserPaths
-from aris.interfaces.workbench import page_shell, script, stylesheet
+from aris.interfaces.workbench import script, stylesheet
 
-ASSETS = Path(__file__).with_name("static")
 PAGE_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -41,7 +45,13 @@ class ActivityReadInput(
     pass
 
 
-def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PATHS) -> APIRouter:
+class SavedQueryInput(RootModel[SavedUsageQuery | SavedCoveragePlanQuery]):
+    pass
+
+
+def build_router(
+    service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PATHS, *, embedded: bool = False
+) -> APIRouter:
     router = APIRouter(tags=["recorded-usage"])
 
     if service.activity is not None:
@@ -172,7 +182,7 @@ def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PA
         selection = (
             await bounded_input(request, SavedUsageRead)
             if route != "query"
-            else await bounded_input(request, SavedUsageQuery)
+            else (await bounded_input(request, SavedQueryInput)).root
         )
         accept = request.headers.get("accept", "application/json").split(";", 1)[0].strip()
         output: Literal["json", "html", "csv"] = (
@@ -264,15 +274,11 @@ def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PA
             },
         )
 
-    @router.get(paths.usage_page, response_class=HTMLResponse)
     def page() -> HTMLResponse:
-        html = (ASSETS / "index.html").read_text()
-        browser_sessions = getattr(service.authenticator, "browser_sessions", False)
-        if browser_sessions:
-            html = html.replace("<html ", '<html data-member-sessions="true" ', 1)
-        return HTMLResponse(
-            paths.render(page_shell(html, enabled=browser_sessions)), headers=PAGE_HEADERS
-        )
+        return HTMLResponse(paths.render((ASSETS / "index.html").read_text()), headers=PAGE_HEADERS)
+
+    if not embedded:
+        router.add_api_route(paths.usage_page, page, methods=["GET"], response_class=HTMLResponse)
 
     @router.get(paths.usage_assets + "/{name}")
     def asset(
@@ -288,10 +294,12 @@ def build_router(service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PA
         ],
     ) -> Response:
         source = (ASSETS / name).read_text()
-        if name == "usage.css":
+        if name == "usage.css" and not embedded:
             source = stylesheet() + "\n" + source
         elif name == "usage.js":
-            source = script() + "\n" + source
+            source = usage_dependencies() + "\n" + source
+            if not embedded:
+                source = script() + "\n" + source
         return Response(
             paths.render(source),
             headers=PAGE_HEADERS,

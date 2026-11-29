@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from pydantic import AwareDatetime, Field, SecretStr
+from pydantic import AwareDatetime, Field, SecretStr, ValidationError
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -212,11 +212,11 @@ class LoginSessionService:
         try:
             with self.sessions() as session, session.no_autoflush:
                 repo = LoginRepository(session)
-                stored = repo.current(secret_digest(raw), self.now())
-                if stored is None:
+                current = repo.current_identity(secret_digest(raw), self.now(), self.namespace)
+                if current is None:
                     raise authentication_required()
-                identity = repo.login_identity(stored.user_id, self.namespace)
-                if identity is None or identity.id != stored.identity_id:
+                stored, identity, credential, user = current
+                if identity.id != stored.identity_id:
                     raise authentication_required()
                 subject = ExternalSubject(
                     provider=identity.provider,
@@ -226,11 +226,10 @@ class LoginSessionService:
                 if stored.credential_generation is None:
                     if (
                         self.legacy.get(stored.credential_digest) != subject
-                        or repo.user_credential(stored.user_id) is not None
+                        or credential is not None
                     ):
                         raise authentication_required()
                 else:
-                    credential = repo.user_credential(stored.user_id)
                     if (
                         credential is None
                         or credential.disabled_at is not None
@@ -248,9 +247,14 @@ class LoginSessionService:
                     or not hmac.compare_digest(stored.csrf_digest, secret_digest(csrf))
                 ):
                     raise DomainError("PERMISSION_DENIED", "The page token is invalid", 403)
-                principal = self.access.resolve_external_in_transaction(session, subject)
-                if principal is None:
-                    raise authentication_required()
+                try:
+                    principal = UserPrincipal(
+                        user_id=user.id, display_name=user.display_name, timezone=user.timezone
+                    )
+                except ValidationError:
+                    raise DomainError(
+                        "DEPENDENCY_UNAVAILABLE", "Identity configuration is invalid", 503
+                    ) from None
                 return CurrentSession(
                     principal=principal,
                     subject=subject,

@@ -152,7 +152,9 @@ def window():
     }
 
 
-def test_browser_cookie_restores_without_reentering_credential_and_logout_revokes(portal):
+def test_browser_cookie_restores_without_reentering_credential_and_logout_revokes(
+    portal, monkeypatch
+):
     app, components, _, _ = portal
     assert set(components.worker.commands.commands) == {
         "identity.manage_members",
@@ -183,6 +185,8 @@ def test_browser_cookie_restores_without_reentering_credential_and_logout_revoke
         usage_page = client.get("/internal/usage/ui")
         assert usage_page.status_code == 200
         assert 'data-member-sessions="true"' in usage_page.text
+        assert usage_page.text == client.get("/internal/members/ui").text
+        assert 'id="connect-panel"' not in usage_page.text
         heading = usage_page.text.split("</header>", 1)[0]
         assert 'id="workbench-nav"' in heading
         assert 'href="/internal/members/ui#profile"' in heading
@@ -196,6 +200,17 @@ def test_browser_cookie_restores_without_reentering_credential_and_logout_revoke
         assert client.get("/internal/members/session").status_code == 401
         with pytest.raises(DomainError):
             components.portal.login.current(token)
+        login(client)
+        current_token = client.cookies[COOKIE]
+        summary = components.portal.accounts.summary
+
+        def revoked_during_navigation(user_id):
+            result = summary(user_id)
+            components.portal.login.logout(current_token)
+            return result
+
+        monkeypatch.setattr(components.portal.accounts, "summary", revoked_during_navigation)
+        assert client.get("/internal/members/session").status_code == 401
 
 
 def test_cookie_requests_require_exact_origin_csrf_and_one_credential(portal):

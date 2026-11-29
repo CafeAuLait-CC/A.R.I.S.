@@ -31,5 +31,5 @@ window.createGroupUsage=function({el,request,lock,message,isBusy,selection}){
   }
   async function download(kind){if(!displayed || isBusy())return;const ticket=version,input=displayed;lock(true);try{const blob=await (await request(`groups/${kind}`,input)).blob();if(ticket!==version)return;const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`aris-selected-node-summary.${kind==='report' ? 'html':'csv'}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message('已导出当前显示节点的固定快照汇总。');}catch(error){if(ticket===version)message(error.message,true);}finally{if(ticket===version)lock(false);}}
   el('group-report').addEventListener('click',()=>download('report'));el('group-csv').addEventListener('click',()=>download('csv'));
-  return{get active(){return active;},set active(value){active=value;el('group-results').hidden=!value;},configure(values){nodes=values;},refreshNodes,load,reset,setBusy};
+  return{get active(){return active;},set active(value){active=value;},configure(values){nodes=values;},refreshNodes,load,reset,setBusy};
 };

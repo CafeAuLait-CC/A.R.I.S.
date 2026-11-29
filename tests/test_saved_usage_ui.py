@@ -153,8 +153,10 @@ def test_saved_list_keyset_paging_and_detail_share_authorization_without_writing
     )
 
 
-def test_opt_in_plan_summary_preserves_default_snapshot_response_and_cannot_choose_ids(saved_ui):
-    state, client, surface, _, _, _ = saved_ui
+def test_opt_in_plan_summary_preserves_default_snapshot_response_and_cannot_choose_ids(
+    saved_ui, monkeypatch
+):
+    state, client, surface, _, _, ids = saved_ui
     assert not client.post("/internal/usage/session", headers=HEADERS).json()[
         "coverage_plans_available"
     ]
@@ -176,6 +178,29 @@ def test_opt_in_plan_summary_preserves_default_snapshot_response_and_cannot_choo
     )
     assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
     assert response.json()["snapshots"] == default and response.json()["plans"]["items"] == []
+
+    def no_snapshot_listing(*args, **kwargs):
+        pytest.fail("Plan-only reads must not query saved statistics")
+
+    monkeypatch.setattr(surface.saved_windows, "list_in_transaction", no_snapshot_listing)
+    plans = client.post(
+        "/internal/usage/snapshots/query",
+        headers=HEADERS,
+        json={"plans_only": True, "node_id": "node-a", "mode": "node"},
+    )
+    assert plans.status_code == 200
+    actual, expected = plans.json(), response.json()["plans"]
+    actual.pop("read_at")
+    expected.pop("read_at")
+    assert actual == expected
+    assert (
+        client.post(
+            "/internal/usage/snapshots/query",
+            headers=HEADERS,
+            json={"plans_only": True, "node_id": "node-b", "mode": "node"},
+        ).status_code
+        == 403
+    )
     assert (
         client.post(
             "/internal/usage/snapshots/query",
@@ -185,6 +210,16 @@ def test_opt_in_plan_summary_preserves_default_snapshot_response_and_cannot_choo
         == 422
     )
     assert counts(state.service) == before
+    with state.service.sessions.begin() as session:
+        session.execute(delete(RoleBinding).where(RoleBinding.id == ids["binding"]))
+    assert (
+        client.post(
+            "/internal/usage/snapshots/query",
+            headers=HEADERS,
+            json={"plans_only": True, "node_id": "node-a", "mode": "node"},
+        ).status_code
+        == 403
+    )
 
 
 def test_saved_reports_and_csv_preserve_exact_snapshot_quality_and_safe_labels(saved_ui):

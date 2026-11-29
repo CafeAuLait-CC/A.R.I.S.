@@ -71,6 +71,31 @@ class LoginRepository:
             )
         )
 
+    def current_identity(
+        self, digest: str, now: datetime, namespace: IdentityNamespace
+    ) -> tuple[LoginSession, ExternalIdentity, LoginCredential | None, User] | None:
+        """One current snapshot, including ambiguous namespace identity detection."""
+        rows = self.session.execute(
+            select(LoginSession, ExternalIdentity, LoginCredential, User)
+            .join(User, User.id == LoginSession.user_id)
+            .join(ExternalIdentity, ExternalIdentity.user_id == User.id)
+            .outerjoin(LoginCredential, LoginCredential.user_id == User.id)
+            .where(
+                LoginSession.token_digest == digest,
+                LoginSession.revoked_at.is_(None),
+                LoginSession.expires_at > now,
+                User.status == "active",
+                ExternalIdentity.provider == namespace.provider,
+                ExternalIdentity.namespace == namespace.namespace,
+            )
+            .limit(2)
+            .execution_options(populate_existing=True)
+        ).all()
+        if len(rows) != 1:
+            return None
+        stored, identity, credential, user = rows[0]
+        return stored, identity, credential, user
+
     def revoke_user(self, user_id: str, now: datetime, *, credential: bool = False) -> None:
         self.session.execute(
             update(LoginSession)

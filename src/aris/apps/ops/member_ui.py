@@ -131,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "A migrated persistent database is required", 503
             )
-        engine = build_engine(settings.database_url)
+        engine = build_engine(settings.database_url, pool_size=1 if args.worker else 4)
         check_database(engine)
         components = build_member_components(
             session_factory(engine), settings, slack, config.members, live_preview_origin=preview

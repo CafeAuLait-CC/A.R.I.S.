@@ -5,12 +5,27 @@
   <meta name="theme-color" content="#f2f5f7">
   <title>A.R.I.S. · 实验室工作台</title>
   <link rel="stylesheet" href="/internal/members/ui/assets/members.css">
+  <link rel="stylesheet" href="/internal/usage/ui/assets/usage.css">
+  <script src="/internal/usage/ui/assets/usage.js" defer></script>
   <script src="/internal/members/ui/assets/members.js" defer></script>
 </head>
 <body>
 <!-- workbench-open -->
 <main>
-  <section id="login-panel" class="login-panel" aria-labelledby="login-title">
+  <div id="workbench-startup" class="workbench-startup">
+    <p id="workbench-startup-status" role="status">正在打开实验室工作台…</p>
+    <button id="workbench-retry" class="quiet" type="button" hidden>重试</button>
+    <noscript>请启用 JavaScript 以使用实验室工作台。</noscript>
+  </div>
+  <section id="workbench-loading" aria-labelledby="workbench-loading-title" hidden>
+    <h1 id="workbench-loading-title"></h1>
+    <div class="workbench-startup" role="status" aria-live="polite">
+      <span class="workbench-spinner" aria-hidden="true"></span>
+      <p id="workbench-loading-message">正在加载…</p>
+      <button id="workbench-loading-retry" class="quiet" type="button" hidden>重试</button>
+    </div>
+  </section>
+  <section id="login-panel" class="login-panel" aria-labelledby="login-title" hidden>
     <div class="auth-main">
       <a class="aris-brand" href="/internal/members/ui"><span class="aris-mark" aria-hidden="true">A</span><span><strong>A.R.I.S.</strong><small>实验室工作台</small></span></a>
       <div class="auth-content" lang="en">
@@ -31,7 +46,10 @@
     <section id="members-panel" aria-labelledby="members-title" hidden>
       <header class="workbench-page-heading members-heading">
         <div><h1 id="members-title">成员管理</h1><p>管理 Slack 成员登记、账户状态和 Linux 用户名映射。</p></div>
-        <button id="add-member" type="button"><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加成员</button>
+        <div class="members-actions">
+          <button id="refresh-members" class="quiet" type="button">刷新名单</button>
+          <button id="add-member" type="button"><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加成员</button>
+        </div>
       </header>
       <div class="member-tabs" role="tablist" aria-label="成员名单">
         <button id="members-registered" type="button" role="tab" aria-selected="true" aria-controls="member-results">A.R.I.S. 成员</button>
@@ -172,6 +190,7 @@
       </div>
     </section>
   </section>
+  <!-- usage-module -->
 </main>
 <!-- workbench-close -->
 <dialog id="gpu-dialog" class="drawer" aria-labelledby="gpu-title">

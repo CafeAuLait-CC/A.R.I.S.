@@ -172,5 +172,5 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
   el('saved-summary-report').addEventListener('click',()=>download('html'));el('saved-summary-csv').addEventListener('click',()=>download('csv'));
   el('saved-more').addEventListener('click',()=>load(true));
   el('saved-report').addEventListener('click',()=>download('html'));el('saved-csv').addEventListener('click',()=>download('csv'));
-  return {get active(){return active;},set active(value){active=value;el('saved-results').hidden=!value;},load,reset,openDay:open};
+  return {get active(){return active;},set active(value){active=value;},load,reset,openDay:open};
 };

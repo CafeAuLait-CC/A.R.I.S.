@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Literal
@@ -28,6 +29,8 @@ from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE, OwnQuotaSurf
 from aris.interfaces.members.service import GeneralQuery, MemberPortalSurface
 from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE, WorkspaceReader
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicySurface
+from aris.interfaces.usage.assets import usage_module
+from aris.interfaces.usage.service import UsageSession
 from aris.interfaces.web_paths import INTERNAL_PATHS, BrowserPaths
 from aris.interfaces.workbench import page_shell, stylesheet
 
@@ -248,43 +251,61 @@ def build_router(
         raw = cookie(request)
         view = await run_in_threadpool(surface.login.current, raw)
         identity = await run_in_threadpool(surface.members.identity, view.subject)
-        booking = await run_in_threadpool(surface.booking_access, identity.user_id)
+        actor = ActorContext(actor_id=identity.user_id, request_id=request.state.request_id)
+        reads = asyncio.Semaphore(4)
+
+        async def read[Result](operation: Callable[..., Result], *args: object) -> Result:
+            async with reads:
+                return await run_in_threadpool(operation, *args)
+
+        async def usage_permissions() -> tuple[UsageSession | None, bool]:
+            try:
+                return await read(surface.usage.session_for_subject, view.subject), False
+            except DomainError as error:
+                if error.code not in {"PERMISSION_DENIED", "DEPENDENCY_UNAVAILABLE"}:
+                    raise
+                return None, error.code == "DEPENDENCY_UNAVAILABLE"
+
+        navigation, account = await asyncio.gather(
+            asyncio.gather(
+                read(surface.booking_access, identity.user_id),
+                usage_permissions(),
+                read(own_quota.nodes, actor) if own_quota else asyncio.sleep(0, result=()),
+                read(policy_workspace.available, actor)
+                if policy_workspace
+                else asyncio.sleep(0, result=False),
+                read(surface.can_read_reservations, identity.user_id)
+                if workspace_reader
+                else asyncio.sleep(0, result=False),
+                read(surface.reservation_actions, identity.user_id),
+            ),
+            read(surface.accounts.summary, identity.user_id),
+        )
+        booking, usage_state, quota_nodes, policy_available, reservations, actions = navigation
+        current = await run_in_threadpool(surface.login.current, raw)
+        if current.subject != view.subject or current.principal.user_id != identity.user_id:
+            raise authentication_required()
+        usage_access, usage_unavailable = usage_state
         return JSONResponse(
             {
                 "actor": identity.model_dump(mode="json"),
                 "csrf_token": view.csrf.get_secret_value(),
                 "expires_at": view.expires_at.isoformat(),
+                "usage_access": usage_access.model_dump(mode="json") if usage_access else None,
+                "usage_unavailable": usage_unavailable,
                 "nodes": list(surface.node_ids),
                 "workspace_namespace": surface.members.administration.namespace.namespace,
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
                 "workspace_overview_available": workspace_reader is not None,
-                "own_quota_nodes": list(
-                    await run_in_threadpool(
-                        own_quota.nodes,
-                        ActorContext(
-                            actor_id=identity.user_id, request_id=request.state.request_id
-                        ),
-                    )
-                )
-                if own_quota is not None
-                else [],
-                "policy_workspace_available": policy_workspace is not None
-                and await run_in_threadpool(
-                    policy_workspace.available,
-                    ActorContext(actor_id=identity.user_id, request_id=request.state.request_id),
-                ),
-                "reservation_history_available": workspace_reader is not None
-                and await run_in_threadpool(surface.can_read_reservations, identity.user_id),
-                "reservation_actions": await run_in_threadpool(
-                    surface.reservation_actions, identity.user_id
-                ),
+                "own_quota_nodes": list(quota_nodes),
+                "policy_workspace_available": policy_available,
+                "reservation_history_available": reservations,
+                "reservation_actions": actions,
                 "reservation_booking": booking.model_dump(mode="json") if booking else None,
                 "retention_status_available": surface.retention_status is not None
                 and identity.role == "admin",
-                "account": (
-                    await run_in_threadpool(surface.accounts.summary, identity.user_id)
-                ).model_dump(mode="json"),
+                "account": account.model_dump(mode="json"),
             },
             headers=PAGE_HEADERS,
         )
@@ -397,9 +418,17 @@ def build_router(
         return JSONResponse(result.model_dump(mode="json"), headers=PAGE_HEADERS)
 
     @router.get(paths.home, response_class=HTMLResponse)
+    @router.get(paths.usage_page, response_class=HTMLResponse)
     def page() -> HTMLResponse:
-        html = paths.render(page_shell((ASSETS / "index.html").read_text()))
-        html = html.replace("<html ", f'<html data-cancel-path="{paths.cancel}" ', 1)
+        html = (ASSETS / "index.html").read_text()
+        html = html.replace(
+            "<!-- usage-module -->",
+            f'<section id="usage-module" class="usage-surface" hidden>{usage_module()}</section>',
+            1,
+        )
+        html = paths.render(page_shell(html)).replace(
+            "<html ", f'<html data-cancel-path="{paths.cancel}" data-member-sessions="true" ', 1
+        )
         return HTMLResponse(
             html,
             headers={

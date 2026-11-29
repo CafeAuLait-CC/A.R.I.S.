@@ -4,25 +4,20 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>使用记录 · ARIS</title>
   <link rel="stylesheet" href="/internal/usage/ui/assets/usage.css">
-  <script src="/internal/usage/ui/assets/usage-saved.js" defer></script>
-  <script src="/internal/usage/ui/assets/usage-weekly.js" defer></script>
-  <script src="/internal/usage/ui/assets/usage-group.js" defer></script>
-  <script src="/internal/usage/ui/assets/usage-hardware-chart.js" defer></script>
-  <script src="/internal/usage/ui/assets/usage-hardware.js" defer></script>
-  <script src="/internal/usage/ui/assets/usage-activity.js" defer></script>
   <script src="/internal/usage/ui/assets/usage.js" defer></script>
 </head>
-<body>
-<!-- workbench-open -->
-<main>
+<body class="usage-standalone">
+<main class="usage-surface">
+<!-- usage-content -->
   <header class="page-head"><div><h1 id="usage-title">用量统计</h1></div><div class="page-actions"><span id="identity" class="identity">本地只读查询</span></div></header>
+  <!-- standalone-connect -->
   <section id="connect-panel" class="panel connect-panel" aria-labelledby="connect-title">
     <div><h2 id="connect-title">连接使用记录</h2><p>使用你的开发访问凭据。凭据仅保留在当前页面内存中。</p></div>
     <form id="connect-form"><label for="credential" class="sr-only">开发访问凭据</label><input id="credential" type="password" autocomplete="off" placeholder="开发访问凭据" required><button type="submit">连接</button></form>
-    <a id="portal-login" href="/internal/members/ui" hidden>前往实验室工作台登录</a>
   </section>
+  <!-- standalone-connect-end -->
   <div id="message" role="status" aria-live="polite" hidden></div>
-  <section id="workspace" hidden>
+  <section id="usage-workspace" hidden>
     <section class="panel filters" aria-label="查询条件">
       <div class="filter-row">
         <label id="node-filter">节点<select id="node"></select></label>
@@ -212,8 +207,6 @@
       </div>
     </section>
   </section>
-</main>
-<!-- workbench-close -->
 <dialog id="export-dialog" aria-labelledby="export-title">
   <h2 id="export-title">导出用量</h2>
   <p id="export-scope"></p>
@@ -227,4 +220,6 @@
     <div class="export-actions"><button class="secondary" id="cancel-export" type="button">取消</button><button type="submit">下载</button></div>
   </form>
 </dialog>
+<!-- usage-content-end -->
+</main>
 </body></html>

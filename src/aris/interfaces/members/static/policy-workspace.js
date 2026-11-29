@@ -103,9 +103,10 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
       for(const button of $('policy-versions').querySelectorAll('button'))button.setAttribute('aria-pressed',String(Number(button.dataset.version)===source.source.metadata.version));
       $('policy-samples').hidden=!access.can_approve;$('policy-approve').hidden=!access.can_approve;
       $('policy-publication').hidden=!access.can_publish;
-      if(access.can_approve)await Promise.all([loadSamples(token,epoch),loadApprovals(token,epoch)]);
-      if(!valid(token,epoch))return;
-      await preparePublication(token,epoch);
+      await Promise.all([
+        ...(access.can_approve?[loadSamples(token,epoch),loadApprovals(token,epoch)]:[]),
+        preparePublication(token,epoch),
+      ]);
       if(valid(token,epoch))message('');
     } catch(error) {
       if(valid(token,epoch)){if(error.status===401 || error.status===403)clear();message(errorText(error),true);}
@@ -177,12 +178,12 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
     const spec=data.selected.source.spec;
     if(spec.quota.scope!=='per_node'){$('policy-approval-note').textContent='当前工作台支持按节点分别设置的使用额度。';return;}
     const end=new Date().toISOString(),start=new Date(Date.now()-30*86400000).toISOString();
-    for(const quota of spec.quota.node_limits) {
+    async function loadNode(quota,index) {
       if(!valid(token,epoch))return;
       const node=quota.node_id,card=text('section',undefined,'policy-sample-node');card.append(text('h3',node));$('policy-sample-nodes').append(card);
-      if(!data.access.nodes.includes(node)){card.append(text('p','当前账号无权读取此节点的本人样本。','muted small'));continue;}
+      if(!data.access.nodes.includes(node)){card.append(text('p','当前账号无权读取此节点的本人样本。','muted small'));return;}
       const [windows,records]=await Promise.all([read('windows',{node_id:node,start_at:start,end_at:end,limit:16}),read('history_records',{...sourceQuery(),node_id:node,limit:8})]);if(!valid(token,epoch))return;
-      const record=text('select'),recordId='policy-record-'+data.nodes.size;record.id=recordId;record.setAttribute('aria-label',node+' 已保存审核样本');record.append(new Option('请选择已保存的审核样本',''),...records.items.map(item=>new Option('保存于 '+moment(item.created_at),item.id)));if(records.items.length)record.value=records.items[0].id;
+      const record=text('select'),recordId='policy-record-'+index;record.id=recordId;record.setAttribute('aria-label',node+' 已保存审核样本');record.append(new Option('请选择已保存的审核样本',''),...records.items.map(item=>new Option('保存于 '+moment(item.created_at),item.id)));if(records.items.length)record.value=records.items[0].id;
       const label=text('label','已保存审核样本');label.htmlFor=recordId;label.append(record);card.append(label);
       const details=text('details'),summary=text('summary','从统计快照保存新样本'),choices=text('select');choices.setAttribute('aria-label',node+' 统计快照');choices.append(new Option('选择一份固定统计快照',''),...windows.items.map(item=>new Option(dateRange(item),item.selection.snapshot_id)));
       const save=text('button','核对并保存样本','quiet');save.type='button';details.append(summary,choices,save);if(!windows.items.length)details.append(text('p','这个范围没有本人可用的固定统计快照。','muted small'));card.append(details);
@@ -190,6 +191,11 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
       record.addEventListener('change',()=>prepareApproval(version,session().epoch));
       save.addEventListener('click',()=>prepareSample(entry));
       if(windows.next_cursor) {const more=text('button','更早统计样本','quiet');more.type='button';more.addEventListener('click',()=>moreWindows(entry,more));details.append(more);}
+    }
+    // At most two nodes / four independent requests in flight.
+    for(let offset=0;offset<spec.quota.node_limits.length;offset+=2) {
+      await Promise.all(spec.quota.node_limits.slice(offset,offset+2).map((quota,index)=>loadNode(quota,offset+index)));
+      if(!valid(token,epoch))return;
     }
     if(valid(token,epoch))await prepareApproval(token,epoch);
   }

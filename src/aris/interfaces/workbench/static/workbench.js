@@ -65,6 +65,15 @@
       if (!actor) {this.usage(null);this.policy(false);}
     },
     policy(available) {$('workbench-policy').hidden=!available;},
+    reportTab(tab) {$('reports-nav').hash=tab;},
+    pending(loading) {
+      $('workbench-progress').hidden=!loading;
+      if(loading)$('workbench-error').hidden=true;
+    },
+    error(message) {
+      $('workbench-error').textContent=message;
+      $('workbench-error').hidden=!message;
+    },
     usage(access) {
       const reports = $('reports-nav');
       reports.hidden = !(access?.saved_snapshots_available || access?.weekly_reports_available);

@@ -14,20 +14,22 @@ class Element {
   showModal(){this.open=true;}
   close(){this.open=false;}
   focus(){}
+  reset(){}
 }
 const settle=async()=>{for(let i=0;i<3;i++)await new Promise(setImmediate);};
 async function page(layout,options={}) {
   const elements=new Map([...layout.html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map(match=>[match[1],new Element()]));
   const calls=[],timers=new Map();let timerID=0;
   const control={submitted:0,confirmed:0,cancelled:0,phase:'awaiting_confirmation',...options};
-  const session=()=>({actor:{user_id:'operator',display_name:'Operator',email:'operator@example.test',role:'admin',timezone:'UTC',directory_revision:2},account:{username:null,password_ready:false},nodes:['node-a'],workspace_namespace:'TDEMO',csrf_token:'fixture-csrf',slack_roster_available:false});
+  const session=()=>({actor:{user_id:'operator',display_name:'Operator',email:'operator@example.test',role:'admin',timezone:'UTC',directory_revision:2},account:{username:null,password_ready:false},nodes:['node-a'],workspace_namespace:'TDEMO',csrf_token:'fixture-csrf',slack_roster_available:Boolean(control.slackAvailable)});
   const response=(data,status=200)=>({ok:status>=200 && status<300,status,json:async()=>structuredClone(data)});
   const fetch=async(path,request={})=>{
     calls.push({path,...request});
     if(path===layout.account+'/session')return control.signedOut?response({error:{message:'Please sign in to continue'}},401):response(session());
     if(path===layout.account+'/login')return response({error:{message:'Please sign in to continue'}},401);
     if(path===layout.account+'/invitation')return response({challenge_id:'fixture-challenge',expires_in:600,message:'Check Slack for your invitation code.'});
-    if(path===layout.account+'/directory')return response({directory:{namespace:{namespace:'TDEMO'},revision:2,next_cursor:null,members:[]},access:[]});
+    if(path===layout.account+'/directory')return response({directory:{namespace:{namespace:'TDEMO'},revision:2,next_cursor:JSON.parse(request.body).after?null:'second-page',members:[]},access:[]});
+    if(path===layout.account+'/slack-members')return response({roster:{revision:2,next_cursor:'slack-page',members:[]},access:[]});
     if(path===layout.commands){
       control.submitted++;const payload=JSON.parse(request.body);control.command=payload.command;control.parameters=structuredClone(payload.parameters);
       if(control.blockSubmit)await new Promise(resolve=>control.release=resolve);
@@ -46,9 +48,16 @@ async function page(layout,options={}) {
     throw new Error('Unexpected fixture request '+path);
   };
   const document={documentElement:{dataset:{cancelPath:layout.cancel}},getElementById:id=>elements.get(id),createElement:tag=>new Element(tag),querySelectorAll:()=>[],addEventListener(){}};
-  const context=vm.createContext({document,window:{location:{hash:'#profile'},addEventListener(){}},fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,Intl,Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
+  const location=new URL('https://testserver'+(layout.account==='/account'?'/':'/internal/members/ui')+'#profile');
+  const window={location,history:{pushState(_data,_unused,url){location.href=url.href;}},addEventListener(){}};
+  if(options.usage) {
+    elements.set('usage-module',new Element());
+    elements.get('usage-module').hidden=true;
+    window.arisUsage=options.usage;
+  }
+  const context=vm.createContext({document,window,URL,fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,Intl,Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
   vm.runInContext(layout.workbench,context);
-  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate};\n})();'),context);
+  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate,navigate,load,applySavedChanges};\n})();'),context);
   await settle();const hooks=context.testHooks,$=id=>elements.get(id);
   const begin=()=>hooks.begin('identity.edit_own_profile',{expected_revision:2,profile:{display_name:'Updated',timezone:'UTC',email:'draft@example.test'}},new Set());
   const beginMember=()=>{
@@ -56,7 +65,7 @@ async function page(layout,options={}) {
     hooks.begin('identity.manage_members',{expected_revision:2,reason:'Fixture update',changes:[{type:'edit_member',user_id:'member-id',profile:{display_name:'Updated member',timezone:'UTC',email:null}}]},new Set(['UMEMBER']));
   };
   const tick=async()=>{const next=[...timers].sort((a,b)=>a[1].delay-b[1].delay)[0];assert(next,'result follows automatically');timers.delete(next[0]);next[1].fn();await settle();};
-  return {hooks,$,begin,beginMember,tick,calls,control};
+  return {hooks,$,begin,beginMember,tick,calls,control,location};
 }
 let checks=0;
 for(const layout of layouts){
@@ -140,5 +149,70 @@ for(const layout of layouts){
     assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);
     assert(p.$('review-status').textContent.includes('Changes were not saved.'));checks++;
   }
+  {
+    const p=await page(layout,{slackAvailable:true});
+    const count=source=>p.calls.filter(call=>call.path===layout.account+'/'+source).length;
+    await p.hooks.load('registered');
+    p.$('filter').value='kept-search';p.$('active-only').checked=false;
+    await p.hooks.load('slack');
+    p.$('filter').value='slack-search';
+    await p.hooks.load('registered');
+    assert.equal(count('directory'),1);
+    assert.equal(count('slack-members'),1);
+    assert.equal(p.$('filter').value,'kept-search');
+    assert.equal(p.$('active-only').checked,false);
+    assert.equal(p.hooks.state.next,'second-page');
+    await p.hooks.load('registered',true);
+    assert.equal(JSON.parse(p.calls.at(-1).body).after,'second-page');
+    await p.hooks.load('slack');
+    assert.equal(p.$('filter').value,'slack-search');
+    assert.equal(p.hooks.state.next,'slack-page');
+    await p.hooks.load('registered');
+    assert.equal(p.hooks.state.next,null);
+    assert.equal(count('directory'),2);
+    await p.hooks.load('registered',false,true);
+    assert.equal(count('directory'),3,'manual refresh reads the current source once');
+    await p.hooks.applySavedChanges({command:'identity.manage_members',selected:new Set()});
+    assert.equal(count('directory'),4,'a saved change refreshes the visible source once');
+    await p.hooks.load('registered');
+    assert.equal(count('directory'),4);
+    await p.hooks.load('slack');
+    assert.equal(count('slack-members'),2,'saved changes invalidate the other source');
+    await p.hooks.load('registered');await p.hooks.load('slack');
+    assert.equal(count('directory'),4);
+    assert.equal(count('slack-members'),2);
+    checks++;
+  }
+  {
+    let release;
+    const waiting=new Promise(resolve=>{release=resolve;});
+    let loaded=false;
+    const usage={
+      configure(){},destination:()=>({view:'records',ready:loaded}),
+      prepare:()=>waiting,present(){loaded=true;return 'records';},close(){},clear(){},
+    };
+    const p=await page(layout,{usage});
+    const shell=p.$('workbench-rail'), profile=p.$('profile-panel');
+    assert.equal(profile.hidden,false);
+    const profileUrl=new URL(p.location), path=layout.account==='/account'?'/usage':'/internal/usage/ui';
+    const switchView=p.hooks.navigate(new URL(path,p.location),{push:true});
+    await settle();
+    assert(p.$('workspace').hidden,'hide the previous content while the destination loads');
+    assert.equal(p.$('workbench-loading').hidden,false);
+    assert.equal(p.$('workbench-loading-message').textContent,'正在加载…');
+    assert(p.$('usage-module').hidden);
+    assert.equal(p.location.href,profileUrl.href);
+    release('records');await switchView;
+    assert(p.$('workbench-loading').hidden);
+    assert.equal(p.$('usage-module').hidden,false);
+    assert.equal(p.location.pathname,path);
+    await p.hooks.navigate(profileUrl,{push:true});
+    assert.equal(p.$('workbench-rail'),shell);
+    assert.equal(profile.hidden,false);
+    await p.hooks.navigate(new URL(path,p.location),{push:true});
+    assert(p.$('workbench-loading').hidden,'returning to a loaded module avoids another loading view');
+    assert.equal(p.calls.filter(call=>call.path===layout.account+'/session').length,1);
+    checks++;
+  }
 }
-console.log(`Member confirmation: ${checks} workflow checks passed across both URL layouts`);
+console.log(`Member confirmation and navigation: ${checks} workflow checks passed across both URL layouts`);

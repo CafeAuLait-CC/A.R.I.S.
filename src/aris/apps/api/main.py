@@ -252,7 +252,9 @@ def create_app(
     if notification_admin is not None:
         app.include_router(build_notification_router(notification_admin))
     if usage_history is not None:
-        app.include_router(build_usage_router(usage_history, member_paths))
+        app.include_router(
+            build_usage_router(usage_history, member_paths, embedded=member_portal is not None)
+        )
     if policy_sources is not None:
         app.include_router(build_policy_router(policy_sources))
     if member_portal is not None:

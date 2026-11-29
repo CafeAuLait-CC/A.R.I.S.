@@ -16,6 +16,7 @@ from aris.core.access.schemas import (
     AccessContract,
     AccessRequest,
     AccessScope,
+    ExternalSubject,
     UserLabelQuery,
     UserPrincipal,
 )
@@ -346,7 +347,10 @@ class UsageHistorySurface:
         self.session_occupancy = session_occupancy
 
     def session(self, authorization: str | None) -> UsageSession:
-        subject = self.authenticator.authenticate(authorization)
+        return self.session_for_subject(self.authenticator.authenticate(authorization))
+
+    def session_for_subject(self, subject: ExternalSubject) -> UsageSession:
+        """Describe current grants for a subject authenticated by the caller."""
         try:
             with self.history.sessions() as session:
                 transaction_budget(session, 100, 1000, self.history.timeout_ms)

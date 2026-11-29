@@ -6,12 +6,20 @@
   let reviewTimer = null, invitationTimer = null;
   let memberEditor = null;
   let overviewBusy = false, overviewVersion = 0, overviewPreset = 'week', archiveNodes = [];
-  let usageAccess = Promise.resolve(null);
+  const usage = window.arisUsage;
+  const memberViews = ['general','members','profile','policy'];
+  const loadingViews = new Map();
+  const readyViews = new Set();
+  const memberLists = new Map();
+  const authChanges=typeof window.BroadcastChannel==='function'?new window.BroadcastChannel('aris-workbench-session'):null;
+  const sessionMaxAge = 60000;
+  let routeVersion=0, pendingUrl=null, displayedUrl=null, checkedAt=0, checking=null, expiryTimer=null;
+  let profileRevision=null;
   let overviewSnapshot = [], renderedHardware = '', livePreview = null, openGpu = null;
   let workspaceVersion = 0;
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
-  const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryVisited:false, directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
+  const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
   const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
@@ -45,11 +53,18 @@
       const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'X-CSRF-Token':state.csrf,'X-Request-ID':crypto.randomUUID(),...(body!==undefined?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{}),...(accept?{Accept:accept}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:controller.signal});
       if(epoch!==state.epoch)throw new Error('The session changed.');
       const data=await response.json();if(epoch!==state.epoch)throw new Error('The session changed.');
-      if(!response.ok){const error=new Error(data.error?.message || 'The request could not be verified.');error.status=response.status;error.code=data.error?.code;throw error;}
+      if(!response.ok){if(response.status===401 && state.session)expireSession();const error=new Error(data.error?.message || 'The request could not be verified.');error.status=response.status;error.code=data.error?.code;throw error;}
       return data;
     } finally {clearTimeout(timeout);}
   }
-  function clear() {
+  function clear({checkingSession=false}={}) {
+    ++routeVersion;pendingUrl=null;displayedUrl=null;checking=null;checkedAt=0;profileRevision=null;
+    clearTimeout(expiryTimer);expiryTimer=null;
+    loadingViews.clear();readyViews.clear();memberLists.clear();
+    usage?.clear();
+    if($('usage-module'))$('usage-module').hidden=true;
+    $('workbench-loading').hidden=true;
+    workbench.pending(false);
     resetPersonalWorkspace();
     resetRetentionStatus();
     policyWorkspace.clear();ownQuota.clear();
@@ -59,12 +74,12 @@
     clearTimeout(invitationTimer);invitationTimer=null;
     state.epoch++;state.session=null;state.view=null;state.csrf='';state.intent=null;state.rows.clear();state.edits.clear();state.selected.clear();state.page=[];state.next=null;state.busy=false;state.accountBusy=false;state.invitation=null;
     $('overview-reservations').hidden=true;
-    state.source='registered';state.directoryVisited=false;state.directoryStatus='';
+    state.source='registered';state.directoryStatus='';
     $('members-body').replaceChildren();$('review-content').replaceChildren();$('general-data').replaceChildren();$('profile-name').value='';$('profile-email').value='';
     ['login-password','invitation-code','invitation-password','invitation-confirm','current-password','account-password','account-confirm','account-username'].forEach(id=>$(id).value='');
     $('review-dialog').close();$('member-dialog').close();$('gpu-dialog').close();
     memberEditor=null;$('manage-mappings').replaceChildren();
-    $('workspace').hidden=true;$('login-panel').hidden=false;
+    $('workspace').hidden=true;$('login-panel').hidden=checkingSession;$('workbench-startup').hidden=!checkingSession;
     $('login-feedback').append($('notice'));workbench.session(null);
     archiveNodes=[];overviewBusy=false;overviewVersion++;overviewPreset='week';
     $('overview-stats').replaceChildren();
@@ -77,57 +92,207 @@
     $('general-message').hidden=true;$('gpu-detail').replaceChildren();
     ['manage-id','manage-name','manage-email','manage-username','filter'].forEach(id=>$(id).value='');$('actor-name').textContent='';$('actor-role').textContent='';authMode('login');lock(false);
   }
-  function tab(name) {
-    if(name==='members' && state.session.actor.role!=='admin')name='general';
-    if(name==='policy' && !state.session.policy_workspace_available)name='general';
-    if(name!=='general')stopLivePreview();
-    if(state.view!==name)notice('');
-    state.view=name;
-    for(const value of ['members','profile','general','policy']) {
-      $(value+'-panel').hidden=value!==name;
-    }
-    workbench.view(name);
-    if(name==='general' && !$('general-data').childElementCount)refreshOverview();
-    if(name==='members' && !state.directoryVisited)load('registered');
-    if(name==='policy')policyWorkspace.open();
+  function displayMember(name) {
+    for(const view of memberViews)$(view+'-panel').hidden=view!==name;
+    return name;
   }
-  function currentView() {
-    const view=window.location.hash.slice(1);
-    return ['members','profile','policy'].includes(view)?view:'general';
+  function prepareMember(name) {
+    if(readyViews.has(name))return;
+    if(loadingViews.has(name))return loadingViews.get(name);
+    const loadView={general:refreshOverview,members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open}[name];
+    const epoch=state.epoch;
+    const before=name==='policy'?loadingViews.get('members'):null;
+    const pending=Promise.resolve(before).then(()=>{
+      if(epoch===state.epoch)return loadView();
+    }).then(()=>{
+      if(epoch===state.epoch)readyViews.add(name);
+    }).finally(()=>{
+      if(loadingViews.get(name)===pending)loadingViews.delete(name);
+    });
+    loadingViews.set(name,pending);
+    return pending;
+  }
+  function usageUrl(tab) {
+    return new URL('/internal/usage/ui'+(tab==='records'?'':'#'+tab),window.location.origin);
+  }
+  function routeFor(url) {
+    const hash=url.hash.slice(1);
+    if(url.pathname==='/internal/usage/ui' && usage)return {module:'usage',hash};
+    if(hash==='members' && state.session.actor.role==='admin')return {module:'members'};
+    if(hash==='policy' && state.session.policy_workspace_available)return {module:'policy'};
+    return {module:hash==='profile'?'profile':'general'};
+  }
+  function localUrl() {return new URL(window.location.href);}
+  function accessKey(value) {
+    const {actor,usage_access:access,...features}=value;
+    const {actor:usageActor,...usageGrants}=access || {};
+    return JSON.stringify([
+      actor.user_id,actor.role,actor.timezone,value.csrf_token,features.nodes,
+      features.policy_workspace_available,features.retention_status_available,
+      features.own_quota_nodes,features.reservation_history_available,features.reservation_booking,
+      features.reservation_actions,features.workspace_overview_available,features.live_preview_available,
+      features.slack_roster_available,features.usage_unavailable,usageGrants,
+    ]);
   }
   function configureWorkspace(actor) {
     workbench.session(actor);
-    workbench.policy(Boolean(state.session?.policy_workspace_available));
-    workbench.usage(null);
-    archiveNodes=[];
+    workbench.policy(Boolean(state.session.policy_workspace_available));
+    workbench.usage(state.session.usage_access);
     $('welcome-title').textContent='欢迎回来，'+actor.display_name.trim().split(/\s+/)[0];
-    const epoch=state.epoch;
-    usageAccess=request('/internal/usage/session').then(access=>{
-      if(epoch!==state.epoch || state.session?.actor!==actor)return null;
-      workbench.usage(access);
-      if(actor.role==='admin')archiveNodes=access.activity_preview_nodes;
-      return access;
-    }).catch(()=>null);
   }
-  async function connect() {
-    state.session=await request('/internal/members/session',undefined,'GET');state.csrf=state.session.csrf_token;state.revision=state.session.actor.directory_revision;
-    $('profile-name').value=state.session.actor.display_name;$('profile-email').value=state.session.actor.email || '';
+  function rememberSession(next) {
+    state.session=next;state.csrf=next.csrf_token;
+    checkedAt=Date.now();
+    clearTimeout(expiryTimer);
+    const expiry=Date.parse(next.expires_at);
+    if(Number.isFinite(expiry)){
+      const remaining=expiry-Date.now();
+      if(remaining>0)expiryTimer=setTimeout(()=>expireSession(),remaining);
+    }
+  }
+  function setupSession(session) {
+    rememberSession(session);
+    profileRevision=state.revision=session.actor.directory_revision;
+    archiveNodes=session.actor.role==='admin'?session.usage_access?.activity_preview_nodes || []:[];
+    $('profile-name').value=session.actor.display_name;$('profile-email').value=session.actor.email || '';
     accountFields();
-    ownQuota.configure(state.session.own_quota_nodes || []);
-    configureWorkspace(state.session.actor);
-    $('overview-live-toggle').hidden=!state.session.live_preview_available;
-    $('overview-reservations').hidden=!state.session.reservation_history_available;
-    $('workspace').hidden=false;$('login-panel').hidden=true;
-    $('workspace-feedback').append($('notice'));
-    $('general-node').replaceChildren(new Option('全部授权节点',''),...state.session.nodes.map(node=>new Option(node,node)));
+    ownQuota.configure(session.own_quota_nodes || []);
+    usage?.configure(session,tab=>navigate(usageUrl(tab),{push:true}),expireSession);
+    $('overview-live-toggle').hidden=!session.live_preview_available;
+    $('overview-reservations').hidden=!session.reservation_history_available;
+    $('general-node').replaceChildren(new Option('全部授权节点',''),...session.nodes.map(node=>new Option(node,node)));
     resetPersonalWorkspace();
     resetRetentionStatus();
-    $('retention-panel').hidden=!state.session.retention_status_available;
-    $('personal-workspace').hidden=!state.session.workspace_overview_available;
-    $('workspace-node').replaceChildren(...state.session.nodes.map(node=>new Option(node,node)));
+    $('retention-panel').hidden=!session.retention_status_available;
+    $('personal-workspace').hidden=!session.workspace_overview_available;
+    $('workspace-node').replaceChildren(...session.nodes.map(node=>new Option(node,node)));
     setOverviewRange(overviewPreset);
-    tab(currentView());controls();
   }
+  function expireSession() {
+    if(!state.session)return;
+    clear();notice('登录已失效，请重新登录。',true);
+  }
+  function validateSession() {
+    if(Date.now()-checkedAt<sessionMaxAge)return null;
+    if(checking)return checking;
+    const pending=request('/internal/members/session',undefined,'GET').finally(()=>{
+      if(checking===pending)checking=null;
+    });
+    checking=pending;
+    return pending;
+  }
+  function showLoading(view) {
+    if(state.view===null)configureWorkspace(state.session.actor);
+    workbench.view(view);
+    $('workbench-loading-title').textContent=$('workbench-title').textContent;
+    $('workbench-loading-message').textContent='正在加载…';
+    $('workbench-loading-retry').hidden=true;
+    $('workspace').hidden=true;
+    if($('usage-module'))$('usage-module').hidden=true;
+    $('login-panel').hidden=true;
+    $('workbench-startup').hidden=true;
+    $('workbench-loading').hidden=false;
+  }
+  async function navigate(url,{push=false,focus=false}={}) {
+    if(!state.session || pendingUrl===url.href)return;
+    if(!pendingUrl && $('workbench-loading').hidden && url.href===displayedUrl && Date.now()-checkedAt<sessionMaxAge)return;
+    const version=++routeVersion;
+    pendingUrl=url.href;
+    const target=routeFor(url);
+    const destination=target.module==='usage'?usage.destination(target.hash):{
+      view:target.module,ready:target.module==='profile' || readyViews.has(target.module),
+    };
+    if(!destination.ready)showLoading(destination.view);
+    if(state.view==='general' && target.module!=='general')stopLivePreview();
+    if(target.module!=='usage')usage?.close();
+    workbench.pending(true);
+    try {
+      const next=await validateSession();
+      if(version!==routeVersion)return;
+      if(next){
+        if(next.actor.directory_revision!==state.session.actor.directory_revision || accessKey(next)!==accessKey(state.session)){
+          clear({checkingSession:true});setupSession(next);
+          return navigate(url,{push,focus});
+        }
+        const actor=state.session.actor;
+        rememberSession(next);
+        if(actor.display_name!==next.actor.display_name)configureWorkspace(next.actor);
+      }
+      const route=routeFor(url);
+      const isUsage=route.module==='usage';
+      const tab=isUsage?await usage.prepare(route.hash,()=>version===routeVersion):await prepareMember(route.module);
+      if(version!==routeVersion || !state.session)return;
+      const initial=state.view===null;
+      const old=state.view;
+      if(old!==route.module || displayedUrl!==url.href)notice('');
+      if(old==='general' && route.module!=='general')stopLivePreview();
+      if(!isUsage)usage?.close();
+      const view=isUsage?usage.present(tab):displayMember(route.module);
+      if($('usage-module'))$('usage-module').hidden=!isUsage;
+      $('workspace').hidden=isUsage;
+      $('login-panel').hidden=true;
+      $('workbench-startup').hidden=true;
+      $('workbench-loading').hidden=true;
+      if(initial){
+        configureWorkspace(state.session.actor);
+        $('workspace-feedback').append($('notice'));
+      }
+      if(isUsage && view==='reports')workbench.reportTab(tab);
+      workbench.view(view);
+      state.view=route.module;
+      displayedUrl=url.href;
+      if(push && window.location.href!==url.href)window.history.pushState(null,'',url);
+      if(focus && old!==route.module){
+        const heading=isUsage?$('usage-title'):$(route.module+'-panel').querySelector('h1');
+        window.scrollTo(0,0);if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
+      }
+      controls();
+    } catch(error){
+      if(version!==routeVersion)return;
+      if(!$('workbench-loading').hidden){
+        $('workbench-loading-message').textContent=error.message;
+        $('workbench-loading-retry').hidden=false;
+        $('workbench-loading-retry').onclick=()=>navigate(url,{push,focus});
+      } else if(state.view===null)startupError(error);
+      else workbench.error(error.message);
+    } finally {
+      if(version===routeVersion){pendingUrl=null;workbench.pending(false);}
+    }
+  }
+  async function connect() {
+    const next=await request('/internal/members/session',undefined,'GET');
+    if(state.session)clear({checkingSession:true});
+    setupSession(next);
+    await navigate(localUrl());
+  }
+  function startupError(error) {
+    $('workbench-startup').hidden=false;
+    $('workbench-startup-status').textContent=error.message || '暂时无法打开实验室工作台。';
+    $('workbench-retry').hidden=false;
+  }
+  function restoreSession() {
+    $('workbench-startup-status').textContent='正在打开实验室工作台…';
+    $('workbench-retry').hidden=true;
+    connect().catch(error=>{
+      if(error.status===401)clear();
+      else startupError(error);
+    });
+  }
+  function followLocation(){if(state.session)navigate(localUrl());}
+  $('workbench-retry').addEventListener('click',restoreSession);
+  window.addEventListener('popstate',followLocation);
+  window.addEventListener('hashchange',followLocation);
+  document.addEventListener('click',event=>{
+    if(!state.session || event.defaultPrevented || event.button!==0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)return;
+    const link=event.target.closest('a[href]');
+    if(!link || link.target || link.hasAttribute('download'))return;
+    const url=new URL(link.href);
+    if(url.origin!==window.location.origin || !['/internal/members/ui','/internal/usage/ui'].includes(url.pathname))return;
+    event.preventDefault();navigate(url,{push:true,focus:true});
+  });
+  authChanges?.addEventListener('message',()=>{
+    clear({checkingSession:true});restoreSession();
+  });
   function username(value) {
     const normalized=value.trim().toLowerCase();
     if(!/^[a-z][a-z0-9_.-]{2,63}$/.test(normalized))throw new Error('Use a username of 3–64 characters, starting with a letter and containing letters, numbers, dots, underscores or hyphens.');
@@ -166,7 +331,7 @@
   }
   async function signIn(payload) {
     if(state.authBusy)return;state.epoch++;state.authBusy=true;authControls();notice('Signing in…');
-    try{const data=await request('/internal/members/login',payload);if(data.signed_in!==true)throw new Error('Sign-in could not be verified.');await connect();notice('');}
+    try{const data=await request('/internal/members/login',payload);if(data.signed_in!==true)throw new Error('Sign-in could not be verified.');await connect();authChanges?.postMessage('changed');notice('');}
     catch(error){notice(error.message,true);}finally{state.authBusy=false;authControls();controls();}
   }
   $('login-form').addEventListener('submit',event=>{
@@ -198,7 +363,7 @@
     }catch(error){notice(error.message,true);return;}
     state.authBusy=true;authControls();['invitation-code','invitation-password','invitation-confirm'].forEach(id=>$(id).value='');notice(state.authMode==='activate'?'Activating account…':'Resetting password…');
     let acknowledged=false;
-    try {const data=await request('/internal/members/'+(invitation.purpose==='activate'?'register':'password-reset'),payload);if(data.signed_in!==true)throw new Error('Account activation could not be verified.');acknowledged=true;state.invitation=null;await connect();notice('');}
+    try {const data=await request('/internal/members/'+(invitation.purpose==='activate'?'register':'password-reset'),payload);if(data.signed_in!==true)throw new Error('Account activation could not be verified.');acknowledged=true;state.invitation=null;await connect();authChanges?.postMessage('changed');notice('');}
     catch(error){notice(acknowledged?'Password saved. Sign in with your new password to continue.':error.message+(error.status?'':' The result is uncertain. Try signing in with your chosen password before requesting another code.'),true);}
     finally{state.authBusy=false;authControls();controls();}
   });
@@ -215,33 +380,57 @@
     let payload;try{payload={username:username($('account-username').value),password:password($('account-password').value,$('account-confirm').value)};if(state.session.account?.password_ready)payload.current_password=$('current-password').value;}catch(error){$('account-message').textContent=error.message;return;}
     state.accountBusy=true;controls();$('account-message').textContent='Saving…';['current-password','account-password','account-confirm'].forEach(id=>$(id).value='');
     let acknowledged=false;
-    try{const data=await request('/internal/members/password',payload);if(data.signed_in!==true)throw new Error('The password change could not be verified.');acknowledged=true;await connect();tab('profile');$('account-message').textContent='Password saved.';}
+    try{const data=await request('/internal/members/password',payload);if(data.signed_in!==true)throw new Error('The password change could not be verified.');acknowledged=true;await connect();authChanges?.postMessage('changed');await navigate(new URL('/internal/members/ui#profile',window.location.origin),{push:true});$('account-message').textContent='Password saved.';}
     catch(error){$('account-message').textContent=acknowledged?'Password saved. Sign in again to continue.':error.message+(error.status?'':' The result is uncertain. Try signing in with your new password before another change.');}
     finally{state.accountBusy=false;controls();}
   });
-  $('sign-out').addEventListener('click',async()=>{if(state.busy)return;try{await request('/internal/members/logout',{});clear();notice('Signed out.');}catch(error){notice(error.message,true);}});
-  window.addEventListener('hashchange',()=>{if(state.session)tab(currentView());});
+  $('sign-out').addEventListener('click',async()=>{if(state.busy)return;try{await request('/internal/members/logout',{});clear();authChanges?.postMessage('changed');notice('Signed out.');}catch(error){if(state.session)workbench.error(error.message);}});
   function cacheRow(row, access) {
     const registered=row.registered, slack=row.slack;
     return {id:slack?.external_id || registered.external_id,user:registered?.user_id || null,name:slack?.display_name || registered.profile.display_name,profile:registered?.profile || {display_name:slack.display_name,timezone:slack.timezone || state.session.actor.timezone,email:null},status:registered?.status || 'unregistered',slackDeleted:slack?.deleted ?? null,eligible:registered || (slack?.deleted===false && slack?.is_bot===false && slack?.is_app_user!==true),mappings:registered?.mappings || [],role:access?.role || 'member',bindings:access?.bindings || [],revoked_when_member:access?.revoked_when_member || [],login_username:access?.login_username || null,password_ready:access?.password_ready===true,revision:state.revision};
   }
-  async function load(source, next=false) {
+  function rememberMemberList() {
+    const cached=memberLists.get(state.source);
+    if(!cached)return;
+    cached.page=[...state.page];
+    cached.rows=state.page.map(id=>state.rows.get(id));
+    cached.next=state.next;
+    cached.revision=state.revision;
+    cached.filter=$('filter').value;
+    cached.activeOnly=$('active-only').checked;
+  }
+  async function load(source, next=false, refresh=false) {
     if(state.busy)return false;
     const epoch=state.epoch;
-    state.directoryVisited=true;
-    if(source!==state.source) {state.page=[];state.next=null;}
+    rememberMemberList();
+    const cached=memberLists.get(source);
+    if(source!==state.source) {
+      state.page=[];state.next=null;
+      $('filter').value=cached?.filter || '';
+      $('active-only').checked=cached?.activeOnly ?? true;
+    }
     state.source=source;
+    if(cached && !next && !refresh) {
+      state.page=[...cached.page];state.next=cached.next;state.revision=cached.revision;
+      for(const row of cached.rows)state.rows.set(row.id,row);
+      state.directoryStatus=cached.status;
+      render();
+      return true;
+    }
     state.directoryStatus='正在读取成员…';
     lock(true);render();
     try {
       if(source==='slack' && !state.session.slack_roster_available) {
         state.directoryStatus='此门户尚未配置 Slack 名单。';
+        memberLists.set(source,{status:state.directoryStatus});
+        rememberMemberList();
         render();
         return true;
       }
       const data=source==='slack'
         ? await request('/internal/members/slack-members',{cursor:next?state.next:null})
         : await request('/internal/members/directory',{after:next?state.next:null,limit:20});
+      if(epoch!==state.epoch)return false;
       const page=source==='slack'?data.roster:data.directory;
       const previous=state.revision;
       state.revision=page.revision;
@@ -257,12 +446,14 @@
         for(const row of state.rows.values())if(row.manual)state.page.push(row.id);
       }
       state.directoryStatus='';
+      memberLists.set(source,{status:''});
+      rememberMemberList();
       render();
       if(previous!==state.revision && state.edits.size)notice('成员目录有更新。已保留暂存的变更，核对前请重新读取涉及的成员。');
       return true;
     } catch(error) {
       if(epoch===state.epoch){
-        state.directoryStatus='成员名单读取失败。可重新选择此页签重试。';
+        state.directoryStatus=cached?'刷新失败，当前显示上次读取的名单。':'成员名单读取失败。可点击刷新名单重试。';
         render();notice(error.message,true);
       }
       return false;
@@ -270,6 +461,7 @@
       if(epoch===state.epoch)lock(false);
     }
   }
+  $('refresh-members').addEventListener('click',()=>{notice('');load(state.source,false,true);});
   function draft(row,key,fallback) {return state.edits.get(row.id)?.[key] ?? fallback;}
   function mappingsFor(row,node) {return row?.mappings.filter(link=>link.node_id===node) || [];}
   function memberAccount(row) {
@@ -554,7 +746,7 @@
     begin('identity.manage_members',{expected_revision:state.revision,reason:AUDIT_REASON,changes:values},selected);
   }
   $('review-selected').addEventListener('click',()=>{try{reviewMemberChanges(state.selected,changes(state.selected));}catch(error){notice(error.message,true);}});
-  $('profile-form').addEventListener('submit',event=>{event.preventDefault();begin('identity.edit_own_profile',{expected_revision:state.session.actor.directory_revision,profile:{display_name:$('profile-name').value.trim(),timezone:state.session.actor.timezone,email:$('profile-email').value.trim() || null}},new Set());});
+  $('profile-form').addEventListener('submit',event=>{event.preventDefault();begin('identity.edit_own_profile',{expected_revision:profileRevision,profile:{display_name:$('profile-name').value.trim(),timezone:state.session.actor.timezone,email:$('profile-email').value.trim() || null}},new Set());});
   function reviewView(phase,message,error=false,working=false) {
     $('review-dialog').classList.toggle('preparing',phase==='preparing');
     $('review-dialog').classList.toggle('saving',['saving','cancelling'].includes(phase));
@@ -652,15 +844,24 @@
     }
     if(!intent.successApplied) {
       for(const id of intent.selected){state.edits.delete(id);state.selected.delete(id);}
+      memberLists.clear();
       intent.successApplied=true;
     }
-    state.session=await request('/internal/members/session',undefined,'GET');state.csrf=state.session.csrf_token;state.revision=state.session.actor.directory_revision;
+    const next=await request('/internal/members/session',undefined,'GET');
+    if(accessKey(next)!==accessKey(state.session)){
+      clear({checkingSession:true});
+      setupSession(next);
+      await navigate(localUrl());
+      notice('Changes saved.');
+      return;
+    }
+    rememberSession(next);profileRevision=next.actor.directory_revision;
     configureWorkspace(state.session.actor);
     $('profile-name').value=state.session.actor.display_name;$('profile-email').value=state.session.actor.email || '';
     accountFields();
     if(state.session.actor.role==='admin') {
-      if(!await load(state.source))throw new Error('Changes saved, but the member list could not refresh. Retrying automatically.');
-    } else if(!$('members-panel').hidden) {tab('profile');}
+      if(!await load(state.source,false,true))throw new Error('Changes saved, but the member list could not refresh. Retrying automatically.');
+    } else if(!$('members-panel').hidden) {await navigate(new URL('/internal/members/ui#profile',window.location.origin),{push:true});}
     intent.needsRefresh=false;notice('Changes saved.');
   }
   function policySuccess(intent) {return {'policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.revoke_source_approval':'本人批准已撤销。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
@@ -1342,22 +1543,33 @@
     const status=$('overview-plan-status');
     status.hidden=!label;status.textContent=label || '';status.className='status-badge '+(tone || '');
   }
-  async function loadSnapshotPlan(nodes,windowRange,version) {
-    const access=await usageAccess;
-    if(version!==overviewVersion)return;
-    const link=$('overview-plan-link');
-    link.hidden=!access?.saved_snapshots_available;
+  async function snapshotPlans(nodes) {
+    const access=state.session.usage_access;
+    if(!access?.coverage_plans_available)return [];
+    const eligible=access.nodes.filter(node=>nodes.includes(node.node_id));
+    return Promise.all(eligible.map(async node=>{
+      const nodeId=node.node_id;
+      try {
+        const result=await request('/internal/usage/snapshots/query',{
+          node_id:nodeId,mode:node.node?'node':'mine',plans_only:true,
+        });
+        return {nodeId,items:result.items};
+      } catch {
+        return {nodeId,items:null};
+      }
+    }));
+  }
+  function renderSnapshotPlan(responses,results) {
+    const access=state.session.usage_access;
+    $('overview-plan-link').hidden=!access?.saved_snapshots_available;
     if(!access?.coverage_plans_available) {
       snapshotState([el('p',access?'当前门户未配置自动周快照计划。':'暂时无法读取快照计划。','muted small')],access?'未配置':'状态未知','offline');
       return;
     }
-    const eligible=access.nodes.filter(node=>nodes.includes(node.node_id));
-    const responses=await Promise.allSettled(eligible.map(node=>request('/internal/usage/snapshots/query',{
-      node_id:node.node_id,mode:node.node?'node':'mine',window:windowRange,limit:1,include_plans:true,
-    })));
-    if(version!==overviewVersion)return;
-    const plans=responses.flatMap(response=>response.status==='fulfilled'?response.value.plans.items:[]);
-    const partial=responses.some(response=>response.status==='rejected');
+    const successful=new Set(results.map(result=>result.hardware.node_id));
+    const selected=responses.filter(response=>successful.has(response.nodeId));
+    const plans=selected.flatMap(response=>response.items || []);
+    const partial=selected.some(response=>response.items===null);
     const next=plans.sort((left,right)=>Date.parse(left.next_due_at)-Date.parse(right.next_due_at))[0];
     if(!next) {
       snapshotState([el('p',partial?'暂时无法读取快照计划。':'所选节点暂无可查看的自动周快照。','muted small')],partial?'状态未知':'暂无计划','offline');
@@ -1505,23 +1717,21 @@
     const sameYear=startDate.slice(0,4)===endDate.slice(0,4);
     $('general-range-caption').textContent='· '+(sameYear?shortDate(startDate)+'–'+shortDate(endDate):startDate+' 至 '+endDate);
     $('general-data').setAttribute('aria-busy','true');
-    overviewMessage('正在读取节点观测…');
-    $('overview-trend').replaceChildren(el('p','正在读取已记录用量…','muted small'));
-    snapshotState([el('p','正在读取计划…','muted small')]);
     try {
       const windowRange={kind:'calendar',start_date:startDate,end_date:endDate,timezone:state.session.actor.timezone};
-      const settled=await Promise.allSettled(nodes.map(node_id=>request(
-        '/internal/members/general',{node_id,window:windowRange,include_days:true,include_retention:Boolean(state.session.retention_status_available && !$('retention-detail').hidden)},
-      )));
-      if(epoch!==state.epoch)return;
+      const [settled,plans]=await Promise.all([
+        Promise.allSettled(nodes.map(node_id=>request(
+          '/internal/members/general',{node_id,window:windowRange,include_days:true,include_retention:Boolean(state.session.retention_status_available && !$('retention-detail').hidden)},
+        ))),
+        snapshotPlans(nodes),
+      ]);
+      if(epoch!==state.epoch || version!==overviewVersion)return;
       const results=settled.filter(result=>result.status==='fulfilled').map(result=>result.value);
       if(!results.length)throw settled[0].reason;
       renderOverview(results);
       const missing=nodes.length-results.length;
       overviewMessage(missing?missing+' 个节点未能读取。汇总仅含成功返回的节点。':'',Boolean(missing));
-      loadSnapshotPlan(results.map(result=>result.hardware.node_id),windowRange,version).catch(()=>{
-        if(version===overviewVersion)snapshotState([el('p','暂时无法读取快照计划。','muted small')],'状态未知','offline');
-      });
+      renderSnapshotPlan(plans,results);
     } catch(error) {
       if(epoch===state.epoch){
         overviewSnapshot=[];renderedHardware='';
@@ -1551,7 +1761,10 @@
   $('refresh-general').addEventListener('click',()=>{setOverviewRange(overviewPreset);refreshOverview();});
   $('close-gpu').addEventListener('click',()=>$('gpu-dialog').close());
   $('gpu-dialog').addEventListener('close',()=>{openGpu=null;});
-  window.addEventListener('pagehide',clear);
-  window.addEventListener('pageshow',event=>{if(event.persisted)connect().catch(error=>{if(error.status!==401)notice(error.message,true);});});
-  connect().catch(error=>{if(error.status!==401)notice(error.message,true);});
+  window.addEventListener('pagehide',()=>clear({checkingSession:true}));
+  window.addEventListener('pageshow',event=>{if(event.persisted)restoreSession();});
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden && state.session)followLocation();
+  });
+  restoreSession();
 })();

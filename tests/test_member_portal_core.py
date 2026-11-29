@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from aris.core.access.admin_schemas import (
     AdministrationBatch,
@@ -24,7 +24,7 @@ from aris.core.access.member_commands import ManageMembersCommand
 from aris.core.access.member_repo import MemberRepository
 from aris.core.access.member_schemas import EditMember, IssueLoginCredential, ManageMembersRequest
 from aris.core.access.members import MemberAdministrationService
-from aris.core.access.models import Role, RoleBinding, User
+from aris.core.access.models import ExternalIdentity, Role, RoleBinding, User
 from aris.core.access.schemas import AccessRequest, AccessScope, ExternalSubject
 from aris.core.access.session_models import LoginCredential, LoginSession
 from aris.core.access.sessions import LoginSessionService, secret_digest
@@ -253,7 +253,19 @@ def test_session_remembers_refresh_expires_and_logout_revokes_without_plaintext_
     grant = service.login.login(SecretStr(MEMBER_TOKEN), remember=True)
     raw = grant.token.get_secret_value()
     assert grant.max_age == 7 * 86400 and grant.principal.user_id == user
-    assert service.login.current(raw).csrf.get_secret_value() == grant.csrf.get_secret_value()
+    statements = []
+    engine = service.sessions.kw["bind"]
+
+    def track(connection, cursor, statement, parameters, context, many):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", track)
+    try:
+        assert service.login.current(raw).csrf.get_secret_value() == grant.csrf.get_secret_value()
+    finally:
+        event.remove(engine, "before_cursor_execute", track)
+    assert len(statements) == 1, "Current session resolution needs one database round trip"
     with service.sessions() as session:
         stored = session.get(LoginSession, secret_digest(raw))
         assert stored is not None and stored.token_digest != raw
@@ -315,3 +327,33 @@ def test_cookie_csrf_is_bound_to_one_session_and_legacy_removal_invalidates_sess
     service.login.legacy.clear()
     with pytest.raises(DomainError):
         service.login.current(first.token.get_secret_value())
+
+
+def test_session_rejects_ambiguous_or_replaced_namespace_identity(members):
+    service, admin, _, _ = members
+    user = register(service, admin)
+    issue(service, admin, user)
+    grant = service.login.login(SecretStr(MEMBER_TOKEN), remember=True)
+    extra_id = str(uuid4())
+    with service.sessions.begin() as session:
+        session.add(
+            ExternalIdentity(
+                id=extra_id,
+                user_id=str(user),
+                provider="slack",
+                namespace="TDEMO",
+                external_id="UALTERNATIVE",
+            )
+        )
+    with pytest.raises(DomainError) as error:
+        service.login.current(grant.token.get_secret_value())
+    assert error.value.status == 401
+    with service.sessions.begin() as session:
+        extra = session.get(ExternalIdentity, extra_id)
+        session.delete(extra)
+        stored = session.get(LoginSession, secret_digest(grant.token.get_secret_value()))
+        original = session.get(ExternalIdentity, stored.identity_id)
+        original.namespace = "TOTHER"
+    with pytest.raises(DomainError) as error:
+        service.login.current(grant.token.get_secret_value())
+    assert error.value.status == 401

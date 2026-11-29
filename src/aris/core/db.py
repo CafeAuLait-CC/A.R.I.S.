@@ -13,7 +13,9 @@ class Base(DeclarativeBase):
     pass
 
 
-def build_engine(url: str) -> Engine:
+def build_engine(url: str, *, pool_size: int = 1) -> Engine:
+    if type(pool_size) is not int or not 1 <= pool_size <= 15:
+        raise ValueError("Database pool must retain between one and fifteen connections")
     if url.startswith("sqlite"):
         kwargs = {"poolclass": StaticPool} if ":memory:" in url else {}
         engine = create_engine(url, connect_args={"check_same_thread": False}, **kwargs)
@@ -27,8 +29,8 @@ def build_engine(url: str) -> Engine:
     return create_engine(
         url,
         pool_pre_ping=True,
-        pool_size=1,
-        max_overflow=14,
+        pool_size=pool_size,
+        max_overflow=15 - pool_size,
         connect_args={"connect_timeout": 5},
     )
 

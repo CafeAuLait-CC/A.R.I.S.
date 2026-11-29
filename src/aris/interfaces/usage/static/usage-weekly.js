@@ -249,5 +249,5 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   el('combined-week-html').addEventListener('click', () => downloadCombined('report', 'html'));
   el('combined-week-csv').addEventListener('click', () => downloadCombined('csv', 'csv'));
   el('weekly-more').addEventListener('click',()=>load(true));el('weekly-report').addEventListener('click',()=>download('report'));el('weekly-csv').addEventListener('click',()=>download('csv'));
-  return {get active(){return active;},set active(value){active=value;el('weekly-results').hidden=!value;},load,reset,configureCombined};
+  return {get active(){return active;},set active(value){active=value;},load,reset,configureCombined};
 };

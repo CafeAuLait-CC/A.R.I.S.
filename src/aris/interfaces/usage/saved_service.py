@@ -48,6 +48,12 @@ class SavedUsageQuery(AccessContract):
         return self
 
 
+class SavedCoveragePlanQuery(AccessContract):
+    plans_only: Literal[True]
+    node_id: str = Field(min_length=1, max_length=128)
+    mode: Literal["mine", "node"] = "mine"
+
+
 class SavedUsageRead(AccessContract):
     source: Literal["intervals", "daily_summary"] = "intervals"
     node_id: str = Field(min_length=1, max_length=128)
@@ -89,11 +95,12 @@ def saved_usage(
     surface: UsageHistorySurface,
     authorization: str | None,
     request_id: str,
-    query: SavedUsageQuery | SavedUsageRead,
+    query: SavedUsageQuery | SavedCoveragePlanQuery | SavedUsageRead,
     *,
     output: Literal["json", "html", "csv"] = "json",
 ) -> (
     SavedWindowPage
+    | CoveragePlanPage
     | SavedUsagePlanPage
     | SavedUsageDetail
     | SavedUsageRollupDetail
@@ -118,13 +125,24 @@ def saved_usage(
             actor = ActorContext(actor_id=principal.user_id, request_id=request_id)
             result: (
                 SavedWindowPage
+                | CoveragePlanPage
                 | SavedUsagePlanPage
                 | SavedUsageDetail
                 | SavedUsageRollupDetail
                 | SavedDailySummaryDetail
                 | bytes
             )
-            if isinstance(query, SavedUsageRead) and query.source == "daily_summary":
+            if isinstance(query, SavedCoveragePlanQuery):
+                if output != "json":
+                    raise DomainError("VALIDATION_ERROR", "Plan query cannot be exported", 422)
+                if surface.coverage_plans is None:
+                    raise DomainError(
+                        "USAGE_NOT_CONFIGURED", "Coverage plan reading is not enabled", 503
+                    )
+                result = surface.coverage_plans.read_in_transaction(
+                    session, actor, node_id=query.node_id, mode=query.mode
+                )
+            elif isinstance(query, SavedUsageRead) and query.source == "daily_summary":
                 summary_reader = surface.daily_summaries
                 if summary_reader is None:
                     raise DomainError(

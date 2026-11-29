@@ -67,6 +67,11 @@ def test_public_pages_and_every_asset_use_only_the_public_layout(public_portal):
             assert "Content-Security-Policy" in response.headers
             assert client.head(path).content == b""
         home, usage = client.get("/"), client.get("/usage")
+        assert home.text == usage.text
+        assert 'id="connect-panel"' not in usage.text
+        assert 'src="/assets/usage/usage.js"' in usage.text
+        assert 'src="/assets/usage/usage-weekly.js"' not in usage.text
+        assert "window.createWeeklyUsage" in client.get("/assets/usage/usage.js").text
         assert 'href="/usage#saved"' in home.text
         assert 'href="/usage#activity"' in home.text
         assert 'href="/#profile"' in usage.text
@@ -74,7 +79,7 @@ def test_public_pages_and_every_asset_use_only_the_public_layout(public_portal):
         assert 'id="open-combined-weekly" type="button" class="secondary" hidden' in usage.text
         assert 'id="combined-week-panel"' in usage.text
         assert "img-src data:" in home.headers["content-security-policy"]
-        assert "img-src" not in usage.headers["content-security-policy"]
+        assert "img-src data:" in usage.headers["content-security-policy"]
         assert 'data-cancel-path="cancel"' in client.get("/").text
         assert client.get("/account/session").status_code == 401
 
@@ -86,7 +91,9 @@ def test_public_cookie_csrf_confirmed_save_cancel_and_usage_share_one_session(pu
         cookie = response.headers["set-cookie"]
         assert "Secure" in cookie and "HttpOnly" in cookie and "SameSite=strict" in cookie
         assert "Path=/;" in cookie and "Domain=" not in cookie
-        actor = client.get("/account/session").json()["actor"]
+        session = client.get("/account/session").json()
+        actor = session["actor"]
+        assert session["usage_access"] == post(client, "/usage/session", None).json()
         payload = {
             "command": "identity.edit_own_profile",
             "parameters": {

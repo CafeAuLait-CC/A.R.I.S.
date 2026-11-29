@@ -238,6 +238,7 @@ button.gpu-row:hover:not(:disabled) { background: var(--aris-selected); }
 .profile-card { max-width: 760px; }
 .members-heading { display: flex; align-items: end; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
 .members-heading button { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.members-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .member-tabs { display: flex; gap: 16px; margin-bottom: 14px; border-bottom: 1px solid var(--aris-border); }
 .member-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 7px 5px 10px; background: transparent; color: var(--aris-muted); }
 .member-tabs button:hover:not(:disabled) { background: transparent; color: var(--aris-action-hover); }

@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
+class Element {
+  constructor(){this.children=[];this.listeners={};this.value='';this.hidden=false;this.textContent='';this.dataset={};this.classList={toggle(){}};}
+  append(...nodes){this.children.push(...nodes);}
+  replaceChildren(...nodes){this.children=nodes;}
+  get childElementCount(){return this.children.length;}
+  setAttribute(){}
+  addEventListener(name,fn){this.listeners[name]=fn;}
+  querySelectorAll(){return [];}
+}
+const settle=async()=>{for(let i=0;i<5;i++)await new Promise(setImmediate);};
+for(const layout of layouts){
+  const elements=new Map(), $=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
+  const document={getElementById:id=>id==='workbench-top'?null:$(id),createElement:()=>new Element(),querySelectorAll:()=>[]};
+  const window={ARISPolicyFields:()=>({isDirty:()=>false,source(){},clear(){},setBusy(){}})};
+  const context={window,document,structuredClone,Date,Option:function(label,value){const node=new Element();node.textContent=label;node.value=value;return node;}};
+  vm.runInNewContext(layout.workbench,context);
+  window.ARISPolicyFields=()=>({isDirty:()=>false,source(){},clear(){},setBusy(){}});
+  const nodes=['node-a','node-b','node-c'];
+  const source={metadata:{name:'fixture',version:1},spec:{reservation:{max_duration_seconds:3600,min_notice_seconds:0,max_advance_seconds:86400,max_concurrent_gpus:1},gpu_time_weights:{default_weight:{numerator:1,denominator:1}},timezone:'UTC',quota:{scope:'per_node',window:{kind:'calendar_week',week_starts_on:'monday'},node_limits:nodes.map(node_id=>({node_id,limit:{kind:'unlimited'}}))}}};
+  const pending=[],calls=[];
+  let epoch=1;
+  const request=async(path,{action,query})=>{
+    calls.push(action+(query.node_id?'/'+query.node_id:''));
+    if(action==='status')return {names:['fixture'],nodes,can_approve:true,can_publish:true};
+    if(action==='catalog')return {versions:[{reference:{name:'fixture',version:1},fingerprint:'source',created_at:'2026-11-28T00:00:00Z'}]};
+    if(action==='publications')return {items:[],current:null};
+    if(action==='detail')return {source,fingerprint:'source'};
+    if(action==='windows' || action==='history_records')return new Promise(resolve=>pending.push({action,node:query.node_id,resolve:()=>resolve({items:[]})}));
+    if(action==='approvals')return {items:[]};
+    if(action==='prepare_publication')return {command:'fixture.publish',parameters:{},title:'Fixture',lines:[]};
+    throw new Error('Unexpected action '+action);
+  };
+  const workspace=window.ARISPortalPolicyWorkspace({$,request,begin(){},session:()=>({epoch,session:{}}),held:()=>false});
+  const opening=workspace.open();await settle();
+  assert.deepEqual(pending.map(item=>item.node),['node-a','node-a','node-b','node-b']);
+  assert(calls.includes('prepare_publication'),'Publication preparation does not wait for sample reads');
+  assert(!pending.some(item=>item.node==='node-c'),'Sample reads stay bounded to two nodes');
+  pending.slice(2).forEach(item=>item.resolve());await settle();
+  pending.slice(0,2).forEach(item=>item.resolve());await settle();
+  assert.equal(pending.length,6,'Next node starts after the first bounded group');
+  pending.slice(4).forEach(item=>item.resolve());await opening;
+  assert.equal($('policy-message').textContent,'');
+  assert.equal($('policy-sample-nodes').children.length,3);
+  const ids=$('policy-sample-nodes').children.map(card=>card.children.find(child=>child.children.some(value=>value.id?.startsWith('policy-record-'))).children[0].id);
+  assert.deepEqual(ids,['policy-record-0','policy-record-1','policy-record-2'],'Out-of-order replies retain stable labels and unique input IDs');
+  const next=workspace.open();await settle();epoch++;workspace.clear();
+  pending.slice(6).forEach(item=>item.resolve());await next;
+  assert.equal($('policy-sample-nodes').childElementCount,0,'Old replies do not repopulate a cleared session');
+}
+console.log('Policy loading: parallel reads, bounded concurrency, stable labels and stale-session cleanup passed');
