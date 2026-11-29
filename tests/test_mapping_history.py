@@ -12,6 +12,8 @@ from sqlalchemy.exc import DBAPIError
 from aris.core.access.admin_schemas import AssignNodeUser, RemoveNodeUser, UpdateUser
 from aris.core.access.history_repo import MappingHistoryRepository
 from aris.core.access.history_schemas import (
+    HistoricalMappingCapture,
+    HistoricalMappingStabilityQuery,
     HistoricalMappingValue,
     HistoricalNodeUserQuery,
     MappingHistoryEntry,
@@ -71,6 +73,40 @@ def remove(state, seconds, user=0):
             RemoveNodeUser(node_id="node-a", os_username="linux-user", expected_user_id=users[user])
         ),
     )
+
+
+def test_capture_stability_ignores_later_boundaries_and_preserves_frozen_revisions(history_state):
+    state = history_state
+    assign(state, 10)
+    with state[1]() as db:
+        old = state[6].revision_in_transaction(db)
+    assign(state, 40, user=1, expected=state[4][0])
+    state[5]["now"] = NOW + timedelta(seconds=70)
+
+    def checked(end, revision=old, bound=None):
+        with state[1]() as db:
+            return state[6].captures_stability_in_transaction(
+                db,
+                HistoricalMappingStabilityQuery(
+                    node_id="node-a",
+                    captures=(
+                        HistoricalMappingCapture(
+                            end_at=NOW + timedelta(seconds=end), through_revision=revision
+                        ),
+                    ),
+                    through_revision=bound,
+                ),
+            )
+
+    assert checked(30).unchanged  # A change at 40 cannot rewrite a capture ending at 30.
+    assert not checked(60).unchanged
+    assert checked(60, bound=old).unchanged
+    current = checked(30).directory_revision
+    assign(state, 80, node="node-b")
+    state[5]["now"] = NOW + timedelta(seconds=100)
+    assert checked(90, revision=current).unchanged
+    with pytest.raises(DomainError, match="not ended"):
+        checked(101)
 
 
 def query(start, end, *, revision=None, node="node-a", username="linux-user", as_of=200):

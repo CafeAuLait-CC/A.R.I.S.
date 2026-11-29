@@ -57,3 +57,46 @@ class CapturedLedgerRepository:
             if found is not None:
                 return True
         return False
+
+    def changed_windows(
+        self, node_id: str, windows: tuple[CapturedLedgerWindow, ...], through_revision: int
+    ) -> frozenset[int]:
+        if len(windows) > 32768:
+            raise ValueError("Ledger change selection exceeds its bounded captures")
+        pending = tuple(
+            (index, row)
+            for index, row in enumerate(windows)
+            if row.head.revision < through_revision
+        )
+        changed: set[int] = set()
+        row = UsageLedgerEntryRow
+        for offset in range(0, len(pending), 128):
+            ranges = union_all(
+                *(
+                    select(
+                        literal(index).label("position"),
+                        literal(window.start_at, DateTime(timezone=True)).label("start_at"),
+                        literal(window.end_at, DateTime(timezone=True)).label("end_at"),
+                        literal(window.head.revision, BigInteger).label("revision"),
+                        literal(window.gpu_uuid).label("gpu_uuid"),
+                    )
+                    for index, window in pending[offset : offset + 128]
+                )
+            ).subquery()
+            changed.update(
+                self.db.scalars(
+                    select(ranges.c.position)
+                    .distinct()
+                    .join(
+                        row,
+                        and_(
+                            row.start_at < ranges.c.end_at,
+                            row.end_at > ranges.c.start_at,
+                            row.revision > ranges.c.revision,
+                            row.gpu_uuid == ranges.c.gpu_uuid,
+                        ),
+                    )
+                    .where(row.node_id == node_id, row.revision <= through_revision)
+                )
+            )
+        return frozenset(changed)

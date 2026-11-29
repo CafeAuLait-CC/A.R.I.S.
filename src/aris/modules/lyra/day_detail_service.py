@@ -49,6 +49,12 @@ class DayDetailMaintenance:
     @staticmethod
     def _finished_build(db: Session, target: DayDetailTarget, saved: StoredUsageWindow) -> None:
         plan = CoverageBuildRepository(db).get(target.build_plan_id)
+        if saved.consolidation is not None:
+            if plan is not None or saved.consolidation.build_plan_id != target.build_plan_id:
+                raise DomainError(
+                    "CONFLICT", "Consolidated day has different build provenance", 409
+                )
+            return  # Its journal is an independent source, not a replay build's working proofs.
         if plan is None or (
             plan.window_id != target.snapshot_id
             or plan.request.query != saved.window.query

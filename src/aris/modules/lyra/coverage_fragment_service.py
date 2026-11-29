@@ -3,6 +3,7 @@
 from time import monotonic
 from uuid import UUID, uuid4
 
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -57,7 +58,12 @@ class CoverageFragmentService:
             raise self.coverage._failure(error) from None
 
     def record_in_transaction(
-        self, db: Session, context: UsageTraceConsumeContext, request: ProcessingCoverageRequest
+        self,
+        db: Session,
+        context: UsageTraceConsumeContext,
+        request: ProcessingCoverageRequest,
+        *,
+        fixed_snapshot: bool = False,
     ) -> CoverageFragmentReceipt:
         configured = self.coverage.configuration
         if configured is None or configured.method != "indexed_sampled_residency_edges":
@@ -68,6 +74,13 @@ class CoverageFragmentService:
         request = ProcessingCoverageRequest.model_validate(request.model_dump(mode="json"))
         context = UsageTraceConsumeContext.model_validate(context.model_dump(mode="json"))
         deadline = monotonic() + self.coverage.timeout_ms / 1000
+        fixed = False
+        if fixed_snapshot and db.get_bind().dialect.name == "postgresql":
+            if db.scalar(text("SHOW transaction_isolation")) != "repeatable read":
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Fixed fragment requires a repeatable snapshot", 503
+                )
+            fixed = True
         with transaction_savepoint(db), db.no_autoflush:
             repo = CoverageFragmentRepository(db)
             repo.lock(request.id)
@@ -86,7 +99,7 @@ class CoverageFragmentService:
                 raise DomainError("CONFLICT", "Coverage fragment configuration differs", 409)
             ledger = UsageLedgerRepository(db)
             ledger.lock("node", config.trace.node_id)
-            if ledger.head(config.trace.node_id) != request.ledger:
+            if not fixed_snapshot and ledger.head(config.trace.node_id) != request.ledger:
                 raise DomainError(
                     "CONFLICT", "Capture requires the current committed ledger head", 409
                 )
@@ -110,8 +123,9 @@ class CoverageFragmentService:
             )
             fragment = sampled_coverage_fragment(analysis, view)
             if (
-                self.coverage._analysis(db, request, config, now) != analysis
-                or ledger.head(config.trace.node_id) != request.ledger
+                (not fixed and self.coverage._analysis(db, request, config, now) != analysis)
+                or (not fixed_snapshot and ledger.head(config.trace.node_id) != request.ledger)
+                or self.coverage.configuration != config
             ):
                 raise DomainError(
                     "CONFLICT", "Coverage fragment inputs changed during capture", 409

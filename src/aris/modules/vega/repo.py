@@ -25,8 +25,10 @@ from aris.modules.vega.storage_schemas import MessageStorage, ObservedWindowStor
 from aris.modules.vega.target_schemas import GpuInventoryLabel
 from aris.modules.vega.usage_archive_schemas import (
     MAX_ARCHIVE_MESSAGES,
+    ArchivedUsageReference,
     UsageArchiveFreeze,
     UsageArchiveHeadQuery,
+    UsageArchiveQuery,
 )
 
 
@@ -293,6 +295,44 @@ class VegaRepository:
             select(Node.id, Node.last_seq, archived).where(Node.agent_id == agent_id)
         ).one_or_none()
         return (row[0], row[1], row[2]) if row is not None else None
+
+    def envelope_references(self, query: UsageArchiveQuery) -> tuple[ArchivedUsageReference, ...]:
+        row = AgentMessage
+        result: list[ArchivedUsageReference] = []
+        rows = self.session.execute(
+            select(
+                row.message_id,
+                row.seq,
+                row.message_kind,
+                row.fingerprint,
+                row.observed_at,
+                row.received_at,
+            )
+            .where(
+                row.agent_id == query.agent_id,
+                row.node_id == query.node_id,
+                row.seq > query.after_seq,
+                row.seq <= query.page_through_seq,
+            )
+            .order_by(row.seq)
+            .limit(query.limit)
+        )
+        for id, seq, kind, fingerprint, observed_at, received_at in rows:
+            if seq != query.after_seq + len(result) + 1:
+                break
+            result.append(
+                ArchivedUsageReference(
+                    agent_id=query.agent_id,
+                    node_id=query.node_id,
+                    message_id=id,
+                    seq=seq,
+                    kind=kind,
+                    fingerprint=fingerprint,
+                    observed_at=utc(observed_at),
+                    received_at=utc(received_at),
+                )
+            )
+        return tuple(result)
 
     def usage_range_metadata(
         self, agent_id: str, after_seq: int, through_seq: int

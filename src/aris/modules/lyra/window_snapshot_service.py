@@ -392,6 +392,13 @@ class UsageWindowSnapshotService:
                 result = UsageWindowRepository(session).get(id)
                 if result is None:
                     raise DomainError("NOT_FOUND", "Window snapshot not found", 404)
+                if result.consolidation is not None:
+                    from aris.modules.lyra.consolidated_day_service import ConsolidatedDayService
+
+                    ConsolidatedDayService(self).reverify_in_transaction(
+                        session, result, deadline=deadline
+                    )
+                    return result
                 if BuildSealRepository(session).for_snapshot(id) is not None:
                     raise DomainError(
                         "COVERAGE_PROOFS_EXPIRED",

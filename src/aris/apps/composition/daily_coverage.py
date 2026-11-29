@@ -20,11 +20,14 @@ from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.core.scheduler.schemas import SchedulerContext
+from aris.modules.lyra.consolidated_day_service import ConsolidatedDayService
+from aris.modules.lyra.coverage_build_schemas import AdmitCoverageWindow
 from aris.modules.lyra.coverage_rollup import SavedCoverageRollup
 from aris.modules.lyra.daily_session_occupancy_service import DailySessionOccupancyService
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.retention_service import daily_archive_freeze
 from aris.modules.lyra.session_occupancy_service import SessionOccupancyService
+from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
 from aris.modules.lyra.weekly_from_daily import (
     DailyWindowReference,
     WeeklyFromDaily,
@@ -124,6 +127,7 @@ def daily_coverage_step(
             status_only=status_only,
             prefix_proofs_per_tick=prefix_proofs_per_tick,
             transaction_timeout_ms=transaction_timeout_ms,
+            reuse_stream=True,
         ),
     }
 
@@ -139,6 +143,7 @@ def _build_day(
     status_only: bool = False,
     prefix_proofs_per_tick: int,
     transaction_timeout_ms: int,
+    reuse_stream: bool = False,
 ) -> dict[str, JsonValue]:
     graph = build_lyra_coverage_components(
         sessions,
@@ -153,7 +158,35 @@ def _build_day(
         ),
         clock=clock,
     )
-    step = graph.run_once(status_only=status_only)
+    reused = None
+    if reuse_stream and not status_only:
+        assert graph.service is not None
+        attempt = ConsolidatedDayService(graph.service.windows).capture(
+            UsageTraceConsumeContext(request_id="daily-consolidated-capture"),
+            AdmitCoverageWindow(
+                id=current.plan_id,
+                query=current.query,
+                expected_configuration_fingerprint=definition.configuration.fingerprint,
+            ),
+        )
+        if attempt.state == "refreshing":
+            return {
+                "state": "source_built",
+                "build": {
+                    "basis": "closed_incremental_coverage",
+                    "refreshed_fragments": attempt.refreshed,
+                },
+            }
+        reused = attempt.receipt
+    step: dict[str, JsonValue] = (
+        {
+            "state": "finished",
+            "basis": "closed_incremental_coverage",
+            "snapshot_id": str(reused.snapshot.request.id),
+        }
+        if reused is not None
+        else graph.run_once(status_only=status_only)
+    )
     if not status_only and step["state"] == "finished":
         completed = reports.daily_windows.node_snapshot_fingerprints(
             actor, current.query.node_id, (current.snapshot_id,)
@@ -373,10 +406,13 @@ def verify_daily_coverage(
         "week": week.isoformat(),
         **evidence.model_dump(mode="json"),
         "coverage": rollup.coverage,
-        "original_evidence_reverified": target.query.end_at
-        > definition.configuration.recording.recording_start_at,
+        "original_evidence_reverified": snapshot.consolidation is None
+        and target.query.end_at > definition.configuration.recording.recording_start_at,
+        "consolidated_evidence_reverified": snapshot.consolidation is not None,
         "verification_basis": "unrecorded_configuration"
         if target.query.end_at <= definition.configuration.recording.recording_start_at
+        else "saved_consolidated_sources"
+        if snapshot.consolidation is not None
         else "original_sources",
         "deletion_enabled": False,
         "checked_at": saved.checked_at.isoformat() if saved else None,

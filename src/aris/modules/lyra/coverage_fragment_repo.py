@@ -3,7 +3,8 @@
 import hashlib
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
@@ -34,6 +35,30 @@ class CoverageFragmentRepository:
         )
         if row is None:
             return None
+        return self._decode(row)
+
+    def get_many(self, ids: tuple[UUID, ...]) -> dict[UUID, StoredCoverageFragment]:
+        if len(ids) > 128 or len(set(ids)) != len(ids):
+            raise ValueError("Fragment lookup requires up to 128 explicit unique IDs")
+        table = CoverageFragmentRow.__table__
+        clause = table.c.id.in_(tuple(str(id) for id in ids))
+        size = self.session.scalar(
+            select(func.coalesce(func.sum(func.length(table.c.canonical_fragment)), 0)).where(
+                clause
+            )
+        )
+        if size is None or size * 4 > 32 * 1024 * 1024:
+            raise DomainError(
+                "USAGE_REPORT_TOO_LARGE", "Selected fragments exceed their read budget", 503
+            )
+        result = {}
+        for row in self.session.execute(select(*table.c).where(clause)).mappings():
+            value = self._decode(row)
+            result[value.request.id] = value
+        return result
+
+    @staticmethod
+    def _decode(row: RowMapping) -> StoredCoverageFragment:
         try:
             raw = row["canonical_fragment"]
             if len(raw.encode()) > MAX_FRAGMENT_BYTES:

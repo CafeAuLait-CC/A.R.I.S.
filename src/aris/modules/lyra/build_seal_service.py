@@ -51,6 +51,37 @@ class CompletedBuildMaintenance:
                     db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
                 transaction_budget(db, 100, 1000, 10000)
                 plan = CoverageBuildRepository(db).get(request.plan_id)
+                if plan is None:
+                    from aris.modules.lyra.coverage_build_schemas import (
+                        completed_coverage_window_id,
+                    )
+
+                    saved = UsageWindowRepository(db).retained(
+                        completed_coverage_window_id(request.plan_id)
+                    )
+                    if isinstance(saved, StoredUsageWindow):
+                        build_id = (
+                            saved.consolidation.build_plan_id
+                            if saved.consolidation is not None
+                            else None
+                        )
+                        query, fingerprint = saved.window.query, saved.fingerprint
+                    elif saved is not None:
+                        build_id = (
+                            saved.consolidated_source.build_plan_id
+                            if saved.consolidated_source is not None
+                            else None
+                        )
+                        query, fingerprint = saved.query, saved.snapshot_fingerprint
+                    else:
+                        build_id = None
+                    if (
+                        build_id != request.plan_id
+                        or query.end_at > request.before
+                        or fingerprint != request.expected_snapshot_fingerprint
+                    ):
+                        raise DomainError("CONFLICT", "Consolidated day source differs", 409)
+                    return CompletedBuildMaintenanceStatus(plan_id=request.plan_id, state="empty")
                 if plan is None or plan.request.query.end_at > request.before:
                     raise DomainError(
                         "CONFLICT", "Completed build is outside the selected cutoff", 409

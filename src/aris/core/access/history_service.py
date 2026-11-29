@@ -11,6 +11,8 @@ from aris.core.access.admin_schemas import AdministrationContext
 from aris.core.access.history_read_scope import mapping_snapshot_scope
 from aris.core.access.history_repo import MappingHistoryRepository
 from aris.core.access.history_schemas import (
+    HistoricalMappingStability,
+    HistoricalMappingStabilityQuery,
     HistoricalMappingValue,
     HistoricalNodeUserBatch,
     HistoricalNodeUserBatchResult,
@@ -99,6 +101,26 @@ class NodeUserHistoryService:
         if revision is not None and revision < 1:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Identity history revision is invalid", 503)
         return revision
+
+    def captures_stability_in_transaction(
+        self, session: Session, query: HistoricalMappingStabilityQuery
+    ) -> HistoricalMappingStability:
+        """Conservative node-wide check; unrelated role/profile revisions do not change mappings."""
+        query = HistoricalMappingStabilityQuery.model_validate(query.model_dump(mode="json"))
+        repo = MappingHistoryRepository(session)
+        revision = self.revision_in_transaction(session)
+        if revision is None:
+            raise DomainError("IDENTITY_UNINITIALIZED", "Identity history is not initialized", 409)
+        bound = query.through_revision or revision
+        if bound > revision or any(row.through_revision > bound for row in query.captures):
+            raise DomainError("CONFLICT", "Captured identity revision is not committed", 409)
+        if any(row.end_at > self._now() for row in query.captures):
+            raise DomainError("VALIDATION_ERROR", "Captured identity window has not ended", 422)
+        return HistoricalMappingStability(
+            query=query,
+            directory_revision=bound,
+            unchanged=not repo.captures_changed(query, bound),
+        )
 
     def resolve_many(self, request: HistoricalNodeUserBatch) -> HistoricalNodeUserBatchResult:
         with self.sessions() as session:

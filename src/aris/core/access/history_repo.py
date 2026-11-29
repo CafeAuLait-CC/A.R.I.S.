@@ -1,6 +1,6 @@
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, DateTime, and_, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from aris.core.access.history_read_scope import (
@@ -11,6 +11,7 @@ from aris.core.access.history_read_scope import (
 )
 from aris.core.access.history_schemas import (
     MAX_MAPPING_HISTORY_CHANGES,
+    HistoricalMappingStabilityQuery,
     HistoricalMappingValue,
     HistoricalNodeUserQuery,
     MappingHistoryEntry,
@@ -37,6 +38,37 @@ class MappingHistoryRepository:
         if scope is not None:
             scope.revision, scope.revision_read = revision, True
         return revision
+
+    def captures_changed(self, query: HistoricalMappingStabilityQuery, revision: int) -> bool:
+        pending = tuple(row for row in query.captures if row.through_revision < revision)
+        history = NodeUserMappingHistory
+        for offset in range(0, len(pending), 128):
+            ranges = union_all(
+                *(
+                    select(
+                        literal(row.end_at, DateTime(timezone=True)).label("end_at"),
+                        literal(row.through_revision, BigInteger).label("revision"),
+                    )
+                    for row in pending[offset : offset + 128]
+                )
+            ).subquery()
+            if (
+                self.session.scalar(
+                    select(history.id)
+                    .join(
+                        ranges,
+                        and_(
+                            history.revision > ranges.c.revision,
+                            history.effective_at < ranges.c.end_at,
+                        ),
+                    )
+                    .where(history.node_id == query.node_id, history.revision <= revision)
+                    .limit(1)
+                )
+                is not None
+            ):
+                return True
+        return False
 
     def current(self, node_id: str, username: str) -> HistoricalMappingValue | None:
         scope = mapping_snapshot_reads(self.session)

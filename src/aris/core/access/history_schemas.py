@@ -166,3 +166,26 @@ class HistoricalNodeUserBatchResult(AccessContract):
         ):
             raise ValueError("historical identity answers differ from the batch snapshot")
         return self
+
+
+class HistoricalMappingCapture(AccessContract):
+    end_at: AwareDatetime
+    through_revision: int = Field(ge=1, le=9223372036854775807, strict=True)
+
+
+class HistoricalMappingStabilityQuery(AccessContract):
+    node_id: str = Field(min_length=1, max_length=128)
+    captures: tuple[HistoricalMappingCapture, ...] = Field(max_length=4096)
+    through_revision: int | None = Field(default=None, ge=1, le=9223372036854775807, strict=True)
+
+
+class HistoricalMappingStability(AccessContract):
+    query: HistoricalMappingStabilityQuery
+    directory_revision: int = Field(ge=1, le=9223372036854775807, strict=True)
+    unchanged: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def committed_revisions(self) -> "HistoricalMappingStability":
+        if any(row.through_revision > self.directory_revision for row in self.query.captures):
+            raise ValueError("Mapping captures exceed the committed directory")
+        return self

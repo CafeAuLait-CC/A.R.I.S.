@@ -3,12 +3,19 @@
 import json
 from collections.abc import Sequence
 from datetime import UTC
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
+from aris.modules.lyra.consolidated_day_schemas import ConsolidatedDayReference
 from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.lyra.source_prefix_schemas import SourcePrefixSelection, prefix_excludes_window
@@ -51,6 +58,14 @@ class DaySnapshotProvenance(SourcePrefixSelection):
     selected_manifests_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     original_canonical_bytes: int = Field(ge=1, le=8388608)
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    consolidated_source: ConsolidatedDayReference | None = None
+
+    @model_serializer(mode="wrap")
+    def preserve_replayed_header(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = super().serialize_prefix(handler)
+        if self.consolidated_source is None:
+            data.pop("consolidated_source", None)
+        return data
 
     def content_fingerprint(self) -> str:
         return trace_fingerprint(
@@ -152,6 +167,9 @@ def capture_day_provenance(snapshot: StoredUsageWindow) -> DaySnapshotProvenance
         manifests_fingerprint=_rows_fingerprint("day_snapshot_manifests", window.manifests),
         selected_manifests_fingerprint=selected_manifests_fingerprint(snapshot.request.manifests),
         original_canonical_bytes=len(canonical_trace(snapshot).encode()),
+        consolidated_source=ConsolidatedDayReference.of(snapshot.consolidation)
+        if snapshot.consolidation is not None
+        else None,
         fingerprint="0" * 64,
     )
     return DaySnapshotProvenance.model_validate(

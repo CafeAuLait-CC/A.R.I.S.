@@ -380,6 +380,18 @@ class VegaUsageArchive:
             raise ValueError("archived source prefix changed while loading")
         return rows, characters
 
+    def envelope_page_in_transaction(
+        self, session: Session, query: UsageArchiveQuery
+    ) -> ArchivedReportingPage:
+        """Contiguous committed envelope metadata only; never read or verify payload bodies."""
+        query = UsageArchiveQuery.model_validate(query.model_dump(mode="json"))
+        repo = VegaRepository(session)
+        if repo.usage_source_node(query.agent_id) != query.node_id:
+            raise DomainError("CONFLICT", "Archive envelope source binding differs", 409)
+        return ArchivedReportingPage(
+            query=query, reports=repo.envelope_references(query), read_at=self.clock()
+        )
+
     def reporting_page_in_transaction(
         self, session: Session, query: UsageArchiveQuery
     ) -> ArchivedReportingPage:

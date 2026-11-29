@@ -23,6 +23,8 @@ def check_captured_ledger(
     config: ProcessingCoverageConfiguration,
     anchor: UsageLedgerHead,
     windows: tuple[CapturedLedgerWindow, ...],
+    *,
+    through: UsageLedgerHead | None = None,
 ) -> CapturedLedgerCheck:
     if (
         query.node_id != config.trace.node_id
@@ -38,7 +40,18 @@ def check_captured_ledger(
     if len(windows) > 32768:
         raise DomainError("USAGE_REPORT_TOO_LARGE", "Split the captured ledger check", 503)
     ledger = UsageLedgerRepository(db)
-    head = ledger.head(query.node_id)
+    committed = ledger.head(query.node_id)
+    head = through or committed
+    if (
+        head.node_id != query.node_id
+        or head.revision > committed.revision
+        or (head.revision == committed.revision and head != committed)
+    ):
+        raise DomainError("CONFLICT", "Captured ledger boundary is not committed", 409)
+    if 0 < head.revision < committed.revision:
+        original_head = ledger.revision(query.node_id, head.revision)
+        if original_head is None or original_head.fingerprint != head.fingerprint:
+            raise DomainError("CONFLICT", "Captured ledger boundary has different content", 409)
     if any(
         source.revision > head.revision or (source.revision == head.revision and source != head)
         for source in (anchor, *(window.head for window in windows))
