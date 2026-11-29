@@ -6,6 +6,7 @@ from aris.core.commands.schemas import CommandDefinition, CommandExecution
 from aris.core.commands.service import DatabaseCommand, bounded_json
 from aris.modules.nova.report_correction_schemas import (
     CORRECT_REPORTS_PERMISSION,
+    CancelReportCorrection,
     PrepareReportCorrection,
     ReportCorrectionChoice,
 )
@@ -82,4 +83,40 @@ class PublishReportCorrectionCommand(DatabaseCommand):
     ) -> dict[str, JsonValue]:
         return self.service.publish_in_transaction(
             session, execution, principal, ReportCorrectionChoice.model_validate(parameters)
+        )
+
+
+class CancelReportCorrectionCommand(DatabaseCommand):
+    definition = CommandDefinition(
+        name="usage.cancel_report_correction",
+        required_permission=CORRECT_REPORTS_PERMISSION,
+        requires_confirmation=True,
+    )
+
+    def __init__(self, service: ReportCorrectionWorkService) -> None:
+        service.require_writer()
+        self.service = service
+
+    def normalize(self, parameters: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        value = CancelReportCorrection.model_validate(parameters).model_dump(mode="json")
+        bounded_json(value, 8192)
+        return value
+
+    def authorization_scope(
+        self, session: Session, parameters: dict[str, JsonValue]
+    ) -> AccessScope:
+        plan = self.service.sources.definition(
+            CancelReportCorrection.model_validate(parameters).plan_id
+        )
+        return AccessScope(type="node", id=plan.calendar.scope.id)
+
+    def execute(
+        self,
+        session: Session,
+        execution: CommandExecution,
+        principal: UserPrincipal,
+        parameters: dict[str, JsonValue],
+    ) -> dict[str, JsonValue]:
+        return self.service.cancel_in_transaction(
+            session, execution, principal, CancelReportCorrection.model_validate(parameters)
         )

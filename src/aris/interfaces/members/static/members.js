@@ -23,7 +23,8 @@
   const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   window.arisReportCorrections=window.ARISReportCorrections({request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
-  const isReportChange=command=>command==='usage.publish_report_correction';
+  const reportSuccess=command=>command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。';
+  const isReportChange=command=>['usage.publish_report_correction','usage.cancel_report_correction'].includes(command);
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
   function reviewNotice(value,error=false,working=false) {if($('review-status').textContent!==value)$('review-status').textContent=value;$('review-status').classList.toggle('error',error);$('review-status').classList.toggle('working',working);$('review-dialog').setAttribute('aria-busy',String(working));}
@@ -737,7 +738,7 @@
     const reservationChange=command.startsWith('reservation.');
     const policyChange=command.startsWith('policy.') || isReportChange(command);
     $('review-dialog').lang=reservationChange || policyChange?'zh-CN':'en';
-    $('review-title').textContent=reservationChange?'确认预约变更':isReportChange(command)?'确认报告修订':policyChange?'确认策略变更':'Confirm changes';
+    $('review-title').textContent=reservationChange?'确认预约变更':isReportChange(command)?(command==='usage.cancel_report_correction'?'确认停止准备':'确认报告修订'):policyChange?'确认策略变更':'Confirm changes';
     $('confirm-review').textContent=reservationChange || policyChange?'确认变更':'Confirm changes';
     $('withdraw-review').textContent=reservationChange || policyChange?'取消':'Cancel';
     const content=$('review-content');content.replaceChildren();describeReview(content,state.intent,parameters);
@@ -763,7 +764,7 @@
     const delay=immediate?250:Math.min(5000,500*2**Math.min(intent.pollCount++,4));
     reviewTimer=setTimeout(()=>{reviewTimer=null;advanceReview();},delay);
   }
-  function savingText(intent) {if(isReportChange(intent.command))return '正在保存报告修订…';if(intent.command.startsWith('policy.'))return '正在保存策略变更…';if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
+  function savingText(intent) {if(isReportChange(intent.command))return intent.command==='usage.cancel_report_correction'?'正在停止准备…':'正在保存报告修订…';if(intent.command.startsWith('policy.'))return '正在保存策略变更…';if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
   function safeTarget(change,intent) {
     if(change.type==='register_identity')return change.subject.provider==='slack' && change.subject.namespace===state.session.workspace_namespace && intent.selected.includes(change.subject.external_id) && change.mappings.every(link=>state.session.nodes.includes(link.node_id));
     if(change.type==='remove_node_user')return intent.users.has(change.expected_user_id) && state.session.nodes.includes(change.node_id);
@@ -831,7 +832,7 @@
     intent.needsRefresh=true;
     if(isReportChange(intent.command)) {
       if(intent.policy?.onSaved)await intent.policy.onSaved();
-      intent.needsRefresh=false;intent.successApplied=true;notice('报告修订已保存。');return;
+      intent.needsRefresh=false;intent.successApplied=true;notice(reportSuccess(intent.command));return;
     }
     if(intent.command.startsWith('policy.')) {
       await policyWorkspace.saved(intent);intent.needsRefresh=false;intent.successApplied=true;notice(policySuccess(intent));return;
@@ -904,7 +905,7 @@
       if(['succeeded','failed','expired','cancelled'].includes(outcome.state)) {
         intent.terminal=true;intent.pendingOperation=null;
         if(outcome.state==='succeeded') {
-          try {intent.outcome=outcome;await applySavedChanges(intent);reviewView('terminal',isReportChange(intent.command)?'报告修订已保存。':intent.command.startsWith('policy.')?policySuccess(intent):intent.command.startsWith('reservation.')?reservationSuccess(intent):intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
+          try {intent.outcome=outcome;await applySavedChanges(intent);reviewView('terminal',isReportChange(intent.command)?reportSuccess(intent.command):intent.command.startsWith('policy.')?policySuccess(intent):intent.command.startsWith('reservation.')?reservationSuccess(intent):intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
           catch(error){reviewView('terminal',error.message || 'Changes saved. Retrying the page update automatically.',true,true);}
         } else if(outcome.state==='failed')reviewView('terminal',failedMessage(outcome.code,intent),true);
         else if(outcome.state==='expired')reviewView('terminal','These changes expired before they could be saved. Your edits are kept.',true);

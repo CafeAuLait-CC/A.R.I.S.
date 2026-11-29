@@ -9,6 +9,15 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
 from aris.core.contracts import DomainError
+from aris.modules.lyra.build_abandonment_schemas import (
+    AbandonCoverageBuild,
+    BuildAbandonmentContext,
+)
+from aris.modules.lyra.build_abandonment_service import (
+    abandon_coverage_build_in_transaction,
+    can_abandon_coverage_build_in_transaction,
+)
+from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
 from aris.modules.lyra.build_seal_schemas import (
     BuildProofMaintenanceContext,
     CompletedBuildSeal,
@@ -24,6 +33,7 @@ from aris.modules.lyra.coverage_build_schemas import (
     completed_coverage_window_id,
 )
 from aris.modules.lyra.reporting_status import reporting_day_progress
+from aris.modules.lyra.retention_service import coverage_build_dependencies_in_transaction
 from tests.test_administration import NOW
 from tests.test_coverage_builds import (
     acceptance,
@@ -102,6 +112,89 @@ def setup(stable):
         build.sessions, clock=lambda: cutoff + timedelta(days=8)
     )
     return build, plan, maintenance, cutoff
+
+
+def test_abandon_unfinished_build_releases_only_its_source_and_prevents_resumption(
+    stable_recording,
+):
+    build, plan, _, cutoff = setup(stable_recording)
+    build.advance(POST, next_step(plan, plan.start_revision))
+    request = AbandonCoverageBuild(
+        plan_id=plan.request.id,
+        source=plan.source.query,
+        query=plan.request.query,
+        configuration_fingerprint=plan.configuration.fingerprint,
+    )
+    context = BuildAbandonmentContext(
+        actor_id=uuid4(), command_id=uuid4(), request_id="fixture-abandon"
+    )
+    with build.sessions() as db:
+        before = coverage_build_dependencies_in_transaction(db, plan.request.query.node_id)
+    with build.sessions.begin() as db:
+        receipt = abandon_coverage_build_in_transaction(db, context, request, now=cutoff)
+        assert receipt.last_revision == plan.start_revision + 1
+    with build.sessions() as db:
+        after = coverage_build_dependencies_in_transaction(db, plan.request.query.node_id)
+        assert after.reviewed_builds == before.reviewed_builds
+        assert after.builds_without_saved_windows == before.builds_without_saved_windows - 1
+        assert after.abandoned_builds == 1
+    with build.sessions.begin() as db:
+        assert abandon_coverage_build_in_transaction(db, context, request, now=cutoff) == receipt
+    for action in (
+        lambda: build.create(POST, plan.request),
+        lambda: build.advance(POST, next_step(plan, receipt.last_revision)),
+        lambda: build.finish(POST, plan.request.id),
+    ):
+        with pytest.raises(DomainError) as stopped:
+            action()
+        assert stopped.value.code == "COVERAGE_BUILD_ABANDONED"
+    # A tombstone also covers work that failed before admission.
+    fresh = request.model_copy(update={"plan_id": uuid4()})
+    with build.sessions.begin() as db:
+        absent = abandon_coverage_build_in_transaction(db, context, fresh, now=cutoff)
+        assert absent.plan_fingerprint is None and absent.last_revision is None
+    with pytest.raises(DomainError) as stopped:
+        build.create(POST, plan.request.model_copy(update={"id": fresh.plan_id}))
+    assert stopped.value.code == "COVERAGE_BUILD_ABANDONED"
+    completed = build.create(POST, plan.request.model_copy(update={"id": uuid4()}))
+    drain(build, completed)
+    saved_request = request.model_copy(update={"plan_id": completed.request.id})
+    with build.sessions() as db:
+        assert not can_abandon_coverage_build_in_transaction(db, saved_request)
+    with pytest.raises(DomainError, match="saved day"), build.sessions.begin() as db:
+        abandon_coverage_build_in_transaction(db, context, saved_request, now=cutoff)
+    for sql in (
+        "DELETE FROM usage_coverage_build_lifecycle",
+        "UPDATE usage_coverage_build_lifecycle SET state='active',canonical_abandonment=NULL",
+    ):
+        with pytest.raises(DBAPIError), build.sessions.begin() as db:
+            db.execute(text(sql))
+
+
+def test_abandonment_fence_rejects_an_old_repeatable_read_snapshot(stable_recording):
+    build, plan, _, cutoff = setup(stable_recording)
+    with build.sessions() as stale:
+        if stale.get_bind().dialect.name != "postgresql":
+            pytest.skip("native repeatable-read admission fence")
+        stale.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+        assert BuildLifecycleRepository(stale).abandoned(plan.request.id) is None
+        with build.sessions.begin() as current:
+            abandon_coverage_build_in_transaction(
+                current,
+                BuildAbandonmentContext(
+                    actor_id=uuid4(), command_id=uuid4(), request_id="fixture-stale-admission"
+                ),
+                AbandonCoverageBuild(
+                    plan_id=plan.request.id,
+                    source=plan.source.query,
+                    query=plan.request.query,
+                    configuration_fingerprint=plan.configuration.fingerprint,
+                ),
+                now=cutoff,
+            )
+        with pytest.raises(DBAPIError) as changed:
+            BuildLifecycleRepository(stale).require_active(plan.request.id, locked=True)
+        assert changed.value.orig.sqlstate == "40001"
 
 
 def seal_request(plan, snapshot, cutoff):

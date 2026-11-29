@@ -13,6 +13,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import Contract, DomainError
+from aris.modules.lyra.build_abandonment_service import checked_abandoned_build_in_transaction
+from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
+from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_build_schemas import completed_coverage_window_id
 from aris.modules.lyra.day_provenance import DaySnapshotProvenance
 from aris.modules.lyra.reporting_gap_history_schemas import ReportingGapScanPosition
@@ -79,6 +82,7 @@ class CoverageBuildDependencies(Contract):
     reviewed_builds: int
     builds_without_saved_windows: int
     truncated: bool
+    abandoned_builds: int = 0
 
 
 def reporting_history_position_in_transaction(
@@ -94,14 +98,21 @@ def coverage_build_dependencies_in_transaction(
     repo = RetentionRepository(session)
     ids = repo.coverage_build_ids(node_id, MAX_REVIEWED_BUILDS + 1)
     selected = ids[:MAX_REVIEWED_BUILDS]
-    missing = 0
+    missing = abandoned = 0
     for batch in batched(selected, 128):
-        expected = tuple(completed_coverage_window_id(id) for id in batch)
+        stopped = BuildLifecycleRepository(session).abandoned_ids(batch)
+        for id in stopped:
+            plan = CoverageBuildRepository(session).get(id)
+            if plan is None or checked_abandoned_build_in_transaction(session, plan) is None:
+                raise DomainError("CONFLICT", "Abandoned build inventory differs", 409)
+        abandoned += len(stopped)
+        expected = tuple(completed_coverage_window_id(id) for id in batch if id not in stopped)
         missing += len(expected) - repo.saved_coverage_build_count(node_id, expected)
     return CoverageBuildDependencies(
         reviewed_builds=len(selected),
         builds_without_saved_windows=missing,
         truncated=len(ids) > len(selected),
+        abandoned_builds=abandoned,
     )
 
 

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
+from aris.modules.lyra.build_abandonment_service import checked_abandoned_build_in_transaction
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.retention_repo import RetentionRepository
 from aris.modules.lyra.retention_service import (
@@ -149,6 +150,11 @@ def pre_recording_retention_in_transaction(
             build = build_repo.get(id)
             if build is None or build.source.query != source:
                 raise DomainError("CONFLICT", "Coverage build origin differs", 409)
+            if (
+                builds.abandoned_builds
+                and checked_abandoned_build_in_transaction(db, build) is not None
+            ):
+                continue
             first = build.configuration.trace.initial_after_seq + 1
             build_first = first if build_first is None else min(build_first, first)
             if monotonic() >= deadline:

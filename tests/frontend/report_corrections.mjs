@@ -21,7 +21,8 @@ for(const layout of layouts){
   const request=async(path,{action,query})=>{
     calls.push({path,action,query});
     if(delayed)return new Promise(resolve=>{delayed=resolve;});
-    if(action==='status')return {current:null,days:['2026-11-21'],works:[{id:'work',day:'2026-11-21',state:phase,verified_fingerprint:'verified'}],history:[],next_before_revision:null};
+    if(action==='status')return {current:null,days:['2026-11-21'],works:[{id:'work',day:'2026-11-21',state:phase,verified_fingerprint:'verified',can_stop:phase==='failed',state_fingerprint:'work-state'}],history:[],next_before_revision:null};
+    if(action==='prepare_cancellation')return {command:'usage.cancel_report_correction',parameters:query,scope:{type:'node',id:'node-a'},title:'确认停止准备',lines:['原报告保持不变']};
     if(action==='prepare_publication')return {command:'usage.publish_report_correction',parameters:query,scope:{type:'node',id:'node-a'},title:'确认报告修订',lines:['保留原始报告']};
     throw new Error('Unexpected request '+action);
   };
@@ -38,6 +39,13 @@ for(const layout of layouts){
   assert.equal(intents.length,1);assert.equal(intents[0][0],'usage.publish_report_correction');
   assert.equal(intents[0][1].work_id,'work');assert.equal(intents[0][4].scope.id,'node-a');
   await intents[0][4].onSaved();assert.equal(reloaded,1);
+  workspace.clear();phase='failed';
+  const failedPanel=new Element();workspace.attach({container:failedPanel,view,reload:async()=>{reloaded++;},openVersion(){}});
+  const failed=failedPanel.children[0];failed.open=true;failed.listeners.toggle();await settle();
+  const stop=failed.querySelectorAll().find(item=>item.textContent==='停止此次准备');assert(stop);
+  stop.listeners.click();await settle();assert.equal(intents[1][0],'usage.cancel_report_correction');
+  assert.equal(intents[1][1].expected_work_fingerprint,'work-state');
+  assert.equal(timers.size,0,'a failed task does not restart progress polling');
   workspace.clear();assert.equal(timers.size,0);
   const memberPanel=new Element();session.session.report_correction_nodes=[];
   workspace.attach({container:memberPanel,view,reload(){},openVersion(){}});

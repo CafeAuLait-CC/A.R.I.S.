@@ -29,6 +29,13 @@ class PrepareReportCorrection(AccessContract):
     expected_current: ReportVersionReference | None
 
 
+class CancelReportCorrection(AccessContract):
+    plan_id: UUID
+    original: ReportVersionReference
+    work_id: UUID
+    expected_work_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ReportCorrectionRequest(AccessContract):
     id: UUID
     namespace: IdentityNamespace
@@ -85,6 +92,10 @@ class ReportCorrectionWork(AccessContract):
     verified_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     candidate_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     progress: dict[str, JsonValue] = Field(default_factory=dict, repr=False)
+
+    @property
+    def state_fingerprint(self) -> str:
+        return schedule_fingerprint("report_correction_state", schedule_canonical(self))
 
     @field_validator("created_at", "updated_at", "available_at", "lease_expires_at")
     @classmethod

@@ -74,6 +74,7 @@ from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.extension import ReservationExtensionService
 from aris.modules.nova.report_correction_commands import (
+    CancelReportCorrectionCommand,
     PrepareReportCorrectionCommand,
     PublishReportCorrectionCommand,
 )
@@ -407,6 +408,7 @@ def build_member_components(
             (
                 PrepareReportCorrectionCommand(correction_work),
                 PublishReportCorrectionCommand(correction_publication),
+                CancelReportCorrectionCommand(correction_work),
             )
         )
         correction_portal = ReportCorrectionPortal(login, correction_publication)

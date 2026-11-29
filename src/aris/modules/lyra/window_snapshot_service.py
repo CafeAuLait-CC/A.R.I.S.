@@ -19,6 +19,7 @@ from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.modules.lyra import window_source_verification
+from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
 from aris.modules.lyra.build_seal_repo import BuildSealRepository
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_build_schemas import CreateUnrecordedCoverageBuild
@@ -298,6 +299,8 @@ class UsageWindowSnapshotService:
     ) -> UsageWindowReceipt:
         """Finish the existing admitted build; arbitrary historical heads are not accepted."""
         plans = CoverageBuildRepository(session)
+        plans.lock(plan_id)
+        BuildLifecycleRepository(session).require_active(plan_id, locked=True)
         plan = plans.get(plan_id)
         if plan is None:
             raise DomainError("NOT_FOUND", "Coverage build not found", 404)

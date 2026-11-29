@@ -32,6 +32,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
       const row=text('div',undefined,'policy-history-row');row.append(text('strong',work.day),text('span',names[work.state]));
       if(work.state==='ready')row.append(button('核对并采用',()=>choose({action:'use_revision',day:work.day,work_id:work.id,expected_verified_fingerprint:work.verified_fingerprint},token)));
       if(work.state==='failed')row.append(text('small',work.reason==='REPORT_SOURCE_CHANGED'?'来源有更新，可重新准备。':'请重新准备；原报告保持可用。','muted'));
+      if(work.can_stop)row.append(button('停止此次准备',()=>stop(work,token)));
       return row;
     }));
     c.history.replaceChildren(...data.history.map(item=>{
@@ -81,6 +82,17 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
       const c=context,prepared=await read('prepare_publication',{plan_id:c.view.plan_id,original:c.view.original,expected_current:c.data.current?.reference || null,...action});
       if(!active(token))return;
       busy=false;controls();note('请在确认窗口核对后保存。');
+      begin(prepared.command,prepared.parameters,[],null,{title:prepared.title,lines:prepared.lines,scope:prepared.scope,onSaved:async()=>{if(c.epoch===session().epoch && session().session)await c.reload();}});
+    }catch(error){if(active(token))note(errorText(error),true);}
+    finally{if(active(token)){busy=false;controls();}}
+  }
+  async function stop(work,token){
+    if(!active(token) || busy || held() || !context.data)return;
+    busy=true;controls();note('正在核对准备状态…');
+    try {
+      const c=context,prepared=await read('prepare_cancellation',{plan_id:c.view.plan_id,original:c.view.original,work_id:work.id,expected_work_fingerprint:work.state_fingerprint});
+      if(!active(token))return;
+      busy=false;controls();note('请在确认窗口核对。');
       begin(prepared.command,prepared.parameters,[],null,{title:prepared.title,lines:prepared.lines,scope:prepared.scope,onSaved:async()=>{if(c.epoch===session().epoch && session().session)await c.reload();}});
     }catch(error){if(active(token))note(errorText(error),true);}
     finally{if(active(token)){busy=false;controls();}}

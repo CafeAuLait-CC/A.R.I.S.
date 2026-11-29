@@ -70,16 +70,16 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
-  {
+  for(const command of ['usage.publish_report_correction','usage.cancel_report_correction']){
     let refreshed=0;
     const p=await page(layout,{scope:{type:'node',id:'node-a'}});
-    p.hooks.begin('usage.publish_report_correction',{day:'2026-11-21',work_id:'fixture-work'},[],null,{title:'确认报告修订',lines:['保留原始结果'],scope:{type:'node',id:'node-a'},onSaved:async()=>{refreshed++;}});
+    p.hooks.begin(command,{day:'2026-11-21',work_id:'fixture-work'},[],null,{title:'确认报告修订',lines:['保留原始结果'],scope:{type:'node',id:'node-a'},onSaved:async()=>{refreshed++;}});
     assert.equal(p.control.submitted,0);
     p.hooks.operate('confirm');await settle();
     assert.equal(p.control.confirmed,1);
     p.control.phase='succeeded';await p.tick();
     assert.equal(refreshed,1);
-    assert.equal(p.$('review-status').textContent,'报告修订已保存。');
+    assert.equal(p.$('review-status').textContent,command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。');
     checks++;
   }
   {

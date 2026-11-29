@@ -13,6 +13,7 @@ from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.nova.report_correction_schemas import (
+    CancelReportCorrection,
     CorrectionState,
     PrepareReportCorrection,
     ReportCorrectionChoice,
@@ -26,7 +27,7 @@ CORRECTION_MEDIA_TYPE = "application/vnd.aris.report-corrections+json"
 
 
 class CorrectionPortalInput(AccessContract):
-    action: Literal["status", "prepare", "prepare_publication"]
+    action: Literal["status", "prepare", "prepare_publication", "prepare_cancellation"]
     query: dict[str, JsonValue]
 
 
@@ -45,6 +46,8 @@ class CorrectionWorkView(AccessContract):
     verified_fingerprint: str | None
     recorded_microseconds: int | None
     coverage: Literal["complete", "partial", "unknown"] | None
+    state_fingerprint: str
+    can_stop: bool
 
 
 class ReportPublicationView(AccessContract):
@@ -68,7 +71,11 @@ class CorrectionWorkspaceView(AccessContract):
 
 class PreparedReportChange(AccessContract):
     node_id: str
-    command: Literal["usage.prepare_report_correction", "usage.publish_report_correction"]
+    command: Literal[
+        "usage.prepare_report_correction",
+        "usage.publish_report_correction",
+        "usage.cancel_report_correction",
+    ]
     parameters: dict[str, JsonValue]
     scope: dict[str, str]
     title: str
@@ -150,6 +157,7 @@ class ReportCorrectionPortal:
                             cast(Literal["complete", "partial", "unknown"], coverage)
                             if coverage in ("complete", "partial", "unknown")
                             else None,
+                            self.work.can_stop_in_transaction(db, value, plan, original),
                         )
                     )
                 return CorrectionWorkspaceView(
@@ -180,6 +188,22 @@ class ReportCorrectionPortal:
                     lines=(
                         plan.calendar.scope.id + " · " + prepare.day.isoformat(),
                         "后台核对新增来源并准备独立结果，当前报告保持不变。",
+                    ),
+                )
+            if request.action == "prepare_cancellation":
+                cancellation = CancelReportCorrection.model_validate(request.query)
+                work = self.work.cancellation_in_transaction(db, actor, cancellation)
+                plan = self.sources.definition(cancellation.plan_id)
+                return PreparedReportChange(
+                    node_id=plan.calendar.scope.id,
+                    command="usage.cancel_report_correction",
+                    parameters=cancellation.model_dump(mode="json"),
+                    scope=plan.calendar.scope.model_dump(mode="json"),
+                    title="确认停止准备",
+                    lines=(
+                        plan.calendar.scope.id + " · " + work.request.day.isoformat(),
+                        "停止这次未完成的准备，并释放其对原始资料的保护。",
+                        "原始报告、已发布修订和使用账本保持不变；需要时可重新准备新任务。",
                     ),
                 )
             choice = ReportCorrectionChoice.model_validate(request.query)
@@ -221,6 +245,7 @@ class ReportCorrectionPortal:
         value: ReportCorrectionWork,
         recorded: int | None,
         coverage: Literal["complete", "partial", "unknown"] | None,
+        can_stop: bool,
     ) -> CorrectionWorkView:
         return CorrectionWorkView(
             id=value.request.id,
@@ -231,4 +256,6 @@ class ReportCorrectionPortal:
             verified_fingerprint=value.verified_fingerprint,
             recorded_microseconds=recorded,
             coverage=coverage,
+            state_fingerprint=value.state_fingerprint,
+            can_stop=can_stop,
         )

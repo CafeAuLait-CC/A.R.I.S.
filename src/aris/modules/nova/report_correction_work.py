@@ -14,17 +14,27 @@ from aris.core.commands.schemas import ActorContext, CommandExecution
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction, transaction_savepoint
 from aris.core.db_wakeup import notify_database_work
+from aris.modules.lyra.build_abandonment_schemas import (
+    AbandonCoverageBuild,
+    BuildAbandonmentContext,
+)
+from aris.modules.lyra.build_abandonment_service import (
+    abandon_coverage_build_in_transaction,
+    can_abandon_coverage_build_in_transaction,
+)
 from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
 from aris.modules.nova.coverage_schedule_schemas import (
     CoverageScheduleDefinition,
     DailyCoveragePeriodResult,
 )
+from aris.modules.nova.daily_coverage_calendar import revision_coverage_target
 from aris.modules.nova.report_correction_repo import (
     ReportCorrectionWorkRepository,
     ReportPublicationRepository,
 )
 from aris.modules.nova.report_correction_schemas import (
     MAX_CORRECTION_JOBS_PER_REPORT,
+    CancelReportCorrection,
     CorrectionStage,
     CorrectionState,
     PrepareReportCorrection,
@@ -251,6 +261,117 @@ class ReportCorrectionWorkService:
             return ReportCorrectionWorkRepository(db).next_due(
                 self.sources.namespace.namespace, tuple(self.sources.plans)
             )
+
+    def cancellation_in_transaction(
+        self, db: Session, actor: ActorContext, query: CancelReportCorrection
+    ) -> ReportCorrectionWork:
+        self.require_writer()
+        work = self.inspect_in_transaction(db, actor, query.work_id)
+        definition, original = self.sources.original(db, actor, query.plan_id, query.original)
+        if (
+            work.request.plan_id != query.plan_id
+            or work.request.original != query.original
+            or work.state_fingerprint != query.expected_work_fingerprint
+            or work.state != "failed"
+            or work.candidate_fingerprint is not None
+            or work.verified_fingerprint is not None
+            or not self.can_stop_in_transaction(db, work, definition, original)
+        ):
+            raise DomainError(
+                "CONFLICT", "Only the unchanged unfinished failed preparation can be stopped", 409
+            )
+        return work
+
+    @staticmethod
+    def _abandon_target(
+        work: ReportCorrectionWork,
+        definition: CoverageScheduleDefinition,
+        original: DailyCoveragePeriodResult,
+    ) -> AbandonCoverageBuild:
+        target = revision_coverage_target(
+            definition, original, work.request.day, work.request.revision_id
+        )
+        return AbandonCoverageBuild(
+            plan_id=target.plan_id,
+            source=UsageArchiveHeadQuery(
+                agent_id=definition.configuration.trace.agent_id,
+                node_id=definition.calendar.scope.id,
+            ),
+            query=target.query,
+            configuration_fingerprint=definition.configuration.fingerprint,
+        )
+
+    def can_stop_in_transaction(
+        self,
+        db: Session,
+        work: ReportCorrectionWork,
+        definition: CoverageScheduleDefinition,
+        original: DailyCoveragePeriodResult,
+    ) -> bool:
+        return (
+            work.state == "failed"
+            and work.candidate_fingerprint is None
+            and work.verified_fingerprint is None
+            and can_abandon_coverage_build_in_transaction(
+                db, self._abandon_target(work, definition, original)
+            )
+        )
+
+    def cancel_in_transaction(
+        self,
+        db: Session,
+        execution: CommandExecution,
+        principal: UserPrincipal,
+        query: CancelReportCorrection,
+    ) -> dict[str, JsonValue]:
+        query = CancelReportCorrection.model_validate(query.model_dump(mode="json"))
+        plan = self.sources.definition(query.plan_id)
+        if execution.actor_id != principal.user_id:
+            raise DomainError("PERMISSION_DENIED", "Report correction actor differs", 403)
+        transaction_budget(db, 1000, 3000, 12000)
+        with transaction_savepoint(db):
+            self._execution(db, execution, plan.calendar.scope.id)
+            work = self.cancellation_in_transaction(db, execution, query)
+            _, original = self.sources.original(db, execution, query.plan_id, query.original)
+            now = self.sources.now()
+            receipt = abandon_coverage_build_in_transaction(
+                db,
+                BuildAbandonmentContext(
+                    actor_id=execution.actor_id,
+                    command_id=execution.command_id,
+                    request_id=execution.request_id,
+                ),
+                self._abandon_target(work, plan, original),
+                now=now,
+            )
+            stopped = self._updated(
+                work,
+                now=now,
+                state="cancelled",
+                reason="ADMIN_CANCELLED",
+                progress={**work.progress, "abandonment_fingerprint": receipt.fingerprint},
+            )
+            if not ReportCorrectionWorkRepository(db).replace(work, stopped, now=now):
+                raise DomainError(
+                    "CONFLICT", "Report preparation changed before it was stopped", 409
+                )
+            self._execution(db, execution, plan.calendar.scope.id)
+            db.add(
+                AuditEntry(
+                    id=str(uuid4()),
+                    actor=str(execution.actor_id),
+                    action="usage.report_preparation_stopped",
+                    target=str(work.request.id),
+                    request_id=execution.request_id,
+                    recorded_at=now,
+                    changes={
+                        "original_report_id": str(original.id),
+                        "day": str(work.request.day),
+                        "abandonment_fingerprint": receipt.fingerprint,
+                    },
+                )
+            )
+            return self.receipt(stopped, reused=False)
 
     def workspace_in_transaction(
         self,

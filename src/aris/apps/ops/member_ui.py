@@ -119,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
                                 [
                                     "usage.prepare_report_correction",
                                     "usage.publish_report_correction",
+                                    "usage.cancel_report_correction",
                                 ]
                                 if config.members.report_correction_plans
                                 else []

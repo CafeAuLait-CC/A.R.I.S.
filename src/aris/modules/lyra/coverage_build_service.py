@@ -14,6 +14,7 @@ from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
 from aris.modules.lyra.build_seal_repo import BuildSealRepository, checked_build_seal
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository, inconsistent_build
 from aris.modules.lyra.coverage_build_schemas import (
@@ -122,6 +123,7 @@ class CoverageBuildService:
         try:
             with self.sessions() as db:
                 self._begin(db, snapshot=True)
+                BuildLifecycleRepository(db).require_active(target.id)
                 prior = CoverageBuildRepository(db).get(target.id)
                 if prior is not None:
                     if (
@@ -184,6 +186,7 @@ class CoverageBuildService:
                 self._begin(db, snapshot=True)
                 repo = CoverageBuildRepository(db)
                 repo.lock(request.id)
+                BuildLifecycleRepository(db).require_active(request.id, locked=True)
                 prior = repo.get(request.id)
                 if prior is not None:
                     if prior.request != request or prior.configuration != config:
@@ -342,6 +345,7 @@ class CoverageBuildService:
                 self._begin(db)
                 repo = CoverageBuildRepository(db)
                 repo.lock(request.id)
+                BuildLifecycleRepository(db).require_active(request.id, locked=True)
                 plan = repo.get(request.id)
                 if plan is None:
                     raise DomainError("NOT_FOUND", "Coverage build not found", 404)
@@ -495,6 +499,7 @@ class CoverageBuildService:
             with self.sessions() as db:
                 self._begin(db, snapshot=True)
                 CoverageBuildRepository(db).lock(id)
+                BuildLifecycleRepository(db).require_active(id, locked=True)
                 result = self.windows.capture_build_in_transaction(db, context, id)
                 if not result.duplicate:
                     self._active(result.snapshot.window.configuration)
@@ -510,6 +515,7 @@ class CoverageBuildService:
         """Internal evidence lookup; callers still enforce their current access policy."""
         target = AdmitCoverageWindow.model_validate(target.model_dump(mode="json"))
         repo = CoverageBuildRepository(session)
+        BuildLifecycleRepository(session).require_active(target.id)
         plan = repo.get(target.id)
         if plan is None:
             raise DomainError("NOT_FOUND", "Coverage build not found", 404)
@@ -554,6 +560,7 @@ class CoverageBuildService:
             with self.sessions() as db:
                 self._begin(db)
                 repo = CoverageBuildRepository(db)
+                BuildLifecycleRepository(db).require_active(id)
                 plan = repo.get(id)
                 if plan is None:
                     raise DomainError("NOT_FOUND", "Coverage build not found", 404)

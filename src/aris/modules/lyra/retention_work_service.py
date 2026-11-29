@@ -1,10 +1,13 @@
 """Bounded original-source requirements of work that can still execute."""
 
+from itertools import batched
 from time import monotonic
 
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
+from aris.modules.lyra.build_abandonment_service import checked_abandoned_build_in_transaction
+from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
 from aris.modules.lyra.build_seal_repo import checked_build_seal
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
@@ -38,6 +41,7 @@ class RecordingSourceRequirements(IntervalContract):
     inspected_builds: int
     sealed_builds: int
     empty_completed_builds: int
+    abandoned_builds: int = 0
     earliest_required_seq: int | None
 
 
@@ -141,12 +145,22 @@ def recording_source_requirements_in_transaction(
         raise DomainError(
             "DEPENDENCY_UNAVAILABLE", "Build source inventory exceeds its budget", 503
         )
-    sealed = empty = 0
+    sealed = empty = abandoned = 0
+    stopped = frozenset(
+        id
+        for batch in batched(builds, 128)
+        for id in BuildLifecycleRepository(db).abandoned_ids(batch)
+    )
     for id in builds:
         check_deadline()
         build = CoverageBuildRepository(db).get(id)
         if build is None or build.source.query != source:
             raise DomainError("CONFLICT", "Coverage build source differs", 409)
+        if id in stopped:
+            if checked_abandoned_build_in_transaction(db, build) is None:
+                raise DomainError("CONFLICT", "Abandoned build inventory differs", 409)
+            abandoned += 1
+            continue
         saved = UsageWindowRepository(db).retained(build.window_id)
         if saved is not None and build.target_revision == build.start_revision:
             window = saved.window if isinstance(saved, StoredUsageWindow) else saved
@@ -193,5 +207,6 @@ def recording_source_requirements_in_transaction(
         inspected_builds=len(builds),
         sealed_builds=sealed,
         empty_completed_builds=empty,
+        abandoned_builds=abandoned,
         earliest_required_seq=earliest,
     )

@@ -28,6 +28,7 @@ from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.report_correction_commands import (
+    CancelReportCorrectionCommand,
     PrepareReportCorrectionCommand,
     PublishReportCorrectionCommand,
 )
@@ -38,6 +39,7 @@ from aris.modules.nova.report_correction_repo import (
 )
 from aris.modules.nova.report_correction_schemas import (
     CORRECT_REPORTS_PERMISSION,
+    CancelReportCorrection,
     PrepareReportCorrection,
     ReportCorrectionChoice,
     ReportVersionReference,
@@ -104,6 +106,7 @@ def corrections(partition_recording, settings):
         (
             PrepareReportCorrectionCommand(work),
             PublishReportCorrectionCommand(publication),
+            CancelReportCorrectionCommand(work),
         ),
         confirmation_key=SecretStr("report-correction-test-key-" * 2),
         clock=schedules.clock,
@@ -373,6 +376,78 @@ def test_preparation_lease_recovery_finite_retry_and_stale_publication(correctio
     assert changed.value.code == "REPORT_SOURCE_CHANGED"
     with p.schedules.sessions() as db:
         assert ReportPublicationRepository(db).current(p.original.id) is None
+
+
+def test_failed_preparation_stop_is_confirmed_atomic_and_rejects_stale_work(
+    corrections, monkeypatch
+):
+    from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
+    from aris.modules.nova.daily_coverage_calendar import revision_coverage_target
+    from aris.modules.nova.report_correction_repo import ReportCorrectionWorkRepository
+
+    p = corrections
+    add_usage(p, p.original.week)
+    prepare(p, p.original.week)
+    failed = p.work.fail(p.work.claim(), DomainError("SOURCE_UNAVAILABLE", "fixture failure", 409))
+
+    def proposal(work):
+        return p.commands.execute(
+            CommandContext(**p.actor.model_dump(), idempotency_key=str(uuid4())),
+            CommandRequest(
+                command="usage.cancel_report_correction",
+                scope=p.definition.calendar.scope,
+                parameters=CancelReportCorrection(
+                    plan_id=p.definition.id,
+                    original=work.request.original,
+                    work_id=work.request.id,
+                    expected_work_fingerprint=work.state_fingerprint,
+                ).model_dump(mode="json"),
+            ),
+        )
+
+    old = proposal(failed)
+    assert old.state == "awaiting_confirmation"
+    # Reusing the failed work changes its state fingerprint; old consent is not current consent.
+    prepare(p, p.original.week)
+    with pytest.raises(DomainError) as changed:
+        p.commands.confirm(p.actor, ConfirmCommand(command_id=old.command_id, proof=old.proof))
+    assert changed.value.code == "CONFLICT"
+    failed = p.work.fail(p.work.claim(), DomainError("SOURCE_UNAVAILABLE", "fixture failure", 409))
+    target = revision_coverage_target(
+        p.definition, p.original, failed.request.day, failed.request.revision_id
+    )
+    pending = proposal(failed)
+    with monkeypatch.context() as patch:
+        patch.setattr(ReportCorrectionWorkRepository, "replace", lambda *args, **kwargs: False)
+        with pytest.raises(DomainError) as rollback:
+            p.commands.confirm(
+                p.actor, ConfirmCommand(command_id=pending.command_id, proof=pending.proof)
+            )
+        assert rollback.value.code == "CONFLICT"
+    with p.schedules.sessions() as db:
+        assert BuildLifecycleRepository(db).abandoned(target.plan_id) is None
+        assert p.work.inspect_in_transaction(db, p.actor, failed.request.id) == failed
+    pending = proposal(failed)
+    result = p.commands.confirm(
+        p.actor, ConfirmCommand(command_id=pending.command_id, proof=pending.proof)
+    )
+    assert result.state == "succeeded" and result.result["state"] == "cancelled"
+    assert (
+        p.commands.confirm(
+            p.actor, ConfirmCommand(command_id=pending.command_id, proof=pending.proof)
+        ).result
+        == result.result
+    )
+    with p.schedules.sessions() as db:
+        stopped = p.work.inspect_in_transaction(db, p.actor, failed.request.id)
+        assert (
+            stopped.state == "cancelled"
+            and BuildLifecycleRepository(db).abandoned(target.plan_id) is not None
+        )
+        assert ReportPublicationRepository(db).current(p.original.id) is None
+    assert p.work.next_due() is None
+    fresh = prepare(p, p.original.week)
+    assert fresh.result["work_id"] != str(failed.request.id)
 
 
 def test_portal_prepares_and_confirms_on_existing_public_paths(corrections, settings):
