@@ -46,7 +46,9 @@ class UsageLedgerRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def lock(self, kind: str, key: str) -> None:
+    def lock(self, kind: str, key: str, *, timeout_ms: int | None = 1000) -> None:
+        if timeout_ms is not None and (type(timeout_ms) is not int or not 1 <= timeout_ms <= 10000):
+            raise ValueError("Ledger locks require a bounded timeout or an inherited caller budget")
         dialect = self.session.get_bind().dialect.name
         if dialect == "postgresql":
             number = int.from_bytes(
@@ -55,7 +57,11 @@ class UsageLedgerRepository:
                 ).digest()[:8],
                 signed=True,
             )
-            self.session.execute(text("SET LOCAL lock_timeout = '1000ms'"))
+            if timeout_ms is not None:
+                self.session.execute(
+                    text("SELECT set_config('lock_timeout', :timeout, true)"),
+                    {"timeout": f"{timeout_ms}ms"},
+                )
             self.session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": number})
         elif dialect != "sqlite":
             raise RuntimeError("unsupported usage ledger database")

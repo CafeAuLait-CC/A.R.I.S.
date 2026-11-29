@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from math import isfinite
 from time import monotonic
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -358,7 +359,11 @@ class CurrentPeriodCoverageService:
         ), session_request
 
     def read(
-        self, actor: ActorContext, request: CurrentPeriodCoverageRequest
+        self,
+        actor: ActorContext,
+        request: CurrentPeriodCoverageRequest,
+        *,
+        deadline: float | None = None,
     ) -> CurrentPeriodCoverage:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
         request = CurrentPeriodCoverageRequest.model_validate(request.model_dump(mode="json"))
@@ -367,7 +372,12 @@ class CurrentPeriodCoverageService:
             permission="usage.read_own",
             scope=AccessScope(type="node", id=request.query.node_id),
         )
-        now, deadline = self.clock(), monotonic() + 10
+        if deadline is not None and (not isfinite(deadline) or monotonic() >= deadline):
+            raise DomainError("RETRYABLE_DATABASE_ERROR", "Current period read budget elapsed", 503)
+        now, deadline = (
+            self.clock(),
+            min(deadline, monotonic() + 10) if deadline is not None else monotonic() + 10,
+        )
         if now.tzinfo is None or now.utcoffset() is None or request.query.end_at > now:
             raise DomainError("VALIDATION_ERROR", "Current period end is not reached", 422)
         try:

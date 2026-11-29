@@ -7,7 +7,7 @@ from datetime import datetime
 from pydantic import JsonValue
 from sqlalchemy.orm import Session, sessionmaker
 
-from aris.core.access.history_service import NodeUserHistoryService
+from aris.apps.composition.quota_sources import current_period_reader
 from aris.core.access.schemas import AccessScope, UserPrincipal
 from aris.core.access.sessions import LoginSessionService
 from aris.core.commands.schemas import CommandExecution
@@ -17,11 +17,8 @@ from aris.interfaces.members.own_quota import OwnQuotaSurface
 from aris.interfaces.policy.history import PolicyHistoricalUsage
 from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
 from aris.modules.lyra.current_coverage_progress_service import CurrentDayCoverageService
-from aris.modules.lyra.current_period_service import CurrentPeriodCoverageService
-from aris.modules.lyra.current_session_service import CurrentCapturedSessionService
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.quota_evidence_service import HistoricalQuotaEvidenceService
-from aris.modules.lyra.session_occupancy_service import SessionOccupancyService
 from aris.modules.nova.current_policy_usage import CurrentPolicyUsageService
 from aris.modules.nova.own_policy_usage import OwnPolicyUsageService
 from aris.modules.nova.policy_approval_commands import (
@@ -33,12 +30,14 @@ from aris.modules.nova.policy_approval_revocation_service import PolicyApprovalR
 from aris.modules.nova.policy_approval_service import PolicyApprovalService
 from aris.modules.nova.policy_catalog_commands import RecordPolicyDraftCommand
 from aris.modules.nova.policy_catalog_service import PolicyCatalogService
+from aris.modules.nova.policy_enforcement_commands import ConfigurePolicyEnforcementCommand
+from aris.modules.nova.policy_enforcement_schemas import PolicyEnforcementRequirements
+from aris.modules.nova.policy_enforcement_service import PolicyEnforcementService
 from aris.modules.nova.policy_history_record_commands import RecordHistoricalPolicyReviewCommand
 from aris.modules.nova.policy_history_record_service import PolicyHistoricalReviewService
 from aris.modules.nova.policy_publication_commands import PublishShadowPolicyCommand
 from aris.modules.nova.policy_publication_service import PolicyPublicationService
 from aris.modules.nova.quota_history_service import HistoricalQuotaAssessmentService
-from aris.modules.vega.usage_span import VegaUsageSpans
 
 POLICY_PORTAL_COMMANDS = (
     "policy.record_draft",
@@ -47,6 +46,12 @@ POLICY_PORTAL_COMMANDS = (
     "policy.revoke_source_approval",
     "policy.publish_shadow",
 )
+
+
+def policy_command_names(config: PortalPolicyConfig) -> tuple[str, ...]:
+    return POLICY_PORTAL_COMMANDS + (
+        ("policy.configure_enforcement",) if config.enforcement_runtime is not None else ()
+    )
 
 
 class _NamedPolicyCommand(DatabaseCommand):
@@ -60,6 +65,8 @@ class _NamedPolicyCommand(DatabaseCommand):
             case {"query": {"policy": {"name": str(name)}}}:
                 pass
             case {"source": {"name": str(name)}}:
+                pass
+            case {"name": str(name)}:
                 pass
             case _:
                 raise DomainError("VALIDATION_ERROR", "Policy source name is required", 422)
@@ -116,16 +123,17 @@ def build_portal_policy(
     publications = PolicyPublicationService(reviews, config.publication, writing_enabled=True)
     usage = IndexedUsageHistoryService(sessions, clock=clock)
     progress = CurrentDayCoverageService(sessions, clock=clock)
-    period = CurrentPeriodCoverageService(
-        sessions,
-        clock=clock,
-        current_sessions=CurrentCapturedSessionService(
-            IndexedUsageHistoryService(sessions, clock=clock, timeout_ms=6000),
-            SessionOccupancyService(
-                VegaUsageSpans(), NodeUserHistoryService(sessions, clock=clock)
+    period = current_period_reader(sessions, clock=clock)
+    enforcement = (
+        PolicyEnforcementService(
+            publications,
+            PolicyEnforcementRequirements(
+                review=config.publication.review, runtime=config.enforcement_runtime
             ),
-            clock=clock,
-        ),
+            writing_enabled=True,
+        )
+        if config.enforcement_runtime is not None
+        else None
     )
     return PortalPolicyComponents(
         surface=PortalPolicySurface(
@@ -143,6 +151,7 @@ def build_portal_policy(
             )
             if config.current_usage_nodes
             else None,
+            enforcement=enforcement,
         ),
         own_quota=OwnQuotaSurface(
             login,
@@ -155,6 +164,7 @@ def build_portal_policy(
                 day_progress=progress,
                 period_coverage=period,
                 clock=clock,
+                enforcement_runtime=config.enforcement_runtime,
             ),
         )
         if len(config.names) == 1 and config.current_usage_nodes
@@ -167,6 +177,11 @@ def build_portal_policy(
                 ApprovePolicySourceCommand(approvals),
                 RevokePolicySourceApprovalCommand(PolicyApprovalRevocationService(approvals)),
                 PublishShadowPolicyCommand(publications),
+                *(
+                    (ConfigurePolicyEnforcementCommand(enforcement),)
+                    if enforcement is not None
+                    else ()
+                ),
             )
         ),
     )

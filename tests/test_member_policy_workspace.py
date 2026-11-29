@@ -34,6 +34,7 @@ from aris.modules.nova.own_policy_usage import OwnPolicyUsageService
 from aris.modules.nova.policy_source import compile_policy
 from aris.modules.nova.policy_units import policy_quota_window
 from aris.modules.nova.report_calendar import WeeklyReportPlan
+from tests.test_policy_enforcement import enforcer
 from tests.test_policy_publications import (
     adjustments,
     admin_state,
@@ -147,6 +148,91 @@ def sign_in(client, p, paths):
         client.cookies.get("aris_member_session")
     ).csrf.get_secret_value()
     return {"Origin": ORIGIN, "X-CSRF-Token": csrf, "Accept": POLICY_MEDIA_TYPE}
+
+
+def test_formal_portal_selection_uses_existing_routes_and_own_quota_prefers_active_source(
+    policy_portal, coverage
+):
+    from aris.apps.composition.reservation_booking import PortalBookingConfig
+    from aris.modules.nova.availability_schemas import MaintenanceCoverage
+
+    p = policy_portal
+    formal = enforcer(p.publication, coverage)
+    runtime = formal.service.requirements.runtime
+    now = p.publication.service.catalog.clock()
+    config = p.config.model_copy(
+        update={
+            "policy_workspace": p.config.policy_workspace.model_copy(
+                update={
+                    "current_usage_nodes": runtime.nodes,
+                    "enforcement_runtime": runtime,
+                }
+            ),
+            "booking": PortalBookingConfig(
+                rules=runtime.rules,
+                enforcement_runtime=runtime,
+                maintenance=tuple(
+                    MaintenanceCoverage(
+                        gpu_uuid=gpu,
+                        coverage={"start_at": now, "end_at": now + timedelta(days=14)},
+                        windows=(),
+                    )
+                    for node in runtime.nodes
+                    for gpu in node.coverage_schedule.configuration.gpu_uuids
+                ),
+            ),
+            "worker_limits": p.config.worker_limits.model_copy(
+                update={"transaction_timeout_ms": 20000, "lease_seconds": 45}
+            ),
+        }
+    )
+    p.graph = build_member_components(
+        p.publication.service.sessions,
+        p.settings,
+        p.slack,
+        config,
+        clock=p.publication.service.catalog.clock,
+    )
+    for paths in (INTERNAL_PATHS, PUBLIC_PATHS):
+        with TestClient(app_for(p, public=paths is PUBLIC_PATHS)) as client:
+            headers = sign_in(client, p, paths)
+            status = read(client, paths, headers, "status").json()
+            assert (
+                status["enforcement_requirements_fingerprint"]
+                == formal.service.requirements.fingerprint
+            )
+            history = read(client, paths, headers, "enforcements", {"name": runtime.name})
+            assert history.status_code == 200 and history.json()["current"] is None
+            prepared = read(
+                client, paths, headers, "prepare_enforcement", formal.query.model_dump(mode="json")
+            )
+            assert prepared.status_code == 200, prepared.text
+            assert prepared.json()["command"] == "policy.configure_enforcement"
+            if paths is INTERNAL_PATHS:
+                assert (
+                    perform(client, p, paths, headers, prepared.json(), cancel=True)["state"]
+                    == "cancelled"
+                )
+            else:
+                done = perform(client, p, paths, headers, prepared.json())
+                assert done["state"] == "succeeded"
+                current = read(
+                    client, paths, headers, "enforcements", {"name": runtime.name}
+                ).json()["current"]
+                assert current["enabled"] and current["source"] == formal.query.source.model_dump(
+                    mode="json"
+                )
+                own = client.post(
+                    paths.account + "/general",
+                    json={"node_id": runtime.nodes[0].node_id},
+                    headers={**headers, "Accept": OWN_QUOTA_MEDIA_TYPE},
+                )
+                assert own.status_code == 200, own.text
+                assert own.json()["mode"] == "enforced" and not own.json()["admission_authorized"]
+                assert not any(
+                    key in own.json()
+                    for key in ("signers", "published_by", "source", "requirements")
+                )
 
 
 def read(client, paths, headers, action, query=None):

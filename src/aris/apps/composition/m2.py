@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import Field, JsonValue, SecretStr, model_validator
 from sqlalchemy.orm import Session, sessionmaker
 
+from aris.apps.composition.quota_sources import formal_quota_admission
 from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.administration import AccessAdministrationService
 from aris.core.access.directory import AccessDirectoryQueries
@@ -68,6 +69,8 @@ from aris.modules.nova.notifications import (
     ReservationNotificationConsumer,
 )
 from aris.modules.nova.occupancy import ReservationOccupancyService
+from aris.modules.nova.policy_enforcement_schemas import PolicyEnforcementRuntime
+from aris.modules.nova.policy_enforcement_support import validate_enforcement_runtime
 from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.vega.scope_service import VegaNodeScopes
 from aris.modules.vega.service import VegaService
@@ -98,6 +101,7 @@ class M2RuntimeConfig(AccessContract):
     relay_limits: RelayLimits
     notification_limits: NotificationLimits
     rules: BasicReservationRules | None = None
+    enforcement_runtime: PolicyEnforcementRuntime | None = None
     maintenance: tuple[MaintenanceCoverage, ...] = ()
     user_tokens: tuple[UserTokenBinding, ...] = Field(default=(), max_length=128, repr=False)
     slack_callbacks: bool = Field(default=False, strict=True)
@@ -117,6 +121,17 @@ class M2RuntimeConfig(AccessContract):
     def explicit_authorities(self) -> "M2RuntimeConfig":
         if self.namespace.provider != "slack" or len(set(self.commands)) != len(self.commands):
             raise ValueError("M2 requires an explicit Slack namespace and unique commands")
+        if self.enforcement_runtime is not None:
+            runtime = validate_enforcement_runtime(self.enforcement_runtime)
+            if runtime.namespace != self.namespace or runtime.rules != self.rules:
+                raise ValueError("Formal policy and shared reservation configuration differ")
+            if (
+                self.command_worker_limits.transaction_timeout_ms < 20000
+                or self.command_worker_limits.lease_seconds < 45
+            ):
+                raise ValueError(
+                    "Formal quota requires a bounded 20-second worker budget and 45-second lease"
+                )
         if len(set(self.identity_nodes)) != len(self.identity_nodes):
             raise ValueError("identity nodes must be unique")
         if len(set(self.slack_usage_nodes)) != len(self.slack_usage_nodes):
@@ -264,8 +279,11 @@ def build_m2_components(
     available = AvailabilityService(
         sessions, targets, rules=config.rules, maintenance=config.maintenance, clock=clock
     )
-    reservations = ReservationService(sessions, available)
-    extensions = ReservationExtensionService(sessions, available, clock=clock)
+    quota = formal_quota_admission(sessions, targets, config.enforcement_runtime, clock=clock)
+    reservations = ReservationService(sessions, available, quota_admission=quota)
+    extensions = ReservationExtensionService(
+        sessions, available, clock=clock, quota_admission=quota
+    )
     administration = ReservationAdministrationService(sessions, clock=clock)
     identities = AccessAdministrationService(
         sessions, config.namespace, scopes=VegaNodeScopes(sessions), clock=clock

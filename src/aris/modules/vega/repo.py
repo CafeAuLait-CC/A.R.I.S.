@@ -102,6 +102,20 @@ class VegaRepository:
             for row in rows
         )
 
+    def node_gpu_inventory(self, node_id: str) -> tuple[str, ...] | None:
+        rows = self.session.execute(
+            select(Node.id, GpuDevice.gpu_uuid)
+            .outerjoin(GpuDevice, and_(GpuDevice.node_id == Node.id, GpuDevice.present.is_(True)))
+            .where(Node.id == node_id)
+            .order_by(GpuDevice.gpu_uuid)
+            .limit(129)
+        ).all()
+        if not rows:
+            return None
+        if len(rows) > 128:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Node inventory exceeds its budget", 503)
+        return tuple(row[1] for row in rows if row[1] is not None)
+
     def lock_node(self, batch: AgentReport, now: datetime) -> Node | None:
         dialect = self.session.get_bind().dialect.name
         insert = sqlite_insert if dialect == "sqlite" else pg_insert

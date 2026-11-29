@@ -7,7 +7,7 @@ from sqlalchemy import event, select, text, update
 from aris.core.db import build_engine, session_factory
 from aris.core.time import utc
 from aris.modules.vega.models import GpuDevice, Node
-from aris.modules.vega.target_schemas import GpuTargetQuery
+from aris.modules.vega.target_schemas import GpuTargetQuery, NodeGpuInventoryQuery
 from aris.modules.vega.target_service import VegaTargetService
 
 NOW = datetime(2026, 11, 15, 12, tzinfo=UTC)
@@ -71,6 +71,25 @@ def test_target_is_a_detached_typed_fact_and_unknown_uuid_is_missing(target):
     assert service.gpu(GpuTargetQuery(gpu_uuid="gpu-target")) is None
     with sessions() as session:
         assert len(session.scalars(select(Node)).all()) == 1
+        inventory = service.node_inventory_in_transaction(
+            session, NodeGpuInventoryQuery(node_id="node-a")
+        )
+        assert (
+            inventory.gpu_uuids == ("GPU-target",) and "node_status" not in inventory.model_dump()
+        )
+        assert (
+            service.node_inventory_in_transaction(
+                session, NodeGpuInventoryQuery(node_id="unknown-node")
+            )
+            is None
+        )
+    with sessions.begin() as session:
+        session.add(Node(**node_values("empty-node")))
+    with sessions() as session:
+        empty = service.node_inventory_in_transaction(
+            session, NodeGpuInventoryQuery(node_id="empty-node")
+        )
+        assert empty.gpu_uuids == () and empty.fingerprint != inventory.fingerprint
 
 
 @pytest.mark.parametrize(

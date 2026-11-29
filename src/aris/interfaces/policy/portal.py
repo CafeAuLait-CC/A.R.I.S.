@@ -32,6 +32,13 @@ from aris.modules.nova.policy_catalog_schemas import (
     RecordPolicyDraft,
 )
 from aris.modules.nova.policy_catalog_service import DRAFT_PERMISSION, GLOBAL_SCOPE
+from aris.modules.nova.policy_enforcement_schemas import (
+    ConfigurePolicyEnforcement,
+    PolicyEnforcementQuery,
+    PolicyEnforcementRuntime,
+)
+from aris.modules.nova.policy_enforcement_service import PolicyEnforcementService
+from aris.modules.nova.policy_enforcement_support import validate_enforcement_runtime
 from aris.modules.nova.policy_history_record_schemas import (
     HistoricalReviewListQuery,
     RecordHistoricalPolicyReview,
@@ -54,6 +61,7 @@ class PortalPolicyConfig(PolicyContract):
     publication: PolicyPublicationRequirements
     initial_source: GpuAllocationPolicy | None = None
     current_usage_nodes: tuple[CurrentUsageNode, ...] = Field(default=(), max_length=8)
+    enforcement_runtime: PolicyEnforcementRuntime | None = None
 
     @model_validator(mode="after")
     def one_boundary(self) -> "PortalPolicyConfig":
@@ -62,6 +70,14 @@ class PortalPolicyConfig(PolicyContract):
         ):
             raise ValueError("policy workspace names must be unique and contain its initial draft")
         configured = {node.node_id: node for node in self.publication.review.approval.history.nodes}
+        if self.enforcement_runtime is not None:
+            runtime = validate_enforcement_runtime(self.enforcement_runtime)
+            if (
+                runtime.namespace != self.publication.review.namespace
+                or self.names != (runtime.name,)
+                or runtime.nodes != self.current_usage_nodes
+            ):
+                raise ValueError("Formal policy workspace must bind the same node methods and name")
         if len({node.node_id for node in self.current_usage_nodes}) != len(
             self.current_usage_nodes
         ) or any(
@@ -88,6 +104,8 @@ class PortalPolicyInput(PolicyContract):
         "publications",
         "prepare_publication",
         "current_usage",
+        "enforcements",
+        "prepare_enforcement",
     ]
     query: dict[str, JsonValue] = Field(default_factory=dict)
 
@@ -109,6 +127,7 @@ class PreparedPolicyChange(PolicyContract):
         "policy.record_historical_review",
         "policy.approve_source",
         "policy.publish_shadow",
+        "policy.configure_enforcement",
     ]
     parameters: dict[str, JsonValue] = Field(repr=False)
     title: str
@@ -125,6 +144,7 @@ class PortalPolicyStatus(PolicyContract):
     implementation_ref: str
     minimum_approvers: int
     current_usage_available: bool = False
+    enforcement_requirements_fingerprint: str | None = None
     initial_source: GpuAllocationPolicy | None = None
     mode: Literal["shadow"] = "shadow"
 
@@ -138,6 +158,7 @@ class PortalPolicySurface:
         publications: PolicyPublicationService,
         *,
         current_usage: CurrentPolicyUsageService | None = None,
+        enforcement: PolicyEnforcementService | None = None,
     ) -> None:
         if (
             login.namespace != config.publication.review.namespace
@@ -160,6 +181,15 @@ class PortalPolicySurface:
         ):
             raise ValueError("Current usage requires the same configured shadow channel")
         self.current_usage = current_usage
+        if (enforcement is None) != (config.enforcement_runtime is None) or (
+            enforcement is not None
+            and (
+                enforcement.publications is not publications
+                or enforcement.requirements.runtime != config.enforcement_runtime
+            )
+        ):
+            raise ValueError("Formal policy requires the configured workspace source and runtime")
+        self.enforcement = enforcement
 
     def _permission(self, db: Session, actor: ActorContext, name: str) -> bool:
         try:
@@ -206,6 +236,9 @@ class PortalPolicySurface:
                 minimum_approvers=self.config.publication.review.minimum_distinct_approvers,
                 current_usage_available=self.current_usage is not None
                 and self._permission(db, actor, "policy.publish"),
+                enforcement_requirements_fingerprint=self.enforcement.requirements.fingerprint
+                if self.enforcement is not None
+                else None,
                 initial_source=compile_policy(self.config.initial_source).source
                 if self.config.initial_source is not None
                 else None,
@@ -346,6 +379,53 @@ class PortalPolicySurface:
             self._name(history.name)
             return self.publications.history(
                 actor, history.name, before=history.before_revision, limit=history.limit
+            )
+        if action == "enforcements":
+            history = PolicyPublicationHistoryInput.model_validate(data)
+            self._name(history.name)
+            if self.enforcement is None:
+                raise DomainError("NOT_FOUND", "Formal policy is not configured", 404)
+            return self.enforcement.history(
+                actor, history.name, before=history.before_revision, limit=history.limit
+            )
+        if action == "prepare_enforcement":
+            choice = PolicyEnforcementQuery.model_validate(data)
+            self._name(choice.name)
+            if self.enforcement is None:
+                raise DomainError("NOT_FOUND", "Formal policy is not configured", 404)
+            preview = self.enforcement.preview(actor, choice)
+            if preview.review is not None and preview.review.outcome != "minimum_met":
+                raise DomainError(
+                    "POLICY_REVIEW_INCOMPLETE", "Required current approvals are not met", 409
+                )
+            value = ConfigurePolicyEnforcement(
+                **choice.model_dump(mode="json"),
+                expected_review_fingerprint=preview.review.fingerprint
+                if preview.review is not None
+                else None,
+            )
+            return PreparedPolicyChange(
+                command="policy.configure_enforcement",
+                parameters=value.model_dump(mode="json"),
+                title="启用正式配额规则" if choice.enabled else "停用正式配额规则",
+                lines=(
+                    f"{choice.name} · 版本 {choice.source.version}"
+                    if choice.source is not None
+                    else choice.name,
+                    (
+                        "新建及延长预约将核对实际 GPU 用量与每周额度。"
+                        if choice.enabled
+                        else "新建及延长预约停止核对正式用量配额；时段、维护和并发上限仍适用。"
+                    ),
+                    (
+                        "按预约开始所在周核对，本周用满仍可预约下一周。"
+                        if choice.quota_period_basis == "reservation_start_week"
+                        else "按操作时的当前自然周核对。"
+                    )
+                    if choice.enabled
+                    else "停用记录和原预约的创建依据会保留。",
+                    "不预扣预约时长，不修改旧预约或停止 GPU 上的程序。",
+                ),
             )
         if action == "current_usage":
             current_query = CurrentPolicyUsageQuery.model_validate(data)

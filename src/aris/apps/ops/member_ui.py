@@ -20,7 +20,7 @@ from aris.apps.composition.members import (
     build_member_components,
     validate_member_configuration,
 )
-from aris.apps.composition.portal_policy import POLICY_PORTAL_COMMANDS
+from aris.apps.composition.portal_policy import policy_command_names
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
 from aris.core.access.schemas import AccessContract
@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
                                 else []
                             ),
                             *(
-                                POLICY_PORTAL_COMMANDS
+                                policy_command_names(config.members.policy_workspace)
                                 if config.members.policy_workspace is not None
                                 else ()
                             ),

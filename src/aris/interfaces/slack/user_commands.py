@@ -82,6 +82,17 @@ def status_view(
             "This would exceed your simultaneous GPU reservation limit across all nodes. "
             "Choose fewer overlapping GPUs or a different time."
         )
+    if (outcome is None or outcome.state == "failed") and error_code in {
+        "GPU_QUOTA_REACHED",
+        "QUOTA_NOT_READY",
+    }:
+        message = (
+            "Your verified usage has reached this node's weekly quota. "
+            "You can still reserve next week."
+            if error_code == "GPU_QUOTA_REACHED"
+            else "Current usage or policy is being updated. "
+            "Please try again shortly so remaining quota can be verified."
+        )
     actions = []
     if recovery or (outcome is not None and outcome.state == "awaiting_confirmation"):
         if outcome is not None and outcome.state == "queued":

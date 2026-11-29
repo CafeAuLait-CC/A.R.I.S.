@@ -14,6 +14,8 @@ from aris.modules.vega.target_schemas import (
     GpuLabelQuery,
     GpuTargetFact,
     GpuTargetQuery,
+    NodeGpuInventoryFact,
+    NodeGpuInventoryQuery,
 )
 
 
@@ -52,6 +54,20 @@ class VegaTargetService:
         with session.no_autoflush:
             labels = VegaRepository(session).gpu_catalog(query.limit)
         return GpuCatalogPage(labels=labels[: query.limit], truncated=len(labels) > query.limit)
+
+    def node_inventory_in_transaction(
+        self, session: Session, query: NodeGpuInventoryQuery
+    ) -> NodeGpuInventoryFact | None:
+        now = self.clock()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("inventory fact clock requires a timezone")
+        with session.no_autoflush:
+            values = VegaRepository(session).node_gpu_inventory(query.node_id)
+        return (
+            NodeGpuInventoryFact(node_id=query.node_id, gpu_uuids=values, generated_at=utc(now))
+            if values is not None
+            else None
+        )
 
     def gpu_in_transaction(self, session: Session, query: GpuTargetQuery) -> GpuTargetFact | None:
         """Read inside the command owner's transaction without flushing it."""

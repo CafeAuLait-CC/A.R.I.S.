@@ -12,7 +12,9 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
   function render(value){
     const target=$('own-quota-result');target.replaceChildren();
     if(value.state==='not_selected'){target.append(text('p','尚未选择试运行策略。','muted'));return;}
-    const card=text('section','','policy-sample-node');card.append(text('h3',value.node_id+' · 试运行版本 '+value.source_version));
+    const enforced=value.mode==='enforced';
+    const card=text('section','','policy-sample-node');card.append(text('h3',value.node_id+' · '+(enforced?'正式版本 ':'试运行版本 ')+value.source_version));
+    if(enforced)card.append(text('p','新建和延长预约会按预约开始所在周核对额度；本周用满仍可预约下一周。','muted small'));
     card.append(text('p',moment(value.period.start_at)+' – '+moment(value.period.end_at),'muted small'));
     const metrics=text('dl','','own-quota-metrics');
     const exact=value.recorded_weighted_gpu_seconds;
@@ -24,7 +26,7 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
     const coverage=value.period_coverage;
     if(coverage?.verified_short_gaps_included)rows.push(['核实短空档',hours(coverage.own_verified_retained_gap_microseconds===null?null:Number(coverage.own_verified_retained_gap_microseconds)/1000000)],['已核实会话占用',hours(coverage.own_verified_session_microseconds===null?null:Number(coverage.own_verified_session_microseconds)/1000000)]);
     for(const [label,result] of rows){const item=text('div','');item.append(text('dt',label),text('dd',result));metrics.append(item);}card.append(metrics);
-    if(balance)card.append(text('p',remaining.numerator===0?'已核实占用已达到当前周额度。':range?'估算范围包含尚未确认的用量，已计入核实短空档；目前仍为试运行，不是预约许可。':'上限按已核实用量计算；补齐待整理或未知时段后，实际剩余额度可能更少。'+(balance.verified_short_gaps_included?' 已计入核实短空档。':''),'muted small'));
+    if(balance)card.append(text('p',remaining.numerator===0?'已核实占用已达到当前周额度。':range?'估算范围包含尚未确认的用量，已计入核实短空档；'+(enforced?'提交预约时会再次核对。':'目前仍为试运行，不是预约许可。'):'上限按已核实用量计算；补齐待整理或未知时段后，实际剩余额度可能更少。'+(balance.verified_short_gaps_included?' 已计入核实短空档。':''),'muted small'));
     if(coverage){const expected=Number(coverage.known_gpu_microseconds)+Number(coverage.unknown_gpu_microseconds)+Number(coverage.uncovered_gpu_microseconds)+Number(coverage.pending_gpu_microseconds),pending=Number(coverage.pending_gpu_microseconds),unknown=Number(coverage.unknown_gpu_microseconds);card.append(text('p',(expected>0?'本周节点采样覆盖 '+(Math.floor(Number(coverage.known_gpu_microseconds)/expected*1000)/10)+'%':'暂无已核实覆盖')+' · 待整理 '+hours(pending/1000000)+' · 未知 '+hours(unknown/1000000),'muted small'));if(coverage.uncovered_gpu_microseconds>0)card.append(text('p','未覆盖 '+hours(coverage.uncovered_gpu_microseconds/1000000),'muted small'));if(coverage.session_evidence_state==='partial')card.append(text('p','部分短空档仍待核实。','muted small'));}
     const progress=value.day_progress;
     if(progress)card.append(text('p',progress.processed_until?'今日采样处理至 '+moment(progress.processed_until):'今日数据整理中。','muted small'));

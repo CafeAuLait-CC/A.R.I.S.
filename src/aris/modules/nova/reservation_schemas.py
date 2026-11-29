@@ -19,6 +19,7 @@ from aris.modules.nova.availability_schemas import (
     MaintenanceCoverage,
 )
 from aris.modules.nova.owner_concurrency import OwnerConcurrencyEvidence
+from aris.modules.nova.quota_admission_schemas import QuotaAdmissionEvidence
 from aris.modules.nova.schemas import ReservationStatus
 
 
@@ -62,12 +63,15 @@ class CreationEvidence(AvailabilityContract):
     maintenance_snapshot: MaintenanceCoverage
     maintenance_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     owner_concurrency: OwnerConcurrencyEvidence | None = None
+    quota_admission: QuotaAdmissionEvidence | None = None
 
     @model_serializer(mode="wrap")
     def optional_owner_limit(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = cast(dict[str, Any], handler(self))
         if self.owner_concurrency is None:
             data.pop("owner_concurrency", None)
+        if self.quota_admission is None:
+            data.pop("quota_admission", None)
         return data
 
     @model_validator(mode="after")
@@ -76,7 +80,8 @@ class CreationEvidence(AvailabilityContract):
         if (
             view.status != "confirmed"
             or view.version != 1
-            or view.policy_version is not None
+            or view.policy_version
+            != (str(self.quota_admission.source_id) if self.quota_admission is not None else None)
             or decision.code != "AVAILABLE"
             or decision.resource is None
             or decision.resource.gpu_uuid != view.gpu_uuid
@@ -92,6 +97,18 @@ class CreationEvidence(AvailabilityContract):
                 for window in known.windows
             )
             or known.fingerprint != self.maintenance_fingerprint
+            or (
+                self.quota_admission is not None
+                and (
+                    self.quota_admission.query != decision.query
+                    or self.quota_admission.node_id != decision.resource.node_id
+                    or self.quota_admission.assessed_at < decision.generated_at
+                    or (
+                        self.owner_concurrency is not None
+                        and self.quota_admission.owner_id != self.owner_concurrency.owner_id
+                    )
+                )
+            )
             or (
                 decision.rules_snapshot is not None
                 and decision.rules_snapshot.max_concurrent_gpus

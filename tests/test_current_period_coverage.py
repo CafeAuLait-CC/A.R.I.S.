@@ -296,3 +296,120 @@ def test_current_period_detects_late_ledger_corrections_without_scanning_raw_sou
     )
     with pytest.raises(DomainError, match="anchor is not committed"):
         reader.read(actor, forged)
+
+
+def test_public_quota_capture_keeps_one_head_and_rechecks_own_authority(fragments, monkeypatch):
+    from aris.core.commands.budgets import transaction_budget
+    from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
+    from aris.modules.lyra.quota_capture_service import CurrentQuotaCaptureService
+
+    _, state, stream, initial, reader, request, actor, _, ids = setup(fragments)
+    state.writer.record(POST, state.incoming)
+    one = stream.advance(CONTEXT, incoming(initial))
+    stream.advance(CONTEXT, incoming(one.state))
+    service = CurrentQuotaCaptureService(
+        IndexedUsageHistoryService(reader.sessions, clock=reader.clock),
+        reader,
+        (request.configuration,),
+        clock=reader.clock,
+    )
+    with reader.sessions.begin() as db:
+        transaction_budget(db, 500, 1000, 12000)
+        result = service.capture_in_transaction(db, actor, request)
+        assert db.in_transaction()
+        assert result.residency.recorded_microseconds == 30_000_000
+        assert result.residency.owner_id == actor.actor_id
+        assert (
+            result.residency.ledger
+            == result.coverage.ledger_check.checked_through
+            == result.frozen_head
+        )
+        assert result.coverage.ledger_check.sources_unchanged
+        assert result.fingerprint == result.content_fingerprint()
+    with reader.sessions.begin() as db:
+        with pytest.raises(DomainError) as supplied:
+            service.capture_in_transaction(
+                db, actor, request.model_copy(update={"ledger_anchor": result.frozen_head})
+            )
+        assert supplied.value.code == "CONFLICT"
+    if reader.sessions.kw["bind"].dialect.name == "postgresql":
+        original = reader.read
+
+        def revoked(*args, **kwargs):
+            value = original(*args, **kwargs)
+            with reader.sessions.begin() as other:
+                other.execute(delete(RoleBinding).where(RoleBinding.id == ids["binding"]))
+            return value
+
+        with reader.sessions.begin() as db, monkeypatch.context() as patch:
+            transaction_budget(db, 500, 1000, 12000)
+            patch.setattr(reader, "read", revoked)
+            with pytest.raises(DomainError) as denied:
+                service.capture_in_transaction(db, actor, request)
+            assert denied.value.code == "PERMISSION_DENIED"
+
+
+def test_quota_capture_holds_the_normal_writer_node_lock_until_caller_commit(fragments):
+    import hashlib
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from sqlalchemy import text
+
+    from aris.core.commands.budgets import transaction_budget
+    from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
+    from aris.modules.lyra.quota_capture_service import CurrentQuotaCaptureService
+    from tests.test_usage_ledger import post_window
+
+    _, state, stream, initial, reader, request, actor, _, _ = setup(fragments)
+    engine = reader.sessions.kw["bind"]
+    if engine.dialect.name != "postgresql":
+        pytest.skip("requires the actual PostgreSQL ledger lock")
+    state.writer.record(POST, state.incoming)
+    one = stream.advance(CONTEXT, incoming(initial))
+    stream.advance(CONTEXT, incoming(one.state))
+    prior_time = reader.clock()
+    next_post = post_window(state.ledger, start=120, seq=100)
+    # The independently prepared derivation advances its authoritative fixture
+    # clock; use that same data time when freezing the already committed head.
+    state.ledger[2][2][5]["now"] = max(prior_time, state.ledger[0].clock())
+    service = CurrentQuotaCaptureService(
+        IndexedUsageHistoryService(reader.sessions, clock=reader.clock),
+        reader,
+        (request.configuration,),
+        clock=reader.clock,
+    )
+    key = int.from_bytes(
+        hashlib.sha256(b"aris.lyra.ledger.lock\x00node\x00node-a").digest()[:8], signed=True
+    )
+    attempted = Event()
+    backend = {}
+
+    def waiting_for_node(conn, cursor, sql, parameters, *args):
+        selected = parameters.get("key") if isinstance(parameters, dict) else None
+        if "pg_advisory_xact_lock" in sql and selected == key:
+            backend["pid"] = conn.connection.driver_connection.info.backend_pid
+            attempted.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with reader.sessions.begin() as db:
+            transaction_budget(db, 500, 1000, 12000)
+            captured = service.capture_in_transaction(db, actor, request)
+            event.listen(engine, "before_cursor_execute", waiting_for_node)
+            try:
+                future = pool.submit(state.ledger[0].post, POST, next_post)
+                assert attempted.wait(3)
+                parent_pid = db.connection().connection.driver_connection.info.backend_pid
+                blockers = []
+                with reader.sessions() as observer:
+                    for _ in range(30):
+                        blockers = observer.scalar(text("SELECT pg_blocking_pids(:pid)"), backend)
+                        if parent_pid in blockers:
+                            break
+                        time.sleep(0.01)
+                assert parent_pid in blockers and not future.done()
+            finally:
+                event.remove(engine, "before_cursor_execute", waiting_for_node)
+        posted = future.result(timeout=5)
+        assert posted.head.revision > captured.frozen_head.revision

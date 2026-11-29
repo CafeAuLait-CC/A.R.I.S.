@@ -28,7 +28,6 @@ from aris.modules.nova.policy_approval_schemas import approval_fingerprint
 from aris.modules.nova.policy_catalog_schemas import PolicySourceReference, PolicySourceView
 from aris.modules.nova.policy_publication_schemas import (
     PolicyPublicationPage,
-    PolicyPublicationSummary,
     PublicationReference,
 )
 from aris.modules.nova.policy_schemas import NodeQuotaRules, PolicyContract, PolicyName, QuotaLimit
@@ -39,6 +38,7 @@ from aris.modules.nova.policy_units import (
     policy_quota_window,
     weighted_gpu_seconds,
 )
+from aris.modules.nova.policy_usage_selection import UsageSelection, UsageSelectionPage
 from aris.modules.nova.quota_history_service import exact_seconds
 from aris.modules.nova.recorded_quota_balance import RecordedQuotaBalance, recorded_quota_balance
 
@@ -103,18 +103,20 @@ class CurrentPolicyPublicationReader(Protocol):
 
     def history(
         self, actor: ActorContext, name: str, *, before: int | None = None, limit: int = 10
-    ) -> PolicyPublicationPage: ...
+    ) -> PolicyPublicationPage | UsageSelectionPage: ...
 
 
 class CurrentPolicyUsage(PolicyContract):
-    assessment_scope: Literal["shadow_current_recorded_usage"] = "shadow_current_recorded_usage"
+    assessment_scope: Literal["shadow_current_recorded_usage", "formal_current_recorded_usage"] = (
+        "shadow_current_recorded_usage"
+    )
     admission_authorized: Literal[False] = False
     quota_usage_available: Literal[False] = False
     verified_short_gaps_included: Literal[False] = False
     remaining_gpu_seconds: None = None
     owner_id: UUID
     node_id: str
-    publication: PolicyPublicationSummary
+    publication: UsageSelection
     period: PolicyTimeWindow
     assessed_at: AwareDatetime
     limit: QuotaLimit | None
@@ -140,7 +142,12 @@ class CurrentPolicyUsage(PolicyContract):
             not self.period.start_at <= self.assessed_at < self.period.end_at
             or self.assessed_at < self.publication.published_at
             or (self.evidence is None and self.assessed_at != self.period.start_at)
-            or self.publication.mode != "shadow"
+            or self.assessment_scope
+            != (
+                "formal_current_recorded_usage"
+                if self.publication.mode == "enforced"
+                else "shadow_current_recorded_usage"
+            )
             or (
                 self.period_coverage is not None
                 and (
@@ -197,7 +204,7 @@ class CurrentPolicyUsage(PolicyContract):
 
 def assess_current_recorded_usage(
     compiled: CompiledPolicy,
-    publication: PolicyPublicationSummary,
+    publication: UsageSelection,
     actor: ActorContext,
     method: CurrentUsageNode,
     at: datetime,
@@ -308,6 +315,9 @@ def assess_current_recorded_usage(
     if balance is not None and balance.remaining_upper_bound_gpu_seconds.numerator == 0:
         state, reason = "recorded_limit_reached", "RECORDED_LIMIT_REACHED"
     draft = CurrentPolicyUsage.model_construct(
+        assessment_scope="formal_current_recorded_usage"
+        if publication.mode == "enforced"
+        else "shadow_current_recorded_usage",
         owner_id=actor.actor_id,
         node_id=method.node_id,
         publication=publication,

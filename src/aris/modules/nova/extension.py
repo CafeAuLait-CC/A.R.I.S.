@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from aris.core.access.schemas import AccessRequest, AccessScope, UserPrincipal
 from aris.core.access.service import AccessService
 from aris.core.audit import AuditEntry
-from aris.core.commands.schemas import CommandExecution
+from aris.core.commands.schemas import ActorContext, CommandExecution
 from aris.core.contracts import DomainError
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.core.time import utc
@@ -16,6 +16,7 @@ from aris.modules.nova.availability import AvailabilityService
 from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
 from aris.modules.nova.models import Reservation, ReservationEvent
 from aris.modules.nova.owner_concurrency import require_owner_concurrency
+from aris.modules.nova.quota_admission import FormalQuotaAdmissionService
 from aris.modules.nova.repo import ReservationRepository
 from aris.modules.nova.reservation_schemas import (
     CreationEvidence,
@@ -34,9 +35,13 @@ class ReservationExtensionService:
         availability: AvailabilityService,
         *,
         clock: Callable[[], datetime] | None = None,
+        quota_admission: FormalQuotaAdmissionService | None = None,
     ) -> None:
         self.sessions, self.availability = sessions, availability
         self.clock, self.access = clock or availability.clock, AccessService(sessions)
+        self.quota_admission = quota_admission
+        if quota_admission is not None and availability.rules != quota_admission.runtime.rules:
+            raise ValueError("Reservation and formal policy rules must match")
 
     def _personal_access(self, session: Session, execution: CommandExecution) -> None:
         scope = AccessScope(type="global", id="*")
@@ -96,6 +101,11 @@ class ReservationExtensionService:
                 and evidence.reservation.start_at == utc(row.start_at)
                 and evidence.reservation.end_at <= utc(row.end_at)
                 and evidence.reservation.purpose == row.purpose
+                and evidence.reservation.policy_version == row.policy_version
+                and (
+                    evidence.quota_admission is None
+                    or str(evidence.quota_admission.owner_id) == row.owner_id
+                )
                 and (
                     evidence.owner_concurrency is None
                     or str(evidence.owner_concurrency.owner_id) == row.owner_id
@@ -150,7 +160,7 @@ class ReservationExtensionService:
                 )
             self._personal_access(session, execution)
             version = repo.history_version(row.id)
-            if version is None or row.policy_version is not None:
+            if version is None:
                 raise DomainError(
                     "DEPENDENCY_UNAVAILABLE", "Extension policy basis is unavailable", 503
                 )
@@ -177,6 +187,16 @@ class ReservationExtensionService:
                 first.generated_at,
                 exclude_id=row.id,
             )
+            quota = (
+                self.quota_admission.begin_in_transaction(
+                    session,
+                    ActorContext(actor_id=execution.actor_id, request_id=execution.request_id),
+                    scope.id,
+                    query,
+                )
+                if self.quota_admission is not None
+                else None
+            )
             row.end_at, row.updated_at = request.new_end_at, first.generated_at
             session.flush()
             self._personal_access(session, execution)
@@ -200,6 +220,18 @@ class ReservationExtensionService:
                 raise DomainError("NOT_EVALUATED", "Decision configuration changed", 503)
             maintenance_json = maintenance.model_dump(mode="json")
             maintenance_hash = maintenance.fingerprint
+            if (
+                self.quota_admission is not None
+                and final.rules_snapshot != self.quota_admission.runtime.rules
+            ):
+                raise DomainError(
+                    "QUOTA_NOT_READY", "Reservation policy configuration changed", 503
+                )
+            quota_proof = (
+                self.quota_admission.finish_in_transaction(session, quota)
+                if self.quota_admission is not None
+                else None
+            )
             row.updated_at = final.generated_at
             view = ReservationView(
                 id=row.id,
@@ -208,7 +240,7 @@ class ReservationExtensionService:
                 end_at=request.new_end_at,
                 status=row.status,
                 purpose=row.purpose,
-                policy_version=None,
+                policy_version=row.policy_version,
                 created_at=utc(row.created_at),
                 updated_at=final.generated_at,
                 version=version + 1,
@@ -240,6 +272,11 @@ class ReservationExtensionService:
                         **(
                             {"owner_concurrency": owner_limit.model_dump(mode="json")}
                             if owner_limit is not None
+                            else {}
+                        ),
+                        **(
+                            {"quota_admission": quota_proof.model_dump(mode="json")}
+                            if quota_proof is not None
                             else {}
                         ),
                         **change,

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from aris.apps.composition.functional_reads import build_functional_reads
 from aris.apps.composition.portal_policy import build_portal_policy
+from aris.apps.composition.quota_sources import formal_quota_admission
 from aris.apps.composition.reservation_booking import (
     PortalBookingConfig,
     validate_booking_authority,
@@ -218,6 +219,19 @@ def validate_member_configuration(
         validate_booking_authority(
             config.booking, config.namespace, require_reference=settings.environment != "test"
         )
+    formal = (
+        config.policy_workspace.enforcement_runtime if config.policy_workspace is not None else None
+    )
+    booking_formal = config.booking.enforcement_runtime if config.booking is not None else None
+    if formal != booking_formal:
+        raise ValueError("Portal policy workspace and booking must share their formal runtime")
+    if formal is not None and (
+        config.worker_limits.transaction_timeout_ms < 20000
+        or config.worker_limits.lease_seconds < 45
+    ):
+        raise ValueError(
+            "Formal quota requires a bounded 20-second worker budget and 45-second lease"
+        )
     reserved = [
         settings.read_token,
         slack.bot_token,
@@ -307,7 +321,13 @@ def build_member_components(
         maintenance=config.booking.maintenance if config.booking else (),
         clock=clock,
     )
-    reservations = ReservationService(sessions, availability, clock=clock)
+    quota = formal_quota_admission(
+        sessions,
+        targets,
+        config.booking.enforcement_runtime if config.booking else None,
+        clock=clock,
+    )
+    reservations = ReservationService(sessions, availability, clock=clock, quota_admission=quota)
     definitions = [
         ManageMembersCommand(manager),
         EditOwnProfileCommand(manager),
@@ -333,7 +353,9 @@ def build_member_components(
             (
                 CreateReservationCommand(reservations),
                 ExtendReservationCommand(
-                    ReservationExtensionService(sessions, availability, clock=clock)
+                    ReservationExtensionService(
+                        sessions, availability, clock=clock, quota_admission=quota
+                    )
                 ),
             )
         )

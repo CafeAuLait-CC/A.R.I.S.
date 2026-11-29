@@ -1,3 +1,5 @@
+import hashlib
+import json
 from typing import Literal
 
 from pydantic import AwareDatetime, ConfigDict, Field, model_validator
@@ -7,6 +9,34 @@ from aris.core.contracts import Contract
 
 class GpuTargetQuery(Contract):
     gpu_uuid: str = Field(min_length=1, max_length=128)
+
+
+class NodeGpuInventoryQuery(Contract):
+    node_id: str = Field(min_length=1, max_length=128)
+
+
+class NodeGpuInventoryFact(Contract):
+    """Complete present-device IDs in the caller's snapshot; no health or permission claim."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    node_id: str
+    gpu_uuids: tuple[str, ...] = Field(max_length=128)
+    generated_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def unique_inventory(self) -> "NodeGpuInventoryFact":
+        if self.gpu_uuids != tuple(sorted(set(self.gpu_uuids))):
+            raise ValueError("Node inventory must contain each present GPU exactly once")
+        return self
+
+    @property
+    def fingerprint(self) -> str:
+        body = json.dumps(
+            {"node_id": self.node_id, "gpu_uuids": self.gpu_uuids},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(b"aris.vega.node_gpu_inventory\x00" + body.encode()).hexdigest()
 
 
 class GpuCatalogQuery(Contract):

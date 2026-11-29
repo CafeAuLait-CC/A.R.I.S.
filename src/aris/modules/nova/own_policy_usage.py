@@ -31,21 +31,32 @@ from aris.modules.nova.policy_approval_schemas import approval_fingerprint
 from aris.modules.nova.policy_catalog_repo import PolicyCatalogRepository
 from aris.modules.nova.policy_catalog_schemas import PolicySourceReference, PolicySourceView
 from aris.modules.nova.policy_catalog_service import PolicyCatalogService
+from aris.modules.nova.policy_enforcement_repo import PolicyEnforcementRepository
+from aris.modules.nova.policy_enforcement_schemas import (
+    PolicyEnforcementRuntime,
+    StoredPolicyEnforcement,
+)
 from aris.modules.nova.policy_publication_repo import PolicyPublicationRepository
 from aris.modules.nova.policy_publication_schemas import (
-    PolicyPublicationPage,
     StoredPolicyPublication,
     publication_summary,
 )
 from aris.modules.nova.policy_schemas import PolicyContract, PolicyName, QuotaLimit
 from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.policy_units import PolicyTimeWindow
+from aris.modules.nova.policy_usage_selection import (
+    EnforcedUsageSelection,
+    UsageSelection,
+    UsageSelectionPage,
+)
 from aris.modules.nova.recorded_quota_balance import RecordedQuotaBalance
 
 
 class OwnPolicyUsage(PolicyContract):
-    assessment_scope: Literal["own_shadow_policy_usage"] = "own_shadow_policy_usage"
-    mode: Literal["shadow"] = "shadow"
+    assessment_scope: Literal["own_shadow_policy_usage", "own_formal_policy_usage"] = (
+        "own_shadow_policy_usage"
+    )
+    mode: Literal["shadow", "enforced"] = "shadow"
     admission_authorized: Literal[False] = False
     quota_usage_available: Literal[False] = False
     remaining_gpu_seconds: None = None
@@ -75,7 +86,10 @@ class OwnPolicyUsage(PolicyContract):
     def own_scope(self) -> "OwnPolicyUsage":
         missing = self.state == "not_selected"
         if (
-            missing != (self.source_version is None)
+            self.assessment_scope
+            != ("own_formal_policy_usage" if self.mode == "enforced" else "own_shadow_policy_usage")
+            or (self.mode == "enforced" and missing)
+            or missing != (self.source_version is None)
             or missing != (self.selection_revision is None)
             or missing != (self.period is None)
             or (
@@ -139,10 +153,12 @@ class _OwnSelectedSource:
         node_id: str,
         actor_id: UUID,
         clock: Callable[[], datetime],
+        runtime: PolicyEnforcementRuntime | None = None,
     ) -> None:
         self.sessions, self.namespace, self.name = sessions, namespace, name
         self.node_id, self.actor_id, self.clock = node_id, actor_id, clock
         self.access = AccessService(sessions)
+        self.runtime = runtime
 
     @property
     def catalog(self) -> CurrentPolicyCatalogReader:
@@ -169,8 +185,22 @@ class _OwnSelectedSource:
                 "PERMISSION_DENIED", "Own node usage is unavailable in this workspace", 403
             )
 
-    def _current(self, db: Session, actor: ActorContext) -> StoredPolicyPublication | None:
+    def _current(
+        self, db: Session, actor: ActorContext
+    ) -> StoredPolicyPublication | StoredPolicyEnforcement | None:
         self.authorize(db, actor)
+        active = PolicyEnforcementRepository(db).current(self.namespace.namespace, self.name)
+        if active is not None and active.request.enabled:
+            if (
+                self.runtime is None
+                or active.requirements.runtime != self.runtime
+                or active.requirements.runtime.namespace != self.namespace
+                or active.published_at > self.clock()
+            ):
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Formal quota configuration requires an update", 503
+                )
+            return active
         current = PolicyPublicationRepository(db).current(self.namespace.namespace, self.name)
         if current is not None and (
             current.requirements.review.namespace != self.namespace
@@ -183,7 +213,7 @@ class _OwnSelectedSource:
 
     def history(
         self, actor: ActorContext, name: str, *, before: int | None = None, limit: int = 10
-    ) -> PolicyPublicationPage:
+    ) -> UsageSelectionPage:
         if name != self.name or before is not None or limit != 1:
             raise DomainError(
                 "PERMISSION_DENIED", "Only this workspace's current policy is readable", 403
@@ -194,8 +224,23 @@ class _OwnSelectedSource:
             transaction_budget(db, 100, 1000, 3000)
             current = self._current(db, actor)
             self.authorize(db, actor)
-            return PolicyPublicationPage(
-                current=publication_summary(current) if current else None,
+            selected: UsageSelection | None
+            if isinstance(current, StoredPolicyEnforcement):
+                assert current.request.source is not None
+                assert current.request.expected_source_fingerprint is not None
+                assert current.source_id is not None
+                selected = EnforcedUsageSelection(
+                    reference=current.reference,
+                    revision=current.revision,
+                    source=current.request.source,
+                    source_fingerprint=current.request.expected_source_fingerprint,
+                    source_id=current.source_id,
+                    published_at=current.published_at,
+                )
+            else:
+                selected = publication_summary(current) if current else None
+            return UsageSelectionPage(
+                current=selected,
                 items=(),
                 next_before_revision=None,
             )
@@ -237,6 +282,7 @@ class OwnPolicyUsageService:
         day_progress: DayProgressReader | None = None,
         period_coverage: CurrentPeriodReader | None = None,
         clock: Callable[[], datetime] | None = None,
+        enforcement_runtime: PolicyEnforcementRuntime | None = None,
     ) -> None:
         self.sessions, self.namespace = sessions, namespace
         self.name = TypeAdapter(PolicyName).validate_python(name)
@@ -247,6 +293,13 @@ class OwnPolicyUsageService:
         )
         self.usage, self.day_progress, self.period_coverage = usage, day_progress, period_coverage
         self.clock = clock or (lambda: datetime.now(UTC))
+        self.enforcement_runtime = enforcement_runtime
+        if enforcement_runtime is not None and (
+            enforcement_runtime.namespace != namespace
+            or enforcement_runtime.name != name
+            or enforcement_runtime.nodes != self.nodes
+        ):
+            raise ValueError("Own quota formal runtime differs from its configured sources")
 
     def accessible_nodes(self, actor: ActorContext) -> tuple[str, ...]:
         result = []
@@ -262,6 +315,7 @@ class OwnPolicyUsageService:
                             node.node_id,
                             actor.actor_id,
                             self.clock,
+                            self.enforcement_runtime,
                         ).authorize(db, actor)
                     except DomainError as error:
                         if error.code != "PERMISSION_DENIED":
@@ -279,7 +333,13 @@ class OwnPolicyUsageService:
         if node_id not in {node.node_id for node in self.nodes}:
             raise DomainError("NOT_FOUND", "Own quota is not configured for this node", 404)
         provider = _OwnSelectedSource(
-            self.sessions, self.namespace, self.name, node_id, actor.actor_id, self.clock
+            self.sessions,
+            self.namespace,
+            self.name,
+            node_id,
+            actor.actor_id,
+            self.clock,
+            self.enforcement_runtime,
         )
         try:
             current = provider.history(actor, self.name, limit=1).current
@@ -311,6 +371,10 @@ class OwnPolicyUsageService:
                 # Explicitly omit publication signers, audit records, source text
                 # and approval history from the member response.
                 draft = OwnPolicyUsage.model_construct(
+                    assessment_scope="own_formal_policy_usage"
+                    if result.publication.mode == "enforced"
+                    else "own_shadow_policy_usage",
+                    mode=result.publication.mode,
                     owner_id=actor.actor_id,
                     node_id=node_id,
                     source_name=self.name,

@@ -19,6 +19,7 @@ from aris.modules.nova.availability import AvailabilityService
 from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
 from aris.modules.nova.models import Reservation, ReservationEvent
 from aris.modules.nova.owner_concurrency import require_owner_concurrency
+from aris.modules.nova.quota_admission import FormalQuotaAdmissionService
 from aris.modules.nova.repo import ReservationRepository
 from aris.modules.nova.reservation_schemas import (
     CancelReservation,
@@ -64,10 +65,14 @@ class ReservationService:
         availability: AvailabilityService,
         *,
         clock: Callable[[], datetime] | None = None,
+        quota_admission: FormalQuotaAdmissionService | None = None,
     ) -> None:
         self.sessions, self.availability = sessions, availability
         self.clock = clock or availability.clock
         self.access = AccessService(sessions)
+        self.quota_admission = quota_admission
+        if quota_admission is not None and availability.rules != quota_admission.runtime.rules:
+            raise ValueError("Reservation and formal policy rules must match")
 
     def _now(self) -> datetime:
         now = self.clock()
@@ -146,6 +151,16 @@ class ReservationService:
             first.rules_snapshot.max_concurrent_gpus if first.rules_snapshot else None,
             first.generated_at,
         )
+        quota = (
+            self.quota_admission.begin_in_transaction(
+                session,
+                ActorContext(actor_id=execution.actor_id, request_id=execution.request_id),
+                execution.scope.id,
+                query,
+            )
+            if self.quota_admission is not None
+            else None
+        )
         reservation_id = str(uuid4())
         reservation = Reservation(
             id=reservation_id,
@@ -180,6 +195,18 @@ class ReservationService:
         if maintenance is None or final.rules_fingerprint is None:
             raise DomainError("NOT_EVALUATED", "Decision configuration changed", 503)
         maintenance_fingerprint = maintenance.fingerprint
+        if (
+            self.quota_admission is not None
+            and final.rules_snapshot != self.quota_admission.runtime.rules
+        ):
+            raise DomainError("QUOTA_NOT_READY", "Reservation policy configuration changed", 503)
+        quota_proof = (
+            self.quota_admission.finish_in_transaction(session, quota)
+            if self.quota_admission is not None
+            else None
+        )
+        policy_version = str(quota_proof.source_id) if quota_proof is not None else None
+        reservation.policy_version = policy_version
         reservation.updated_at = final.generated_at
         view = ReservationView(
             id=reservation_id,
@@ -188,7 +215,7 @@ class ReservationService:
             end_at=request.end_at,
             status="confirmed",
             purpose=request.purpose,
-            policy_version=None,
+            policy_version=policy_version,
             created_at=first.generated_at,
             updated_at=final.generated_at,
             version=1,
@@ -203,6 +230,7 @@ class ReservationService:
                 maintenance_snapshot=maintenance,
                 maintenance_fingerprint=maintenance_fingerprint,
                 owner_concurrency=owner_limit,
+                quota_admission=quota_proof,
             )
         except ValidationError:
             raise DomainError(
