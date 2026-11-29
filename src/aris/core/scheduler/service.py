@@ -110,6 +110,7 @@ class SchedulerService:
                 or (
                     job.state != "running"
                     and run.state != job.state
+                    and not (job.state == "blocked" and job.error_code == "TASK_CANCELLED")
                     and not (
                         job.state == "dead"
                         and job.error_code == "ATTEMPTS_EXHAUSTED"
@@ -120,7 +121,11 @@ class SchedulerService:
                 raise inconsistent()
             if job.state == "completed" and run.result != job.result:
                 raise inconsistent()
-            if run.state == job.state and run.error_code != job.error_code:
+            if (
+                run.state == job.state
+                and run.error_code != job.error_code
+                and not (job.state == "blocked" and job.error_code == "TASK_CANCELLED")
+            ):
                 raise inconsistent()
         return job
 
@@ -170,6 +175,20 @@ class SchedulerService:
 
     def enqueue(self, context: SchedulerContext, request: ScheduledTask) -> TaskEnqueueResult:
         limits = self._active()
+        try:
+            with self.sessions() as session:
+                transaction_budget(session, 100, 1000, limits.transaction_timeout_ms)
+                result = self.enqueue_in_transaction(session, context, request)
+                commit_owned_transaction(session)
+                return result
+        except DBAPIError as error:
+            raise self._failure(error) from None
+
+    def enqueue_in_transaction(
+        self, session: Session, context: SchedulerContext, request: ScheduledTask
+    ) -> TaskEnqueueResult:
+        """Append with the caller's business write; the caller owns commit and budgets."""
+        self._active()
         context = SchedulerContext.model_validate(context.model_dump(mode="json"))
         request = ScheduledTask.model_validate(request.model_dump(mode="json"))
         registration = self.registry.get(request.kind)
@@ -177,25 +196,61 @@ class SchedulerService:
             raise DomainError("SCHEDULER_NOT_CONFIGURED", "Task kind is not registered", 503)
         definition, handler = registration
         handler.validate(request)
+        repo = SchedulerRepository(session)
+        repo.lock_key(request.key)
+        prior = repo.get(request.id)
+        if prior is not None:
+            if prior.request != request:
+                raise DomainError("CONFLICT", "Task key has different input", 409)
+            return TaskEnqueueResult(job=self._stored(repo, request.id), duplicate=True)
+        self._require(session, request, definition)
+        now = self._now()
+        repo.append(request, now)
+        session.flush()
+        self._audit(session, context, request, "pending", 0, now)
+        return TaskEnqueueResult(job=self._stored(repo, request.id), duplicate=False)
+
+    def next_due_at(self) -> datetime | None:
+        """Only registered active work; terminal jobs never cause timer wakeups."""
+        if self.limits is None or not self.registry:
+            return None
         try:
             with self.sessions() as session:
-                transaction_budget(session, 100, 1000, limits.transaction_timeout_ms)
-                repo = SchedulerRepository(session)
-                repo.lock_key(request.key)
-                prior = repo.get(request.id)
-                if prior is not None:
-                    if prior.request != request:
-                        raise DomainError("CONFLICT", "Task key has different input", 409)
-                    return TaskEnqueueResult(job=self._stored(repo, request.id), duplicate=True)
-                self._require(session, request, definition)
-                now = self._now()
-                repo.append(request, now)
-                session.flush()
-                self._audit(session, context, request, "pending", 0, now)
-                commit_owned_transaction(session)
-                return TaskEnqueueResult(job=self._stored(repo, request.id), duplicate=False)
+                transaction_budget(session, 100, 1000, 3000)
+                return SchedulerRepository(session).next_due_at(tuple(self.registry))
         except DBAPIError as error:
             raise self._failure(error) from None
+
+    def cancel_in_transaction(
+        self, session: Session, context: SchedulerContext, id: UUID, owner_id: UUID
+    ) -> None:
+        """Stop future execution while retaining task and attempt history. Caller owns commit."""
+        self._active()
+        repo = SchedulerRepository(session)
+        repo.get(id, lock=True)
+        job = self._stored(repo, id)
+        definition = self.registry.get(job.request.kind)
+        if job.request.owner_id != owner_id or definition is None:
+            raise DomainError("NOT_FOUND", "Scheduled task not found", 404)
+        self._require(session, job.request, definition[0])
+        if job.state == "completed":
+            raise DomainError("CONFLICT", "Scheduled execution has already completed", 409)
+        if job.state == "blocked" and job.error_code == "TASK_CANCELLED":
+            return
+        now = self._now()
+        if job.run_id is not None:
+            repo.finish_run(job.run_id, "blocked", now, error="TASK_CANCELLED")
+        repo.update(
+            id,
+            state="blocked",
+            updated_at=now,
+            lease_token=None,
+            lease_expires_at=None,
+            error_code="TASK_CANCELLED",
+        )
+        self._audit(session, context, job.request, "blocked", job.attempts, now, "TASK_CANCELLED")
+        session.flush()
+        self._stored(repo, id)
 
     def claim(self, context: SchedulerContext) -> TaskClaim | TaskTick | None:
         limits = self._active()

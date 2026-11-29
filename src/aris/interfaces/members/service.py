@@ -21,6 +21,7 @@ from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.general_hardware import GeneralNode, general_node
 from aris.interfaces.members.maintenance import MaintenanceCalendarPortal
 from aris.interfaces.members.node_access import NodeReservationAccessPortal
+from aris.interfaces.members.reminders import ReminderPortal
 from aris.interfaces.members.report_corrections import ReportCorrectionPortal
 from aris.interfaces.members.reservation_admin import AdministrativeReservationPortal
 from aris.interfaces.members.retention_status import RetentionStatusReader, RetentionStatusView
@@ -87,6 +88,7 @@ class MemberPortalSurface:
         node_access: NodeReservationAccessPortal | None = None,
         maintenance: MaintenanceCalendarPortal | None = None,
         reservation_administration: AdministrativeReservationPortal | None = None,
+        reminders: ReminderPortal | None = None,
     ) -> None:
         self.members, self.authenticator, self.commands = members, authenticator, commands
         self.accounts = accounts
@@ -114,6 +116,9 @@ class MemberPortalSurface:
         ):
             raise ValueError("Reservation administration login must match the member portal")
         self.reservation_administration = reservation_administration
+        if reminders is not None and reminders.login is not self.login:
+            raise ValueError("Reminder login differs from the portal")
+        self.reminders = reminders
 
     def booking_access(self, user_id: UUID) -> MemberBookingAccess | None:
         """Current UI hints, with no grant and no promise a requested window is available."""

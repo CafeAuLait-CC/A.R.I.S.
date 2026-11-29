@@ -123,6 +123,34 @@ def test_disabled_scheduler_does_not_open_database():
     assert SchedulerService(no_database, limits=SchedulerLimits()).run_once(CONTEXT).state == "idle"
 
 
+def test_transactional_enqueue_rolls_back_and_cancel_stops_pending_running_or_retry(scheduled):
+    factory, request, _, sessions, _, _ = scheduled
+    service = factory()
+    with pytest.raises(RuntimeError, match="owner rollback"):
+        with sessions.begin() as db:
+            service.enqueue_in_transaction(db, CONTEXT, request)
+            raise RuntimeError("owner rollback")
+    with pytest.raises(DomainError) as missing:
+        service.exact(request.id)
+    assert missing.value.code == "NOT_FOUND"
+    for mode in ("pending", "running", "retry"):
+        worker = factory(Handler(DomainError("DEPENDENCY_UNAVAILABLE", "Synthetic retry", 503)))
+        value = request.model_copy(update={"key": "fixture/cancel/" + mode})
+        worker.enqueue(CONTEXT, value)
+        claimed = worker.claim(CONTEXT) if mode == "running" else None
+        if mode == "retry":
+            assert worker.run_once(CONTEXT).state == "retry"
+        old = worker.runs(value.id)
+        with sessions.begin() as db:
+            worker.cancel_in_transaction(db, CONTEXT, value.id, value.owner_id)
+        assert worker.exact(value.id).error_code == "TASK_CANCELLED"
+        assert worker.next_due_at() is None and worker.run_once(CONTEXT).state == "idle"
+        if claimed is not None:
+            assert worker.execute(CONTEXT, claimed).state == "lost_claim"
+        if mode == "retry":
+            assert worker.runs(value.id) == old, "A completed attempt remains historical"
+
+
 def test_durable_unique_definition_and_future_deadline(scheduled):
     factory, request, handler, sessions, clock, _ = scheduled
     future = request.model_copy(update={"scheduled_for": NOW + timedelta(minutes=1)})

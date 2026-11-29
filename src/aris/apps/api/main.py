@@ -22,6 +22,7 @@ from aris.apps.composition.m2 import (
     load_m2_config,
     validate_m2_configuration,
 )
+from aris.apps.worker.reminders import ReminderRuntime
 from aris.core.config import Settings
 from aris.core.contracts import DomainError, ErrorDetail, ErrorResponse
 from aris.core.db import SCHEMA_REVISION, build_engine, check_database, session_factory
@@ -98,9 +99,16 @@ def create_app(
     m2_config: M2RuntimeConfig | None = None,
     model_workspace: ModelPortal | None = None,
     slack_assistant: SlackAssistant | None = None,
+    personal_reminders: ReminderRuntime | None = None,
 ) -> FastAPI:
     config = settings or Settings()
     slack_config = slack_settings or SlackSettings()
+    if personal_reminders is not None and (
+        member_portal is None
+        or member_portal.reminders is None
+        or personal_reminders.service is not member_portal.reminders.service
+    ):
+        raise ValueError("Personal reminders require their matching authenticated portal")
     if model_workspace is not None and (
         member_portal is None or model_workspace.login is not member_portal.login
     ):
@@ -214,10 +222,14 @@ def create_app(
         if model_workspace is not None:
             await model_workspace.executor.start()
         try:
+            if personal_reminders is not None:
+                await personal_reminders.start()
             if slack_assistant is not None and slack_assistant.direct is not None:
                 await slack_assistant.direct.start()
             yield
         finally:
+            if personal_reminders is not None:
+                await personal_reminders.close()
             if slack_assistant is not None and slack_assistant.direct is not None:
                 await slack_assistant.direct.close()
             if model_workspace is not None:

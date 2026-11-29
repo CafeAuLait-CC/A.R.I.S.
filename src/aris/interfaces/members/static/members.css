@@ -8,6 +8,11 @@ a { color: var(--aris-action); }
 .small { font-size: .8125rem; }
 .panel { min-width: 0; background: var(--aris-surface); border: 1px solid var(--aris-border); border-radius: var(--aris-radius); box-shadow: var(--aris-shadow); }
 button, input, select { font: inherit; }
+textarea { font:inherit; width:100%; padding:10px; border:1px solid var(--aris-border); border-radius:7px; background:var(--aris-surface); color:var(--aris-text); resize:vertical; }
+.reminder-record { padding:14px 0; border-top:1px solid var(--aris-border); display:grid; gap:8px; }
+.reminder-record button { justify-self:start; }
+.reminder-body { white-space:pre-wrap; overflow-wrap:anywhere; }
+#reminders-dialog { width:min(680px,calc(100vw - 32px)); }
 button {
   min-height: 35px;
   padding: 7px 11px;

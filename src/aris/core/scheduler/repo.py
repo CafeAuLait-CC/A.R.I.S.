@@ -132,6 +132,17 @@ class SchedulerRepository:
         )
         return self.get(UUID(id)) if id is not None else None
 
+    def next_due_at(self, kinds: tuple[str, ...]) -> datetime | None:
+        row = ScheduledJobRow
+        value = self.session.scalar(
+            select(
+                func.min(
+                    case((row.state == "running", row.lease_expires_at), else_=row.available_at)
+                )
+            ).where(row.kind.in_(kinds), row.state.in_(("pending", "retry", "running")))
+        )
+        return utc(value) if value is not None else None
+
     def update(self, id: UUID, **values: Any) -> None:
         self.session.execute(
             update(ScheduledJobRow).where(ScheduledJobRow.id == str(id)).values(**values)

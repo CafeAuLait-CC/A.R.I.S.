@@ -73,6 +73,20 @@ class NotificationService:
     def now(self) -> datetime:
         return utc(self.clock())
 
+    def delivery_states_in_transaction(
+        self, session: Session, event_ids: tuple[UUID, ...], recipient: UUID
+    ) -> dict[UUID, str]:
+        """Internal bounded metadata for a caller that authorizes its own business records."""
+        if len(event_ids) > 50 or len(self.templates) != 1:
+            raise ValueError("Delivery status requires up to fifty events and one template")
+        rows = NotificationRepository(session).delivery_states(
+            tuple(str(id) for id in event_ids),
+            str(recipient),
+            self.namespace,
+            tuple(self.templates),
+        )
+        return {UUID(event): state for event, state in rows}
+
     def permits_recipient(self, recipient_user_id: str) -> bool:
         if self.recipient_user_ids is None:
             return True

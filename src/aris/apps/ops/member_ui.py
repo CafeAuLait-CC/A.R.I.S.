@@ -24,17 +24,22 @@ from aris.apps.composition.models import ModelRuntimeConfig, build_model_portal
 from aris.apps.composition.portal_policy import policy_command_names
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
+from aris.apps.worker.reminders import ReminderRuntime
 from aris.core.access.schemas import AccessContract
 from aris.core.config import Settings
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
+from aris.core.notifications.dispatch import NotificationDispatcher
+from aris.core.notifications.schemas import NotificationLimits
 from aris.interfaces.members.live import dashboard_origin
 from aris.interfaces.members.public import PublicPortalBoundary
+from aris.interfaces.members.reminders import ReminderPortal
 from aris.interfaces.slack.assistant import SlackAssistant
 from aris.interfaces.slack.client import SlackClient
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.direct_runtime import DirectRuntime
 from aris.interfaces.slack.direct_service import DirectService
+from aris.interfaces.slack.notifications import SlackNotificationTransport
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
 
 
@@ -57,6 +62,33 @@ class LocalMemberConfig(AccessContract):
             read_token=self.read_token,
             agent_credentials={},
         )
+
+
+def build_reminder_runtime(
+    portal: ReminderPortal | None, slack: SlackSettings, database_url: str
+) -> ReminderRuntime | None:
+    if portal is None:
+        return None
+    if not slack.configured:
+        raise ValueError("Personal reminders require configured Slack delivery")
+    runtime = ReminderRuntime(
+        portal.service,
+        NotificationDispatcher(
+            portal.service.notifications,
+            NotificationLimits(
+                lock_timeout_ms=100,
+                statement_timeout_ms=1000,
+                transaction_timeout_ms=3000,
+                lease_seconds=15,
+                max_attempts=3,
+                retry_base_seconds=5,
+            ),
+            SlackNotificationTransport(slack),
+        ),
+        database_url,
+    )
+    portal.delivery_state = lambda: runtime.state
+    return runtime
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -109,6 +141,11 @@ def main(argv: list[str] | None = None) -> int:
                         "host": "127.0.0.1",
                         "port": args.port,
                         "commands": [
+                            *(
+                                ["reminder.create_own", "reminder.cancel_own"]
+                                if config.members.reminder_user_ids
+                                else []
+                            ),
                             "identity.manage_members",
                             "identity.edit_own_profile",
                             *(
@@ -244,6 +281,9 @@ def main(argv: list[str] | None = None) -> int:
             own_quota=components.own_quota,
             model_workspace=model_workspace,
             slack_assistant=slack_assistant,
+            personal_reminders=build_reminder_runtime(
+                components.portal.reminders, slack, settings.database_url
+            ),
         )
         if public:
             app = PublicPortalBoundary(

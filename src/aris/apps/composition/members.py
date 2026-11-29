@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from aris.apps.composition.functional_reads import build_functional_reads
 from aris.apps.composition.portal_policy import build_portal_policy
 from aris.apps.composition.quota_sources import formal_quota_admission
+from aris.apps.composition.reminders import build_reminders
 from aris.apps.composition.reservation_booking import (
     PortalBookingConfig,
     validate_booking_authority,
@@ -45,6 +46,7 @@ from aris.interfaces.members.live import dashboard_origin
 from aris.interfaces.members.maintenance import MaintenanceCalendarPortal
 from aris.interfaces.members.node_access import NodeReservationAccessPortal
 from aris.interfaces.members.own_quota import OwnQuotaSurface
+from aris.interfaces.members.reminders import ReminderPortal
 from aris.interfaces.members.report_corrections import ReportCorrectionPortal
 from aris.interfaces.members.reservation_admin import AdministrativeReservationPortal
 from aris.interfaces.members.retention_status import RetentionStatusReader
@@ -104,6 +106,8 @@ from aris.modules.nova.reservation_admin_queries import (
 from aris.modules.nova.reservation_admin_schemas import ADMIN_RESERVATION_PERMISSIONS
 from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.nova.weekly_plan_reader import WeeklyPlanReader
+from aris.modules.reminders.commands import CancelReminderCommand, CreateReminderCommand
+from aris.modules.reminders.schemas import PERMISSION as REMINDER_PERMISSION
 from aris.modules.vega.gpu_hardware_service import VegaGpuHardwareObservations
 from aris.modules.vega.scope_service import VegaNodeScopes
 from aris.modules.vega.service import VegaService
@@ -117,6 +121,7 @@ PORTAL_ROLES = (
         permissions=(
             "identity.manage",
             "identity.edit_profile",
+            REMINDER_PERMISSION,
             "usage.read_own",
             "usage.read_all",
             "usage.read_general",
@@ -126,7 +131,13 @@ PORTAL_ROLES = (
         ),
     ),
     DefineRole(
-        name="member", permissions=("identity.edit_profile", "usage.read_own", "usage.read_general")
+        name="member",
+        permissions=(
+            "identity.edit_profile",
+            "usage.read_own",
+            "usage.read_general",
+            REMINDER_PERMISSION,
+        ),
     ),
 )
 
@@ -134,6 +145,7 @@ PORTAL_ROLES = (
 class MemberRuntimeConfig(AccessContract):
     namespace: IdentityNamespace
     node_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=8)
+    reminder_user_ids: tuple[Identifier, ...] = Field(default=(), max_length=64)
     origin: str = "http://127.0.0.1:53387"
     user_tokens: tuple[UserTokenBinding, ...] = Field(min_length=1, max_length=128, repr=False)
     confirmation_key: SecretStr = Field(min_length=32, max_length=512, repr=False)
@@ -185,6 +197,11 @@ class MemberRuntimeConfig(AccessContract):
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
+        if self.reminder_user_ids and (
+            self.namespace.provider != "slack"
+            or len(set(self.reminder_user_ids)) != len(self.reminder_user_ids)
+        ):
+            raise ValueError("Personal reminders require distinct Slack users")
         corrections = self.report_correction_plans
         if len({plan.id for plan in corrections}) != len(corrections) or any(
             not plan.daily_rollups
@@ -271,6 +288,8 @@ def validate_member_configuration(
 ) -> BoundSubjectTokens:
     if settings.environment not in {"test", "development"}:
         raise ValueError("bound member login is development-only")
+    if config.reminder_user_ids and settings.environment != "test" and not slack.configured:
+        raise ValueError("Personal reminders require configured Slack delivery")
     if config.booking is not None:
         validate_booking_authority(
             config.booking, config.namespace, require_reference=settings.environment != "test"
@@ -421,6 +440,13 @@ def build_member_components(
         ManageMembersCommand(manager),
         EditOwnProfileCommand(manager),
     ]
+    reminders = (
+        build_reminders(sessions, config.namespace, config.reminder_user_ids, clock=clock)
+        if config.reminder_user_ids
+        else None
+    )
+    if reminders is not None:
+        definitions.extend((CreateReminderCommand(reminders), CancelReminderCommand(reminders)))
     if config.retention_retries:
         definitions.append(
             RetryRetentionCommand(
@@ -614,6 +640,7 @@ def build_member_components(
         node_access=node_access,
         maintenance=maintenance,
         reservation_administration=reservation_administration,
+        reminders=ReminderPortal(login, reminders) if reminders is not None else None,
         accounts=PasswordAccountService(
             sessions,
             login,

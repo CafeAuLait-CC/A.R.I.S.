@@ -15,6 +15,27 @@ class NotificationRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def delivery_states(
+        self,
+        event_ids: tuple[str, ...],
+        recipient: str,
+        namespace: IdentityNamespace,
+        template_ids: tuple[str, ...],
+    ) -> tuple[tuple[str, str], ...]:
+        row = NotificationOutbox
+        return tuple(
+            (event, state)
+            for event, state in self.session.execute(
+                select(row.event_id, row.state).where(
+                    row.event_id.in_(event_ids),
+                    row.recipient_user_id == recipient,
+                    row.provider == namespace.provider,
+                    row.namespace == namespace.namespace,
+                    row.template_id.in_(template_ids),
+                )
+            )
+        )
+
     def event_deliveries(
         self,
         event_id: str,
