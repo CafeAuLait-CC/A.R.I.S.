@@ -184,7 +184,28 @@ def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
     )
     assert conversation.status_code == 200
     assert conversation.json()["runs"][0]["answer_html"] == "<p>Fixture answer</p>\n"
+    rename = {
+        "action": "rename_conversation",
+        "request": {
+            "conversation_id": run["conversation_id"],
+            "expected_version": conversation.json()["conversation"]["version"],
+            "expected_title": conversation.json()["conversation"]["title"],
+            "title": "Saved research",
+        },
+    }
+    renamed = client.post("/internal/members/general", headers=headers, json=rename)
+    assert renamed.status_code == 200 and renamed.json()["title"] == "Saved research"
+    found = client.post(
+        "/internal/members/general",
+        headers=headers,
+        json={"action": "conversations", "search": "research"},
+    )
+    assert found.status_code == 200 and [item["id"] for item in found.json()["items"]] == [
+        run["conversation_id"]
+    ]
+    assert len(sent) == 1
     headers = login(client)
+    assert client.post("/internal/members/general", headers=headers, json=rename).status_code == 404
     assert (
         client.post(
             "/internal/members/general",

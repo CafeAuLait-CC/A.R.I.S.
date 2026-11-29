@@ -101,10 +101,17 @@ class ModelRepository:
         )
 
     def conversations(
-        self, owner: UUID, before: datetime | None = None, before_id: UUID | None = None
+        self,
+        owner: UUID,
+        before: datetime | None = None,
+        before_id: UUID | None = None,
+        *,
+        search: str = "",
     ) -> tuple[ModelConversationRow, ...]:
         row = ModelConversationRow
         query = select(row).where(row.owner_id == str(owner), *self._namespace(row))
+        if search:
+            query = query.where(func.lower(row.title).contains(search.lower(), autoescape=True))
         if before is not None and before_id is not None:
             query = query.where(
                 or_(

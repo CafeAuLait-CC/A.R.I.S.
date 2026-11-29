@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 
 from aris.core.contracts import DomainError
 from aris.intelligence.model_records import ModelConversationRow, ModelRunRow
-from aris.intelligence.model_workspace_schemas import AskModel
+from aris.intelligence.model_workspace_schemas import AskModel, RenameModelConversation
 from tests.test_member_portal_core import members as members
 from tests.test_model_workspace import chat, execute
 from tests.test_model_workspace import models as models
@@ -35,6 +35,100 @@ def complete(m, *, previous=None, prompt="First question", answer="Remembered an
     execution = m.service.claim(m.member_actor, run.id)
     m.service.finish_run(m.member_actor, run.id, expected_owner=m.member, answer=answer)
     return m.service.read_run(m.member_actor, run.id), execution
+
+
+def test_title_changes_and_literal_search_keep_ownership_turns_parent_history_and_cost(models):
+    m = models
+    first, _ = complete(m, prompt="GPU_100% notes")
+    complete(m, prompt="GPUx100Y unrelated")
+    other, _ = m.service.submit(
+        m.actor,
+        AskModel(
+            connection_id=m.connection.id, client_request_id=uuid4(), prompt="GPU_100% private"
+        ),
+    )
+    m.service.claim(m.actor, other.id)
+    m.service.finish_run(m.actor, other.id, expected_owner=m.admin, answer="Other owner's answer")
+    original = m.service.read_conversation(m.member_actor, first.conversation_id)
+    assert [row.id for row in m.service.conversations(m.member_actor, search="gPu_100%").items] == [
+        first.conversation_id
+    ]
+    assert len(m.service.conversations(m.member_actor, search="%").items) == 1
+    rename = RenameModelConversation(
+        conversation_id=first.conversation_id,
+        expected_version=1,
+        expected_title=original.conversation.title,
+        title="  Research 🔭  ",
+    )
+    changed = m.service.rename_conversation(m.member_actor, rename)
+    assert changed.title == "Research 🔭" and changed.version == 1
+    assert m.service.rename_conversation(m.member_actor, rename) == changed
+    assert m.service.read_conversation(m.member_actor, first.conversation_id).runs == original.runs
+    assert [row.id for row in m.service.conversations(m.member_actor, search="research").items] == [
+        first.conversation_id
+    ]
+    assert not m.service.conversations(m.member_actor, search="%").items
+    with pytest.raises(DomainError) as denied:
+        m.service.rename_conversation(m.actor, rename)
+    assert denied.value.status == 404
+    with pytest.raises(DomainError) as stale:
+        m.service.rename_conversation(
+            m.member_actor, rename.model_copy(update={"title": "Another title"})
+        )
+    assert stale.value.status == 409
+    for title in (" ", "Two\nlines"):
+        with pytest.raises(ValidationError):
+            RenameModelConversation.model_validate({**rename.model_dump(), "title": title})
+    branch, _ = m.service.submit(
+        m.member_actor,
+        AskModel(
+            connection_id=m.connection.id,
+            client_request_id=uuid4(),
+            prompt="Branch question",
+            parent_conversation_id=first.conversation_id,
+            parent_turn=1,
+        ),
+    )
+    execution = m.service.claim(m.member_actor, branch.id)
+    assert [(message.role, message.text) for message in execution.history] == [
+        ("user", first.prompt),
+        ("assistant", first.answer),
+    ]
+    m.service.finish_run(m.member_actor, branch.id, expected_owner=m.member, answer="Branch answer")
+    assert (
+        m.service.read_conversation(m.member_actor, first.conversation_id).conversation.version == 1
+    )
+
+
+def test_postgres_two_title_editors_cannot_overwrite_each_other(models, database_url):
+    if not database_url.startswith("postgresql"):
+        pytest.skip("PostgreSQL concurrent title editors")
+    m = models
+    first, _ = complete(m)
+    original = m.service.read_conversation(m.member_actor, first.conversation_id).conversation
+
+    def rename(title):
+        try:
+            return m.service.rename_conversation(
+                m.member_actor,
+                RenameModelConversation(
+                    conversation_id=original.id,
+                    expected_version=original.version,
+                    expected_title=original.title,
+                    title=title,
+                ),
+            ).title
+        except DomainError as error:
+            return error.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(rename, ("First title", "Second title")))
+    assert outcomes.count("MODEL_CONVERSATION_CHANGED") == 1
+    current = m.service.read_conversation(m.member_actor, first.conversation_id)
+    assert (
+        current.conversation.title in {"First title", "Second title"}
+        and current.conversation.version == 1
+    )
 
 
 def test_saved_turns_continue_server_history_and_duplicate_is_recovered_before_version_check(

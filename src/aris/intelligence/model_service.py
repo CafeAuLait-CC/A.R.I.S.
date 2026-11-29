@@ -47,6 +47,7 @@ from aris.intelligence.model_workspace_schemas import (
     ModelRunView,
     ModelUsageView,
     ModelWorkspaceView,
+    RenameModelConversation,
     SaveModelConnection,
     SavePersonalChatGPT,
 )
@@ -393,13 +394,16 @@ class ModelWorkspaceService:
         *,
         before: datetime | None = None,
         before_id: UUID | None = None,
+        search: str = "",
     ) -> ModelConversationPage:
         if (before is None) != (before_id is None):
             raise DomainError("VALIDATION_ERROR", "Use both conversation cursor fields", 422)
+        if not isinstance(search, str) or len(search) > 80:
+            raise DomainError("VALIDATION_ERROR", "Search titles with at most 80 characters", 422)
         with self.sessions() as db:
             transaction_budget(db, 100, 1500, 6000)
             rows = ModelRepository(db, self.namespace).conversations(
-                self.actor(db, actor), before, before_id
+                self.actor(db, actor), before, before_id, search=search.strip()
             )
             items = tuple(self.conversation_view(row) for row in rows[:20])
             return ModelConversationPage(
@@ -407,6 +411,39 @@ class ModelWorkspaceService:
                 before=items[-1].updated_at if len(rows) > 20 else None,
                 before_id=items[-1].id if len(rows) > 20 else None,
             )
+
+    def rename_conversation(
+        self, actor: ExternalCommandActor, request: RenameModelConversation
+    ) -> ModelConversationSummary:
+        request = RenameModelConversation.model_validate(request.model_dump())
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            row = ModelRepository(db, self.namespace).conversation(
+                owner, request.conversation_id, lock=True
+            )
+            if row is None:
+                raise DomainError("NOT_FOUND", "Conversation was not found", 404)
+            if row.title == request.title:
+                return self.conversation_view(row)
+            if row.version != request.expected_version or row.title != request.expected_title:
+                raise DomainError(
+                    "MODEL_CONVERSATION_CHANGED", "Reload this conversation before renaming it", 409
+                )
+            row.title = request.title
+            row.updated_at = self.clock()
+            db.add(
+                AuditEntry(
+                    id=str(uuid4()),
+                    actor=str(owner),
+                    action="model.conversation_renamed",
+                    target=row.id,
+                    request_id=actor.request_id,
+                    recorded_at=self.clock(),
+                    changes={"version": row.version},
+                )
+            )
+            return self.conversation_view(row)
 
     def read_conversation(
         self, actor: ExternalCommandActor, identifier: UUID, *, before_turn: int | None = None

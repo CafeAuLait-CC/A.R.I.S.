@@ -17,6 +17,7 @@ from aris.intelligence.model_workspace_schemas import (
     AskModel,
     ModelConversationView,
     ModelRunView,
+    RenameModelConversation,
     SaveModelConnection,
     SavePersonalChatGPT,
 )
@@ -57,6 +58,12 @@ class ReadConversations(ModelContract):
     action: Literal["conversations"]
     before: AwareDatetime | None = None
     before_id: UUID | None = None
+    search: str = Field(default="", max_length=80, repr=False)
+
+
+class RenameConversation(ModelContract):
+    action: Literal["rename_conversation"]
+    request: RenameModelConversation
 
 
 class ReadConversation(ModelContract):
@@ -98,6 +105,7 @@ type ModelInput = Annotated[
     | ReadRun
     | ReadConversations
     | ReadConversation
+    | RenameConversation
     | ReadReservationSuggestion
     | ChatGPTAction
     | ChatGPTStart
@@ -192,8 +200,14 @@ class ModelPortal:
                 launch = run.id
         elif isinstance(query, ReadConversations):
             result = await asyncio.to_thread(
-                self.service.conversations, actor, before=query.before, before_id=query.before_id
+                self.service.conversations,
+                actor,
+                before=query.before,
+                before_id=query.before_id,
+                search=query.search,
             )
+        elif isinstance(query, RenameConversation):
+            result = await asyncio.to_thread(self.service.rename_conversation, actor, query.request)
         elif isinstance(query, ReadConversation):
             result = await asyncio.to_thread(
                 self.service.read_conversation,

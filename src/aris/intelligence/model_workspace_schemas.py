@@ -111,6 +111,21 @@ class ModelRunSummary(ModelContract):
     created_at: datetime
 
 
+class RenameModelConversation(ModelContract):
+    conversation_id: UUID
+    expected_version: int = Field(ge=1, le=2000, strict=True)
+    expected_title: str = Field(min_length=1, max_length=96, repr=False)
+    title: str = Field(min_length=1, max_length=96, repr=False)
+
+    @field_validator("title")
+    @classmethod
+    def title_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value or any(ord(character) < 32 for character in value):
+            raise ValueError("Enter a single-line conversation title")
+        return value
+
+
 class ModelConversationSummary(ModelContract):
     id: UUID
     connection_id: UUID
