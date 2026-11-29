@@ -55,3 +55,10 @@ class ModelUsageTotals(ModelContract):
             known_cost_usd=self.known_cost_usd + (cost_usd or Decimal(0)),
             missing_cost_reports=self.missing_cost_reports + int(cost_usd is None),
         )
+
+
+class ModelUsageGroup(ModelContract):
+    protocol: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=256)
+    totals: ModelUsageTotals
+    in_progress: int = Field(ge=0)

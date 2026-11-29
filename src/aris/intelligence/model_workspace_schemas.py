@@ -8,7 +8,7 @@ from pydantic import Field, SecretStr, field_validator
 
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.model_schemas import ModelConnection, ModelContract, Protocol
-from aris.intelligence.model_usage import ModelBudget, ModelUsageTotals
+from aris.intelligence.model_usage import ModelBudget, ModelUsageGroup, ModelUsageTotals
 
 
 class SaveModelConnection(ModelContract):
@@ -83,6 +83,8 @@ class ModelRunSummary(ModelContract):
 
 
 class ModelUsageView(ModelContract):
+    by_model: tuple[ModelUsageGroup, ...] = Field(default=(), max_length=128)
+    groups_truncated: bool = False
     start_at: datetime
     end_at: datetime
     scope: Literal["own", "workspace"]

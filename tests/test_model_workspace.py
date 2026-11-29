@@ -205,6 +205,13 @@ def test_external_attempt_is_committed_before_send_and_result_is_durable(models,
     totals = m.service.usage(m.member_actor, m.clock[0] - timedelta(days=1), m.clock[0])
     assert totals.totals.attempts == 1 and totals.totals.known_input_tokens == 100
     assert totals.totals.missing_cost_reports == 1 and totals.budget.unlimited
+    assert len(totals.by_model) == 1 and not totals.groups_truncated
+    assert totals.by_model[0].protocol == protocol and totals.by_model[0].model == "fixture-model"
+    assert totals.by_model[0].totals == totals.totals
+    own_admin = m.service.usage(m.actor, m.clock[0] - timedelta(days=1), m.clock[0])
+    assert own_admin.totals.attempts == 0 and not own_admin.by_model
+    whole = m.service.usage(m.actor, m.clock[0] - timedelta(days=1), m.clock[0], workspace=True)
+    assert whole.by_model == totals.by_model
 
 
 def test_member_run_and_workspace_usage_cannot_cross_user_boundaries(models):
@@ -466,3 +473,58 @@ def test_personal_chatgpt_catalog_selection_execution_and_signout_are_owner_scop
     finally:
         local.close()
         oauth.client.close()
+
+
+def test_grouped_usage_keeps_full_totals_when_model_detail_is_bounded(models):
+    m = models
+    with m.service.sessions.begin() as db:
+        for index in range(129):
+            run_id = str(uuid4())
+            db.add(
+                ModelRunRow(
+                    id=run_id,
+                    owner_id=str(m.member),
+                    identity_provider=m.service.namespace.provider,
+                    identity_namespace=m.service.namespace.namespace,
+                    host_id=m.service.vault.host_id,
+                    client_request_id=str(uuid4()),
+                    connection_id=str(m.connection.id),
+                    connection_version=1,
+                    input_fingerprint="a" * 64,
+                    prompt="Synthetic aggregate fixture",
+                    answer="Fixture",
+                    state="completed",
+                    created_at=m.clock[0],
+                    finished_at=m.clock[0] + timedelta(seconds=1),
+                )
+            )
+            db.flush()
+            db.add(
+                ModelInvocationRow(
+                    id=str(uuid4()),
+                    run_id=run_id,
+                    ordinal=1,
+                    owner_id=str(m.member),
+                    connection_id=str(m.connection.id),
+                    connection_version=1,
+                    protocol="chat_completions",
+                    model=f"fixture-{index:03}",
+                    role_id="aris_orchestrator",
+                    request_fingerprint="b" * 64,
+                    state="completed",
+                    started_at=m.clock[0],
+                    finished_at=m.clock[0] + timedelta(seconds=1),
+                    input_tokens=10 if index < 128 else None,
+                    output_tokens=2,
+                    cost_usd=None,
+                    usage_report="{}",
+                )
+            )
+    m.clock[0] += timedelta(seconds=2)
+    view = m.service.usage(m.member_actor, m.clock[0] - timedelta(days=1), m.clock[0])
+    assert view.groups_truncated and len(view.by_model) == 128
+    assert view.totals.attempts == 129 and view.totals.known_input_tokens == 1280
+    assert view.totals.known_output_tokens == 258 and view.totals.missing_input_reports == 1
+    assert view.totals.missing_cost_reports == 129 and view.totals.full_cost_usd is None
+    assert sum(group.totals.attempts for group in view.by_model) == 128
+    assert not m.service.usage(m.actor, m.clock[0] - timedelta(days=1), m.clock[0]).by_model

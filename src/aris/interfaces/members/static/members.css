@@ -474,3 +474,7 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 .model-history-item { display:block; margin-top:.65rem; text-align:left; max-width:100%; overflow-wrap:anywhere; }
 #models-confirm-content dd { overflow-wrap:anywhere; }
 @media(max-width:640px) { #models-usage { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+.model-usage-table { max-width:100%; overflow-x:auto; margin-top:1rem; }
+.model-usage-table table { min-width:640px; width:100%; }
+.model-usage-table th, .model-usage-table td { padding:.65rem .75rem; white-space:nowrap; text-align:left; }

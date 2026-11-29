@@ -39,7 +39,7 @@ window.ARISModels = ({ $, request, session }) => {
     $('models-key').value = ''; $('models-question').value = '';
     $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     $('models-history-list').replaceChildren(); $('models-history').hidden = true;
-    $('models-usage').replaceChildren(); $('models-confirm').close(); message(''); controls();
+    $('models-usage').replaceChildren(); $('models-usage-rows').replaceChildren(); $('models-usage-breakdown').hidden = true; $('models-confirm').close(); message(''); controls();
   }
   function configureConnection(value = null) {
     editId = value?.id || crypto.randomUUID(); editVersion = value?.version || 0;
@@ -97,6 +97,16 @@ window.ARISModels = ({ $, request, session }) => {
     if (value.in_progress) notes.push(format(value.in_progress) + ' 次调用尚在进行');
     if (totals.missing_cost_reports) notes.push('未返回用量或没有可靠定价的调用，费用保持未知');
     $('models-usage-note').textContent = notes.join('。');
+    $('models-usage-breakdown').hidden = !value.by_model.length;
+    $('models-usage-rows').replaceChildren(...value.by_model.map(group => {
+      const tr = element('tr'), stats = group.totals;
+      const protocol = {chat_completions:'Chat Completions API',openai_responses:'Responses API',anthropic_messages:'Anthropic API',chatgpt_responses:'ChatGPT'}[group.protocol] || group.protocol;
+      const name = element('td'); name.append(element('strong',group.model),element('div',protocol,'muted small')); tr.append(name);
+      for (const text of [format(stats.attempts) + (group.in_progress ? '（进行中 ' + format(group.in_progress) + '）' : ''), format(stats.known_input_tokens), format(stats.known_output_tokens), '输入 ' + format(stats.missing_input_reports) + ' / 输出 ' + format(stats.missing_output_reports), stats.missing_cost_reports ? '未知' : '$' + Number(stats.known_cost_usd).toFixed(6)]) tr.append(element('td',text));
+      return tr;
+    }));
+    $('models-usage-more').textContent = value.groups_truncated ? '仅展开调用最多的 128 个模型；上方总量仍包含全部模型。' : '';
+
   }
   async function refreshUsage() {
     const epoch = session().epoch;

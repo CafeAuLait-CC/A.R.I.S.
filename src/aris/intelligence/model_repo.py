@@ -2,15 +2,18 @@
 
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.selectable import Select
 
 from aris.core.access.admin_schemas import IdentityNamespace
 from aris.intelligence.model_records import ModelConnectionRow, ModelInvocationRow, ModelRunRow
-from aris.intelligence.model_usage import ModelUsageTotals
+from aris.intelligence.model_usage import ModelUsageGroup, ModelUsageTotals
 
 
 class ModelRepository:
@@ -81,9 +84,7 @@ class ModelRepository:
             .with_for_update()
         )
 
-    def usage(
-        self, owner: UUID | None, start: datetime, end: datetime
-    ) -> tuple[ModelUsageTotals, int]:
+    def _usage_query(self, owner: UUID | None, start: datetime, end: datetime) -> Select[Any]:
         row = ModelInvocationRow
         query = (
             select(
@@ -108,7 +109,10 @@ class ModelRepository:
         )
         if owner is not None:
             query = query.where(row.owner_id == str(owner))
-        result = self.session.execute(query).one()
+        return query
+
+    @staticmethod
+    def _usage_totals(result: Any) -> tuple[ModelUsageTotals, int]:
         return ModelUsageTotals(
             attempts=result.attempts,
             completed=result.completed or 0,
@@ -121,6 +125,56 @@ class ModelRepository:
             known_cost_usd=result.cost or Decimal(0),
             missing_cost_reports=result.missing_cost or 0,
         ), result.in_progress or 0
+
+    def usage(
+        self, owner: UUID | None, start: datetime, end: datetime
+    ) -> tuple[ModelUsageTotals, int, tuple[ModelUsageGroup, ...], bool]:
+        row = ModelInvocationRow
+        grouped = (
+            self._usage_query(owner, start, end)
+            .add_columns(row.protocol, row.model)
+            .group_by(row.protocol, row.model)
+            .subquery()
+        )
+        metrics = (
+            "attempts",
+            "completed",
+            "failed",
+            "interrupted",
+            "in_progress",
+            "input_tokens",
+            "output_tokens",
+            "missing_input",
+            "missing_output",
+            "missing_cost",
+            "cost",
+        )
+        # Window totals include every model even when only the first 128 groups are displayed.
+        # One statement gives the totals and groups the same observation boundary.
+        query = (
+            select(
+                grouped,
+                *(func.sum(grouped.c[name]).over().label("total_" + name) for name in metrics),
+            )
+            .order_by(grouped.c.attempts.desc(), grouped.c.protocol, grouped.c.model)
+            .limit(129)
+        )
+        results = self.session.execute(query).all()
+        if not results:
+            return ModelUsageTotals(), 0, (), False
+        summary = SimpleNamespace(
+            **{name: results[0]._mapping["total_" + name] for name in metrics}
+        )
+        totals, in_progress = self._usage_totals(summary)
+        groups = []
+        for result in results[:128]:
+            part, active = self._usage_totals(result)
+            groups.append(
+                ModelUsageGroup(
+                    protocol=result.protocol, model=result.model, totals=part, in_progress=active
+                )
+            )
+        return totals, in_progress, tuple(groups), len(results) > 128
 
     def interrupt_previous_runs(self, host_id: str, now: datetime) -> int:
         host_runs = select(ModelRunRow.id).where(

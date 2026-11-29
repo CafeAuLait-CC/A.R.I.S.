@@ -415,10 +415,13 @@ class ModelWorkspaceService:
         with self.sessions() as db:
             transaction_budget(db, 100, 1500, 6000)
             owner = self.actor(db, actor, admin=workspace)
-            totals, in_progress = ModelRepository(db, self.namespace).usage(
+            repo = ModelRepository(db, self.namespace)
+            totals, in_progress, groups, truncated = repo.usage(
                 None if workspace else owner, start, end
             )
             return ModelUsageView(
+                by_model=groups,
+                groups_truncated=truncated,
                 start_at=start,
                 end_at=end,
                 scope="workspace" if workspace else "own",
