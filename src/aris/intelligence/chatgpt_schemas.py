@@ -77,3 +77,32 @@ class ChatGPTConnectionView(ModelContract):
     client_id: str
     email: str | None
     expires_at: AwareDatetime
+
+
+class ChatGPTModel(ModelContract):
+    slug: str = Field(min_length=1, max_length=256, pattern=r"^[^\s\x00-\x1f]+$")
+    display_name: str = Field(min_length=1, max_length=256)
+
+
+class ChatGPTCatalog(ModelContract):
+    connection_id: UUID
+    models: tuple[ChatGPTModel, ...] = Field(max_length=256)
+    loaded_at: AwareDatetime
+
+
+class ChatGPTFlowView(ModelContract):
+    flow_id: UUID
+    connection_id: UUID
+    state: Literal["waiting", "authorizing", "connected", "failed", "cancelled", "expired"]
+    expires_at: AwareDatetime
+    authorization_url: str | None = Field(default=None, repr=False)
+    error_code: str | None = None
+
+
+class PersonalChatGPTView(ModelContract):
+    connection_id: UUID
+    connected: bool
+    email: str | None = None
+    flow: ChatGPTFlowView | None = None
+    local_browser_required: Literal[True] = True
+    remote_revocation_confirmed: bool | None = None

@@ -215,7 +215,7 @@ def create_app(
             yield
         finally:
             if model_workspace is not None:
-                await model_workspace.executor.close()
+                await model_workspace.close()
             engine.dispose()
 
     app = FastAPI(title="A.R.I.S.", version=__version__, lifespan=lifespan)

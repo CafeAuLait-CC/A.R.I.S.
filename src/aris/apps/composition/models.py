@@ -2,10 +2,13 @@
 
 from pathlib import Path
 
+import httpx
 from pydantic import field_validator
 
 from aris.core.access.schemas import AccessContract
 from aris.core.access.sessions import LoginSessionService
+from aris.intelligence.chatgpt_local import ChatGPTLocal
+from aris.intelligence.chatgpt_oauth import ChatGPTOAuth
 from aris.intelligence.credential_vault import PrivateModelVault
 from aris.intelligence.functional import FunctionalReadRuntime
 from aris.intelligence.model_executor import ModelExecutor
@@ -27,10 +30,17 @@ class ModelRuntimeConfig(AccessContract):
 def build_model_portal(
     config: ModelRuntimeConfig, login: LoginSessionService, tools: FunctionalReadRuntime
 ) -> ModelPortal:
+    vault = PrivateModelVault(config.private_directory, create=True)
+    local = ChatGPTLocal(
+        ChatGPTOAuth(
+            vault, httpx.Client(trust_env=False, follow_redirects=False), clock=login.clock
+        )
+    )
     service = ModelWorkspaceService(
         login.sessions,
         login.namespace,
-        PrivateModelVault(config.private_directory, create=True),
+        vault,
+        chatgpt=local,
         clock=login.clock,
     )
     return ModelPortal(login, service, ModelExecutor(service, tools))

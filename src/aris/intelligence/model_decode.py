@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from aris.intelligence.model_schemas import ModelResult, ModelToolCall, ModelUsage, Protocol
+from aris.intelligence.response_history import replayable_output
 
 JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
@@ -155,6 +156,11 @@ def decode_result(protocol: Protocol, value: object, request_id: str | None = No
         raise ValueError("Duplicate tool-call identifiers")
     return ModelResult.model_validate(
         {
+            "response_output": (
+                replayable_output(body["output"])
+                if protocol == "chatgpt_responses" and outcome == "tool_calls"
+                else ()
+            ),
             "outcome": outcome,
             "text": text,
             "calls": calls,

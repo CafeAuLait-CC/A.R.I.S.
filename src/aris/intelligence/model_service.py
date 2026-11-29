@@ -5,7 +5,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from pydantic import SecretStr
 from sqlalchemy.exc import IntegrityError
@@ -19,6 +19,8 @@ from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.intelligence.chatgpt_local import ChatGPTLocal
+from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.credential_vault import PrivateModelVault
 from aris.intelligence.model_records import ModelConnectionRow, ModelInvocationRow, ModelRunRow
 from aris.intelligence.model_repo import ModelRepository
@@ -31,7 +33,9 @@ from aris.intelligence.model_workspace_schemas import (
     ModelUsageView,
     ModelWorkspaceView,
     SaveModelConnection,
+    SavePersonalChatGPT,
 )
+from aris.intelligence.oidc import OAuthUnavailable
 
 
 def fingerprint(value: str) -> str:
@@ -43,7 +47,8 @@ class ModelExecution:
     run: ModelRunView
     owner_id: UUID
     configuration: ModelConnection
-    credential: SecretStr = field(repr=False)
+    credential: SecretStr | None = field(repr=False)
+    credential_id: UUID
 
 
 class ModelWorkspaceService:
@@ -54,9 +59,11 @@ class ModelWorkspaceService:
         vault: PrivateModelVault,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        chatgpt: ChatGPTLocal | None = None,
     ) -> None:
         self.sessions, self.namespace, self.vault, self.clock = sessions, namespace, vault, clock
         self.access = AccessService(sessions)
+        self.chatgpt = chatgpt
 
     def actor(self, db: Session, actor: ExternalCommandActor, *, admin: bool = False) -> UUID:
         if (actor.subject.provider, actor.subject.namespace) != (
@@ -113,7 +120,7 @@ class ModelWorkspaceService:
             owner, admin = self.actor(db, actor), self._admin(db, actor)
             rows = ModelRepository(db, self.namespace).connections(owner, admin=admin)
             history = ModelRepository(db, self.namespace).history(owner)
-            return ModelWorkspaceView(
+            view = ModelWorkspaceView(
                 connections=tuple(self.connection_view(row, owner, admin) for row in rows),
                 can_manage_shared=admin,
                 active_run=next(
@@ -130,6 +137,110 @@ class ModelWorkspaceService:
                     for row in history
                 ),
             )
+        if self.chatgpt is not None:
+            view = view.model_copy(
+                update={"chatgpt": self.chatgpt.view(owner, self.personal_chatgpt_id(owner))}
+            )
+        return view
+
+    def current_owner(self, actor: ExternalCommandActor) -> UUID:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            return self.actor(db, actor)
+
+    def personal_chatgpt_id(self, owner: UUID) -> UUID:
+        return uuid5(
+            owner, "aris-chatgpt:" + self.namespace.provider + ":" + self.namespace.namespace
+        )
+
+    def require_chatgpt(self) -> ChatGPTLocal:
+        if self.chatgpt is None:
+            raise DomainError("MODEL_OAUTH_REQUIRED", "ChatGPT connection is unavailable", 503)
+        return self.chatgpt
+
+    def save_chatgpt(
+        self, actor: ExternalCommandActor, request: SavePersonalChatGPT
+    ) -> ModelConnectionView:
+        owner = self.current_owner(actor)
+        identifier = self.personal_chatgpt_id(owner)
+        self.require_chatgpt().require_model(owner, identifier, request.model)
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            if self.actor(db, actor) != owner:
+                raise DomainError("PERMISSION_DENIED", "Model identity changed", 403)
+            repo = ModelRepository(db, self.namespace)
+            row = repo.connection(identifier, lock=True)
+            if request.expected_version != (row.version if row else 0):
+                raise DomainError("CONFLICT", "ChatGPT connection changed; reload it", 409)
+            if row is not None and row.owner_id != str(owner):
+                raise DomainError("PERMISSION_DENIED", "ChatGPT connection is personal", 403)
+            now = self.clock()
+            if row is None:
+                row = ModelConnectionRow(
+                    id=str(identifier),
+                    owner_id=str(owner),
+                    identity_provider=self.namespace.provider,
+                    identity_namespace=self.namespace.namespace,
+                    created_at=now,
+                    version=0,
+                )
+                db.add(row)
+            row.label = request.label.strip() or "My ChatGPT"
+            row.configuration = ModelConnection(
+                protocol="chatgpt_responses",
+                base_url="https://api.openai.com/v1",
+                model=request.model,
+            ).model_dump_json()
+            row.credential_id, row.enabled, row.shared = str(identifier), True, False
+            row.version, row.updated_at = row.version + 1, now
+            db.add(
+                AuditEntry(
+                    id=str(uuid4()),
+                    actor=str(owner),
+                    action="model.chatgpt_selected",
+                    target=row.id,
+                    request_id=actor.request_id,
+                    recorded_at=now,
+                    changes={"version": row.version, "model": request.model, "shared": False},
+                )
+            )
+            db.flush()
+            return self.connection_view(row, owner, False)
+
+    def disconnect_chatgpt(self, actor: ExternalCommandActor) -> PersonalChatGPTView:
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            identifier = self.personal_chatgpt_id(owner)
+            row = ModelRepository(db, self.namespace).connection(identifier, lock=True)
+            if row is not None:
+                if row.owner_id != str(owner):
+                    raise DomainError("PERMISSION_DENIED", "ChatGPT connection is personal", 403)
+                row.enabled, row.version, row.updated_at = False, row.version + 1, self.clock()
+                db.add(
+                    AuditEntry(
+                        id=str(uuid4()),
+                        actor=str(owner),
+                        action="model.chatgpt_disconnected",
+                        target=row.id,
+                        request_id=actor.request_id,
+                        recorded_at=self.clock(),
+                        changes={"version": row.version, "enabled": False},
+                    )
+                )
+        return self.require_chatgpt().sign_out(owner, identifier)
+
+    def credential(self, execution: ModelExecution) -> SecretStr:
+        if execution.credential is not None:
+            return execution.credential
+        try:
+            return self.require_chatgpt().oauth.access_token(
+                execution.owner_id, execution.credential_id
+            )
+        except OAuthUnavailable:
+            raise DomainError(
+                "MODEL_OAUTH_REQUIRED", "Reconnect your ChatGPT account", 503
+            ) from None
 
     def save_connection(
         self, actor: ExternalCommandActor, request: SaveModelConnection
@@ -329,18 +440,20 @@ class ModelWorkspaceService:
                     "CONFLICT", "Model connection changed before the request started", 409
                 )
             configuration = ModelConnection.model_validate_json(connection.configuration)
-            if configuration.protocol == "chatgpt_responses":
-                raise DomainError(
-                    "MODEL_OAUTH_REQUIRED", "ChatGPT runtime is not connected yet", 503
-                )
-            value = self.vault.read(UUID(connection.owner_id), UUID(connection.credential_id))
-            key = value.get("api_key") if value is not None else None
-            if not isinstance(key, str) or not key:
-                raise DomainError(
-                    "MODEL_CREDENTIAL_REQUIRED", "Provider credentials are unavailable", 503
-                )
+            credential_id = UUID(connection.credential_id)
+            credential = None
+            if configuration.protocol != "chatgpt_responses":
+                value = self.vault.read(UUID(connection.owner_id), credential_id)
+                key = value.get("api_key") if value is not None else None
+                if not isinstance(key, str) or not key:
+                    raise DomainError(
+                        "MODEL_CREDENTIAL_REQUIRED", "Provider credentials are unavailable", 503
+                    )
+                credential = SecretStr(key)
             row.state = "running"
-            return ModelExecution(self.run_view(row), owner, configuration, SecretStr(key))
+            return ModelExecution(
+                self.run_view(row), owner, configuration, credential, credential_id
+            )
 
     def begin_invocation(
         self, actor: ExternalCommandActor, run_id: UUID, ordinal: int, request: ModelRequest

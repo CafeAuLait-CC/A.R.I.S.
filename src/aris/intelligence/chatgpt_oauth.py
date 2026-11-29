@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from urllib.parse import urlencode, urlsplit
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 from pydantic import JsonValue, SecretStr, ValidationError
@@ -28,6 +28,10 @@ TOKEN = "https://auth.openai.com/api/accounts/oauth/token"
 RESOURCE = "https://api.openai.com/v1"
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 CALLBACK_PATH = "/ai/oauth/callback"
+
+
+class GrantRejected(OAuthUnavailable):
+    """A definitive grant rejection requires fresh user authorization."""
 
 
 def _private_payload(value: ChatGPTAccount | ChatGPTAttempt) -> dict[str, JsonValue]:
@@ -79,12 +83,17 @@ class ChatGPTOAuth:
     def start(
         self, owner_id: UUID, redirect_uri: str, *, connection_id: UUID | None = None
     ) -> ChatGPTAuthorization:
-        parsed = urlsplit(redirect_uri)
+        try:
+            parsed = urlsplit(redirect_uri)
+            port = parsed.port
+        except ValueError:
+            raise ValueError("Invalid ChatGPT callback") from None
         if (
             parsed.scheme != "http"
             or parsed.hostname != "127.0.0.1"
             or parsed.path != CALLBACK_PATH
-            or parsed.port is None
+            or port is None
+            or not 1 <= port <= 65535
             or parsed.username
             or parsed.password
             or parsed.query
@@ -94,6 +103,23 @@ class ChatGPTOAuth:
         connection_id = connection_id or uuid4()
         with self.vault.locked(connection_id):
             registration, _, generation = self._load(owner_id, connection_id)
+            hint = self.vault.read(owner_id, self._hint_id(connection_id))
+            client_id = (
+                registration.client_id
+                if registration
+                else (
+                    hint.get("client_id")
+                    if hint and hint.get("host_id") == self.vault.host_id
+                    else None
+                )
+            )
+            if client_id is not None and (
+                not isinstance(client_id, str)
+                or not client_id
+                or len(client_id) > 256
+                or client_id == "dynamic_agent_client"
+            ):
+                raise OAuthUnavailable("Stored ChatGPT registration hint is invalid")
         now = self.clock()
         attempt_id = uuid4()
         verifier, nonce = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
@@ -107,14 +133,14 @@ class ChatGPTOAuth:
             redirect_uri=redirect_uri,
             created_at=now,
             expires_at=now + timedelta(minutes=10),
-            expected_client_id=registration.client_id if registration else None,
+            expected_client_id=client_id,
             expected_subject=registration.subject if registration else None,
             expected_generation=generation,
         )
         with self.vault.locked(attempt_id):
             self.vault.write(owner_id, attempt_id, _private_payload(attempt))
         parameters = {
-            "client_id": registration.client_id if registration else "dynamic_agent_client",
+            "client_id": client_id or "dynamic_agent_client",
             "ext_agent_host_id": self.vault.host_id,
             "response_type": "code",
             "redirect_uri": redirect_uri,
@@ -127,9 +153,9 @@ class ChatGPTOAuth:
             .rstrip(b"=")
             .decode(),
         }
-        if registration is None:
+        if client_id is None:
             parameters["agent_name_hint"] = "A.R.I.S."
-        elif registration.email:
+        elif registration is not None and registration.email:
             parameters["login_hint"] = registration.email
         return ChatGPTAuthorization(
             attempt_id=attempt_id,
@@ -151,7 +177,9 @@ class ChatGPTOAuth:
                 attempt.owner_id != owner_id
                 or attempt.exchanged
                 or self.clock() >= attempt.expires_at
-                or not secrets.compare_digest(callback.state, attempt.state.get_secret_value())
+                or not secrets.compare_digest(
+                    callback.state.encode(), attempt.state.get_secret_value().encode()
+                )
             ):
                 raise OAuthUnavailable("ChatGPT authorization attempt is invalid or expired")
             if callback.error:
@@ -178,6 +206,12 @@ class ChatGPTOAuth:
             _, _, generation = self._load(owner_id, attempt.connection_id)
             if generation != attempt.expected_generation:
                 raise OAuthUnavailable("ChatGPT connection changed; start authorization again")
+            # Retain only an unverified client hint when exchange fails; never treat it as identity.
+            self.vault.write(
+                owner_id,
+                self._hint_id(attempt.connection_id),
+                {"client_id": client_id, "host_id": self.vault.host_id},
+            )
             token = self._token(
                 {
                     "grant_type": "authorization_code",
@@ -207,9 +241,18 @@ class ChatGPTOAuth:
 
     def _token(self, data: dict[str, str]) -> dict[str, Any]:
         try:
-            return bounded_json(
-                self.client.post(TOKEN, data=data, timeout=15, follow_redirects=False)
-            )
+            response = self.client.post(TOKEN, data=data, timeout=15, follow_redirects=False)
+            if response.status_code in {400, 401} and len(response.content) <= 131072:
+                try:
+                    error = response.json()
+                except ValueError:
+                    error = None
+                if isinstance(error, dict) and error.get("error") in {
+                    "invalid_grant",
+                    "invalid_client",
+                }:
+                    raise GrantRejected("ChatGPT authorization expired; connect again")
+            return bounded_json(response)
         except httpx.HTTPError:
             raise OAuthUnavailable("ChatGPT token exchange could not be completed") from None
 
@@ -287,17 +330,56 @@ class ChatGPTOAuth:
                 if now < account.expires_at:
                     return account.access_token
                 raise OAuthUnavailable("ChatGPT token renewal is not available yet")
-            token = self._token(
-                {
-                    "grant_type": "refresh_token",
-                    "client_id": account.client_id,
-                    "refresh_token": account.refresh_token.get_secret_value(),
-                    "resource": RESOURCE,
-                }
-            )
-            renewed = self._account(token, account.client_id, nonce=None, previous=account)
+            try:
+                token = self._token(
+                    {
+                        "grant_type": "refresh_token",
+                        "client_id": account.client_id,
+                        "refresh_token": account.refresh_token.get_secret_value(),
+                        "resource": RESOURCE,
+                    }
+                )
+            except GrantRejected:
+                self._clear(owner_id, connection_id, account, generation)
+                raise
+            try:
+                renewed = self._account(token, account.client_id, nonce=None, previous=account)
+            except OAuthUnavailable:
+                # Rotation may have consumed the previous refresh token; do not retry it.
+                self._revoke_unstored(account.client_id, token)
+                self._clear(owner_id, connection_id, account, generation)
+                raise
             self._save(owner_id, connection_id, renewed, generation + 1)
             return renewed.access_token
+
+    @staticmethod
+    def _hint_id(connection: UUID) -> UUID:
+        return uuid5(connection, "aris-chatgpt-issued-client")
+
+    def _clear(
+        self, owner: UUID, connection: UUID, account: ChatGPTRegistration, generation: int
+    ) -> None:
+        registration = ChatGPTRegistration(
+            **{name: getattr(account, name) for name in ChatGPTRegistration.model_fields}
+        )
+        self.vault.write(
+            owner,
+            connection,
+            {
+                "registration": registration.model_dump(mode="json"),
+                "account": None,
+                "generation": generation + 1,
+            },
+        )
+
+    def view(self, owner_id: UUID, connection_id: UUID) -> ChatGPTConnectionView | None:
+        with self.vault.locked(connection_id):
+            _, account, _ = self._load(owner_id, connection_id)
+            return self._view(connection_id, account) if account else None
+
+    def cancel_attempt(self, owner_id: UUID, attempt_id: UUID) -> None:
+        with self.vault.locked(attempt_id):
+            self.vault.delete(owner_id, attempt_id)
 
     def _revoke_unstored(self, client_id: str, token: dict[str, Any]) -> bool:
         refresh = token.get("refresh_token")
@@ -311,7 +393,7 @@ class ChatGPTOAuth:
                 follow_redirects=False,
             )
             return response.status_code == 200
-        except (OAuthUnavailable, httpx.HTTPError, ValueError):
+        except (OAuthUnavailable, httpx.HTTPError, ValueError, RuntimeError):
             return False
 
     def sign_out(self, owner_id: UUID, connection_id: UUID) -> bool:

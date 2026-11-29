@@ -128,9 +128,10 @@ class ModelExecutor:
                         messages=tuple(messages),
                         tools=definitions if remaining_calls and ordinal < 4 else (),
                     )
+                    credential = await asyncio.to_thread(self.service.credential, execution)
                     invocation_id = await self._begin(actor, run_id, ordinal, request)
                     result = await self.transport.invoke(
-                        execution.configuration, execution.credential, request
+                        execution.configuration, credential, request
                     )
                     await asyncio.to_thread(self.service.finish_invocation, invocation_id, result)
                     invocation_id = None
@@ -146,7 +147,12 @@ class ModelExecutor:
                         )
                         return
                     messages.append(
-                        ModelMessage(role="assistant", text=result.text, calls=result.calls)
+                        ModelMessage(
+                            role="assistant",
+                            text=result.text,
+                            calls=result.calls,
+                            response_output=result.response_output,
+                        )
                     )
                     outputs = []
                     for call in result.calls:

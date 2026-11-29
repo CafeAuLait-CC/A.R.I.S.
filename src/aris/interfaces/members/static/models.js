@@ -8,6 +8,7 @@ window.ARISModels = ({ $, request, session }) => {
   let recent = [];
   const active = value => value && ['pending', 'running'].includes(value.state);
   const call = body => request(endpoint, body, 'POST', null, media);
+  const chatgpt = window.ARISChatGPT({ $, call, session, reload: () => open() });
   const current = epoch => epoch === session().epoch && Boolean(session().session);
   const element = (tag, text, css) => {
     const node = document.createElement(tag);
@@ -34,7 +35,7 @@ window.ARISModels = ({ $, request, session }) => {
   function clearTimer() { clearTimeout(timer); timer = null; }
   function clear() {
     version++; visible = false; busy = saving = false; run = null; connections = [];
-    editId = null; proposed = null; pendingAsk = null; recent = []; clearTimer();
+    editId = null; proposed = null; pendingAsk = null; recent = []; clearTimer(); chatgpt.clear();
     $('models-key').value = ''; $('models-question').value = '';
     $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     $('models-history-list').replaceChildren(); $('models-history').hidden = true;
@@ -56,6 +57,7 @@ window.ARISModels = ({ $, request, session }) => {
   }
   function renderConnections(value) {
     connections = value.connections;
+    chatgpt.render(value.chatgpt, connections);
     const previous = $('models-connection').value;
     const usable = connections.filter(item => item.enabled && (item.owned || item.shared));
     $('models-connection').replaceChildren(...usable.map(item => new Option(item.label + ' · ' + item.model, item.id)));
@@ -113,7 +115,7 @@ window.ARISModels = ({ $, request, session }) => {
   }
   function renderRun() {
     if (!run) return;
-    const errors = { authentication: '模型认证失败，请管理员检查连接密钥。', rate_limit: '提供方暂时限制了调用，请稍后重试。',
+    const errors = { MODEL_OAUTH_REQUIRED: 'ChatGPT 授权已失效，请在个人连接中重新授权。', authentication: '模型认证失败，请管理员检查连接密钥。', rate_limit: '提供方暂时限制了调用，请稍后重试。',
       invalid_request: '提供方不支持当前模型名称或协议参数，请检查模型连接。',
       timeout: '回答超时，已停止等待。', process_restarted: '服务重启中断了这次回答，可以重新提问。',
       output_limit: '回答超过大小限制，请缩小问题范围。', cancelled: '已停止回答。' };
@@ -209,5 +211,5 @@ window.ARISModels = ({ $, request, session }) => {
     } catch (error) { if (current(epoch)) { $('models-confirm').close(); message(error.name === 'AbortError' ? '保存结果尚未确认，请刷新连接后查看。' : error.message, true); } }
     finally { delete body.credential; if (current(epoch)) { saving = false; controls(); } }
   });
-  return { clear, open, present() { visible = true; schedule(); }, leave() { visible = false; clearTimer(); } };
+  return { clear, open, present() { visible = true; schedule(); chatgpt.present(); }, leave() { visible = false; clearTimer(); chatgpt.leave(); } };
 };

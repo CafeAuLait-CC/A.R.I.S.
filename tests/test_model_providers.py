@@ -355,3 +355,54 @@ def test_connection_and_transcript_reject_ambiguous_or_untrusted_shapes():
                 ),
             ),
         )
+
+
+def test_chatgpt_encrypted_reasoning_and_assistant_phase_survive_tool_round_trip():
+    output = [
+        {"type": "reasoning", "id": "rs-1", "summary": [], "encrypted_content": "opaque-reasoning"},
+        {
+            "type": "message",
+            "id": "msg-1",
+            "role": "assistant",
+            "phase": "commentary",
+            "content": [{"type": "output_text", "text": "Checking"}],
+            "status": "completed",
+        },
+        {
+            "type": "function_call",
+            "id": "fc-1",
+            "call_id": "call-1",
+            "namespace": "aris",
+            "name": "hardware",
+            "arguments": "{}",
+            "status": "completed",
+        },
+    ]
+    result, _ = invoke("chatgpt_responses", sse(response_body(output=output)))
+    assert result.outcome == "tool_calls"
+    req = request()
+    req = ModelRequest(
+        instructions=req.instructions,
+        tools=req.tools,
+        messages=(
+            *req.messages,
+            ModelMessage(
+                role="assistant",
+                text=result.text,
+                calls=result.calls,
+                response_output=result.response_output,
+            ),
+            ModelMessage(role="user", results=(ModelToolResult(call_id="call-1", content="{}"),)),
+        ),
+    )
+    body = encode_request(connection("chatgpt_responses"), req)
+    assert body["input"][1]["encrypted_content"] == "opaque-reasoning"
+    assert body["input"][2]["phase"] == "commentary"
+    assert body["input"][3]["call_id"] == body["input"][4]["call_id"] == "call-1"
+    with pytest.raises(ValidationError):
+        ModelMessage(
+            role="assistant",
+            text="Different",
+            calls=result.calls,
+            response_output=result.response_output,
+        )

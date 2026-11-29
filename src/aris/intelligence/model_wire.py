@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from aris.intelligence.model_schemas import ModelConnection, ModelRequest
+from aris.intelligence.response_history import replayable_output
 
 
 def encode_request(connection: ModelConnection, request: ModelRequest) -> dict[str, Any]:
@@ -85,6 +86,9 @@ def _anthropic(connection: ModelConnection, request: ModelRequest) -> dict[str, 
 def _responses(connection: ModelConnection, request: ModelRequest) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for message in request.messages:
+        if message.response_output:
+            items.extend(replayable_output(message.response_output))
+            continue
         if message.text:
             items.append({"role": message.role, "content": message.text})
         items.extend(

@@ -104,7 +104,9 @@ class OpenAIOIDC:
                     nonce is not None
                     and (
                         not isinstance(claims.get("nonce"), str)
-                        or not secrets.compare_digest(claims["nonce"], nonce.get_secret_value())
+                        or not secrets.compare_digest(
+                            claims["nonce"].encode(), nonce.get_secret_value().encode()
+                        )
                     )
                 )
             ):

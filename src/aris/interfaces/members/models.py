@@ -13,7 +13,12 @@ from aris.core.contracts import DomainError
 from aris.intelligence.model_executor import ModelExecutor
 from aris.intelligence.model_schemas import ModelContract
 from aris.intelligence.model_service import ModelWorkspaceService
-from aris.intelligence.model_workspace_schemas import AskModel, SaveModelConnection
+from aris.intelligence.model_workspace_schemas import (
+    AskModel,
+    SaveModelConnection,
+    SavePersonalChatGPT,
+)
+from aris.intelligence.oidc import OAuthUnavailable
 
 MODEL_MEDIA_TYPE = "application/vnd.aris.models+json"
 
@@ -44,8 +49,35 @@ class ReadRun(ModelContract):
     run_id: UUID
 
 
+class ChatGPTAction(ModelContract):
+    action: Literal["chatgpt_status", "chatgpt_catalog", "chatgpt_disconnect"]
+
+
+class ChatGPTStart(ModelContract):
+    action: Literal["chatgpt_start"]
+    local_browser: Literal[True]
+
+
+class ChatGPTCancel(ModelContract):
+    action: Literal["chatgpt_cancel"]
+    flow_id: UUID
+
+
+class ChatGPTSelect(ModelContract):
+    action: Literal["chatgpt_select"]
+    request: SavePersonalChatGPT
+
+
 type ModelInput = Annotated[
-    ReadConnections | SaveConnection | ReadModelUsage | Ask | ReadRun,
+    ReadConnections
+    | SaveConnection
+    | ReadModelUsage
+    | Ask
+    | ReadRun
+    | ChatGPTAction
+    | ChatGPTStart
+    | ChatGPTCancel
+    | ChatGPTSelect,
     Field(discriminator="action"),
 ]
 MODEL_INPUT: TypeAdapter[ModelInput] = TypeAdapter(ModelInput)
@@ -62,6 +94,14 @@ class ModelPortal:
         ):
             raise ValueError("Model workspace must share this portal identity and database")
         self.login, self.service, self.executor = login, service, executor
+
+    async def close(self) -> None:
+        local = self.service.chatgpt
+        if local is not None:
+            await asyncio.to_thread(local.close)
+        await self.executor.close()
+        if local is not None:
+            await asyncio.to_thread(local.oauth.client.close)
 
     async def operate(
         self, token: str, request_id: str, payload: dict[str, JsonValue]
@@ -86,6 +126,40 @@ class ModelPortal:
                 query.end_at or self.service.clock(),
                 workspace=query.scope == "workspace",
             )
+        elif isinstance(query, (ChatGPTAction, ChatGPTStart, ChatGPTCancel, ChatGPTSelect)):
+            owner = await asyncio.to_thread(self.service.current_owner, actor)
+            connection = self.service.personal_chatgpt_id(owner)
+            local = self.service.require_chatgpt()
+
+            def verify() -> None:
+                latest = self.login.current(token)
+                if latest.subject != current.subject or latest.principal.user_id != owner:
+                    raise DomainError("PERMISSION_DENIED", "Member login changed", 403)
+
+            try:
+                if isinstance(query, ChatGPTStart):
+                    result = await asyncio.to_thread(local.start, owner, connection, verify)
+                elif isinstance(query, ChatGPTCancel):
+                    result = await asyncio.to_thread(local.cancel, owner, query.flow_id)
+                elif isinstance(query, ChatGPTSelect):
+                    result = await asyncio.to_thread(
+                        self.service.save_chatgpt, actor, query.request
+                    )
+                elif query.action == "chatgpt_catalog":
+                    result = await asyncio.to_thread(local.catalog, owner, connection)
+                elif query.action == "chatgpt_disconnect":
+                    active = (await asyncio.to_thread(self.service.workspace, actor)).active_run
+                    if active is not None and active.connection_id == connection:
+                        await self.executor.cancel(actor, active.id)
+                    result = await asyncio.to_thread(self.service.disconnect_chatgpt, actor)
+                else:
+                    result = await asyncio.to_thread(local.view, owner, connection)
+            except OAuthUnavailable:
+                raise DomainError(
+                    "MODEL_OAUTH_REQUIRED",
+                    "ChatGPT connection is unavailable; connect again or retry",
+                    503,
+                ) from None
         elif isinstance(query, Ask):
             run, created = await asyncio.to_thread(self.service.submit, actor, query.request)
             result = run

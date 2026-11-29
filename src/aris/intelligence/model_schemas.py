@@ -78,11 +78,23 @@ class ModelMessage(ModelContract):
     text: str = Field(default="", max_length=131072, repr=False)
     calls: tuple[ModelToolCall, ...] = Field(default=(), max_length=8, repr=False)
     results: tuple[ModelToolResult, ...] = Field(default=(), max_length=8, repr=False)
+    response_output: tuple[dict[str, JsonValue], ...] = Field(default=(), max_length=64, repr=False)
 
     @model_validator(mode="after")
     def coherent_role(self) -> "ModelMessage":
         if (self.calls and self.role != "assistant") or (self.results and self.role != "user"):
             raise ValueError("Tool calls belong to assistants and results to users")
+        if self.response_output:
+            from aris.intelligence.response_history import history_projection, replayable_output
+
+            replay = replayable_output(self.response_output)
+            text, calls = history_projection(replay)
+            if (
+                self.role != "assistant"
+                or text != self.text
+                or tuple(ModelToolCall.model_validate(call) for call in calls) != self.calls
+            ):
+                raise ValueError("Responses history differs from validated assistant output")
         if not self.text and not self.calls and not self.results:
             raise ValueError("Model messages must contain content")
         return self
@@ -143,6 +155,7 @@ class ModelUsage(ModelContract):
 
 class ModelResult(ModelContract):
     outcome: Outcome
+    response_output: tuple[dict[str, JsonValue], ...] = Field(default=(), max_length=64, repr=False)
     text: str = Field(default="", max_length=262144, repr=False)
     calls: tuple[ModelToolCall, ...] = Field(default=(), max_length=8, repr=False)
     usage: ModelUsage = Field(default_factory=ModelUsage)

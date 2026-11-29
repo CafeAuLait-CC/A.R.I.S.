@@ -18,6 +18,7 @@ from sqlalchemy import select, text
 from aris.core.access.schemas import ExternalSubject
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
+from aris.intelligence.chatgpt_local import ChatGPTLocal
 from aris.intelligence.credential_vault import CredentialUnavailable, PrivateModelVault
 from aris.intelligence.functional import FunctionalReadRuntime, bind_read_tool
 from aris.intelligence.model_executor import ModelExecutor
@@ -26,7 +27,13 @@ from aris.intelligence.model_schemas import ModelConnection, ModelMessage, Model
 from aris.intelligence.model_service import ModelWorkspaceService
 from aris.intelligence.model_transport import ModelTransport
 from aris.intelligence.model_usage import ModelBudget, ModelUsageTotals
-from aris.intelligence.model_workspace_schemas import AskModel, SaveModelConnection
+from aris.intelligence.model_workspace_schemas import (
+    AskModel,
+    SaveModelConnection,
+    SavePersonalChatGPT,
+)
+from tests.test_chatgpt_oauth import OAuthFixture
+from tests.test_chatgpt_oauth import signing_key as signing_key
 from tests.test_member_portal_core import members as members
 from tests.test_member_portal_core import register
 
@@ -362,3 +369,72 @@ def test_model_configuration_and_usage_history_prevent_schema_downgrade(models):
         command.downgrade(Config("alembic.ini"), "0066")
     with models.service.sessions() as db:
         assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0067"
+
+
+def test_personal_chatgpt_catalog_selection_execution_and_signout_are_owner_scoped(
+    models, signing_key, tmp_path
+):
+    m = models
+    oauth = OAuthFixture(tmp_path, signing_key)
+    oauth.owner, oauth.vault = m.member, m.service.vault
+    oauth.service.vault = m.service.vault
+    local = ChatGPTLocal(oauth.service)
+    m.service.chatgpt = local
+    identifier = m.service.personal_chatgpt_id(m.member)
+    start, query = oauth.start(connection_id=identifier)
+    oauth.finish(start, query)
+    catalog = local.catalog(m.member, identifier)
+    assert [item.slug for item in catalog.models] == ["fixture-model-b", "fixture-model-a"]
+    with pytest.raises(DomainError):
+        m.service.save_chatgpt(
+            m.member_actor, SavePersonalChatGPT(expected_version=0, model="not-in-catalog")
+        )
+    selected = m.service.save_chatgpt(
+        m.member_actor, SavePersonalChatGPT(expected_version=0, model="fixture-model-b")
+    )
+    assert selected.owned and selected.enabled and not selected.shared
+    assert m.service.workspace(m.member_actor).chatgpt.connected
+    with pytest.raises(DomainError):
+        m.service.submit(
+            m.actor,
+            AskModel(connection_id=selected.id, client_request_id=uuid4(), prompt="Other account"),
+        )
+    with pytest.raises(DomainError):
+        m.service.save_chatgpt(
+            m.actor, SavePersonalChatGPT(expected_version=0, model="fixture-model-b")
+        )
+    m.connection = selected
+
+    def respond(request):
+        assert request.headers["authorization"] == "Bearer access-one"
+        assert request.url.path == "/v1/responses"
+        from tests.test_model_providers import response_body, sse
+
+        return sse(response_body(usage={"input_tokens": 21, "output_tokens": 4}))
+
+    async def run(runner):
+        (view, created), _ = ask(m)
+        assert created
+        runner.launch(m.member_actor, m.member, view.id)
+        await runner._tasks[view.id]
+        return m.service.read_run(m.member_actor, view.id)
+
+    try:
+        saved = asyncio.run(execute(m, run, respond))
+        assert saved.state == "completed" and saved.answer == "Available"
+        with m.service.sessions() as db:
+            invocation = db.scalars(select(ModelInvocationRow)).one()
+            assert invocation.protocol == "chatgpt_responses" and invocation.input_tokens == 21
+        result = m.service.disconnect_chatgpt(m.member_actor)
+        assert result.connected is False and result.remote_revocation_confirmed is True
+        assert not next(
+            item
+            for item in m.service.workspace(m.member_actor).connections
+            if item.id == selected.id
+        ).enabled
+        with pytest.raises(DomainError):
+            ask(m)
+        assert len(oauth.token_calls()) == 1
+    finally:
+        local.close()
+        oauth.client.close()

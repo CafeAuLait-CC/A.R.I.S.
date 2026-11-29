@@ -1,7 +1,7 @@
 """The model surface uses the existing session, same-origin and per-owner transport."""
 
 import asyncio
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -15,6 +15,7 @@ from aris.intelligence.model_service import ModelWorkspaceService
 from aris.intelligence.model_transport import ModelTransport
 from aris.interfaces.members.models import MODEL_MEDIA_TYPE, ModelPortal
 from aris.interfaces.slack.config import SlackSettings
+from tests.test_chatgpt_oauth import signing_key as signing_key
 from tests.test_member_portal_api import portal as portal
 from tests.test_member_portal_core import ADMIN_TOKEN, MEMBER_TOKEN, issue, register
 from tests.test_member_portal_core import members as members
@@ -184,3 +185,73 @@ def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
         ).status_code
         == 404
     )
+
+
+def test_chatgpt_routes_require_explicit_local_ack_and_keep_personal_connection_private(
+    model_app, signing_key, tmp_path
+):
+    from aris.intelligence.chatgpt_local import ChatGPTLocal
+    from tests.test_chatgpt_oauth import OAuthFixture
+
+    client, executor, sent = model_app
+    headers = login(client)
+    service = executor.service
+    owner = uuid4()
+    oauth = OAuthFixture(tmp_path, signing_key)
+    oauth.vault = oauth.service.vault = service.vault
+    local = ChatGPTLocal(oauth.service)
+    service.chatgpt = local
+    response = client.post(
+        "/internal/members/general", headers=headers, json={"action": "connections"}
+    )
+    connection = response.json()["chatgpt"]["connection_id"]
+    with service.sessions() as db:
+        from aris.core.access.schemas import ExternalSubject
+        from aris.core.commands.gateway_schemas import ExternalCommandActor
+
+        actor = ExternalCommandActor(
+            subject=ExternalSubject(provider="slack", namespace="TDEMO", external_id="UADMIN"),
+            request_id="fixture-personal",
+        )
+        owner = service.actor(db, actor)
+    oauth.owner = owner
+    start, query = oauth.start(connection_id=UUID(connection))
+    oauth.finish(start, query)
+    url = "/internal/members/general"
+    assert client.post(url, headers=headers, json={"action": "chatgpt_start"}).status_code == 422
+    assert (
+        client.post(
+            url, headers=headers, json={"action": "chatgpt_start", "local_browser": False}
+        ).status_code
+        == 422
+    )
+    catalog = client.post(url, headers=headers, json={"action": "chatgpt_catalog"})
+    assert catalog.status_code == 200
+    saved = client.post(
+        url,
+        headers=headers,
+        json={
+            "action": "chatgpt_select",
+            "request": {"expected_version": 0, "model": "fixture-model-a"},
+        },
+    )
+    assert saved.status_code == 200 and saved.json()["shared"] is False
+    assert "access-one" not in saved.text and not sent
+    member_headers = login(client, MEMBER_TOKEN)
+    other = client.post(url, headers=member_headers, json={"action": "connections"})
+    assert not other.json()["chatgpt"]["connected"]
+    assert all(item["id"] != connection for item in other.json()["connections"])
+    assert (
+        client.post(
+            url,
+            headers=member_headers,
+            json={
+                "action": "chatgpt_select",
+                "request": {"expected_version": 1, "model": "fixture-model-a"},
+            },
+        ).status_code
+        == 409
+    )
+    headers = login(client)
+    disconnected = client.post(url, headers=headers, json={"action": "chatgpt_disconnect"})
+    assert disconnected.status_code == 200 and not disconnected.json()["connected"]

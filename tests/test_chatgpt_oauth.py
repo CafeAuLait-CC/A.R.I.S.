@@ -70,6 +70,26 @@ class OAuthFixture:
             )
         if request.url.path == "/oauth/revoke":
             return httpx.Response(self.revocation_status)
+        if request.url.path == "/v1/models":
+            assert request.headers["authorization"].startswith("Bearer access-")
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "slug": "fixture-model-b",
+                            "display_name": "Fixture B",
+                            "visibility": "list",
+                        },
+                        {"slug": "hidden", "display_name": "Hidden", "visibility": "hidden"},
+                        {
+                            "slug": "fixture-model-a",
+                            "display_name": "Fixture A",
+                            "visibility": "list",
+                        },
+                    ]
+                },
+            )
         assert request.url.path == "/api/accounts/oauth/token"
         body = parse_qs(request.content.decode())
         if self.token_status != 200:
@@ -313,3 +333,52 @@ def test_oidc_checks_signature_issuer_audience_expiry_nonce_and_key_rotation(oau
         == "account-one"
     )
     assert len([call for call in oauth.calls if str(call.url) == JWKS]) == 2
+
+
+def test_failed_code_exchange_retains_issued_client_for_fresh_pkce_attempt(oauth):
+    start, query = oauth.start()
+    oauth.token_status = 400
+    with pytest.raises(OAuthUnavailable):
+        oauth.finish(start, query)
+    assert oauth.vault.read(oauth.owner, start.connection_id) is None
+    retry, fresh = oauth.start(connection_id=start.connection_id)
+    assert fresh["client_id"] == ["issued-client"] and "agent_name_hint" not in fresh
+    assert fresh["state"] != query["state"] and fresh["code_challenge"] != query["code_challenge"]
+    oauth.token_status = 200
+    assert oauth.finish(retry, fresh).subject == "account-one"
+
+
+def test_definitive_refresh_rejection_clears_tokens_but_transient_failure_does_not(oauth):
+    start, query = oauth.start()
+    oauth.finish(start, query)
+    oauth.clock += timedelta(seconds=3590)
+    oauth.token_status = 503
+    with pytest.raises(OAuthUnavailable):
+        oauth.service.access_token(oauth.owner, start.connection_id)
+    assert oauth.service.view(oauth.owner, start.connection_id) is not None
+    oauth.token_status = 400
+    with pytest.raises(OAuthUnavailable):
+        oauth.service.access_token(oauth.owner, start.connection_id)
+    count = len(oauth.token_calls())
+    with pytest.raises(OAuthUnavailable):
+        oauth.service.access_token(oauth.owner, start.connection_id)
+    assert len(oauth.token_calls()) == count
+    assert oauth.service.view(oauth.owner, start.connection_id) is None
+    _, fresh = oauth.start(connection_id=start.connection_id)
+    assert fresh["client_id"] == ["issued-client"]
+
+
+def test_invalid_rotated_scopes_require_new_sign_in_and_unicode_state_is_safe(oauth):
+    start, query = oauth.start()
+    with pytest.raises(OAuthUnavailable):
+        oauth.finish(start, query, state="不正确的状态" * 10)
+    oauth.finish(start, query)
+    oauth.clock += timedelta(seconds=3590)
+    oauth.scope = "openid profile email"
+    with pytest.raises(OAuthUnavailable):
+        oauth.service.access_token(oauth.owner, start.connection_id)
+    assert oauth.service.view(oauth.owner, start.connection_id) is None
+    assert any(call.url.path == "/oauth/revoke" for call in oauth.calls)
+    for uri in ["http://127.0.0.1:0/ai/oauth/callback", "http://127.0.0.1:99999/ai/oauth/callback"]:
+        with pytest.raises(ValueError):
+            oauth.service.start(oauth.owner, uri)

@@ -106,6 +106,16 @@
         <div id="models-answer" class="model-answer" aria-live="polite" hidden><h2>回答</h2><div id="models-answer-text"></div></div>
         <details id="models-history" hidden><summary>最近的问题</summary><div id="models-history-list"></div></details>
       </div>
+      <details id="chatgpt-panel" class="panel" hidden><summary>个人 ChatGPT 连接</summary>
+        <p id="chatgpt-account" class="muted small"></p>
+        <p class="muted small">首次授权请在运行 ARIS 的这台电脑上打开浏览器；远程电脑无法接收此主机的本地回调。此连接仅供本人使用，不会共享给工作区。</p>
+        <label class="check"><input id="chatgpt-local" type="checkbox">我正在运行 ARIS 的电脑上操作</label>
+        <div class="dialog-actions"><button id="chatgpt-start" type="button" class="quiet" disabled>Continue with ChatGPT</button><button id="chatgpt-cancel" type="button" class="quiet" hidden>取消授权</button><button id="chatgpt-disconnect" type="button" class="quiet" hidden>断开连接</button></div>
+        <p><a id="chatgpt-link" target="_blank" rel="noopener noreferrer" hidden>继续打开授权页面</a></p>
+        <p id="chatgpt-message" class="muted small" role="status" aria-live="polite"></p>
+        <button id="chatgpt-catalog" type="button" class="quiet" hidden>读取可用模型</button>
+        <form id="chatgpt-model-form" class="model-settings-heading" hidden><label for="chatgpt-model">ChatGPT 模型<select id="chatgpt-model"></select></label><button id="chatgpt-select" type="submit">Save Changes</button></form>
+      </details>
       <section class="panel"><div class="model-usage-heading"><h2>模型累计用量</h2><label id="models-usage-scope-label" for="models-usage-scope" hidden>统计范围<select id="models-usage-scope"><option value="own">本人</option><option value="workspace">工作区</option></select></label></div><dl id="models-usage" class="own-quota-metrics"></dl><p id="models-usage-note" class="muted small"></p><p class="muted small">当前预算不限额；提供方的账户额度与速率限制仍适用。</p></section>
       <details id="models-settings" class="panel" hidden><summary>管理 API 模型连接</summary>
         <div class="model-settings-heading"><label for="models-edit">已保存连接<select id="models-edit"></select></label><button id="models-new" type="button" class="quiet">新增连接</button></div>
@@ -303,6 +313,7 @@
     <div class="dialog-actions"><button id="cancel-node-access" type="button" class="quiet">取消</button><button id="save-node-access" type="submit" disabled>核对并保存</button></div>
   </form>
 </dialog>
+<dialog id="chatgpt-confirm" aria-labelledby="chatgpt-confirm-title"><h2 id="chatgpt-confirm-title">Confirm Changes</h2><p id="chatgpt-confirm-text"></p><p id="chatgpt-confirm-status" class="muted small" role="status"></p><div class="dialog-actions"><button id="chatgpt-confirm-cancel" type="button" class="quiet">Cancel</button><button id="chatgpt-confirm-save" type="button">Confirm Changes</button></div></dialog>
 <dialog id="models-confirm" aria-labelledby="models-confirm-title"><div class="dialog-header"><h2 id="models-confirm-title">Confirm Changes</h2><button id="models-confirm-close" type="button" class="quiet">Cancel</button></div><dl id="models-confirm-content" class="policy-rules"></dl><p id="models-confirm-status" class="muted small" role="status"></p><div class="dialog-actions"><button id="models-confirm-cancel" type="button" class="quiet">Cancel</button><button id="models-confirm-save" type="button">Confirm Changes</button></div></dialog>
 </body>
 </html>

@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import Field, SecretStr, field_validator
 
+from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.model_schemas import ModelConnection, ModelContract, Protocol
 from aris.intelligence.model_usage import ModelBudget, ModelUsageTotals
 
@@ -44,7 +45,7 @@ class ModelWorkspaceView(ModelContract):
     connections: tuple[ModelConnectionView, ...]
     can_manage_shared: bool
     budget: ModelBudget = Field(default_factory=ModelBudget)
-    chatgpt_connection: Literal["local_setup_required"] = "local_setup_required"
+    chatgpt: PersonalChatGPTView | None = None
     active_run: "ModelRunView | None" = None
     recent_runs: tuple["ModelRunSummary", ...] = Field(default=(), max_length=20)
 
@@ -88,3 +89,9 @@ class ModelUsageView(ModelContract):
     totals: ModelUsageTotals
     in_progress: int = Field(ge=0)
     budget: ModelBudget = Field(default_factory=ModelBudget)
+
+
+class SavePersonalChatGPT(ModelContract):
+    expected_version: int = Field(ge=0, strict=True)
+    model: str = Field(min_length=1, max_length=256, pattern=r"^[^\s\x00-\x1f]+$")
+    label: str = Field(default="My ChatGPT", min_length=1, max_length=96)
