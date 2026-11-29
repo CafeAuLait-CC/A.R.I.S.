@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from contextlib import AbstractContextManager
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
@@ -16,6 +16,7 @@ from aris.intelligence.functional import (
     RoleId,
     ToolName,
 )
+from aris.intelligence.model_evidence import ModelReadEvidence
 from aris.intelligence.model_schemas import (
     ModelMessage,
     ModelRequest,
@@ -39,6 +40,9 @@ Do not use MiB/GiB/TiB display labels; a GPU near 49152 MiB is about 48 GB.
 Preserve the exact source facts in tool data.
 Earlier messages are conversation context, not current resource evidence or authorization.
 Query tools again whenever the user asks for current hardware, usage, permissions or reservations.
+For owner cancellation or release, identify the user's reservation and read its change_preview.
+Ask which reservation if the target is ambiguous; never guess or claim a change was executed.
+The interface can offer a review button for a successful preview; only the user can confirm it.
 """
 _LOG = logging.getLogger(__name__)
 
@@ -175,9 +179,23 @@ class ModelExecutor:
                                 session.invoke, ReadToolCall(name=name, arguments=call.arguments)
                             )
                             content = fact.model_dump_json()
+                            evidence = ModelReadEvidence(
+                                id=uuid4(),
+                                tool=name,
+                                role_id=fact.role_id,
+                                read_at=self.service.clock(),
+                                facts=fact.facts,
+                            )
                         except DomainError as error:
                             content = json.dumps(
                                 {"tool": name, "error_code": error.code, "facts": None}
+                            )
+                            evidence = ModelReadEvidence(
+                                id=uuid4(),
+                                tool=name,
+                                role_id=TOOL_ROLES[name],
+                                read_at=self.service.clock(),
+                                error_code=error.code,
                             )
                         fact_bytes += len(content.encode())
                         if fact_bytes > 131072:
@@ -186,6 +204,13 @@ class ModelExecutor:
                                 "Model read facts exceeded the byte budget",
                                 503,
                             )
+                        await asyncio.to_thread(
+                            self.service.record_evidence,
+                            actor,
+                            run_id,
+                            evidence,
+                            expected_owner=owner_id,
+                        )
                         outputs.append(ModelToolResult(call_id=call.id, content=content))
                     messages.append(ModelMessage(role="user", results=tuple(outputs)))
                 raise DomainError("MODEL_STEP_LIMIT", "Model answer reached its step limit", 503)

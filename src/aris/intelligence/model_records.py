@@ -126,6 +126,15 @@ class ModelRunRow(Base):
     input_fingerprint: Mapped[str] = mapped_column(String(64))
     prompt: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text)
+    result_details: Mapped[str] = mapped_column(
+        Text,
+        CheckConstraint(
+            "length(result_details)>=2 AND length(result_details)<=196608",
+            name="ck_model_run_details",
+        ),
+        server_default="{}",
+        default="{}",
+    )
     state: Mapped[str] = mapped_column(String(16))
     error_code: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

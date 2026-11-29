@@ -350,6 +350,14 @@ def test_model_read_tool_loop_uses_bound_actor_and_keeps_unknown_facts(models):
             m.service.read_run(m.member_actor, view.id).answer
             == "The observed GPU state is unknown."
         )
+        saved = m.service.read_run(m.member_actor, view.id)
+        assert len(saved.evidence) == 1 and saved.evidence[0].facts == {"state": "unknown"}
+        assert saved.evidence[0].tool == "vega.hardware.general"
+        assert saved.evidence[0].role_id == "vega"
+        with pytest.raises(RuntimeError, match="Captured model read evidence"):
+            command.downgrade(Config("alembic.ini"), "0068")
+        with m.service.sessions() as db:
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0069"
 
     asyncio.run(execute(m, run, respond, tools=(tool,)))
     assert len(calls) == 2 and read == [True]

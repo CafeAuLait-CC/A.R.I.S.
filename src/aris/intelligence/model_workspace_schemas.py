@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import Field, SecretStr, field_validator, model_validator
 
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
+from aris.intelligence.model_evidence import ModelReadEvidence
 from aris.intelligence.model_schemas import ModelConnection, ModelContract, Protocol
 from aris.intelligence.model_usage import ModelBudget, ModelUsageGroup, ModelUsageTotals
 
@@ -87,6 +88,7 @@ class ModelRunView(ModelContract):
     turn_index: int | None = None
     context_turns: int = Field(default=0, ge=0, le=16)
     context_omitted: int = Field(default=0, ge=0)
+    evidence: tuple[ModelReadEvidence, ...] = Field(default=(), max_length=8, repr=False)
 
 
 class ModelRunSummary(ModelContract):

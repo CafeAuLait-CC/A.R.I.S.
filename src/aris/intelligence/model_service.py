@@ -22,6 +22,7 @@ from aris.core.time import utc
 from aris.intelligence.chatgpt_local import ChatGPTLocal
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.credential_vault import PrivateModelVault
+from aris.intelligence.model_evidence import ModelReadEvidence, ModelRunDetails
 from aris.intelligence.model_records import (
     ModelConnectionRow,
     ModelConversationRow,
@@ -128,16 +129,13 @@ class ModelWorkspaceService:
             transaction_budget(db, 100, 1500, 6000)
             owner, admin = self.actor(db, actor), self._admin(db, actor)
             rows = ModelRepository(db, self.namespace).connections(owner, admin=admin)
-            history = ModelRepository(db, self.namespace).history(owner)
+            active = ModelRepository(db, self.namespace).active_run(owner)
             legacy = ModelRepository(db, self.namespace).history(owner, legacy_only=True)
             conversations = ModelRepository(db, self.namespace).conversations(owner)
             view = ModelWorkspaceView(
                 connections=tuple(self.connection_view(row, owner, admin) for row in rows),
                 can_manage_shared=admin,
-                active_run=next(
-                    (self.run_view(row) for row in history if row.state in {"pending", "running"}),
-                    None,
-                ),
+                active_run=self.run_view(active) if active is not None else None,
                 recent_runs=tuple(
                     ModelRunSummary(
                         id=row.id,
@@ -340,6 +338,7 @@ class ModelWorkspaceService:
                 "turn_index": row.turn_index,
                 "context_turns": row.context_turns,
                 "context_omitted": row.context_omitted,
+                "evidence": ModelRunDetails.model_validate_json(row.result_details).evidence,
                 "state": row.state,
                 "prompt": row.prompt,
                 "answer": row.answer,
@@ -679,6 +678,27 @@ class ModelWorkspaceService:
                 result.response_id,
             )
             row.error_code = result.error_code
+
+    def record_evidence(
+        self,
+        actor: ExternalCommandActor,
+        run_id: UUID,
+        evidence: ModelReadEvidence,
+        *,
+        expected_owner: UUID,
+    ) -> None:
+        evidence = ModelReadEvidence.model_validate(evidence.model_dump())
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            if owner != expected_owner:
+                raise DomainError("PERMISSION_DENIED", "Model evidence owner differs", 403)
+            row = ModelRepository(db, self.namespace).run(owner, run_id, lock=True)
+            if row is None or row.state != "running":
+                raise DomainError("CONFLICT", "This model question has stopped", 409)
+            details = ModelRunDetails.model_validate_json(row.result_details)
+            updated = ModelRunDetails(evidence=(*details.evidence, evidence))
+            row.result_details = updated.model_dump_json()
 
     def finish_run(
         self,

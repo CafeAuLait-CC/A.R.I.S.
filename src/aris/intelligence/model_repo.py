@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import and_, case, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 
@@ -72,8 +72,14 @@ class ModelRepository:
         return self.session.scalar(query.with_for_update() if lock else query)
 
     def history(self, owner: UUID, *, legacy_only: bool = False) -> tuple[ModelRunRow, ...]:
-        query = select(ModelRunRow).where(
-            ModelRunRow.owner_id == str(owner), *self._namespace(ModelRunRow)
+        query = (
+            select(ModelRunRow)
+            .where(ModelRunRow.owner_id == str(owner), *self._namespace(ModelRunRow))
+            .options(
+                load_only(
+                    ModelRunRow.id, ModelRunRow.prompt, ModelRunRow.state, ModelRunRow.created_at
+                )
+            )
         )
         if legacy_only:
             query = query.where(ModelRunRow.conversation_id.is_(None))
@@ -81,6 +87,17 @@ class ModelRepository:
             self.session.scalars(
                 query.order_by(ModelRunRow.created_at.desc(), ModelRunRow.id.desc()).limit(20)
             )
+        )
+
+    def active_run(self, owner: UUID) -> ModelRunRow | None:
+        return self.session.scalar(
+            select(ModelRunRow)
+            .where(
+                ModelRunRow.owner_id == str(owner),
+                *self._namespace(ModelRunRow),
+                ModelRunRow.state.in_(("pending", "running")),
+            )
+            .limit(1)
         )
 
     def conversations(

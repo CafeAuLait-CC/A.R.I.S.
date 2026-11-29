@@ -21,6 +21,7 @@ from aris.intelligence.model_workspace_schemas import (
     SavePersonalChatGPT,
 )
 from aris.intelligence.oidc import OAuthUnavailable
+from aris.interfaces.members.model_proposals import recheck_proposal
 from aris.interfaces.members.model_rendering import render_conversation, render_model_run
 
 MODEL_MEDIA_TYPE = "application/vnd.aris.models+json"
@@ -64,6 +65,12 @@ class ReadConversation(ModelContract):
     before_turn: int | None = Field(default=None, ge=1, le=2001, strict=True)
 
 
+class ReadReservationSuggestion(ModelContract):
+    action: Literal["reservation_suggestion"]
+    run_id: UUID
+    evidence_id: UUID
+
+
 class ChatGPTAction(ModelContract):
     action: Literal["chatgpt_status", "chatgpt_catalog", "chatgpt_disconnect"]
 
@@ -91,6 +98,7 @@ type ModelInput = Annotated[
     | ReadRun
     | ReadConversations
     | ReadConversation
+    | ReadReservationSuggestion
     | ChatGPTAction
     | ChatGPTStart
     | ChatGPTCancel
@@ -192,6 +200,16 @@ class ModelPortal:
                 actor,
                 query.conversation_id,
                 before_turn=query.before_turn,
+            )
+        elif isinstance(query, ReadReservationSuggestion):
+            run = await asyncio.to_thread(self.service.read_run, actor, query.run_id)
+            result = await asyncio.to_thread(
+                recheck_proposal,
+                run,
+                query.evidence_id,
+                actor,
+                self.executor.tools,
+                self.service.clock,
             )
         else:
             if query.action == "cancel":

@@ -1,5 +1,5 @@
 "use strict";
-window.ARISModels = ({ $, request, session }) => {
+window.ARISModels = ({ $, request, session, reviewReservation, openReservations, held = () => false }) => {
   const media = 'application/vnd.aris.models+json';
   const endpoint = '/internal/members/general';
   let version = 0, visible = false, busy = false, timer = null, run = null;
@@ -28,6 +28,7 @@ window.ARISModels = ({ $, request, session }) => {
     $('models-connection').disabled = busy || active(run) || Boolean(conversation);
     $('models-question').disabled = busy || active(run) || !canContinue;
     for (const id of ['models-conversation', 'models-new-chat', 'models-more-chats', 'models-older-turns']) $(id).disabled = busy || active(run);
+    document.querySelectorAll('[data-model-proposal]').forEach(node => node.disabled = busy || active(run) || held());
     $('models-cancel').hidden = !active(run);
     $('models-cancel').disabled = busy;
     document.querySelectorAll('#models-history-list button').forEach(node => node.disabled = busy || active(run));
@@ -41,6 +42,7 @@ window.ARISModels = ({ $, request, session }) => {
     conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
     renderConversationList(); renderThread();
     $('models-key').value = ''; $('models-question').value = '';
+    $('models-fixed-links').hidden = true;
     $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     $('models-history-list').replaceChildren(); $('models-history').hidden = true;
     $('models-usage').replaceChildren(); $('models-usage-rows').replaceChildren(); $('models-usage-breakdown').hidden = true; $('models-confirm').close(); message(''); controls();
@@ -61,6 +63,7 @@ window.ARISModels = ({ $, request, session }) => {
   }
   function renderConnections(value) {
     connections = value.connections;
+    $('models-fixed-links').hidden = connections.some(item => item.enabled);
     chatgpt.render(value.chatgpt, connections);
     const previous = $('models-connection').value;
     const usable = connections.filter(item => item.enabled && (item.owned || item.shared));
@@ -104,9 +107,76 @@ window.ARISModels = ({ $, request, session }) => {
       else answer.textContent = item.answer;
       if (!item.answer) answer.textContent = active(item) ? '正在思考…' : item.state === 'cancelled' ? '已停止回答。' : '这次回答未完成。可继续提问。';
       node.append(answer);
+      appendSources(node, item);
+      appendSuggestions(node, item);
       if (item.context_omitted) node.append(element('p', '本次带入最近 ' + item.context_turns + ' 轮；更早的 ' + item.context_omitted + ' 轮未发送给模型。', 'muted small'));
       return node;
     }));
+  }
+  const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估'};
+  const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
+  function appendSources(node, item) {
+    const sources = element('details', undefined, 'model-sources');
+    sources.append(element('summary', '读取来源 · ' + (item.evidence?.length || 0)));
+    if (!item.evidence?.length) sources.append(element('p', '这次回答未保存工具来源；可能未调用查询工具。', 'muted small'));
+    for (const source of item.evidence || []) {
+      const entry = element('section', undefined, 'model-source');
+      entry.append(element('h4', sourceTitles[source.tool] || '已授权查询'), element('p', '读取于 ' + sourceTime(source.read_at) + '；以下为当时结果。', 'muted small'));
+      if (!source.facts) entry.append(element('p', '该项未能读取，不能据此判断当前状态。', 'muted small'));
+      else renderCapturedFact(entry, source);
+      sources.append(entry);
+    }
+    node.append(sources);
+  }
+  function renderCapturedFact(node, source) {
+    const facts = source.facts;
+    if (source.tool === 'vega.hardware.general') {
+      node.append(element('p', facts.node_id + ' · ' + ({ONLINE:'当时在线',STALE:'当时状态陈旧',OFFLINE:'当时离线'}[facts.status] || '当时状态未知') + (facts.observed_at ? ' · 采样 ' + sourceTime(facts.observed_at) : ' · 无采样')));
+      const wrap = element('div', undefined, 'model-answer-text'), table = element('table'), head = element('tr');
+      for (const name of ['GPU','利用率','显存','温度']) head.append(element('th',name));
+      table.append(head);
+      for (const gpu of (facts.gpus || []).slice(0,16)) {
+        const tr = element('tr'), available = facts.status === 'ONLINE' && facts.telemetry_status === 'CURRENT';
+        const memory = available && gpu.memory_used_mib !== null && gpu.memory_total_mib !== null ? (gpu.memory_used_mib/1024).toFixed(1) + ' / ' + (gpu.memory_total_mib/1024).toFixed(1) + ' GB' : '未知';
+        for (const text of ['GPU ' + gpu.index + ' · ' + gpu.name,available && gpu.utilization_percent !== null ? gpu.utilization_percent + '%' : '未知',memory,available && gpu.temperature_c !== null ? gpu.temperature_c + ' °C' : '未知']) tr.append(element('td',text));
+        table.append(tr);
+      }
+      wrap.append(table); node.append(wrap);
+    } else if (source.tool === 'lyra.usage.mine') {
+      node.append(element('p', facts.node_id + ' · ' + (facts.period === 'today' ? '今天' : '本周') + ' · 已记录 ' + (facts.recorded_microseconds/3600000000).toFixed(3) + ' GPU 小时'));
+      node.append(element('p','这是已记录部分，不代表完整用量或当前预约资格。','muted small'));
+    } else if (source.tool === 'nova.reservations.mine') {
+      const labels = new Map((facts.labels || []).map(label => [label.gpu_uuid,label])), list = element('ul');
+      for (const row of facts.page.reservations.slice(0,10)) {
+        const label = labels.get(row.gpu_uuid);
+        list.append(element('li',(label ? label.node_id + ' · GPU ' + label.index : '本人的预约') + ' · ' + sourceTime(row.start_at) + ' – ' + sourceTime(row.end_at)));
+      }
+      node.append(list, element('p',facts.page.reservations.length ? '以上为当时读取的预约；后续变更请查看我的预约。' : '当时没有匹配的预约。','muted small'));
+    } else if (source.tool === 'nova.reservations.change_preview') {
+      const proposal = facts.proposal, label = facts.resource_label;
+      node.append(element('p',(label ? label.node_id + ' · GPU ' + label.index : '本人的预约') + ' · ' + sourceTime(proposal.reservation.start_at) + ' – ' + sourceTime(proposal.reservation.end_at)));
+      node.append(element('p','只读取了操作预览，没有执行预约变更。','muted small'));
+    } else node.append(element('p','已读取当时的预约查询结果。实际预约仍需在确认界面核对。','muted small'));
+  }
+  function appendSuggestions(node, item) {
+    for (const suggestion of item.reservation_suggestions || []) {
+      if (Date.now() >= new Date(suggestion.expires_at).getTime()) { node.append(element('p','该预约建议已过期，可以重新询问。','muted small')); continue; }
+      const button = element('button', suggestion.operation === 'cancel' ? '核对取消预约' : '核对释放预约', 'quiet');
+      button.type = 'button'; button.dataset.modelProposal = suggestion.evidence_id;
+      button.addEventListener('click', () => openSuggestion(item.id, suggestion.evidence_id)); node.append(button);
+    }
+  }
+  async function openSuggestion(runId, evidenceId) {
+    if (busy || active(run)) return;
+    if (held()) { message('请先完成或取消当前的确认。', true); return; }
+    const epoch = session().epoch; busy = true; controls(); message('正在核对预约…',false,true);
+    try {
+      const value = await call({action:'reservation_suggestion',run_id:runId,evidence_id:evidenceId});
+      if (!current(epoch)) return;
+      if (held()) throw new Error('请先完成或取消当前的确认。');
+      reviewReservation(value.proposal); message('请在确认窗口核对；确认前不会更改预约。');
+    } catch(error) { if(current(epoch)) message(error.status === 409 ? '这条建议已过期或预约已改变，请重新询问。' : error.message,true); }
+    finally { if(current(epoch)) { busy = false; controls(); } }
   }
   function acceptTurn(value) {
     run = value;
@@ -193,6 +263,7 @@ window.ARISModels = ({ $, request, session }) => {
   }
   function renderRun() {
     if (!run) return;
+    $('models-fixed-links').hidden = active(run) || run.state === 'completed';
     const errors = { MODEL_OAUTH_REQUIRED: 'ChatGPT 授权已失效，请在个人连接中重新授权。', authentication: '模型认证失败，请管理员检查连接密钥。', rate_limit: '提供方暂时限制了调用，请稍后重试。',
       invalid_request: '提供方不支持当前模型名称或协议参数，请检查模型连接。',
       timeout: '回答超时，已停止等待。', process_restarted: '服务重启中断了这次回答，可以重新提问。',
@@ -259,6 +330,7 @@ window.ARISModels = ({ $, request, session }) => {
     finally { if (current(epoch)) { busy = false; controls(); } }
   });
   $('models-refresh').addEventListener('click', () => open().then(schedule).catch(error => message(error.message, true)));
+  $('models-fixed-reservations').addEventListener('click', () => { if (!held()) openReservations(); });
   $('models-new-chat').addEventListener('click', newChat);
   $('models-conversation').addEventListener('change', () => chooseConversation($('models-conversation').value));
   $('models-older-turns').addEventListener('click', () => chooseConversation(conversation.id, true));
@@ -306,5 +378,5 @@ window.ARISModels = ({ $, request, session }) => {
     } catch (error) { if (current(epoch)) { $('models-confirm').close(); message(error.name === 'AbortError' ? '保存结果尚未确认，请刷新连接后查看。' : error.message, true); } }
     finally { delete body.credential; if (current(epoch)) { saving = false; controls(); } }
   });
-  return { clear, open, present() { visible = true; schedule(); chatgpt.present(); }, leave() { visible = false; clearTimer(); chatgpt.leave(); } };
+  return { clear, open, controls, present() { visible = true; schedule(); chatgpt.present(); }, leave() { visible = false; clearTimer(); chatgpt.leave(); } };
 };

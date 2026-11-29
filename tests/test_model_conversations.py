@@ -133,10 +133,12 @@ def test_recovery_and_cancel_keep_questions_visible_without_fake_assistant_conte
     view = m.service.read_conversation(m.member_actor, first.conversation_id)
     assert [v.state for v in view.runs] == ["completed", "interrupted", "cancelled", "completed"]
     assert fourth.turn_index == 4
+    command.downgrade(Config("alembic.ini"), "0068")
     with pytest.raises(RuntimeError, match="conversation history"):
         command.downgrade(Config("alembic.ini"), "0067")
     with m.service.sessions() as db:
         assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0068"
+    command.upgrade(Config("alembic.ini"), "head")
 
 
 def test_context_is_trimmed_in_complete_pairs_and_history_is_paginated_without_losing_turns(models):

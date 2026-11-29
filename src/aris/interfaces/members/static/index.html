@@ -100,6 +100,7 @@
     <section id="models-panel" aria-labelledby="models-title" hidden>
       <header class="workbench-page-heading"><div><h1 id="models-title">Aris 助手</h1><p>查询已授权的硬件、本人用量与预约。</p></div><button id="models-refresh" type="button" class="quiet">刷新连接与用量</button></header>
       <p id="models-message" class="notice" role="status" aria-live="polite" hidden></p>
+      <nav id="models-fixed-links" class="model-fixed-links" aria-label="固定查询入口" hidden><span>也可以直接查询：</span><a href="#general">GPU 概览</a><button id="models-fixed-reservations" type="button" class="quiet">我的预约</button><a href="/internal/usage/ui">我的用量</a></nav>
       <div class="panel model-chat">
         <div class="model-conversation-picker"><label for="models-conversation">本人对话<select id="models-conversation"><option value="">新对话</option></select></label><button id="models-new-chat" type="button" class="quiet">新对话</button><button id="models-more-chats" type="button" class="quiet" hidden>更多对话</button></div>
         <section id="models-thread" aria-labelledby="models-thread-title" hidden><h2 id="models-thread-title"></h2><button id="models-older-turns" type="button" class="quiet" hidden>更早的消息</button><div id="models-messages" aria-live="polite"></div></section>

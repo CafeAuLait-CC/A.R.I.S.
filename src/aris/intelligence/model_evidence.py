@@ -1,0 +1,45 @@
+"""Captured read results are evidence of an earlier read, never present authorization."""
+
+import json
+from uuid import UUID
+
+from pydantic import AwareDatetime, Field, JsonValue, model_validator
+
+from aris.intelligence.functional import ROLE_NAMES, TOOL_ROLES, RoleId, ToolName
+from aris.intelligence.model_schemas import ModelContract
+
+MAX_DETAIL_BYTES = 196608
+
+
+class ModelReadEvidence(ModelContract):
+    id: UUID
+    tool: ToolName
+    role_id: RoleId
+    read_at: AwareDatetime
+    facts: dict[str, JsonValue] | None = Field(default=None, repr=False)
+    error_code: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def bounded_fact(self) -> "ModelReadEvidence":
+        if TOOL_ROLES[self.tool] != self.role_id or self.role_id not in ROLE_NAMES:
+            raise ValueError("Read evidence role differs from its tool")
+        if (self.facts is None) == (self.error_code is None):
+            raise ValueError("Read evidence requires either facts or an unavailable outcome")
+        if (
+            self.facts is not None
+            and len(json.dumps(self.facts, allow_nan=False, ensure_ascii=False).encode()) > 65536
+        ):
+            raise ValueError("Captured facts exceed their read budget")
+        return self
+
+
+class ModelRunDetails(ModelContract):
+    evidence: tuple[ModelReadEvidence, ...] = Field(default=(), max_length=8)
+
+    @model_validator(mode="after")
+    def bounded_details(self) -> "ModelRunDetails":
+        if len({item.id for item in self.evidence}) != len(self.evidence):
+            raise ValueError("Captured read identifiers must be unique")
+        if len(self.model_dump_json().encode()) > MAX_DETAIL_BYTES:
+            raise ValueError("Model result details exceed their byte budget")
+        return self

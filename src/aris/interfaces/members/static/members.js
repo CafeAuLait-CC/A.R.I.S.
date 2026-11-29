@@ -20,7 +20,7 @@
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
-  const models=window.ARISModels?.({$,request,session:()=>state});
+  const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,openReservations:openReservationBrowser,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   window.arisReportCorrections=window.ARISReportCorrections({request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
@@ -49,6 +49,7 @@
     $('sign-out').disabled=state.busy || state.accountBusy;
     $('bulk-controls').hidden=!state.selected.size;
     policyWorkspace.controls();ownQuota.controls();window.arisReportCorrections.controls();nodeAccess.controls();maintenance.controls();reservationAdmin.controls();
+    models?.controls?.();
     $('selection-count').textContent='已选 '+state.selected.size+' 人';
     const selected=[...state.selected].map(id=>state.rows.get(id));
     $('bulk-member').disabled=disabled || !selected.some(row=>row?.user);
@@ -1069,7 +1070,7 @@
     const facts=section.facts;
     card.append(el('strong',gpuHours(facts.recorded_microseconds)+' GPU 小时','workspace-value'));
     card.append(el('p',(facts.period==='today'?'今天':'本周')+' · '+timezoneLabel(facts.timezone),'muted small'));
-    card.append(el('p','仅包含已记录用量；完整用量未知，尚未扣减配额。','muted small'));
+    card.append(el('p','仅展示已记录部分；完整用量和预约资格请查看本人额度。','muted small'));
     const link=el('a','查看个人用量');link.href='/internal/usage/ui';card.append(link);
     return card;
   }
@@ -1095,6 +1096,11 @@
   }
   function reservationSuccess(intent) {
     return {'reservation.cancel':'预约已取消。','reservation.release':'预约已释放。','reservation.create':'预约已创建。','reservation.extend':'预约已延长。'}[intent.command];
+  }
+  function reviewModelReservation(value) {
+    const proposal=value.proposal, row=proposal.reservation, label=value.resource_label;
+    const format=date=>new Date(date).toLocaleString('zh-CN',{timeZone:state.session.actor.timezone});
+    begin(proposal.command,proposal.parameters,[],{label:label?label.node_id+' · GPU '+label.index:'本人的预约',window:format(row.start_at)+' – '+format(row.end_at)});
   }
   function localDateInput(value) {
     const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);

@@ -6,6 +6,7 @@ from markdown_it import MarkdownIt
 from pydantic import Field
 
 from aris.intelligence.model_workspace_schemas import ModelConversationView, ModelRunView
+from aris.interfaces.members.model_proposals import ModelReservationSuggestion, captured_proposals
 
 # Use the documented safe preset, with every automatic URL-bearing feature disabled.
 # The model remains free to print a URL as text; it cannot load an image or inject a DOM ID.
@@ -16,6 +17,9 @@ _MARKDOWN = MarkdownIt(
 
 class RenderedModelRun(ModelRunView):
     answer_html: str = Field(max_length=1048576, repr=False)
+    reservation_suggestions: tuple[ModelReservationSuggestion, ...] = Field(
+        default=(), max_length=8
+    )
 
 
 def render_answer(value: str) -> str:
@@ -35,7 +39,11 @@ def render_answer(value: str) -> str:
 
 
 def render_model_run(value: ModelRunView) -> RenderedModelRun:
-    return RenderedModelRun(**value.model_dump(), answer_html=render_answer(value.answer))
+    return RenderedModelRun(
+        **value.model_dump(),
+        answer_html=render_answer(value.answer),
+        reservation_suggestions=tuple(item[0] for item in captured_proposals(value)),
+    )
 
 
 class RenderedConversation(ModelConversationView):
