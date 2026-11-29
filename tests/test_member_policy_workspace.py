@@ -22,6 +22,7 @@ from aris.modules.lyra.current_coverage_progress import CurrentDayCoverageProgre
 from aris.modules.lyra.current_period_schemas import CurrentCoveragePart, CurrentPeriodCoverage
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.lyra.recorded_model_totals import RecordedModelAmount, RecordedModelTotals
+from aris.modules.lyra.window_schemas import UsageWindowQuery
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.current_policy_usage import (
     CurrentPolicyUsageQuery,
@@ -603,6 +604,8 @@ def test_current_trial_includes_bound_day_progress_without_turning_it_into_quota
 
 
 def test_current_recorded_calculation_is_exact_and_never_invents_remaining_quota(publication):
+    from fractions import Fraction
+
     from aris.modules.lyra.usage_history import UsageHistoryQuery
 
     p = publication
@@ -634,14 +637,18 @@ def test_current_recorded_calculation_is_exact_and_never_invents_remaining_quota
         result.recorded_weighted_gpu_seconds.denominator,
     ) == (1, 3)
     assert result.state == "recorded_below_limit" and result.remaining_gpu_seconds is None
+    balance = result.recorded_balance
+    assert balance is not None and not balance.complete_usage_assessed
+    upper = balance.remaining_upper_bound_gpu_seconds
+    assert Fraction(upper.numerator, upper.denominator) == result.limit.gpu_seconds - Fraction(1, 3)
     large = own_model_evidence(query, p.actor.actor_id, method, amount=500 * 86400 * 1000000)
-    assert (
-        assess_current_recorded_usage(compiled, current, p.actor, method, at, large).state
-        == "recorded_limit_reached"
-    )
+    exhausted = assess_current_recorded_usage(compiled, current, p.actor, method, at, large)
+    assert exhausted.state == "recorded_limit_reached"
+    assert exhausted.recorded_balance.remaining_upper_bound_gpu_seconds.numerator == 0
     wrong = method.model_copy(update={"expected_timing_fingerprint": "f" * 64})
     mismatch = assess_current_recorded_usage(compiled, current, p.actor, wrong, at, evidence)
     assert mismatch.state == "not_evaluated" and mismatch.recorded_weighted_gpu_seconds is None
+    assert mismatch.recorded_balance is None
     from aris.modules.nova.policy_schemas import GpuAllocationPolicy
 
     rules = compiled.source.model_dump(mode="json")
@@ -662,10 +669,134 @@ def test_current_recorded_calculation_is_exact_and_never_invents_remaining_quota
         evidence,
     )
     assert unknown_role.reason == "ROLE_OVERRIDES_NOT_EVALUATED" and unknown_role.limit is None
+    assert unknown_role.recorded_balance is None
     with pytest.raises(DomainError, match="selection differs"):
         assess_current_recorded_usage(
             compiled, current, p.actor, method, at, own_model_evidence(query, uuid4(), method)
         )
+
+
+def test_remaining_upper_bound_uses_verified_gaps_without_adding_overlapping_sources(publication):
+    from aris.modules.lyra.usage_history import UsageHistoryQuery
+    from aris.modules.nova.policy_schemas import GpuAllocationPolicy
+
+    p = publication
+    assert publish(p, propose(p)).state == "succeeded"
+    current = p.service.history(p.actor, p.query.source.name).current
+    original = p.service.catalog.exact(p.actor, current.source).source
+    rules = original.model_dump(mode="json")
+    rules["spec"]["role_overrides"] = []
+    rules["spec"]["quota"]["node_limits"][0]["limit"] = {"kind": "limited", "gpu_seconds": 1000}
+    rules["spec"]["gpu_time_weights"] = {
+        "default_weight": {"numerator": 1, "denominator": 1},
+        "model_weights": [],
+    }
+    method = CurrentUsageNode(
+        node_id="node-a",
+        expected_timing_fingerprint="c" * 64,
+        expected_posting_configuration_fingerprint="d" * 64,
+        expected_coverage_configuration_fingerprint="e" * 64,
+    )
+    at = p.service.catalog.clock()
+    spec = GpuAllocationPolicy.model_validate(rules)
+    period = policy_quota_window(spec.spec, at)
+    query = UsageHistoryQuery(
+        node_id=method.node_id, start_at=period.start_at, end_at=at, timezone=spec.spec.timezone
+    )
+    raw = own_model_evidence(query, p.actor.actor_id, method, amount=120000000)
+    pending = 5000000
+    unknown = 120000000
+    part = CurrentCoveragePart(
+        start_at=period.start_at,
+        end_at=at,
+        source="current_day",
+        source_fingerprint="f" * 64,
+        processed_until=at - timedelta(seconds=5),
+        own_verified_microseconds=120000000,
+        known_gpu_microseconds=(at - period.start_at) // timedelta(microseconds=1)
+        - pending
+        - unknown,
+        unknown_gpu_microseconds=unknown,
+        uncovered_gpu_microseconds=0,
+        pending_gpu_microseconds=pending,
+        requires_review=False,
+        own_verified_retained_gap_microseconds=30000000,
+        gap_assessment_complete=False,
+        session_evidence_fingerprint="b" * 64,
+    )
+    draft = CurrentPeriodCoverage.model_construct(
+        query=UsageWindowQuery(**query.model_dump(exclude={"snapshot"}), owner_id=p.actor.actor_id),
+        configuration_fingerprint="e" * 64,
+        gpu_count=1,
+        parts=(part,),
+        own_verified_microseconds=120000000,
+        known_gpu_microseconds=part.known_gpu_microseconds,
+        unknown_gpu_microseconds=unknown,
+        uncovered_gpu_microseconds=0,
+        pending_gpu_microseconds=pending,
+        requires_review=False,
+        read_at=at,
+        verified_short_gaps_included=True,
+        session_evidence_state="partial",
+        own_verified_retained_gap_microseconds=30000000,
+        own_verified_session_microseconds=150000000,
+        fingerprint="0" * 64,
+    )
+    coverage = CurrentPeriodCoverage.model_validate(
+        {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
+    )
+    for rates, expected, basis, included in (
+        ([], 150, "uniform_session", True),
+        (
+            [{"model": "other GPU", "weight": {"numerator": 2, "denominator": 1}}],
+            150,
+            "minimum_session_weight",
+            True,
+        ),
+        (
+            [{"model": "fixture GPU", "weight": {"numerator": 2, "denominator": 1}}],
+            240,
+            "recorded_models",
+            False,
+        ),
+    ):
+        rules["spec"]["gpu_time_weights"]["model_weights"] = rates
+        compiled = compile_policy(GpuAllocationPolicy.model_validate(rules))
+        result = assess_current_recorded_usage(
+            compiled,
+            current.model_copy(update={"source_fingerprint": compiled.fingerprint}),
+            p.actor,
+            method,
+            at,
+            raw,
+            period_coverage=coverage,
+        )
+        balance = result.recorded_balance
+        assert balance.minimum_used_gpu_seconds.numerator == expected
+        assert balance.minimum_used_gpu_seconds.denominator == 1
+        assert (
+            balance.verified_short_gaps_included == included and balance.model_weight_basis == basis
+        )
+        assert (
+            balance.remaining_upper_bound_gpu_seconds.numerator
+            == result.limit.gpu_seconds - expected
+        )
+        assert not balance.complete_usage_assessed and result.remaining_gpu_seconds is None
+    rules["spec"]["gpu_time_weights"]["model_weights"] = []
+    rules["spec"]["quota"]["node_limits"][0]["limit"]["gpu_seconds"] = 130
+    compiled = compile_policy(GpuAllocationPolicy.model_validate(rules))
+    exhausted = assess_current_recorded_usage(
+        compiled,
+        current.model_copy(update={"source_fingerprint": compiled.fingerprint}),
+        p.actor,
+        method,
+        at,
+        raw,
+        period_coverage=coverage,
+    )
+    assert exhausted.recorded_weighted_gpu_seconds.numerator == 120
+    assert exhausted.state == "recorded_limit_reached"
+    assert exhausted.recorded_balance.remaining_upper_bound_gpu_seconds.numerator == 0
 
 
 def test_current_usage_uses_existing_session_route_without_client_owner_or_period(policy_portal):
@@ -769,6 +900,9 @@ def test_member_own_policy_selected_only_and_revocation(publication):
     assert value.owner_id == p.actor.actor_id and value.source_version == p.query.source.version
     assert value.recorded_weighted_gpu_seconds is not None and value.limit is not None
     assert value.remaining_gpu_seconds is None and not value.admission_authorized
+    assert (
+        value.recorded_balance is not None and value.recorded_balance.owner_id == p.actor.actor_id
+    )
     assert value.state == "recorded_below_limit"
     body = value.model_dump_json()
     for secret in (

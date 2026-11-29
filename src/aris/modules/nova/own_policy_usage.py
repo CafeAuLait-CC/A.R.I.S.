@@ -40,6 +40,7 @@ from aris.modules.nova.policy_publication_schemas import (
 from aris.modules.nova.policy_schemas import PolicyContract, PolicyName, QuotaLimit
 from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.policy_units import PolicyTimeWindow
+from aris.modules.nova.recorded_quota_balance import RecordedQuotaBalance
 
 
 class OwnPolicyUsage(PolicyContract):
@@ -59,6 +60,7 @@ class OwnPolicyUsage(PolicyContract):
     recorded_weighted_gpu_seconds: ExactGpuSeconds | None = None
     day_progress: CurrentDayCoverageProgress | None = None
     period_coverage: CurrentPeriodCoverage | None = None
+    recorded_balance: RecordedQuotaBalance | None = None
     state: Literal[
         "not_selected",
         "recorded_below_limit",
@@ -85,6 +87,7 @@ class OwnPolicyUsage(PolicyContract):
                         self.recorded_weighted_gpu_seconds,
                         self.day_progress,
                         self.period_coverage,
+                        self.recorded_balance,
                         self.reason,
                     )
                 )
@@ -101,6 +104,16 @@ class OwnPolicyUsage(PolicyContract):
                     or self.period is None
                     or (self.period_coverage.query.start_at, self.period_coverage.query.end_at)
                     != (self.period.start_at, self.assessed_at)
+                )
+            )
+            or (
+                self.recorded_balance is not None
+                and (
+                    self.recorded_balance.owner_id != self.owner_id
+                    or self.recorded_balance.node_id != self.node_id
+                    or self.limit is None
+                    or self.limit.kind != "limited"
+                    or self.recorded_balance.limit_gpu_seconds != self.limit.gpu_seconds
                 )
             )
             or (
@@ -309,6 +322,7 @@ class OwnPolicyUsageService:
                     recorded_weighted_gpu_seconds=result.recorded_weighted_gpu_seconds,
                     day_progress=result.day_progress,
                     period_coverage=result.period_coverage,
+                    recorded_balance=result.recorded_balance,
                     state=result.state,
                     reason=result.reason,
                     fingerprint="0" * 64,

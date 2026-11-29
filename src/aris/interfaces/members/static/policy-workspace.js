@@ -147,7 +147,9 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
         const amount=value.recorded_weighted_gpu_seconds,summary=text('dl',undefined,'policy-rules');
         summary.append(text('dt','已记录用量'),text('dd',amount?hours(amount).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时':'暂不可评估'));
         summary.append(text('dt','当前周额度'),text('dd',value.limit?.kind==='limited'?value.limit.gpu_seconds/3600+' GPU 小时':value.limit?.kind==='unlimited'?'不限额':'待评估'));
-        summary.append(text('dt','完整剩余额度'),text('dd','尚未评估'));card.append(summary);
+        const balance=value.recorded_balance,remaining=balance?.remaining_upper_bound_gpu_seconds;
+        summary.append(text('dt',balance?'剩余额度上限':'完整剩余额度'),text('dd',remaining?hours(remaining).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时':'尚未评估'));card.append(summary);
+        if(balance)card.append(text('p',remaining.numerator===0?'已核实占用已达到当前周额度。':'上限按已核实用量计算；补齐待整理或未知时段后，实际剩余额度可能更少。'+(balance.verified_short_gaps_included?' 已计入核实短空档。':''),'muted small'));
         const progress=value.day_progress;
         if(progress) {
           const stateNote={not_started:'今日数据整理尚未开始',processing:'今日数据整理中',captured:'已保存采样进度',requires_review:'今日数据需要核对',newer_than_usage_read:'数据刚更新，可再次核对'};
@@ -168,7 +170,7 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
           card.append(text('p',labels.join(' · '),'muted small'));
         }
         const explanation={RECORDED_LOWER_BOUND_ONLY:'已记录部分低于额度；这不代表完整用量或可预约结论。',RECORDED_LIMIT_REACHED:'已记录部分已达到额度；试运行尚未实施预约限制。',QUOTA_UNLIMITED:'当前规则未设使用额度上限。',USAGE_METHOD_MISMATCH:'记录使用了不同的计时方法，暂不比较额度。',ROLE_OVERRIDES_NOT_EVALUATED:'此规则还包含角色例外，暂不比较额度。',PERIOD_JUST_STARTED:'新周期刚开始，稍后可再次核对。'};
-        card.append(text('p',explanation[value.reason] || '暂不可评估。','muted small'),text('small','核对于 '+moment(value.assessed_at),'muted'));$('policy-current-usage-results').append(card);
+        if(!balance)card.append(text('p',explanation[value.reason] || '暂不可评估。','muted small'));card.append(text('small','核对于 '+moment(value.assessed_at),'muted'));$('policy-current-usage-results').append(card);
       }
       $('policy-current-usage-note').textContent=values.some(value=>value.period_coverage?.verified_short_gaps_included)?'已记录量为进程驻留；核实短空档和会话占用另列。不扣减配额或改变预约规则。':'仅按当前试运行版本核对本人的已记录进程驻留量。尚未计入短空档，不扣减配额或改变预约规则。';
     }catch(error){if(valid(token,epoch)){$('policy-current-usage-results').replaceChildren();$('policy-current-usage-note').textContent=errorText(error);}}

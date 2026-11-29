@@ -40,6 +40,7 @@ from aris.modules.nova.policy_units import (
     weighted_gpu_seconds,
 )
 from aris.modules.nova.quota_history_service import exact_seconds
+from aris.modules.nova.recorded_quota_balance import RecordedQuotaBalance, recorded_quota_balance
 
 
 class CurrentUsageNode(PolicyContract):
@@ -121,6 +122,7 @@ class CurrentPolicyUsage(PolicyContract):
     recorded_weighted_gpu_seconds: ExactGpuSeconds | None
     day_progress: CurrentDayCoverageProgress | None = None
     period_coverage: CurrentPeriodCoverage | None = None
+    recorded_balance: RecordedQuotaBalance | None = None
     state: Literal["recorded_below_limit", "recorded_limit_reached", "unlimited", "not_evaluated"]
     reason: Literal[
         "RECORDED_LOWER_BOUND_ONLY",
@@ -166,6 +168,26 @@ class CurrentPolicyUsage(PolicyContract):
             )
             or (self.state == "not_evaluated") != (self.recorded_weighted_gpu_seconds is None)
             or (self.state != "not_evaluated" and self.evidence is None)
+            or (
+                self.recorded_balance is not None
+                and (
+                    self.state == "not_evaluated"
+                    or self.limit is None
+                    or self.limit.kind != "limited"
+                    or self.recorded_balance.limit_gpu_seconds != self.limit.gpu_seconds
+                    or self.recorded_balance.owner_id != self.owner_id
+                    or self.recorded_balance.node_id != self.node_id
+                    or self.evidence is None
+                    or self.recorded_balance.residency_evidence_fingerprint
+                    != self.evidence.fingerprint
+                    or self.recorded_balance.period_coverage_fingerprint
+                    != (
+                        self.period_coverage.fingerprint
+                        if self.period_coverage is not None
+                        else None
+                    )
+                )
+            )
             or self.fingerprint
             != approval_fingerprint("current_recorded_usage", self, exclude={"fingerprint"})
         ):
@@ -275,6 +297,16 @@ def assess_current_recorded_usage(
                 state, reason = "recorded_limit_reached", "RECORDED_LIMIT_REACHED"
             else:
                 state, reason = "recorded_below_limit", "RECORDED_LOWER_BOUND_ONLY"
+    balance = (
+        recorded_quota_balance(limit, spec.gpu_time_weights, evidence, period_coverage)
+        if limit is not None
+        and limit.kind == "limited"
+        and evidence is not None
+        and used is not None
+        else None
+    )
+    if balance is not None and balance.remaining_upper_bound_gpu_seconds.numerator == 0:
+        state, reason = "recorded_limit_reached", "RECORDED_LIMIT_REACHED"
     draft = CurrentPolicyUsage.model_construct(
         owner_id=actor.actor_id,
         node_id=method.node_id,
@@ -286,6 +318,7 @@ def assess_current_recorded_usage(
         recorded_weighted_gpu_seconds=used,
         day_progress=day_progress,
         period_coverage=period_coverage,
+        recorded_balance=balance,
         state=state,
         reason=reason,
         fingerprint="0" * 64,
