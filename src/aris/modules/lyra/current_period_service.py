@@ -15,6 +15,8 @@ from aris.core.access.service import AccessService
 from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
+from aris.modules.lyra.captured_ledger_schemas import CapturedLedgerCheck, CapturedLedgerWindow
+from aris.modules.lyra.captured_ledger_service import check_captured_ledger
 from aris.modules.lyra.coverage_stream_calendar import coverage_day_id, coverage_day_query
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.current_period_repo import CurrentPeriodCoverageRepository
@@ -30,10 +32,28 @@ from aris.modules.lyra.current_session_service import (
 )
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.daily_session_occupancy import DailySessionOccupancy
+from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.lyra.recorded_usage import MICROSECOND
 from aris.modules.lyra.trace_consumer_schemas import trace_fingerprint
-from aris.modules.lyra.window_schemas import UsageWindowQuery
+from aris.modules.lyra.window_schemas import UsageWindowQuery, WindowCoverageCell
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
+
+
+def _known_windows(
+    cells: tuple[WindowCoverageCell, ...], head: UsageLedgerHead, start: datetime, end: datetime
+) -> tuple[CapturedLedgerWindow, ...]:
+    windows: list[CapturedLedgerWindow] = []
+    for cell in cells:
+        left, right = max(start, cell.start_at), min(end, cell.end_at)
+        if cell.state not in {"recorded", "observed_idle"} or left >= right:
+            continue
+        if windows and windows[-1].gpu_uuid == cell.gpu_uuid and windows[-1].end_at == left:
+            windows[-1] = windows[-1].model_copy(update={"end_at": right})
+        else:
+            windows.append(
+                CapturedLedgerWindow(gpu_uuid=cell.gpu_uuid, start_at=left, end_at=right, head=head)
+            )
+    return tuple(windows)
 
 
 def _part(
@@ -116,6 +136,7 @@ def _assemble(
     count: int,
     parts: tuple[CurrentCoveragePart, ...],
     read_at: datetime,
+    ledger_check: CapturedLedgerCheck | None = None,
 ) -> CurrentPeriodCoverage:
     amounts = [
         part.own_verified_microseconds
@@ -132,6 +153,7 @@ def _assemble(
         configuration_fingerprint=configuration_fingerprint,
         gpu_count=count,
         parts=parts,
+        ledger_check=ledger_check,
         own_verified_microseconds=sum(amounts) if amounts else None,
         own_verified_retained_gap_microseconds=sum(gaps) if gaps else None,
         own_verified_session_microseconds=sum(amounts) + sum(gaps) if amounts and gaps else None,
@@ -181,6 +203,7 @@ class CurrentPeriodCoverageService:
         query, config = request.query, request.configuration
         count = len(config.gpu_uuids)
         parts = []
+        ledger_windows: list[CapturedLedgerWindow] = []
         session_request = None
         periods = request.periods()
         snapshots = UsageWindowRepository(db)
@@ -221,6 +244,9 @@ class CurrentPeriodCoverageService:
                 for gpu in config.gpu_uuids
             ):
                 raise DomainError("CONFLICT", "Saved day GPU time partition differs", 409)
+            ledger_windows.extend(
+                _known_windows(snapshot.window.cells, snapshot.window.ledger, start, end)
+            )
             parts.append(
                 _part(
                     start,
@@ -273,6 +299,10 @@ class CurrentPeriodCoverageService:
                 processed = min(end, state.position.covered_until)
                 own = known = unknown = uncovered = 0
                 for capture in fragments:
+                    fragment = capture.fragment
+                    ledger_windows.extend(
+                        _known_windows(fragment.cells, fragment.ledger, start, processed)
+                    )
                     for cell in capture.fragment.cells:
                         amount = max(
                             0,
@@ -322,6 +352,9 @@ class CurrentPeriodCoverageService:
             count,
             tuple(parts),
             self.clock(),
+            check_captured_ledger(db, query, config, request.ledger_anchor, tuple(ledger_windows))
+            if request.ledger_anchor is not None
+            else None,
         ), session_request
 
     def read(
@@ -381,6 +414,7 @@ class CurrentPeriodCoverageService:
                         result.gpu_count,
                         (*result.parts[:-1], updated),
                         self.clock(),
+                        result.ledger_check,
                     )
             with self.sessions() as db:
                 transaction_budget(db, 100, 1000, 3000)

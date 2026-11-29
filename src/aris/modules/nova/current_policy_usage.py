@@ -426,6 +426,7 @@ class CurrentPolicyUsageService:
                         for day in daily_coverage_targets(definition, first)
                         if day.day < current
                     ),
+                    ledger_anchor=evidence.ledger if evidence is not None else None,
                 )
             except ValueError:
                 raise DomainError(

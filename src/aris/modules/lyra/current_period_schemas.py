@@ -7,7 +7,9 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from aris.modules.lyra.captured_ledger_schemas import CapturedLedgerCheck
 from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
+from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.lyra.recorded_usage import MICROSECOND
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
 from aris.modules.lyra.usage_history import calendar_boundaries
@@ -19,6 +21,7 @@ class CurrentPeriodCoverageRequest(IntervalContract):
     query: UsageWindowQuery
     configuration: ProcessingCoverageConfiguration
     daily_snapshot_ids: tuple[UUID, ...] = Field(max_length=6)
+    ledger_anchor: UsageLedgerHead | None = None
 
     @model_validator(mode="after")
     def current_calendar_week(self) -> "CurrentPeriodCoverageRequest":
@@ -38,6 +41,7 @@ class CurrentPeriodCoverageRequest(IntervalContract):
             or self.configuration.method != "indexed_sampled_residency_edges"
             or len(self.daily_snapshot_ids) != (current - first).days
             or len(set(self.daily_snapshot_ids)) != len(self.daily_snapshot_ids)
+            or (self.ledger_anchor is not None and self.ledger_anchor.node_id != query.node_id)
         ):
             raise ValueError("Current coverage requires its explicit natural-week daily sources")
         return self
@@ -121,6 +125,7 @@ class CurrentPeriodCoverage(IntervalContract):
     configuration_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     gpu_count: int = Field(ge=1, le=128, strict=True)
     parts: tuple[CurrentCoveragePart, ...] = Field(min_length=1, max_length=7)
+    ledger_check: CapturedLedgerCheck | None = None
     own_verified_microseconds: int | None = Field(ge=0, strict=True)
     known_gpu_microseconds: int = Field(ge=0, strict=True)
     unknown_gpu_microseconds: int = Field(ge=0, strict=True)
@@ -200,6 +205,15 @@ class CurrentPeriodCoverage(IntervalContract):
                 )
             )
             or self.requires_review != any(part.requires_review for part in self.parts)
+            or (
+                self.ledger_check is not None
+                and (
+                    self.ledger_check.node_id != self.query.node_id
+                    or self.ledger_check.configuration_fingerprint != self.configuration_fingerprint
+                    or (self.ledger_check.start_at, self.ledger_check.end_at)
+                    != (self.query.start_at, self.query.end_at)
+                )
+            )
             or self.fingerprint != self.content_fingerprint()
         ):
             raise ValueError("Current period totals differ from their fixed own evidence")

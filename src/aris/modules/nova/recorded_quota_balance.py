@@ -25,6 +25,7 @@ CapturedBoundReason = Literal[
     "SOURCE_REVIEW_REQUIRED",
     "SESSION_NOT_ASSESSED",
     "RESIDENCY_CAPTURE_MISMATCH",
+    "LEDGER_REVISED",
 ]
 
 
@@ -51,7 +52,7 @@ class RecordedQuotaBalance(PolicyContract):
     captured_remaining_lower_bound_gpu_seconds: ExactGpuSeconds | None = None
     captured_uncertainty_gpu_microseconds: int | None = Field(default=None, ge=0, strict=True)
     captured_bound_reason: CapturedBoundReason = "COVERAGE_NOT_AVAILABLE"
-    current_ledger_revisions_verified: Literal[False] = False
+    current_ledger_revisions_verified: bool = Field(default=False, strict=True)
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
     def content_fingerprint(self) -> str:
@@ -69,6 +70,7 @@ class RecordedQuotaBalance(PolicyContract):
             or (upper is not None) != (self.captured_bound_reason == "CAPTURED_SOURCES_ALIGNED")
             or (upper is None) != (remaining is None)
             or (upper is None) != (self.captured_uncertainty_gpu_microseconds is None)
+            or (self.current_ledger_revisions_verified and self.period_coverage_fingerprint is None)
             or (
                 upper is not None
                 and (
@@ -97,6 +99,12 @@ def _captured_upper_bound(
         return {"captured_bound_reason": "COVERAGE_NOT_AVAILABLE"}
     if coverage.requires_review:
         return {"captured_bound_reason": "SOURCE_REVIEW_REQUIRED"}
+    if coverage.ledger_check is not None and (
+        not coverage.ledger_check.sources_unchanged
+        or not coverage.ledger_check.anchor_unchanged
+        or coverage.ledger_check.anchor != residency.ledger
+    ):
+        return {"captured_bound_reason": "LEDGER_REVISED"}
     if (coverage.own_verified_microseconds or 0) != residency.recorded_microseconds:
         return {"captured_bound_reason": "RESIDENCY_CAPTURE_MISMATCH"}
     uncertainty = (
@@ -194,6 +202,13 @@ def recorded_quota_balance(
         residency_evidence_fingerprint=residency.fingerprint,
         period_coverage_fingerprint=coverage.fingerprint if coverage is not None else None,
         **captured,
+        current_ledger_revisions_verified=(
+            coverage is not None
+            and coverage.ledger_check is not None
+            and coverage.ledger_check.sources_unchanged
+            and coverage.ledger_check.anchor_unchanged
+            and coverage.ledger_check.anchor == residency.ledger
+        ),
         captured_remaining_lower_bound_gpu_seconds=(
             exact_seconds(max(Fraction(), limit.gpu_seconds - fraction(captured_upper)))
             if isinstance(captured_upper, ExactGpuSeconds)

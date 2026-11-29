@@ -14,6 +14,7 @@ from aris.modules.lyra.current_period_repo import CurrentPeriodCoverageRepositor
 from aris.modules.lyra.current_period_schemas import CurrentPeriodCoverageRequest
 from aris.modules.lyra.current_period_service import CurrentPeriodCoverageService
 from aris.modules.lyra.daily_session_occupancy import DailySessionOccupancy
+from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.session_occupancy import SessionOccupancyRule
 from aris.modules.lyra.window_schemas import UsageWindowQuery
 from tests.test_administration import NOW
@@ -221,3 +222,77 @@ def test_current_period_binds_session_evidence_and_keeps_unavailable_separate_fr
     with pytest.raises(DomainError) as error:
         reader.read(actor, request)
     assert error.value.code == "PERMISSION_DENIED"
+
+
+def test_current_period_detects_late_ledger_corrections_without_scanning_raw_sources(fragments):
+    from tests.test_ledger_segments import measurement
+    from tests.test_ledger_window_reading import reverse
+
+    capture, state, stream, initial, reader, request, actor, _, _ = setup(fragments)
+    state.writer.record(POST, state.incoming)
+    first_step = stream.advance(CONTEXT, incoming(initial))
+    stream.advance(CONTEXT, incoming(first_step.state))
+    with reader.sessions() as db:
+        repo = UsageLedgerRepository(db)
+        anchor = repo.head(request.query.node_id)
+        original = repo.revision(request.query.node_id, anchor.revision)
+    anchored = request.model_copy(update={"ledger_anchor": anchor})
+    first = reader.read(actor, anchored)
+    assert first.ledger_check.sources_unchanged and first.ledger_check.anchor_unchanged
+    assert first.ledger_check.anchor == anchor and first.ledger_check.captures == 2
+    assert first.ledger_check.checked_through == anchor
+
+    # A new entry beginning exactly at the query's excluded right edge must not
+    # invalidate earlier facts, even though the node's ledger head advances.
+    service = SimpleNamespace(sessions=reader.sessions)
+    _, later = measurement(
+        service, original, anchor, capture.coverage.clock(), start=request.query.end_at
+    )
+    later_read = reader.read(actor, anchored)
+    assert later_read.ledger_check.checked_through == later
+    assert later_read.ledger_check.sources_unchanged and later_read.ledger_check.anchor_unchanged
+    statements = []
+
+    def no_raw_sources(conn, cursor, sql, *args):
+        assert "agent_messages" not in sql.lower()
+        statements.append(sql)
+
+    reverse(service, original, later, capture.coverage.clock())
+    engine = reader.sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", no_raw_sources)
+    try:
+        changed = reader.read(actor, anchored)
+    finally:
+        event.remove(engine, "before_cursor_execute", no_raw_sources)
+    assert not changed.ledger_check.sources_unchanged
+    assert not changed.ledger_check.anchor_unchanged
+    assert changed.own_verified_microseconds == first.own_verified_microseconds
+    assert len(statements) < 30
+    from aris.modules.lyra.captured_ledger_repo import CapturedLedgerRepository
+    from aris.modules.lyra.captured_ledger_schemas import CapturedLedgerWindow
+
+    empty = CapturedLedgerWindow(
+        gpu_uuid="GPU-a",
+        start_at=request.query.end_at - timedelta(seconds=1),
+        end_at=request.query.end_at,
+        head=anchor,
+    )
+    affected = empty.model_copy(
+        update={
+            "start_at": original.details.measurement.start_at,
+            "end_at": original.details.measurement.end_at,
+        }
+    )
+    with reader.sessions() as db:
+        checks = CapturedLedgerRepository(db)
+        scope = request.configuration.gpu_uuids
+        assert not checks.changed(request.query.node_id, scope, (empty,) * 128, later.revision + 1)
+        assert checks.changed(
+            request.query.node_id, scope, (*((empty,) * 128), affected), later.revision + 1
+        )
+        assert not checks.changed(request.query.node_id, scope, (affected,), anchor.revision)
+    forged = anchored.model_copy(
+        update={"ledger_anchor": anchor.model_copy(update={"fingerprint": "f" * 64})}
+    )
+    with pytest.raises(DomainError, match="anchor is not committed"):
+        reader.read(actor, forged)

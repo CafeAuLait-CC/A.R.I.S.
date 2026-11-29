@@ -829,6 +829,38 @@ def test_remaining_upper_bound_uses_verified_gaps_without_adding_overlapping_sou
         coverage,
     )
     assert mismatch.captured_bound_reason == "RESIDENCY_CAPTURE_MISMATCH"
+    from aris.modules.lyra.captured_ledger_schemas import CapturedLedgerCheck
+
+    check = CapturedLedgerCheck.model_construct(
+        node_id=coverage.query.node_id,
+        start_at=coverage.query.start_at,
+        end_at=coverage.query.end_at,
+        configuration_fingerprint=coverage.configuration_fingerprint,
+        captures_fingerprint="a" * 64,
+        captures=1,
+        anchor=raw.ledger,
+        checked_through=raw.ledger,
+        sources_unchanged=True,
+        anchor_unchanged=True,
+        fingerprint="0" * 64,
+    )
+    for unchanged in (True, False):
+        change = check.model_copy(update={"sources_unchanged": unchanged})
+        change = CapturedLedgerCheck.model_validate(
+            {**change.model_dump(mode="json"), "fingerprint": change.content_fingerprint()}
+        )
+        selected = coverage.model_copy(update={"ledger_check": change})
+        selected = CurrentPeriodCoverage.model_validate(
+            {**selected.model_dump(mode="json"), "fingerprint": selected.content_fingerprint()}
+        )
+        checked = recorded_quota_balance(
+            spec.spec.quota.node_limits[0].limit, spec.spec.gpu_time_weights, raw, selected
+        )
+        assert checked.current_ledger_revisions_verified == unchanged
+        assert (checked.captured_usage_upper_bound_gpu_seconds is not None) == unchanged
+        if not unchanged:
+            assert checked.captured_bound_reason == "LEDGER_REVISED"
+        assert not checked.admission_authorized
     rules["spec"]["gpu_time_weights"]["model_weights"] = []
     rules["spec"]["quota"]["node_limits"][0]["limit"]["gpu_seconds"] = 130
     compiled = compile_policy(GpuAllocationPolicy.model_validate(rules))
