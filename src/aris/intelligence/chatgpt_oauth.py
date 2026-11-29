@@ -229,10 +229,13 @@ class ChatGPTOAuth:
                     and account.subject != attempt.expected_subject
                 ):
                     raise OAuthUnavailable("ChatGPT account does not match the selected connection")
-            except (OAuthUnavailable, ValueError):
+            except (OAuthUnavailable, ValueError) as error:
                 self._revoke_unstored(client_id, token)
                 raise OAuthUnavailable(
-                    "ChatGPT account or plan permission could not be verified"
+                    "ChatGPT account or plan permission could not be verified",
+                    code=error.code
+                    if isinstance(error, OAuthUnavailable)
+                    else "token_response_invalid",
                 ) from None
             self._save(owner_id, attempt.connection_id, account, generation + 1)
         with self.vault.locked(attempt_id):
@@ -251,10 +254,19 @@ class ChatGPTOAuth:
                     "invalid_grant",
                     "invalid_client",
                 }:
-                    raise GrantRejected("ChatGPT authorization expired; connect again")
+                    raise GrantRejected(
+                        "ChatGPT authorization expired; connect again", code=error["error"]
+                    )
+            if response.status_code != 200:
+                raise OAuthUnavailable(
+                    "ChatGPT token exchange was rejected",
+                    code="token_http_" + str(response.status_code),
+                )
             return bounded_json(response)
         except httpx.HTTPError:
-            raise OAuthUnavailable("ChatGPT token exchange could not be completed") from None
+            raise OAuthUnavailable(
+                "ChatGPT token exchange could not be completed", code="token_network"
+            ) from None
 
     def _account(
         self,
@@ -273,6 +285,10 @@ class ChatGPTOAuth:
                 or not 1 <= expires <= 86400
             ):
                 raise ValueError
+            if "chatgpt.tokens.use.direct" not in scope.split():
+                raise OAuthUnavailable(
+                    "ChatGPT plan usage was not enabled", code="plan_permission_missing"
+                )
             raw_id = response.get("id_token")
             if raw_id is None and previous is not None:
                 # No new identity claim is made when a refresh omits its optional ID token.
@@ -300,7 +316,9 @@ class ChatGPTOAuth:
                 earliest_refresh_at=response.get("earliest_refresh_at"),
             )
         except (ValueError, KeyError, AttributeError):
-            raise OAuthUnavailable("ChatGPT tokens or granted scopes are invalid") from None
+            raise OAuthUnavailable(
+                "ChatGPT tokens or granted scopes are invalid", code="token_response_invalid"
+            ) from None
 
     def _save(
         self, owner: UUID, connection: UUID, account: ChatGPTAccount, generation: int

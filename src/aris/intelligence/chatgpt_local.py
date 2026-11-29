@@ -1,5 +1,6 @@
 """User-initiated loopback OAuth listeners and account-specific model choices."""
 
+import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ from aris.intelligence.chatgpt_schemas import (
 from aris.intelligence.oidc import OAuthUnavailable, bounded_json
 
 VerifyLogin = Callable[[], None]
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass
@@ -200,15 +202,14 @@ class ChatGPTLocal:
                 return False
             try:
                 parsed = urlsplit(path)
-                values = parse_qs(parsed.query, strict_parsing=True, max_num_fields=8)
+                values = parse_qs(parsed.query, strict_parsing=True, max_num_fields=32)
                 if (
                     parsed.path != CALLBACK_PATH
                     or parsed.scheme
                     or parsed.netloc
                     or parsed.fragment
                     or any(len(value) != 1 for value in values.values())
-                    or not set(values)
-                    <= {"state", "code", "client_id", "error", "scope", "error_description"}
+                    or ("iss" in values and values["iss"] != ["https://auth.openai.com"])
                 ):
                     return False
                 callback = ChatGPTCallback.model_validate(
@@ -235,10 +236,20 @@ class ChatGPTLocal:
             with self._lock:
                 if self._closing or flow.state != "authorizing":
                     raise OAuthUnavailable("ChatGPT connection is closing")
-        except Exception:
-            if connected:
-                self.oauth.sign_out(owner, flow.authorization.connection_id)
-            self._end(flow, "failed", "authorization_failed")
+        except Exception as error:
+            code = (
+                error.code
+                if isinstance(error, OAuthUnavailable)
+                else "login_changed"
+                if isinstance(error, DomainError)
+                else "authorization_failed"
+            )
+            _LOG.warning("ARIS_OAUTH authorization did not finish: %s", code)
+            try:
+                if connected:
+                    self.oauth.sign_out(owner, flow.authorization.connection_id)
+            finally:
+                self._end(flow, "failed", code)
             return False
         self._end(flow, "connected")
         with self._lock:

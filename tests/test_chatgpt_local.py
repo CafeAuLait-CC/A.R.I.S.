@@ -40,8 +40,16 @@ def test_loopback_rejects_foreign_host_duplicate_state_then_completes_and_closes
             assert browser.get(url, headers={"Host": "foreign.invalid"}).status_code == 400
             assert browser.get(url + "&state=duplicate").status_code == 400
             assert browser.get(callback(query, state="wrong" * 12)).status_code == 400
+            assert browser.get(callback(query, iss="https://other.invalid")).status_code == 400
             assert not oauth.token_calls()
-            response = browser.get(url)
+            response = browser.get(
+                callback(
+                    query,
+                    iss="https://auth.openai.com",
+                    session_state="opaque-session",
+                    extra="ignored-extension",
+                )
+            )
             assert response.status_code == 200 and "Connected" in response.text
             assert response.headers["referrer-policy"] == "no-referrer"
             assert "test-code" not in response.text and "access-one" not in response.text

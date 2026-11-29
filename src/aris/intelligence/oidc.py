@@ -20,6 +20,10 @@ JWKS = ISSUER + "/.well-known/jwks.json"
 class OAuthUnavailable(Exception):
     """Provider-independent error text; no URLs, token bodies or claims are exposed."""
 
+    def __init__(self, message: str, *, code: str = "authorization_failed") -> None:
+        super().__init__(message)
+        self.code = code
+
 
 def bounded_json(response: httpx.Response) -> dict[str, Any]:
     if response.status_code != 200 or len(response.content) > 131072:
@@ -119,7 +123,9 @@ class OpenAIOIDC:
                 raise ValueError
             return claims
         except (ValueError, jwt.PyJWTError, httpx.HTTPError):
-            raise OAuthUnavailable("ChatGPT identity could not be verified") from None
+            raise OAuthUnavailable(
+                "ChatGPT identity could not be verified", code="identity_verification"
+            ) from None
 
     def revocation_endpoint(self) -> str:
         document = bounded_json(self.client.get(DISCOVERY, timeout=10, follow_redirects=False))

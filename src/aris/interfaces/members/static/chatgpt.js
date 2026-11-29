@@ -30,7 +30,8 @@ window.ARISChatGPT = ({ $, call, session, reload }) => {
     const states = { waiting:'请在打开的 ChatGPT 页面完成授权。', authorizing:'正在完成授权…',
       connected:'授权成功，请读取并选择账号可用的模型。', failed:'授权未完成，请重新连接。',
       cancelled:'已取消授权。', expired:'授权已超时，请重新连接。' };
-    if (value.flow && !busy) notice(states[value.flow.state] || '', value.flow.state === 'failed', value.flow.state === 'authorizing');
+    const errors = { token_network:'ARIS 暂时无法连接 OpenAI，请稍后重新授权。', identity_verification:'无法核对 OpenAI 返回的账号身份，请重新授权；若再次失败请联系管理员。', plan_permission_missing:'本次授权没有启用 ChatGPT 计划用量，请在 ChatGPT 中检查此连接的使用权限。', invalid_grant:'授权码或登录已过期，请重新授权。', invalid_client:'OpenAI 未接受此应用注册，请联系管理员。', login_changed:'ARIS 登录已变化，请重新登录后再授权。' };
+    if (value.flow && !busy) notice(errors[value.flow.error_code] || states[value.flow.state] || '', value.flow.state === 'failed', value.flow.state === 'authorizing');
     controls(); schedule();
   }
   function schedule() {
