@@ -31,6 +31,10 @@ class MaintenanceReader(Protocol):
     ) -> MaintenanceCoverage | None: ...
 
 
+class ReservationRulesReader(Protocol):
+    def rules_in_transaction(self, session: Session) -> BasicReservationRules | None: ...
+
+
 class AvailabilityService:
     """Read-only basic resource/window assessment, not permission or quota approval."""
 
@@ -42,11 +46,13 @@ class AvailabilityService:
         rules: BasicReservationRules | None = None,
         maintenance: Sequence[MaintenanceCoverage] = (),
         maintenance_reader: MaintenanceReader | None = None,
+        rules_reader: ReservationRulesReader | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.sessions, self.targets, self.rules = sessions, targets, rules
         self.clock = clock or (lambda: datetime.now(UTC))
         self.maintenance_reader = maintenance_reader
+        self.rules_reader = rules_reader
         self._maintenance: dict[str, MaintenanceCoverage] = {}
         for snapshot in maintenance:
             if snapshot.gpu_uuid in self._maintenance:
@@ -65,6 +71,9 @@ class AvailabilityService:
     def maintenance_snapshot(self, gpu_uuid: str) -> MaintenanceCoverage | None:
         """Explicit startup facts only; booking evidence uses the transactional method."""
         return self._maintenance.get(gpu_uuid)
+
+    def rules_in_transaction(self, session: Session) -> BasicReservationRules | None:
+        return self.rules_reader.rules_in_transaction(session) if self.rules_reader else self.rules
 
     def maintenance_snapshot_in_transaction(
         self, session: Session, gpu_uuid: str, node_id: str
@@ -95,6 +104,7 @@ class AvailabilityService:
             raise ValueError("availability clock requires a timezone")
         now = utc(now)
         with session.no_autoflush:
+            rules = self.rules_in_transaction(session)
             resource = self.targets.gpu_in_transaction(
                 session, GpuTargetQuery(gpu_uuid=query.gpu_uuid)
             )
@@ -118,8 +128,8 @@ class AvailabilityService:
                     if code in {"NOT_EVALUATED", "STALE_DATA"}
                     else False,
                     resource=resource,
-                    rules_snapshot=self.rules,
-                    rules_fingerprint=self.rules.fingerprint if self.rules else None,
+                    rules_snapshot=rules,
+                    rules_fingerprint=rules.fingerprint if rules else None,
                     reservation_conflicts=conflicts,
                     maintenance_conflicts=maintenance,
                 )
@@ -132,14 +142,14 @@ class AvailabilityService:
                 return result("STALE_DATA", "GPU_NOT_CURRENT")
             if not resource.present:
                 return result("NOT_FOUND", "TARGET_ABSENT")
-            if self.rules is None:
+            if rules is None:
                 return result("NOT_EVALUATED", "RULES_UNCONFIGURED")
-            if (query.end_at - query.start_at).total_seconds() > self.rules.max_duration_seconds:
+            if (query.end_at - query.start_at).total_seconds() > rules.max_duration_seconds:
                 return result("POLICY_REJECTED", "WINDOW_TOO_LONG")
             notice = (query.start_at - now).total_seconds()
-            if notice < self.rules.min_notice_seconds:
+            if notice < rules.min_notice_seconds:
                 return result("POLICY_REJECTED", "NOTICE_TOO_SHORT")
-            if notice > self.rules.max_advance_seconds:
+            if notice > rules.max_advance_seconds:
                 return result("POLICY_REJECTED", "TOO_FAR_AHEAD")
             coverage = self.maintenance_snapshot_in_transaction(
                 session, query.gpu_uuid, resource.node_id

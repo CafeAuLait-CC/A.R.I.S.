@@ -399,20 +399,21 @@ def build_member_components(
     authentication = SessionBearerAuthenticator(login)
     manager = MemberAdministrationService(administration, login, PORTAL_ROLES)
     targets = VegaTargetService(sessions, settings, clock=clock)
-    availability = AvailabilityService(
-        sessions,
-        targets,
-        rules=config.booking.rules if config.booking else None,
-        maintenance=config.booking.maintenance if config.booking else (),
-        maintenance_reader=MaintenanceCalendarReader(config.namespace, clock=clock)
-        if config.booking and config.booking.maintenance_calendar
-        else None,
-        clock=clock,
-    )
     quota = formal_quota_admission(
         sessions,
         targets,
         config.booking.enforcement_runtime if config.booking else None,
+        clock=clock,
+    )
+    availability = AvailabilityService(
+        sessions,
+        targets,
+        rules=config.booking.rules if config.booking else None,
+        rules_reader=quota,
+        maintenance=config.booking.maintenance if config.booking else (),
+        maintenance_reader=MaintenanceCalendarReader(config.namespace, clock=clock)
+        if config.booking and config.booking.maintenance_calendar
+        else None,
         clock=clock,
     )
     reservations = ReservationService(sessions, availability, clock=clock, quota_admission=quota)
@@ -608,6 +609,7 @@ def build_member_components(
         else None,
         own_reservation_changes=config.own_reservation_changes,
         booking_rules=config.booking.rules if config.booking else None,
+        booking_rules_reader=availability if config.booking else None,
         report_corrections=correction_portal,
         node_access=node_access,
         maintenance=maintenance,

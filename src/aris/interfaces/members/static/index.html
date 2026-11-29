@@ -205,6 +205,7 @@
   <div class="dialog-header"><h2 id="reservation-title">我的预约记录</h2><button id="close-reservations" class="quiet" type="button">关闭</button></div>
   <p class="muted small">仅显示本人的预约。展开记录可查看时段、用途与当前账号可执行的操作。</p>
   <div class="reservation-toolbar"><label for="reservation-filter">记录范围<select id="reservation-filter"><option value="all">全部记录</option><option value="upcoming">当前与未来</option></select></label><div class="dialog-actions"><button id="create-reservation" type="button" hidden>新建预约</button><button id="refresh-reservations" class="quiet" type="button">刷新记录</button></div></div>
+  <p id="booking-availability-status" class="notice" role="status" hidden>预约规则暂时无法核对，新建和延长入口暂不可用。已有预约记录仍可查看。</p>
   <p id="reservation-message" class="muted small" role="status" aria-live="polite"></p>
   <div id="reservation-records" class="reservation-records" aria-busy="false"></div>
   <footer class="reservation-pages"><button id="previous-reservations" class="quiet" type="button" disabled>上一页</button><button id="next-reservations" class="quiet" type="button" disabled>下一页</button></footer>

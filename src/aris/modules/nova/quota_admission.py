@@ -14,7 +14,7 @@ from aris.modules.lyra.current_period_schemas import CurrentPeriodCoverageReques
 from aris.modules.lyra.quota_capture_schemas import CapturedQuotaInputs
 from aris.modules.lyra.quota_capture_service import CurrentQuotaCaptureService
 from aris.modules.lyra.window_schemas import UsageWindowQuery
-from aris.modules.nova.availability_schemas import AvailabilityQuery
+from aris.modules.nova.availability_schemas import AvailabilityQuery, BasicReservationRules
 from aris.modules.nova.current_policy_usage import CurrentUsageNode
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.policy_catalog_repo import PolicyCatalogRepository
@@ -117,6 +117,31 @@ class FormalQuotaAdmissionService:
             raise DomainError("QUOTA_NOT_READY", "Quota GPU inventory requires configuration", 503)
         return inventory.fingerprint
 
+    def _source(self, db: Session, selection: StoredPolicyEnforcement) -> CompiledPolicy:
+        source = selection.request.source
+        record = PolicyCatalogRepository(db).exact(source) if source is not None else None
+        if record is None:
+            raise DomainError("QUOTA_NOT_READY", "Active policy source is unavailable", 503)
+        stored = PolicyCatalogService._view(record)
+        if (
+            stored.id != selection.source_id
+            or stored.fingerprint != selection.request.expected_source_fingerprint
+        ):
+            raise DomainError("QUOTA_NOT_READY", "Active policy source identity differs", 503)
+        compiled = compile_policy(stored.source)
+        require_enforcement_source(compiled, self.runtime)
+        if self._now() < selection.published_at:
+            raise DomainError("QUOTA_NOT_READY", "Formal policy is not yet effective", 503)
+        return compiled
+
+    def rules_in_transaction(self, db: Session) -> BasicReservationRules:
+        """Shared current rules only; this neither grants access nor assesses usage."""
+        selection = self._current(db)
+        if selection is None:
+            return self.runtime.rules
+        compiled = self._source(db, selection)
+        return BasicReservationRules(**compiled.source.spec.reservation.model_dump())
+
     @staticmethod
     def _request(
         method: CurrentUsageNode, period: PolicyTimeWindow, at: datetime
@@ -149,21 +174,10 @@ class FormalQuotaAdmissionService:
         selection = self._current(db)
         if selection is None:
             return None
-        source = selection.request.source
         method = next((node for node in self.runtime.nodes if node.node_id == node_id), None)
-        if method is None or source is None:
+        if method is None:
             raise DomainError("QUOTA_NOT_READY", "Active policy has no configured node source", 503)
-        record = PolicyCatalogRepository(db).exact(source)
-        if record is None:
-            raise DomainError("QUOTA_NOT_READY", "Active policy source is unavailable", 503)
-        stored = PolicyCatalogService._view(record)
-        if (
-            stored.id != selection.source_id
-            or stored.fingerprint != selection.request.expected_source_fingerprint
-        ):
-            raise DomainError("QUOTA_NOT_READY", "Active policy source identity differs", 503)
-        compiled = compile_policy(stored.source)
-        require_enforcement_source(compiled, self.runtime)
+        compiled = self._source(db, selection)
         self._inventory(db, method, query)
         at = self._now()
         if at < selection.published_at:
@@ -308,14 +322,28 @@ class FormalQuotaAdmissionService:
         )
 
     def finish_in_transaction(
-        self, db: Session, value: _QuotaAdmission | None
+        self,
+        db: Session,
+        value: _QuotaAdmission | None,
+        *,
+        rules: BasicReservationRules | None = None,
     ) -> FormalQuotaAdmissionEvidence | None:
         if value is None:
+            if rules is not None and (self._current(db) is not None or rules != self.runtime.rules):
+                raise DomainError(
+                    "QUOTA_NOT_READY", "Reservation policy changed; retry the request", 503
+                )
             return None
         current = self._current(db)
         if current is None or current.reference != value.selection.reference:
             raise DomainError(
                 "QUOTA_NOT_READY", "Active quota policy changed; retry the request", 503
+            )
+        if rules is not None and rules != BasicReservationRules(
+            **value.compiled.source.spec.reservation.model_dump()
+        ):
+            raise DomainError(
+                "QUOTA_NOT_READY", "Reservation rules differ from the selected policy", 503
             )
         if value.captured is not None:
             self.captures.verify_in_transaction(db, value.actor, value.captured)

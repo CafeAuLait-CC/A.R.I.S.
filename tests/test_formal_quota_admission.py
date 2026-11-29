@@ -1,6 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 from fractions import Fraction
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -18,10 +20,15 @@ from aris.modules.lyra.current_period_service import CurrentPeriodCoverageServic
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.quota_capture_service import CurrentQuotaCaptureService
 from aris.modules.nova.availability import AvailabilityService
-from aris.modules.nova.availability_schemas import AvailabilityQuery, MaintenanceCoverage
+from aris.modules.nova.availability_schemas import (
+    AvailabilityQuery,
+    BasicReservationRules,
+    MaintenanceCoverage,
+)
 from aris.modules.nova.commands import CreateReservationCommand, ExtendReservationCommand
 from aris.modules.nova.extension import ReservationExtensionService
 from aris.modules.nova.models import ReservationEvent
+from aris.modules.nova.policy_enforcement_repo import PolicyEnforcementRepository
 from aris.modules.nova.policy_enforcement_schemas import PolicyEnforcementQuery
 from aris.modules.nova.policy_units import policy_quota_window
 from aris.modules.nova.quota_admission import FormalQuotaAdmissionService
@@ -77,8 +84,8 @@ __all__ = [
 ]
 
 
-def booking_source(publication, coverage):
-    f = enforcer(publication, coverage)
+def booking_source(publication, coverage, *, fallback_rules=None):
+    f = enforcer(publication, coverage, fallback_rules=fallback_rules)
     assert confirmed(f, waiting(f)).state == "succeeded"
     runtime = f.service.requirements.runtime
     sessions, clock = f.service.sessions, f.p.service.catalog.clock
@@ -124,7 +131,12 @@ def booking_source(publication, coverage):
         for gpu in ids
     )
     availability = AvailabilityService(
-        sessions, targets, rules=runtime.rules, maintenance=maintenance, clock=clock
+        sessions,
+        targets,
+        rules=runtime.rules,
+        rules_reader=guard,
+        maintenance=maintenance,
+        clock=clock,
     )
     create = ReservationService(sessions, availability, quota_admission=guard)
     extend = ReservationExtensionService(sessions, availability, quota_admission=guard)
@@ -425,3 +437,154 @@ def test_unlimited_next_week_retains_inventory_period_and_current_selection_guar
     with pytest.raises(DomainError) as unconfigured:
         create_booking(b)
     assert unconfigured.value.code == "QUOTA_NOT_READY"
+
+
+@pytest.mark.parametrize("approval", ["dynamic_rules"], indirect=True)
+def test_selected_reservation_parameters_apply_to_create_extend_and_disable(publication, coverage):
+    fallback = BasicReservationRules(
+        max_duration_seconds=86400,
+        min_notice_seconds=60,
+        max_advance_seconds=604800,
+        max_concurrent_gpus=2,
+    )
+    b = booking_source(publication, coverage, fallback_rules=fallback)
+    sessions, now = b.f.service.sessions, b.f.p.service.catalog.clock()
+    with sessions() as db:
+        rules = b.create.availability.rules_in_transaction(db)
+    assert (
+        rules != fallback and rules.max_concurrent_gpus == 1 and rules.max_duration_seconds == 1200
+    )
+    for start, end, reason in (
+        (now + timedelta(hours=1), now + timedelta(hours=2), "WINDOW_TOO_LONG"),
+        (now + timedelta(seconds=60), now + timedelta(minutes=11), "NOTICE_TOO_SHORT"),
+        (now + timedelta(days=3), now + timedelta(days=3, minutes=10), "TOO_FAR_AHEAD"),
+    ):
+        with pytest.raises(DomainError) as rejected:
+            run(
+                b,
+                "reservation.create",
+                {
+                    "gpu_uuid": b.gpu,
+                    "start_at": start.isoformat(),
+                    "end_at": end.isoformat(),
+                    "purpose": "Dynamic rule rejection",
+                },
+                AccessScope(type="node", id=b.node),
+            )
+        assert rejected.value.message == reason
+    made = create_booking(b, now + timedelta(hours=1)).result["reservation"]
+    with sessions() as db:
+        original = db.scalar(
+            select(ReservationEvent.payload).where(
+                ReservationEvent.reservation_id == made["id"], ReservationEvent.version == 1
+            )
+        )
+        creation = CreationEvidence.model_validate(original)
+    assert creation.assessment.rules_snapshot == rules and creation.owner_concurrency.maximum == 1
+    start = creation.reservation.start_at
+    changed = run(
+        b,
+        "reservation.extend",
+        {
+            "reservation_id": made["id"],
+            "expected_version": 1,
+            "new_end_at": (start + timedelta(minutes=15)).isoformat(),
+            "reason": "Current formal rules",
+        },
+        AccessScope(type="global", id="*"),
+    )
+    assert changed.result["reservation"]["version"] == 2
+    with pytest.raises(DomainError) as too_long:
+        run(
+            b,
+            "reservation.extend",
+            {
+                "reservation_id": made["id"],
+                "expected_version": 2,
+                "new_end_at": (start + timedelta(minutes=25)).isoformat(),
+                "reason": "Total duration rejected",
+            },
+            AccessScope(type="global", id="*"),
+        )
+    assert too_long.value.message == "TOTAL_WINDOW_TOO_LONG"
+    current = b.f.service.history(b.f.p.actor, b.f.query.name).current
+    disable = PolicyEnforcementQuery(
+        name=b.f.query.name,
+        enabled=False,
+        expected_requirements_fingerprint=b.f.service.requirements.fingerprint,
+        expected_current=current.reference,
+    )
+    assert confirmed(b.f, waiting(b.f, disable)).state == "succeeded"
+    with sessions() as db:
+        assert b.create.availability.rules_in_transaction(db) == fallback
+    resumed = run(
+        b,
+        "reservation.extend",
+        {
+            "reservation_id": made["id"],
+            "expected_version": 2,
+            "new_end_at": (start + timedelta(minutes=25)).isoformat(),
+            "reason": "Explicit fallback after disable",
+        },
+        AccessScope(type="global", id="*"),
+    )
+    assert resumed.result["reservation"]["policy_version"] == made["policy_version"]
+    with sessions() as db:
+        assert (
+            db.scalar(
+                select(ReservationEvent.payload).where(
+                    ReservationEvent.reservation_id == made["id"], ReservationEvent.version == 1
+                )
+            )
+            == original
+        )
+        last = db.scalar(
+            select(ReservationEvent.payload).where(
+                ReservationEvent.reservation_id == made["id"], ReservationEvent.version == 3
+            )
+        )
+    assert "quota_admission" not in last and last["assessment"][
+        "rules_snapshot"
+    ] == fallback.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("approval", ["dynamic_rules"], indirect=True)
+def test_current_rules_channel_prevents_policy_switch_during_a_booking_transaction(
+    publication, coverage, monkeypatch
+):
+    fallback = BasicReservationRules(
+        max_duration_seconds=86400,
+        min_notice_seconds=60,
+        max_advance_seconds=604800,
+        max_concurrent_gpus=2,
+    )
+    b = booking_source(publication, coverage, fallback_rules=fallback)
+    sessions = b.f.service.sessions
+    if sessions.kw["bind"].dialect.name != "postgresql":
+        pytest.skip("requires shared formal rules channel locks")
+    current = b.f.service.history(b.f.p.actor, b.f.query.name).current
+    disable = PolicyEnforcementQuery(
+        name=b.f.query.name,
+        enabled=False,
+        expected_requirements_fingerprint=b.f.service.requirements.fingerprint,
+        expected_current=current.reference,
+    )
+    proposal = waiting(b.f, disable)
+    entered = Event()
+    old = PolicyEnforcementRepository.lock_channel
+
+    def lock(repo, namespace, name, *, shared=False):
+        if not shared:
+            entered.set()
+        return old(repo, namespace, name, shared=shared)
+
+    monkeypatch.setattr(PolicyEnforcementRepository, "lock_channel", lock)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with sessions.begin() as db:
+            rules = b.guard.rules_in_transaction(db)
+            future = pool.submit(confirmed, b.f, proposal)
+            assert entered.wait(timeout=5) and not future.done()
+            assert b.guard.rules_in_transaction(db) == rules and rules != fallback
+        assert future.result(timeout=5).state == "succeeded"
+    with sessions() as db:
+        assert b.guard.rules_in_transaction(db) == fallback

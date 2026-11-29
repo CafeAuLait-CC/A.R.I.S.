@@ -141,6 +141,7 @@
       actor.user_id,actor.role,actor.timezone,value.csrf_token,features.nodes,
       features.policy_workspace_available,features.retention_status_available,features.report_correction_nodes,features.node_reservation_access_available,features.maintenance_calendar_available,features.reservation_administration_available,
       features.own_quota_nodes,features.reservation_history_available,features.reservation_booking,
+      features.reservation_booking_unavailable,
       features.reservation_actions,features.workspace_overview_available,features.live_preview_available,
       features.slack_roster_available,features.usage_unavailable,usageGrants,
     ]);
@@ -1118,7 +1119,9 @@
     if(!state.session?.reservation_booking?.create_nodes.length)return;
     prepareBookingDialog('create');const epoch=state.epoch,version=++bookingVersion;
     const current=()=>epoch===state.epoch && version===bookingVersion && $('booking-dialog').open;
-    const rules=state.session.reservation_booking,start=new Date(Math.ceil((Date.now()+Math.max(rules.min_notice_seconds+60,600)*1000)/60000)*60000);
+    const rules=state.session.reservation_booking,now=Date.now(),preferred=Math.ceil((now+Math.max(rules.min_notice_seconds+60,600)*1000)/60000)*60000;
+    const earliest=Math.ceil((now+rules.min_notice_seconds*1000)/1000)*1000,latest=Math.floor((now+rules.max_advance_seconds*1000)/1000)*1000;
+    const start=new Date(Math.max(earliest,Math.min(preferred,latest)));
     $('booking-start').value=localDateInput(start);$('booking-end').value=localDateInput(new Date(start.getTime()+Math.min(3600,rules.max_duration_seconds)*1000));
     bookingBusy=true;bookingControls();$('booking-message').textContent='正在读取可预约设备…';
     try {
@@ -1183,6 +1186,7 @@
     reservationVersion++;reservationCursor=null;reservationNext=null;reservationBack=[];reservationBusy=false;
     $('reservation-filter').value='all';
     $('create-reservation').hidden=!state.session?.reservation_booking?.create_nodes.length;
+    $('booking-availability-status').hidden=!state.session?.reservation_booking_unavailable;
     $('reservation-records').replaceChildren();$('reservation-message').textContent='';
     if($('reservation-dialog').open)$('reservation-dialog').close();
     reservationControls();

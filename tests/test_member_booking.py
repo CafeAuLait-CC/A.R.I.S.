@@ -1,4 +1,5 @@
 from datetime import timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -12,7 +13,9 @@ from aris.apps.composition.reservation_booking import (
 )
 from aris.core.access.models import Permission, Role, RoleBinding, RolePermission
 from aris.core.commands.models import CommandIntakeReceipt
+from aris.core.contracts import DomainError
 from aris.interfaces.slack.config import SlackSettings
+from aris.modules.nova.availability_schemas import BasicReservationRules
 from aris.modules.nova.models import Reservation, ReservationEvent
 from aris.modules.vega.models import GpuDevice, Node
 from tests.test_m2_composition import config as m2_config
@@ -52,6 +55,39 @@ BOOKING = {
         ],
     },
 }
+
+
+@pytest.mark.parametrize("portal", [BOOKING], indirect=True)
+def test_portal_hints_follow_current_rules_and_failed_rules_do_not_block_account_access(
+    portal, monkeypatch
+):
+    app, components, manager, admin = portal
+    rules = BasicReservationRules(
+        max_duration_seconds=1200,
+        min_notice_seconds=120,
+        max_advance_seconds=172800,
+        max_concurrent_gpus=1,
+    )
+    reader = components.portal.booking_rules_reader
+    monkeypatch.setattr(
+        reader, "rules_reader", SimpleNamespace(rules_in_transaction=lambda db: rules)
+    )
+    with TestClient(app) as client:
+        _, session = login(client)
+        assert session["reservation_booking"]["max_duration_seconds"] == 1200
+        assert session["reservation_booking"]["max_concurrent_gpus"] == 1
+        assert not session["reservation_booking_unavailable"]
+
+        def unavailable(db):
+            raise DomainError("QUOTA_NOT_READY", "Configured source differs", 503)
+
+        reader.rules_reader = SimpleNamespace(rules_in_transaction=unavailable)
+        response = client.get("/internal/members/session")
+        assert response.status_code == 200 and response.json()["actor"]["role"] == "admin"
+        assert (
+            response.json()["reservation_booking"] is None
+            and response.json()["reservation_booking_unavailable"]
+        )
 
 
 def prepare(manager, user, admin):

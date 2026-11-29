@@ -103,6 +103,38 @@ def test_owner_limit_counts_peak_across_nodes_and_keeps_other_users_independent(
     assert "max_concurrent_gpus" not in RULES.model_dump()
 
 
+def test_current_rule_reader_controls_cross_node_concurrency_without_rewriting_history(booking):
+    from types import SimpleNamespace
+
+    configured(booking)
+    availability = booking[0].availability
+    active = {"rules": availability.rules.model_copy(update={"max_concurrent_gpus": 1})}
+    availability.rules_reader = SimpleNamespace(rules_in_transaction=lambda db: active["rules"])
+    first = create(booking).result["reservation"]["id"]
+    before = counts(booking)
+    denied(
+        lambda: create(booking, key="dynamic-second-denied", **arguments("GPU-c")),
+        "CONCURRENT_GPU_LIMIT_REACHED",
+    )
+    assert counts(booking) == before
+    active["rules"] = availability.rules
+    second = create(booking, key="dynamic-second-allowed", **arguments("GPU-c")).result[
+        "reservation"
+    ]["id"]
+    with booking[2]() as db:
+        proofs = [
+            CreationEvidence.model_validate(
+                db.scalar(
+                    select(ReservationEvent.payload).where(
+                        ReservationEvent.reservation_id == rid, ReservationEvent.version == 1
+                    )
+                )
+            )
+            for rid in (first, second)
+        ]
+    assert [proof.owner_concurrency.maximum for proof in proofs] == [1, 2]
+
+
 def test_extension_checks_only_added_time_without_counting_itself_twice(extending):
     configured(extending)
     original = create(extending).result["reservation"]["id"]

@@ -83,8 +83,15 @@ def approval(recording, request):
     raw["spec"]["quota"]["node_limits"] = raw["spec"]["quota"]["node_limits"][:1]
     raw["spec"]["role_overrides"] = []
     raw["spec"]["idle_reclaim"] = {"mode": "disabled"}
-    if getattr(request, "param", None) == "unlimited":
+    if getattr(request, "param", None) in {"unlimited", "dynamic_rules"}:
         raw["spec"]["quota"]["node_limits"][0]["limit"] = {"kind": "unlimited"}
+    if getattr(request, "param", None) == "dynamic_rules":
+        raw["spec"]["reservation"] = {
+            "max_duration_seconds": 1200,
+            "min_notice_seconds": 120,
+            "max_advance_seconds": 172800,
+            "max_concurrent_gpus": 1,
+        }
     drafts = CommandService(
         s.service.sessions,
         [RecordPolicyDraftCommand(catalog)],

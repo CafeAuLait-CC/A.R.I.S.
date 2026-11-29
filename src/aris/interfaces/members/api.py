@@ -30,7 +30,7 @@ from aris.interfaces.members.node_access import NODE_ACCESS_MEDIA_TYPE
 from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE, OwnQuotaSurface
 from aris.interfaces.members.report_corrections import CORRECTION_MEDIA_TYPE
 from aris.interfaces.members.reservation_admin import ADMIN_RESERVATIONS_MEDIA_TYPE
-from aris.interfaces.members.service import GeneralQuery, MemberPortalSurface
+from aris.interfaces.members.service import GeneralQuery, MemberBookingAccess, MemberPortalSurface
 from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE, WorkspaceReader
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicySurface
 from aris.interfaces.usage.assets import usage_module
@@ -270,9 +270,22 @@ def build_router(
                     raise
                 return None, error.code == "DEPENDENCY_UNAVAILABLE"
 
+        async def booking_permissions() -> tuple[MemberBookingAccess | None, bool]:
+            try:
+                return await read(surface.booking_access, identity.user_id), False
+            except DomainError as error:
+                if error.code not in {
+                    "QUOTA_NOT_READY",
+                    "POLICY_NOT_SUPPORTED",
+                    "DEPENDENCY_UNAVAILABLE",
+                }:
+                    raise
+                # A failed policy read closes booking, not the account or policy repair UI.
+                return None, True
+
         navigation, account, correction_nodes = await asyncio.gather(
             asyncio.gather(
-                read(surface.booking_access, identity.user_id),
+                booking_permissions(),
                 usage_permissions(),
                 read(own_quota.nodes, actor) if own_quota else asyncio.sleep(0, result=()),
                 read(policy_workspace.available, actor)
@@ -289,7 +302,7 @@ def build_router(
             else asyncio.sleep(0, result=()),
         )
         (
-            booking,
+            booking_state,
             usage_state,
             quota_nodes,
             policy_available,
@@ -300,6 +313,7 @@ def build_router(
         if current.subject != view.subject or current.principal.user_id != identity.user_id:
             raise authentication_required()
         usage_access, usage_unavailable = usage_state
+        booking, booking_unavailable = booking_state
         return JSONResponse(
             {
                 "actor": identity.model_dump(mode="json"),
@@ -325,6 +339,7 @@ def build_router(
                 "reservation_history_available": reservations,
                 "reservation_actions": actions,
                 "reservation_booking": booking.model_dump(mode="json") if booking else None,
+                "reservation_booking_unavailable": booking_unavailable,
                 "retention_status_available": surface.retention_status is not None
                 and identity.role == "admin",
                 "account": account.model_dump(mode="json"),

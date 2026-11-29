@@ -27,6 +27,7 @@ from aris.interfaces.members.retention_status import RetentionStatusReader, Rete
 from aris.interfaces.usage.service import CalendarWindow, UsageHistorySurface, UTCWindow
 from aris.modules.lyra.general_usage import GeneralUsageService, GeneralUsageTotal
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
+from aris.modules.nova.availability import ReservationRulesReader
 from aris.modules.nova.availability_schemas import BasicReservationRules
 from aris.modules.vega.service import VegaService
 
@@ -81,6 +82,7 @@ class MemberPortalSurface:
         retention_status: RetentionStatusReader | None = None,
         own_reservation_changes: bool = False,
         booking_rules: BasicReservationRules | None = None,
+        booking_rules_reader: ReservationRulesReader | None = None,
         report_corrections: ReportCorrectionPortal | None = None,
         node_access: NodeReservationAccessPortal | None = None,
         maintenance: MaintenanceCalendarPortal | None = None,
@@ -96,6 +98,7 @@ class MemberPortalSurface:
         self.retention_status = retention_status
         self.own_reservation_changes = own_reservation_changes
         self.booking_rules = booking_rules
+        self.booking_rules_reader = booking_rules_reader
         if report_corrections is not None and report_corrections.login is not self.login:
             raise ValueError("Report correction login must match the member portal")
         self.report_corrections = report_corrections
@@ -121,6 +124,13 @@ class MemberPortalSurface:
         access = self.members.access
         with access.sessions() as session:
             transaction_budget(session, 100, 1000, 3000)
+            rules = (
+                self.booking_rules_reader.rules_in_transaction(session)
+                if self.booking_rules_reader
+                else self.booking_rules
+            )
+            if rules is None:
+                return None
 
             def allowed(permission: str, scope: AccessScope) -> bool:
                 try:
@@ -143,7 +153,7 @@ class MemberPortalSurface:
         return MemberBookingAccess(
             create_nodes=tuple(create),
             extend_nodes=tuple(extend),
-            **self.booking_rules.model_dump(),
+            **rules.model_dump(),
         )
 
     def reservation_actions(self, user_id: UUID) -> tuple[Literal["cancel", "release"], ...]:

@@ -29,7 +29,6 @@ def require_enforcement_source(compiled: CompiledPolicy, runtime: PolicyEnforcem
         or quota.window.week_starts_on != "monday"
         or spec.role_overrides
         or spec.idle_reclaim.mode != "disabled"
-        or spec.reservation.model_dump() != runtime.rules.model_dump()
         or {limit.node_id for limit in quota.node_limits}
         != {node.node_id for node in runtime.nodes}
         or any(
@@ -40,6 +39,6 @@ def require_enforcement_source(compiled: CompiledPolicy, runtime: PolicyEnforcem
     ):
         raise DomainError(
             "POLICY_NOT_SUPPORTED",
-            "Formal policy requires matching shared reservation limits and supported weekly usage",
+            "Formal policy requires supported shared reservation rules and weekly usage sources",
             409,
         )

@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import pytest
@@ -14,11 +14,12 @@ from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.interfaces.reservations.service import PersonalReservationQueries
 from aris.interfaces.slack.models import SlackHomeJob, SlackReceipt
-from aris.interfaces.slack.reservation_forms import FORM_CALLBACK
+from aris.interfaces.slack.reservation_forms import FORM_CALLBACK, create_form
 from aris.interfaces.slack.user_commands import CONFIRM_ACTION
+from aris.modules.nova.availability_schemas import BasicReservationRules
 from aris.modules.nova.models import Reservation
 from aris.modules.vega.models import GpuDevice
-from aris.modules.vega.target_schemas import GpuCatalogQuery
+from aris.modules.vega.target_schemas import GpuCatalogPage, GpuCatalogQuery
 from tests.test_reservation_service import booking as booking
 from tests.test_slack import signed, slash
 from tests.test_slack import slack_settings as slack_settings
@@ -82,6 +83,28 @@ def actor(user="U111"):
         subject={"provider": "slack", "namespace": "T111", "external_id": user},
         request_id="fixture-form-query",
     )
+
+
+def test_slack_creation_defaults_fit_the_current_formal_rule_window():
+    now = datetime(2026, 11, 29, 6, 0, tzinfo=UTC)
+    rules = BasicReservationRules(
+        max_duration_seconds=900,
+        min_notice_seconds=7200,
+        max_advance_seconds=86400,
+        max_concurrent_gpus=1,
+    )
+    page = GpuCatalogPage(
+        labels=({"gpu_uuid": "GPU-a", "node_id": "node-a", "index": 0, "model": "Fixture"},),
+        truncated=False,
+    )
+    form = create_form(page, now, rules)
+    times = {
+        row["block_id"]: row["element"]["initial_date_time"]
+        for row in form["blocks"]
+        if row.get("block_id") in {"start", "end"}
+    }
+    assert rules.min_notice_seconds <= times["start"] - now.timestamp() <= rules.max_advance_seconds
+    assert times["end"] - times["start"] == rules.max_duration_seconds
 
 
 def test_graphical_form_ack_then_canonical_review_then_explicit_confirmation(drafts, monkeypatch):

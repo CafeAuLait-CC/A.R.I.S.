@@ -21,7 +21,11 @@ from aris.interfaces.reservations.schemas import (
     OwnedReservationDetail,
     ReservationQueryLimits,
 )
-from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
+from aris.modules.nova.availability_schemas import (
+    AvailabilityQuery,
+    AvailabilityResult,
+    BasicReservationRules,
+)
 from aris.modules.nova.reservation_schemas import (
     MineQuery,
     MineResult,
@@ -216,6 +220,13 @@ class PersonalReservationQueries:
                 ),
                 truncated=page.truncated,
             )
+
+    def creation_rules(self, context: ExternalCommandActor) -> BasicReservationRules | None:
+        """Current form defaults only; execution always assesses the full request again."""
+        with self._query_session(context) as (session, principal):
+            rules = self.reservations.availability.rules_in_transaction(session)
+            self._recheck_identity(session, context, principal.user_id)
+            return rules
 
     def _create_nodes(self, session: Session, user_id: UUID, nodes: set[str]) -> set[str]:
         allowed = set()

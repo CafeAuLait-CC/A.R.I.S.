@@ -278,17 +278,18 @@ def build_m2_components(
     validate_m2_configuration(settings, slack, config)
     clock = clock or (lambda: datetime.now(UTC))
     targets = VegaTargetService(sessions, settings, clock=clock)
+    quota = formal_quota_admission(sessions, targets, config.enforcement_runtime, clock=clock)
     available = AvailabilityService(
         sessions,
         targets,
         rules=config.rules,
+        rules_reader=quota,
         maintenance=config.maintenance,
         clock=clock,
         maintenance_reader=MaintenanceCalendarReader(config.namespace, clock=clock)
         if config.maintenance_calendar
         else None,
     )
-    quota = formal_quota_admission(sessions, targets, config.enforcement_runtime, clock=clock)
     reservations = ReservationService(sessions, available, quota_admission=quota)
     extensions = ReservationExtensionService(
         sessions, available, clock=clock, quota_admission=quota

@@ -74,7 +74,7 @@ __all__ = [
 ]
 
 
-def enforcer(p, coverage):
+def enforcer(p, coverage, *, fallback_rules=None):
     assert publish(p, propose(p)).state == "succeeded"
     shadow = p.service.history(p.actor, p.query.source.name).current
     source = p.service.catalog.exact(p.actor, shadow.source).source
@@ -99,7 +99,7 @@ def enforcer(p, coverage):
         namespace=p.service.requirements.review.namespace,
         name=source.metadata.name,
         implementation_ref=ENFORCEMENT_IMPLEMENTATION,
-        rules=BasicReservationRules(**source.spec.reservation.model_dump()),
+        rules=fallback_rules or BasicReservationRules(**source.spec.reservation.model_dump()),
         nodes=(
             CurrentUsageNode(
                 node_id=config.trace.node_id,
@@ -238,15 +238,13 @@ def test_formal_source_rechecks_current_review_capability_and_publisher(
         }
     )
     requirements = f.service.requirements.model_copy(update={"runtime": changed})
-    unsupported = PolicyEnforcementService(f.p.service, requirements)
-    with pytest.raises(DomainError) as rejected:
-        unsupported.preview(
-            f.p.actor,
-            f.query.model_copy(
-                update={"expected_requirements_fingerprint": requirements.fingerprint}
-            ),
-        )
-    assert rejected.value.code == "POLICY_NOT_SUPPORTED"
+    alternative = PolicyEnforcementService(f.p.service, requirements)
+    # Static fallback parameters are not the rules of a separately reviewed source.
+    allowed = alternative.preview(
+        f.p.actor,
+        f.query.model_copy(update={"expected_requirements_fingerprint": requirements.fingerprint}),
+    )
+    assert allowed.source_id is not None and allowed.current is None
     proposal = waiting(f)
     with f.service.sessions.begin() as db:
         db.execute(delete(RoleBinding).where(RoleBinding.id == f.p.binding))

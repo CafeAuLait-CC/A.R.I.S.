@@ -224,15 +224,10 @@ class ReservationExtensionService:
                 raise DomainError("NOT_EVALUATED", "Decision configuration changed", 503)
             maintenance_json = maintenance.model_dump(mode="json")
             maintenance_hash = maintenance.fingerprint
-            if (
-                self.quota_admission is not None
-                and final.rules_snapshot != self.quota_admission.runtime.rules
-            ):
-                raise DomainError(
-                    "QUOTA_NOT_READY", "Reservation policy configuration changed", 503
-                )
             quota_proof = (
-                self.quota_admission.finish_in_transaction(session, quota)
+                self.quota_admission.finish_in_transaction(
+                    session, quota, rules=final.rules_snapshot
+                )
                 if self.quota_admission is not None
                 else None
             )

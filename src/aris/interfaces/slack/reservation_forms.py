@@ -27,6 +27,7 @@ from aris.interfaces.slack.schemas import (
     SlashCommand,
 )
 from aris.interfaces.slack.user_commands import CommandReviewPresenter
+from aris.modules.nova.availability_schemas import BasicReservationRules
 from aris.modules.nova.reservation_schemas import CreateReservation
 from aris.modules.vega.target_schemas import GpuCatalogPage
 
@@ -45,7 +46,9 @@ def preparing_form(message: str) -> dict[str, Any]:
     }
 
 
-def create_form(page: GpuCatalogPage, now: datetime) -> dict[str, Any]:
+def create_form(
+    page: GpuCatalogPage, now: datetime, rules: BasicReservationRules | None = None
+) -> dict[str, Any]:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("reservation form clock requires a timezone")
     if not page.labels:
@@ -53,7 +56,13 @@ def create_form(page: GpuCatalogPage, now: datetime) -> dict[str, Any]:
             "No authorized GPU choices are available in this inventory page. "
             "Use /gpu reserve GPU_UUID START_AT END_AT PURPOSE for another known target."
         )
-    start = (int(now.timestamp()) // 60 + 15) * 60
+    if rules is None:
+        start = (int(now.timestamp()) // 60 + 15) * 60
+        duration = 3600
+    else:
+        notice = min(rules.max_advance_seconds, max(rules.min_notice_seconds + 60, 600))
+        start = int(now.timestamp()) + notice
+        duration = min(rules.max_duration_seconds, 3600)
     options = []
     for label in page.labels:
         name = f"{label.node_id} · GPU {label.index} · {label.model}"
@@ -83,7 +92,7 @@ def create_form(page: GpuCatalogPage, now: datetime) -> dict[str, Any]:
     ]
     for field, title, initial in (
         ("start", "Scheduled start", start),
-        ("end", "Scheduled end", start + 3600),
+        ("end", "Scheduled end", start + duration),
     ):
         blocks.append(
             {
@@ -246,7 +255,8 @@ class SlackReservationForms:
             return
         try:
             page = self.queries.create_choices(actor)
-            view = create_form(page, self.clock())
+            rules = self.queries.creation_rules(actor)
+            view = create_form(page, self.clock(), rules)
         except Exception as error:
             self._log(actor.request_id, "choices", error)
             view = preparing_form(
