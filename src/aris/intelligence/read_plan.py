@@ -115,6 +115,7 @@ def execute_read_plan(
     *,
     clock: Callable[[], float] = monotonic,
     cancelled: Event | None = None,
+    before_task: Callable[[], object] | None = None,
 ) -> ReadPlanResult:
     """Execute trusted code's plan. Dependencies gate calls, never carry new authority.
 
@@ -130,6 +131,8 @@ def execute_read_plan(
     calls = 0
     returned_bytes = 0
     for task in plan.ordered_tasks():
+        if before_task is not None:
+            before_task()
         state: TaskState = "available"
         fact: ReadToolFact | None = None
         if cancelled is not None and cancelled.is_set():

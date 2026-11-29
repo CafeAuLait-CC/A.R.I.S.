@@ -578,6 +578,47 @@ def test_workspace_reads_use_only_the_current_member_session(portal):
         assert usage["facts"]["total_usage_microseconds"] is None
         assert reservations == {"tool": "nova.reservations.mine", "reason": "access_denied"}
         assert str(admin) not in response.text
+        catalog = post(
+            client,
+            WORKSPACE_READ_PATH,
+            {"intent": "read_workflow_catalog"},
+            accept=WORKSPACE_MEDIA_TYPE,
+        )
+        assert catalog.status_code == 200, catalog.text
+        selected = next(
+            item
+            for item in catalog.json()["workflows"]
+            if item["manifest"]["plugin_id"] == "plugin.aris.personal_overview"
+        )
+        workflow = {
+            "intent": "read_workflow",
+            "request": {
+                "plugin_id": selected["manifest"]["plugin_id"],
+                "version": selected["manifest"]["version"],
+                "fingerprint": selected["fingerprint"],
+                "parameters": {"node_id": "node-a"},
+            },
+        }
+        facts = post(client, WORKSPACE_READ_PATH, workflow, accept=WORKSPACE_MEDIA_TYPE)
+        assert facts.status_code == 200, facts.text
+        assert facts.json()["tasks"][1]["fact"]["facts"]["recorded_microseconds"] == 30_000_000
+        assert facts.json()["tasks"][2]["state"] == "access_denied"
+        assert str(admin) not in facts.text
+        forged = {
+            **workflow,
+            "request": {
+                **workflow["request"],
+                "parameters": {"node_id": "node-a", "owner_id": str(admin)},
+            },
+        }
+        assert (
+            post(client, WORKSPACE_READ_PATH, forged, accept=WORKSPACE_MEDIA_TYPE).status_code
+            == 422
+        )
+        stale = {**workflow, "request": {**workflow["request"], "fingerprint": "0" * 64}}
+        assert (
+            post(client, WORKSPACE_READ_PATH, stale, accept=WORKSPACE_MEDIA_TYPE).status_code == 409
+        )
         for invalid in (
             {**payload, "owner_id": str(admin)},
             {**payload, "intent": "create_reservation"},

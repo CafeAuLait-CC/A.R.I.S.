@@ -1,1 +1,1 @@
-"""Future permission-scoped plugin SDK (M6); no direct DB or Slack token access."""
+"""Versioned data-only extension contracts; no executable plugin loader."""

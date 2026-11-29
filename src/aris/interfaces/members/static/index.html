@@ -178,14 +178,15 @@
       </section>
       <section id="personal-workspace" class="panel personal-workspace" hidden>
         <button id="workspace-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="workspace-detail">
-          <span>我的用量与预约</span><span id="workspace-toggle-hint" class="muted small">展开查看</span>
+          <span>快捷查询</span><span id="workspace-toggle-hint" class="muted small">展开查看</span>
         </button>
         <div id="workspace-detail" hidden>
           <form id="workspace-filters" class="workspace-filters">
-            <label for="workspace-node">用量节点<select id="workspace-node" required></select></label>
-            <label for="workspace-period">时间范围<select id="workspace-period"><option value="week">本周</option><option value="today">今天</option></select></label>
-            <button id="workspace-refresh" type="submit" class="secondary">刷新</button>
+            <label for="workspace-workflow">查询内容<select id="workspace-workflow"></select></label>
+            <div id="workspace-parameters" class="workflow-parameters"></div>
+            <button id="workspace-refresh" type="submit" class="secondary">查询</button>
           </form>
+          <p id="workspace-description" class="muted small"></p>
           <p id="workspace-status" class="muted small" role="status" aria-live="polite"></p>
           <div id="workspace-facts" class="workspace-facts" aria-busy="false"></div>
         </div>

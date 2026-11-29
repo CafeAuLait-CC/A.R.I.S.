@@ -17,6 +17,7 @@
   let profileRevision=null;
   let overviewSnapshot = [], renderedHardware = '', livePreview = null, openGpu = null;
   let workspaceVersion = 0;
+  let workspaceCatalog = null;
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
@@ -182,7 +183,6 @@
     resetRetentionStatus();
     $('retention-panel').hidden=!session.retention_status_available;
     $('personal-workspace').hidden=!session.workspace_overview_available;
-    $('workspace-node').replaceChildren(...session.nodes.map(node=>new Option(node,node)));
     setOverviewRange(overviewPreset);
   }
   function expireSession() {
@@ -1040,7 +1040,8 @@
     $('workspace-toggle').setAttribute('aria-expanded','false');
     $('workspace-toggle-hint').textContent='展开查看';
     $('workspace-detail').hidden=true;
-    $('workspace-period').value='week';
+    workspaceCatalog=null;
+    $('workspace-workflow').replaceChildren();$('workspace-parameters').replaceChildren();$('workspace-description').textContent='';
     $('workspace-facts').replaceChildren();
     $('workspace-facts').setAttribute('aria-busy','false');
     $('workspace-status').textContent='';
@@ -1263,23 +1264,59 @@
   $('reservation-filter').addEventListener('change',()=>{reservationCursor=null;reservationBack=[];loadReservationPage();});
   $('next-reservations').addEventListener('click',()=>{if(reservationBusy || !reservationNext)return;reservationBack.push(reservationCursor);reservationCursor=reservationNext;loadReservationPage();});
   $('previous-reservations').addEventListener('click',()=>{if(reservationBusy || !reservationBack.length)return;reservationCursor=reservationBack.pop();loadReservationPage();});
+  function selectedWorkflow() {
+    return workspaceCatalog?.find(item=>item.manifest.plugin_id===$('workspace-workflow').value);
+  }
+  function workflowFields() {
+    const previous=Object.fromEntries(Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]')).map(input=>[input.dataset.workflowParameter,input.value]));
+    const selected=selectedWorkflow();$('workspace-parameters').replaceChildren();
+    $('workspace-description').textContent=selected?.manifest.description || '';
+    for(const parameter of selected?.manifest.parameters || []) {
+      const label=el('label',parameter.title), input=document.createElement(parameter.choices.length || parameter.name==='node_id'?'select':'input');
+      input.id='workflow-parameter-'+parameter.name;label.htmlFor=input.id;input.dataset.workflowParameter=parameter.name;
+      input.required=parameter.default===null;
+      if(input.tagName==='SELECT') {
+        const choices=parameter.name==='node_id'?state.session.nodes:parameter.choices;
+        input.replaceChildren(...choices.map(value=>new Option(parameter.name==='period'?({today:'今天',week:'本周'}[value] || value):value,value)));
+        if(!choices.length)input.append(new Option('没有可用选项',''));
+        const preferred=previous[parameter.name] || parameter.default;
+        if(preferred && choices.includes(preferred))input.value=preferred;
+      } else {input.type='text';input.maxLength=parameter.max_length;input.value=previous[parameter.name] || parameter.default || '';}
+      label.append(input);$('workspace-parameters').append(label);
+    }
+  }
   async function refreshPersonalWorkspace() {
     if(!state.session?.workspace_overview_available || $('workspace-detail').hidden)return;
-    const epoch=state.epoch, version=++workspaceVersion, node=$('workspace-node').value, period=$('workspace-period').value;
-    if(!node)return;
+    const epoch=state.epoch, version=++workspaceVersion;
     const current=()=>epoch===state.epoch && version===workspaceVersion && !$('workspace-detail').hidden;
     $('workspace-status').textContent='正在读取…';
     $('workspace-facts').replaceChildren();
     $('workspace-facts').setAttribute('aria-busy','true');
     $('workspace-refresh').disabled=true;
     try {
-      const data=await request('/internal/members/general',{intent:'workspace_brief',node_id:node,period},'POST',null,'application/vnd.aris.workspace+json');
+      if(workspaceCatalog===null) {
+        const catalog=await request('/internal/members/general',{intent:'read_workflow_catalog'},'POST',null,'application/vnd.aris.workspace+json');
+        if(!current())return;
+        workspaceCatalog=catalog.workflows;
+        $('workspace-workflow').replaceChildren(...workspaceCatalog.map(item=>new Option(item.manifest.name,item.manifest.plugin_id)));
+        if(workspaceCatalog.some(item=>item.manifest.plugin_id==='plugin.aris.personal_overview'))$('workspace-workflow').value='plugin.aris.personal_overview';
+        workflowFields();
+      }
+      const selected=selectedWorkflow();
+      if(!selected){$('workspace-status').textContent='当前没有可用的快捷查询。';return;}
+      const inputs=Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]'));
+      if(inputs.some(input=>input.required && !input.value)){$('workspace-status').textContent='请先选择可查询的节点并填写必填项。';return;}
+      const parameters=Object.fromEntries(inputs.filter(input=>input.value).map(input=>[input.dataset.workflowParameter,input.value]));
+      const data=await request('/internal/members/general',{intent:'read_workflow',request:{plugin_id:selected.manifest.plugin_id,version:selected.manifest.version,fingerprint:selected.fingerprint,parameters}},'POST',null,'application/vnd.aris.workspace+json');
       if(!current())return;
-      const sections=new Map(data.sections.map(section=>[section.tool,section]));
-      $('workspace-facts').replaceChildren(workspaceHardware(sections.get('vega.hardware.general')),workspaceUsage(sections.get('lyra.usage.mine')),workspaceReservations(sections.get('nova.reservations.mine')));
-      $('workspace-status').textContent=node+' · 更新于 '+new Date().toLocaleTimeString('zh-CN');
+      const renderers={'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'nova.reservations.mine':workspaceReservations};
+      $('workspace-facts').replaceChildren(...data.tasks.filter(task=>renderers[task.tool]).map(task=>renderers[task.tool](task.fact || {tool:task.tool,reason:task.state})));
+      $('workspace-status').textContent=selected.manifest.name+' · 更新于 '+new Date(data.read_at).toLocaleTimeString('zh-CN')+(data.state==='completed'?'':' · 部分查询暂不可用');
     } catch(error) {
-      if(current())$('workspace-status').textContent=error.status===401?'登录已过期，请重新登录。':'暂时无法读取，请刷新重试。';
+      if(current()) {
+        if(error.status===409){workspaceCatalog=null;$('workspace-status').textContent='快捷查询已更新，请再次查询以读取新版本。';}
+        else $('workspace-status').textContent=error.status===401?'登录已过期，请重新登录。':'暂时无法读取，请刷新重试。';
+      }
     } finally {
       if(current()){$('workspace-facts').setAttribute('aria-busy','false');$('workspace-refresh').disabled=false;}
     }
@@ -1293,7 +1330,8 @@
     else {workspaceVersion++;$('workspace-refresh').disabled=false;$('workspace-facts').setAttribute('aria-busy','false');}
   });
   $('workspace-filters').addEventListener('submit',event=>{event.preventDefault();refreshPersonalWorkspace();});
-  for(const id of ['workspace-node','workspace-period'])$(id).addEventListener('change',refreshPersonalWorkspace);
+  $('workspace-workflow').addEventListener('change',()=>{workflowFields();refreshPersonalWorkspace();});
+  $('workspace-parameters').addEventListener('change',refreshPersonalWorkspace);
   const shortDate=value=>value.slice(5).replace('-','/');
   const svgNs='http://www.w3.org/2000/svg';
   const iconPaths={

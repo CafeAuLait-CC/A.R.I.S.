@@ -267,6 +267,30 @@ def test_public_workspace_uses_cookie_csrf_and_current_member_authority(public_p
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "no-store"
         assert response.json()["sections"][1]["facts"]["total_usage_microseconds"] is None
+        catalog_query = {"intent": "read_workflow_catalog"}
+        assert (
+            client.post(
+                "/account/general",
+                json=catalog_query,
+                headers={"Origin": ORIGIN, "Accept": WORKSPACE_MEDIA_TYPE},
+            ).status_code
+            == 403
+        )
+        catalog = post(client, "/account/general", catalog_query, accept=WORKSPACE_MEDIA_TYPE)
+        assert catalog.status_code == 200 and len(catalog.json()["workflows"]) == 2
+        item = catalog.json()["workflows"][0]
+        workflow = {
+            "intent": "read_workflow",
+            "request": {
+                "plugin_id": item["manifest"]["plugin_id"],
+                "version": item["manifest"]["version"],
+                "fingerprint": item["fingerprint"],
+                "parameters": {"node_id": "node-a"},
+            },
+        }
+        result = post(client, "/account/general", workflow, accept=WORKSPACE_MEDIA_TYPE)
+        assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+        assert result.json()["tasks"][0]["fact"]["facts"]["node_id"] == "node-a"
         for key in ("owner_id", "subject", "role", "tool"):
             assert (
                 post(

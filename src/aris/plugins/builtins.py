@@ -1,0 +1,79 @@
+"""Reviewed built-in manifests; this is not a discovery path for executable code."""
+
+from aris.intelligence.functional import FunctionalReadRuntime, RoleId, ToolName
+from aris.plugins.host import ReadWorkflowHost
+from aris.plugins.manifest import ReadWorkflowManifest
+
+_GRANTS: frozenset[ToolName] = frozenset(
+    {"vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine"}
+)
+
+
+def built_in_manifests() -> tuple[ReadWorkflowManifest, ...]:
+    node = {"name": "node_id", "title": "节点"}
+    period = {
+        "name": "period",
+        "title": "时间范围",
+        "choices": ["today", "week"],
+        "default": "week",
+    }
+    hardware = {
+        "id": "hardware",
+        "capability": "vega.hardware.general",
+        "arguments": {"node_id": {"source": "parameter", "name": "node_id"}},
+    }
+    usage = {
+        "id": "usage",
+        "capability": "lyra.usage.mine",
+        "arguments": {
+            "node_id": {"source": "parameter", "name": "node_id"},
+            "period": {"source": "parameter", "name": "period"},
+        },
+    }
+    reservations = {
+        "id": "reservations",
+        "capability": "nova.reservations.mine",
+        "arguments": {"limit": {"source": "constant", "value": 10}},
+    }
+    return (
+        ReadWorkflowManifest.model_validate(
+            {
+                "plugin_id": "plugin.aris.node_status",
+                "name": "GPU 状态",
+                "description": "直接查看所选节点的 GPU 状态；不调用模型，不修改预约。",
+                "version": "1.0.0",
+                "permissions": ["vega.hardware.general"],
+                "provided_tools": ["plugin.aris.node_status.run"],
+                "parameters": [node],
+                "steps": [hardware],
+                "max_calls": 1,
+            }
+        ),
+        ReadWorkflowManifest.model_validate(
+            {
+                "plugin_id": "plugin.aris.personal_overview",
+                "name": "个人概览",
+                "description": "查看所选节点的 GPU、本人已记录用量和本人的近期预约；不调用模型。",
+                "version": "1.0.0",
+                "permissions": [
+                    "vega.hardware.general",
+                    "lyra.usage.mine",
+                    "nova.reservations.mine",
+                ],
+                "provided_tools": ["plugin.aris.personal_overview.run"],
+                "parameters": [node, period],
+                "steps": [hardware, usage, reservations],
+                "max_calls": 3,
+            }
+        ),
+    )
+
+
+def build_builtin_host(runtime: FunctionalReadRuntime) -> ReadWorkflowHost:
+    host = ReadWorkflowHost(runtime, approved_capabilities=_GRANTS)
+    roles: tuple[RoleId, ...] = ("vega", "lyra", "nova")
+    available = {tool.name for role in roles for tool in runtime.manifest(role).tools}
+    for manifest in built_in_manifests():
+        if set(manifest.permissions) <= available:
+            host.install(manifest, approved_permissions=frozenset(manifest.permissions))
+    return host
