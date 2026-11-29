@@ -28,7 +28,7 @@ class ModelReservationHandoff(ModelContract):
 def captured_proposals(
     run: ModelRunView,
 ) -> tuple[tuple[ModelReservationSuggestion, LabeledReservationChangePreview], ...]:
-    if run.state != "completed":
+    if run.state != "completed" or run.purpose != "resources":
         return ()
     result = []
     for source in run.evidence:

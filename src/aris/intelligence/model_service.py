@@ -22,7 +22,7 @@ from aris.core.time import utc
 from aris.intelligence.chatgpt_local import ChatGPTLocal
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.credential_vault import PrivateModelVault
-from aris.intelligence.model_evidence import ModelReadEvidence, ModelRunDetails
+from aris.intelligence.model_evidence import ConversationPurpose, ModelReadEvidence, ModelRunDetails
 from aris.intelligence.model_records import (
     ModelConnectionRow,
     ModelConversationRow,
@@ -330,6 +330,7 @@ class ModelWorkspaceService:
 
     @staticmethod
     def run_view(row: ModelRunRow) -> ModelRunView:
+        details = ModelRunDetails.model_validate_json(row.result_details)
         return ModelRunView.model_validate(
             {
                 "id": row.id,
@@ -338,7 +339,8 @@ class ModelWorkspaceService:
                 "turn_index": row.turn_index,
                 "context_turns": row.context_turns,
                 "context_omitted": row.context_omitted,
-                "evidence": ModelRunDetails.model_validate_json(row.result_details).evidence,
+                "evidence": details.evidence,
+                "purpose": details.purpose,
                 "state": row.state,
                 "prompt": row.prompt,
                 "answer": row.answer,
@@ -419,7 +421,17 @@ class ModelWorkspaceService:
                 runs=tuple(self.run_view(run) for run in reversed(rows[:4])),
                 before_turn=rows[3].turn_index if len(rows) > 4 else None,
                 can_continue=can_continue,
+                purpose=self.conversation_purpose(repo, owner, identifier),
             )
+
+    @staticmethod
+    def conversation_purpose(
+        repo: ModelRepository, owner: UUID, identifier: UUID
+    ) -> ConversationPurpose:
+        details = repo.conversation_details(owner, identifier)
+        if details is None:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Conversation purpose is unavailable", 503)
+        return ModelRunDetails.model_validate_json(details).purpose
 
     @staticmethod
     def usable(row: ModelConnectionRow | None, owner: UUID) -> ModelConnectionRow:
@@ -454,6 +466,7 @@ class ModelWorkspaceService:
                 connection = self.usable(repo.connection(request.connection_id), owner)
                 now = self.clock()
                 if request.conversation_id is None:
+                    purpose = request.purpose or "resources"
                     conversation = ModelConversationRow(
                         id=str(uuid4()),
                         owner_id=str(owner),
@@ -473,6 +486,13 @@ class ModelWorkspaceService:
                     if existing is None:
                         raise DomainError("NOT_FOUND", "Conversation was not found", 404)
                     conversation = existing
+                    purpose = self.conversation_purpose(repo, owner, request.conversation_id)
+                    if request.purpose is not None and request.purpose != purpose:
+                        raise DomainError(
+                            "MODEL_CONVERSATION_CHANGED",
+                            "Start a new conversation to change its purpose",
+                            409,
+                        )
                     if (
                         conversation.connection_id != connection.id
                         or conversation.connection_boundary != self.connection_boundary(connection)
@@ -511,6 +531,9 @@ class ModelWorkspaceService:
                     input_fingerprint=digest,
                     prompt=request.prompt,
                     answer="",
+                    result_details=ModelRunDetails(purpose=purpose).model_dump_json(
+                        exclude_defaults=True
+                    ),
                     state="pending",
                     created_at=now,
                 )
@@ -697,8 +720,14 @@ class ModelWorkspaceService:
             if row is None or row.state != "running":
                 raise DomainError("CONFLICT", "This model question has stopped", 409)
             details = ModelRunDetails.model_validate_json(row.result_details)
-            updated = ModelRunDetails(evidence=(*details.evidence, evidence))
-            row.result_details = updated.model_dump_json()
+            if details.purpose != "resources":
+                raise DomainError(
+                    "TOOL_NOT_ALLOWED", "General conversations cannot use resource tools", 403
+                )
+            updated = ModelRunDetails(
+                purpose=details.purpose, evidence=(*details.evidence, evidence)
+            )
+            row.result_details = updated.model_dump_json(exclude_defaults=True)
 
     def finish_run(
         self,

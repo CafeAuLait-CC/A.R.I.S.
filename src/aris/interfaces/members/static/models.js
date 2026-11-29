@@ -26,6 +26,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
   function controls() {
     $('models-send').disabled = busy || active(run) || !canContinue || !connections.some(item => item.enabled);
     $('models-connection').disabled = busy || active(run) || Boolean(conversation);
+    $('models-purpose').disabled = busy || active(run) || Boolean(conversation);
     $('models-question').disabled = busy || active(run) || !canContinue;
     for (const id of ['models-conversation', 'models-new-chat', 'models-more-chats', 'models-older-turns']) $(id).disabled = busy || active(run);
     document.querySelectorAll('[data-model-proposal]').forEach(node => node.disabled = busy || active(run) || held());
@@ -40,6 +41,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     version++; visible = false; busy = saving = false; run = null; connections = [];
     editId = null; proposed = null; pendingAsk = null; recent = []; clearTimer(); chatgpt.clear();
     conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
+    $('models-purpose').value = 'resources';
     renderConversationList(); renderThread();
     $('models-key').value = ''; $('models-question').value = '';
     $('models-fixed-links').hidden = true;
@@ -97,7 +99,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     $('models-thread').hidden = !conversation;
     $('models-thread-title').textContent = conversation?.title || '';
     $('models-older-turns').hidden = !olderTurn;
-    $('models-conversation-note').textContent = !conversation ? '新对话可选择模型；对话内容仅本人可见。' : !canContinue ? '模型连接已改变或不可用，请开始新对话。' : '已固定此对话的模型；仅发送近期最多 16 轮已完成问答。硬件等实时状态会重新查询。';
+    const general = $('models-purpose').value === 'chat';
+    $('models-conversation-note').textContent = !canContinue ? '此对话无法继续，请开始新对话。' : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。';
     $('models-messages').replaceChildren(...turns.map(item => {
       const node = element('article', undefined, 'model-turn');
       node.append(element('h3', '你'), element('div', item.prompt, 'model-prompt'));
@@ -116,6 +119,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
   const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估'};
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
   function appendSources(node, item) {
+    if (item.purpose === 'chat') return;
     const sources = element('details', undefined, 'model-sources');
     sources.append(element('summary', '读取来源 · ' + (item.evidence?.length || 0)));
     if (!item.evidence?.length) sources.append(element('p', '这次回答未保存工具来源；可能未调用查询工具。', 'muted small'));
@@ -186,6 +190,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     if (!conversations.some(item => item.id === conversation.id)) conversations.unshift(conversation);
     else conversations = conversations.map(item => item.id === conversation.id ? conversation : item);
     $('models-connection').value = value.connection_id;
+    $('models-purpose').value = value.purpose;
     renderConversationList(); renderThread();
   }
   async function loadConversation(id, older = false) {
@@ -193,6 +198,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     const value = await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})});
     if (!current(epoch)) return;
     conversation = value.conversation; canContinue = value.can_continue;
+    $('models-purpose').value = value.purpose;
     turns = older ? [...value.runs, ...turns] : value.runs;
     olderTurn = value.before_turn; run = turns.at(-1) || null; pendingAsk = null;
     $('models-question').value = ''; $('models-connection').value = conversation.connection_id;
@@ -303,6 +309,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
       const value = await call({ action: 'run', run_id: id });
       if (!current(epoch)) return;
       clearTimer(); conversation = null; turns = []; olderTurn = null; canContinue = true; run = value;
+      $('models-purpose').value = value.purpose;
       renderConversationList(); renderThread(); $('models-question').value = value.prompt;
       renderRun(); schedule();
     } catch (error) { if (current(epoch)) message(error.message, true); }
@@ -311,7 +318,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
     event.preventDefault(); if (busy || active(run)) return;
     const epoch = session().epoch, prompt = $('models-question').value.trim(), id = $('models-connection').value;
     if (!prompt || !id) return;
-    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {}) };
+    const purpose = $('models-purpose').value;
+    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {}) };
     busy = true; controls(); message('正在思考…', false, true);
     $('models-answer').hidden = true;
     try {
@@ -332,6 +340,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
   $('models-refresh').addEventListener('click', () => open().then(schedule).catch(error => message(error.message, true)));
   $('models-fixed-reservations').addEventListener('click', () => { if (!held()) openReservations(); });
   $('models-new-chat').addEventListener('click', newChat);
+  $('models-purpose').addEventListener('change', () => { pendingAsk = null; renderThread(); });
   $('models-conversation').addEventListener('change', () => chooseConversation($('models-conversation').value));
   $('models-older-turns').addEventListener('click', () => chooseConversation(conversation.id, true));
   $('models-more-chats').addEventListener('click', async () => {

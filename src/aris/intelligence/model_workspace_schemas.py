@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import Field, SecretStr, field_validator, model_validator
 
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
-from aris.intelligence.model_evidence import ModelReadEvidence
+from aris.intelligence.model_evidence import ConversationPurpose, ModelReadEvidence
 from aris.intelligence.model_schemas import ModelConnection, ModelContract, Protocol
 from aris.intelligence.model_usage import ModelBudget, ModelUsageGroup, ModelUsageTotals
 
@@ -59,6 +59,7 @@ class AskModel(ModelContract):
     prompt: str = Field(min_length=1, max_length=8192, repr=False)
     conversation_id: UUID | None = None
     expected_version: int | None = Field(default=None, ge=1, strict=True)
+    purpose: ConversationPurpose | None = None
 
     @model_validator(mode="after")
     def conversation_version(self) -> "AskModel":
@@ -89,6 +90,7 @@ class ModelRunView(ModelContract):
     context_turns: int = Field(default=0, ge=0, le=16)
     context_omitted: int = Field(default=0, ge=0)
     evidence: tuple[ModelReadEvidence, ...] = Field(default=(), max_length=8, repr=False)
+    purpose: ConversationPurpose = "resources"
 
 
 class ModelRunSummary(ModelContract):
@@ -117,6 +119,7 @@ class ModelConversationView(ModelContract):
     runs: tuple[ModelRunView, ...] = Field(max_length=4)
     before_turn: int | None = Field(default=None, ge=1)
     can_continue: bool
+    purpose: ConversationPurpose = "resources"
 
 
 class ModelUsageView(ModelContract):

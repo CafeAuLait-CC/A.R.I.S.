@@ -166,6 +166,17 @@ class ModelRepository:
         )
         return rows, total
 
+    def conversation_details(self, owner: UUID, identifier: UUID) -> str | None:
+        row = ModelRunRow
+        return self.session.scalar(
+            select(row.result_details).where(
+                row.owner_id == str(owner),
+                *self._namespace(row),
+                row.conversation_id == str(identifier),
+                row.turn_index == 1,
+            )
+        )
+
     def invocation(self, identifier: UUID) -> ModelInvocationRow | None:
         return self.session.scalar(
             select(ModelInvocationRow)

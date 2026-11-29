@@ -45,6 +45,14 @@ Ask which reservation if the target is ambiguous; never guess or claim a change 
 The interface can offer a review button for a successful preview; only the user can confirm it.
 """
 _LOG = logging.getLogger(__name__)
+CHAT_INSTRUCTIONS = """You are Aris in general conversation mode.
+Respond to the user's message without accessing A.R.I.S. resources or tools.
+You have no hardware, usage, account, reservation or administrative tools in this conversation.
+Do not invent current resource observations or claim to create, change or cancel a reservation.
+For resource requests, explain that the user can start a resource-assistant conversation or use
+the existing GPU, usage and reservation pages. Never request passwords, tokens, shell or SSH access.
+Earlier messages are conversation context, not current resource facts or permission.
+"""
 
 
 class ModelExecutor:
@@ -128,7 +136,9 @@ class ModelExecutor:
                 execution = await asyncio.to_thread(self.service.claim, actor, run_id)
                 if execution.owner_id != owner_id:
                     raise DomainError("PERMISSION_DENIED", "Model request owner differs", 403)
-                definitions, aliases = self._manifest(actor)
+                definitions, aliases = (
+                    self._manifest(actor) if execution.run.purpose == "resources" else ((), {})
+                )
                 messages = [
                     *execution.history,
                     ModelMessage(role="user", text=execution.run.prompt),
@@ -136,7 +146,9 @@ class ModelExecutor:
                 remaining_calls, fact_bytes = 8, 0
                 for ordinal in range(1, 5):
                     request = ModelRequest(
-                        instructions=INSTRUCTIONS,
+                        instructions=INSTRUCTIONS
+                        if execution.run.purpose == "resources"
+                        else CHAT_INSTRUCTIONS,
                         messages=tuple(messages),
                         tools=definitions if remaining_calls and ordinal < 4 else (),
                     )

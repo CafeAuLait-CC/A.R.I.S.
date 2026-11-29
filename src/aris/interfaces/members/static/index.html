@@ -103,6 +103,7 @@
       <nav id="models-fixed-links" class="model-fixed-links" aria-label="固定查询入口" hidden><span>也可以直接查询：</span><a href="#general">GPU 概览</a><button id="models-fixed-reservations" type="button" class="quiet">我的预约</button><a href="/internal/usage/ui">我的用量</a></nav>
       <div class="panel model-chat">
         <div class="model-conversation-picker"><label for="models-conversation">本人对话<select id="models-conversation"><option value="">新对话</option></select></label><button id="models-new-chat" type="button" class="quiet">新对话</button><button id="models-more-chats" type="button" class="quiet" hidden>更多对话</button></div>
+        <label for="models-purpose">对话用途<select id="models-purpose"><option value="resources">资源助手</option><option value="chat">通用对话 · 不使用资源工具</option></select></label>
         <section id="models-thread" aria-labelledby="models-thread-title" hidden><h2 id="models-thread-title"></h2><button id="models-older-turns" type="button" class="quiet" hidden>更早的消息</button><div id="models-messages" aria-live="polite"></div></section>
         <p id="models-conversation-note" class="muted small">新对话可选择模型；对话内容仅本人可见。</p>
         <form id="models-question-form"><label for="models-connection">模型连接<select id="models-connection"></select></label><label for="models-question">你的问题<textarea id="models-question" rows="4" maxlength="8192" required placeholder="例如：目前有哪些 GPU 空闲？"></textarea></label><div class="dialog-actions"><button id="models-send" type="submit">发送</button><button id="models-cancel" type="button" class="quiet" hidden>停止回答</button></div></form>
