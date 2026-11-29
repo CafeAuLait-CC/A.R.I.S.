@@ -116,6 +116,11 @@ def main(argv: list[str] | None = None) -> int:
                                 else ()
                             ),
                             *(
+                                ["identity.manage_node_reservations"]
+                                if config.members.node_reservation_access
+                                else []
+                            ),
+                            *(
                                 [
                                     "usage.prepare_report_correction",
                                     "usage.publish_report_correction",

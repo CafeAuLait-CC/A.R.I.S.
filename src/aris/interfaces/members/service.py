@@ -19,6 +19,7 @@ from aris.interfaces.commands.service import UserCommandSurface
 from aris.interfaces.identity.service import IdentityAdminSurface, IdentityRosterPage
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.general_hardware import GeneralNode, general_node
+from aris.interfaces.members.node_access import NodeReservationAccessPortal
 from aris.interfaces.members.report_corrections import ReportCorrectionPortal
 from aris.interfaces.members.retention_status import RetentionStatusReader, RetentionStatusView
 from aris.interfaces.usage.service import CalendarWindow, UsageHistorySurface, UTCWindow
@@ -79,6 +80,7 @@ class MemberPortalSurface:
         own_reservation_changes: bool = False,
         booking_rules: BasicReservationRules | None = None,
         report_corrections: ReportCorrectionPortal | None = None,
+        node_access: NodeReservationAccessPortal | None = None,
     ) -> None:
         self.members, self.authenticator, self.commands = members, authenticator, commands
         self.accounts = accounts
@@ -93,6 +95,9 @@ class MemberPortalSurface:
         if report_corrections is not None and report_corrections.login is not self.login:
             raise ValueError("Report correction login must match the member portal")
         self.report_corrections = report_corrections
+        if node_access is not None and node_access.login is not self.login:
+            raise ValueError("Node access login must match the member portal")
+        self.node_access = node_access
 
     def booking_access(self, user_id: UUID) -> MemberBookingAccess | None:
         """Current UI hints, with no grant and no promise a requested window is available."""

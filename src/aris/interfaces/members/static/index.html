@@ -48,6 +48,7 @@
         <div><h1 id="members-title">成员管理</h1><p>管理 Slack 成员登记、账户状态和 Linux 用户名映射。</p></div>
         <div class="members-actions">
           <button id="refresh-members" class="quiet" type="button">刷新名单</button>
+          <button id="manage-node-access" class="quiet" type="button" hidden>节点预约权限</button>
           <button id="add-member" type="button"><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加成员</button>
         </div>
       </header>
@@ -246,6 +247,15 @@
       <button id="stage-member" value="stage" type="submit" class="quiet">暂存到批量</button>
       <button id="save-member" value="save" type="submit">核对并保存</button>
     </div>
+  </form>
+</dialog>
+<dialog id="node-access-dialog" aria-labelledby="node-access-title">
+  <div class="dialog-header"><h2 id="node-access-title">节点预约权限</h2><button id="close-node-access" type="button" class="quiet">关闭</button></div>
+  <p class="muted small">分配新建和延长预约的节点。撤销后保留已有预约，本人仍可查看、取消或释放自己的旧预约。</p>
+  <p id="node-access-message" class="muted small" role="status" aria-live="polite"></p>
+  <form id="node-access-form">
+    <div class="table-scroll" tabindex="0"><table class="node-access-table"><thead id="node-access-head"></thead><tbody id="node-access-body"></tbody></table></div>
+    <div class="dialog-actions"><button id="cancel-node-access" type="button" class="quiet">取消</button><button id="save-node-access" type="submit" disabled>核对并保存</button></div>
   </form>
 </dialog>
 </body>

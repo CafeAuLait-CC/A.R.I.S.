@@ -42,6 +42,7 @@ async function page(layout,options={}) {
       if(control.defaults){parameters.role_policy_fingerprint='a'.repeat(64);Object.assign(parameters.changes[0],{login_username:null,active:null,role:null,previous_bindings:[]});}
       if(control.changeRole)Object.assign(parameters.changes[0],{role:'admin',previous_bindings:[]});
       if(control.changeReport)parameters.day='2026-11-22';
+      if(control.changeNode)parameters.changes[0].node_ids=[];
       return response({command_id:'fixture-command',request:{command:control.wrongCommand?'other.command':control.command,scope:control.scope || {type:'global',id:'*'},parameters},outcome:{command_id:'fixture-command',state:control.phase,proof:'f'.repeat(64)}});
     }
     if(path.endsWith('/confirm')){control.confirmed++;assert.equal(JSON.parse(request.body).proof,'f'.repeat(64));control.phase='queued';return response({outcome:{state:'queued'}});}
@@ -70,6 +71,15 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
+  for(const changeNode of [false,true]){
+    const p=await page(layout,{changeNode});
+    p.hooks.begin('identity.manage_node_reservations',{expected_revision:2,policy_fingerprint:'a'.repeat(64),changes:[{user_id:'member-id',node_ids:['node-a'],expected_fingerprint:'b'.repeat(64)}]},[],null,{title:'确认节点预约权限',lines:['Member：允许 node-a'],scope:{type:'global',id:'*'}});
+    assert.equal(p.control.submitted,0);
+    p.hooks.operate('confirm');await settle();
+    if(changeNode){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal,'changed node selection blocks confirmation');}
+    else {assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert.equal(p.$('review-status').textContent,'节点预约权限已保存。');}
+    checks++;
+  }
   for(const command of ['usage.publish_report_correction','usage.cancel_report_correction']){
     let refreshed=0;
     const p=await page(layout,{scope:{type:'node',id:'node-a'}});

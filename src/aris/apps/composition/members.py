@@ -42,6 +42,7 @@ from aris.interfaces.identity.service import IdentityAdminSurface, IdentityQuery
 from aris.interfaces.identity.slack_directory import SlackDirectoryClient, SlackDirectoryProvider
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries
 from aris.interfaces.members.live import dashboard_origin
+from aris.interfaces.members.node_access import NodeReservationAccessPortal
 from aris.interfaces.members.own_quota import OwnQuotaSurface
 from aris.interfaces.members.report_corrections import ReportCorrectionPortal
 from aris.interfaces.members.retention_status import RetentionStatusReader
@@ -73,6 +74,8 @@ from aris.modules.nova.commands import (
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.extension import ReservationExtensionService
+from aris.modules.nova.node_access_commands import ManageNodeReservationAccessCommand
+from aris.modules.nova.node_access_service import CAPABILITIES, NodeReservationAccessService
 from aris.modules.nova.report_correction_commands import (
     CancelReportCorrectionCommand,
     PrepareReportCorrectionCommand,
@@ -150,6 +153,7 @@ class MemberRuntimeConfig(AccessContract):
     workspace_overview: bool = Field(default=False, strict=True)
     own_reservation_changes: bool = Field(default=False, strict=True)
     booking: PortalBookingConfig | None = None
+    node_reservation_access: bool = Field(default=False, strict=True)
     policy_workspace: PortalPolicyConfig | None = None
     report_correction_plans: tuple[CoverageScheduleDefinition, ...] = Field(
         default=(), max_length=8
@@ -177,6 +181,8 @@ class MemberRuntimeConfig(AccessContract):
             raise ValueError("policy workspace must use this portal namespace and nodes")
         if self.booking is not None and not self.own_reservation_changes:
             raise ValueError("Portal booking requires the owner reservation interface")
+        if self.node_reservation_access and self.booking is None:
+            raise ValueError("Node access administration requires the shared booking runtime")
         if self.own_reservation_changes and not self.workspace_overview:
             raise ValueError("Reservation changes require the personal workspace overview")
         if (
@@ -261,6 +267,11 @@ def validate_member_configuration(
         raise ValueError(
             "Report preparation requires a 12-second command budget and 30-second lease"
         )
+    if config.node_reservation_access and (
+        config.worker_limits.transaction_timeout_ms < 16000
+        or config.worker_limits.lease_seconds < 30
+    ):
+        raise ValueError("Node access requires a 16-second command budget and 30-second lease")
     reserved = [
         settings.read_token,
         slack.bot_token,
@@ -312,7 +323,10 @@ def build_member_components(
     if live_preview_origin is not None:
         live_preview_origin = dashboard_origin(live_preview_origin)
     all_permissions = tuple(
-        sorted({permission for role in PORTAL_ROLES for permission in role.permissions})
+        sorted(
+            {permission for role in PORTAL_ROLES for permission in role.permissions}
+            | (set(CAPABILITIES) if config.node_reservation_access else set())
+        )
     )
     administration = AccessAdministrationService(
         sessions,
@@ -396,6 +410,11 @@ def build_member_components(
     if policy is not None:
         definitions.extend(policy.commands)
     correction_portal = None
+    node_access = None
+    if config.node_reservation_access:
+        node_service = NodeReservationAccessService(administration, config.node_ids)
+        definitions.append(ManageNodeReservationAccessCommand(node_service))
+        node_access = NodeReservationAccessPortal(login, node_service)
     if config.report_correction_plans:
         correction_work = ReportCorrectionWorkService(
             ReportCorrectionSources(
@@ -511,6 +530,7 @@ def build_member_components(
         own_reservation_changes=config.own_reservation_changes,
         booking_rules=config.booking.rules if config.booking else None,
         report_corrections=correction_portal,
+        node_access=node_access,
         accounts=PasswordAccountService(
             sessions,
             login,
