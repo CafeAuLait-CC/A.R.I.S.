@@ -215,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
                             team=slack.team_id,
                             users=config.models.slack_assistant_user_ids,
                             portal_url=portal_url,
+                            accept_after=config.models.slack_direct_since,
                         ),
                         model_workspace.executor,
                         slack,

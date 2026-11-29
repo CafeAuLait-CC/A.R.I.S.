@@ -5,7 +5,8 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -48,7 +49,13 @@ class DirectDelivery:
 
 class DirectService:
     def __init__(
-        self, models: ModelWorkspaceService, *, team: str, users: tuple[str, ...], portal_url: str
+        self,
+        models: ModelWorkspaceService,
+        *,
+        team: str,
+        users: tuple[str, ...],
+        portal_url: str,
+        accept_after: datetime | None = None,
     ) -> None:
         if (
             models.namespace.provider != "slack"
@@ -62,6 +69,9 @@ class DirectService:
             team,
             frozenset(users),
             portal_url,
+        )
+        self.accept_after = Decimal(
+            str(utc(accept_after or datetime(1970, 1, 1, tzinfo=UTC)).timestamp())
         )
 
     def actor(self, user: str, request: str) -> tuple[ExternalCommandActor, UUID]:
@@ -84,6 +94,8 @@ class DirectService:
     def receive(self, message: DirectMessage) -> bool:
         if message.team_id != self.team:
             raise DomainError("PERMISSION_DENIED", "Workspace differs", 403)
+        if Decimal(message.ts) < self.accept_after:
+            return False
         _, owner = self.actor(message.user_id, "dm-receive-" + digest(message.event_id))
         body = encode({"text": message.text, "ts": message.ts})
         fp = digest(encode(message.model_dump(mode="json")))

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import httpx
-from pydantic import Field, field_validator, model_validator
+from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from aris.core.access.schemas import AccessContract
 from aris.core.access.sessions import LoginSessionService
@@ -20,11 +20,14 @@ class ModelRuntimeConfig(AccessContract):
     private_directory: Path
     slack_assistant_user_ids: tuple[str, ...] = Field(default=(), max_length=16)
     slack_direct_messages: bool = False
+    slack_direct_since: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def direct_scope(self) -> "ModelRuntimeConfig":
         if self.slack_direct_messages and not self.slack_assistant_user_ids:
             raise ValueError("Direct messages require an explicit assistant user scope")
+        if self.slack_direct_messages and self.slack_direct_since is None:
+            raise ValueError("Direct messages require an explicit activation time")
         return self
 
     @field_validator("slack_assistant_user_ids")

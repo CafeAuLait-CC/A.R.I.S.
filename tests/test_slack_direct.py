@@ -4,6 +4,7 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from decimal import Decimal
 from threading import Condition
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -145,6 +146,9 @@ def control(s, action, *, version=None, **values):
 
 def test_direct_conversation_replays_only_own_text_and_controls_start_new_context(models):
     async def run(s):
+        s.service.accept_after = Decimal("1")
+        assert not receive(s, 0, "Before activation")
+        s.service.accept_after = Decimal("0")
         assert receive(s, 1)
         await drain(s)
         first = binding(s).conversation_id
