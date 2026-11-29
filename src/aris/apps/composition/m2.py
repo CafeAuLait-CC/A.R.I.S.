@@ -64,6 +64,7 @@ from aris.modules.nova.commands import (
     ReleaseReservationCommand,
 )
 from aris.modules.nova.extension import ReservationExtensionService
+from aris.modules.nova.maintenance_service import MaintenanceCalendarReader
 from aris.modules.nova.notifications import (
     ReservationNoticeTemplate,
     ReservationNotificationConsumer,
@@ -103,6 +104,7 @@ class M2RuntimeConfig(AccessContract):
     rules: BasicReservationRules | None = None
     enforcement_runtime: PolicyEnforcementRuntime | None = None
     maintenance: tuple[MaintenanceCoverage, ...] = ()
+    maintenance_calendar: bool = Field(default=False, strict=True)
     user_tokens: tuple[UserTokenBinding, ...] = Field(default=(), max_length=128, repr=False)
     slack_callbacks: bool = Field(default=False, strict=True)
     notification_delivery: bool = Field(default=False, strict=True)
@@ -277,7 +279,14 @@ def build_m2_components(
     clock = clock or (lambda: datetime.now(UTC))
     targets = VegaTargetService(sessions, settings, clock=clock)
     available = AvailabilityService(
-        sessions, targets, rules=config.rules, maintenance=config.maintenance, clock=clock
+        sessions,
+        targets,
+        rules=config.rules,
+        maintenance=config.maintenance,
+        clock=clock,
+        maintenance_reader=MaintenanceCalendarReader(config.namespace, clock=clock)
+        if config.maintenance_calendar
+        else None,
     )
     quota = formal_quota_admission(sessions, targets, config.enforcement_runtime, clock=clock)
     reservations = ReservationService(sessions, available, quota_admission=quota)

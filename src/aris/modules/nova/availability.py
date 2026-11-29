@@ -25,6 +25,12 @@ class GpuTargets(Protocol):
         ...
 
 
+class MaintenanceReader(Protocol):
+    def snapshot_in_transaction(
+        self, session: Session, gpu_uuid: str, node_id: str
+    ) -> MaintenanceCoverage | None: ...
+
+
 class AvailabilityService:
     """Read-only basic resource/window assessment, not permission or quota approval."""
 
@@ -35,10 +41,12 @@ class AvailabilityService:
         *,
         rules: BasicReservationRules | None = None,
         maintenance: Sequence[MaintenanceCoverage] = (),
+        maintenance_reader: MaintenanceReader | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.sessions, self.targets, self.rules = sessions, targets, rules
         self.clock = clock or (lambda: datetime.now(UTC))
+        self.maintenance_reader = maintenance_reader
         self._maintenance: dict[str, MaintenanceCoverage] = {}
         for snapshot in maintenance:
             if snapshot.gpu_uuid in self._maintenance:
@@ -55,7 +63,23 @@ class AvailabilityService:
         return self._assess_in_transaction(session, query)
 
     def maintenance_snapshot(self, gpu_uuid: str) -> MaintenanceCoverage | None:
+        """Explicit startup facts only; booking evidence uses the transactional method."""
         return self._maintenance.get(gpu_uuid)
+
+    def maintenance_snapshot_in_transaction(
+        self, session: Session, gpu_uuid: str, node_id: str
+    ) -> MaintenanceCoverage | None:
+        if self.maintenance_reader is not None:
+            value = self.maintenance_reader.snapshot_in_transaction(session, gpu_uuid, node_id)
+            if value is not None:
+                return value
+        return self._maintenance.get(gpu_uuid)
+
+    def require_current_write(self, session: Session) -> None:
+        if self.maintenance_reader is not None:
+            from aris.modules.nova.maintenance_service import require_current_calendar_write
+
+            require_current_calendar_write(session)
 
     def _assess_in_transaction(
         self,
@@ -117,7 +141,9 @@ class AvailabilityService:
                 return result("POLICY_REJECTED", "NOTICE_TOO_SHORT")
             if notice > self.rules.max_advance_seconds:
                 return result("POLICY_REJECTED", "TOO_FAR_AHEAD")
-            coverage = self._maintenance.get(query.gpu_uuid)
+            coverage = self.maintenance_snapshot_in_transaction(
+                session, query.gpu_uuid, resource.node_id
+            )
             if coverage is None:
                 return result("NOT_EVALUATED", "MAINTENANCE_UNCONFIGURED")
             if (

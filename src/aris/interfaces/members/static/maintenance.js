@@ -1,0 +1,79 @@
+"use strict";
+window.ARISMaintenanceCalendar = ({$,request,begin,session,held,localDateInput}) => {
+  let generation=0,context=null,busy=false;
+  const dialog=$('maintenance-dialog');
+  const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
+  const message=(text,error=false)=>{const item=$('maintenance-message');item.textContent=text;item.classList.toggle('error',error);item.setAttribute('role',error?'alert':'status');};
+  const active=token=>context && generation===token && context.epoch===session().epoch;
+  const stamp=value=>new Date(value).toLocaleString('zh-CN');
+  function controls(){
+    $('open-maintenance').hidden=!session().session?.maintenance_calendar_available;
+    $('open-maintenance').disabled=busy || held();
+    $('maintenance-node').disabled=busy || held();
+    for(const input of document.querySelectorAll('#maintenance-form input, #maintenance-form button'))input.disabled=busy || held() || !context?.data;
+    $('add-maintenance-window').disabled=busy || held() || !context?.data || context.rows.length>=32;
+  }
+  function clear(){generation++;context=null;busy=false;dialog.close();$('maintenance-form').hidden=true;$('maintenance-windows').replaceChildren();$('maintenance-current').replaceChildren();$('maintenance-history-content').replaceChildren();$('maintenance-history').hidden=true;$('maintenance-reviewed').checked=false;message('');controls();}
+  function addWindow(window=null){
+    if(!context || context.rows.length>=32)return;
+    const row=node('div',undefined,'maintenance-window'),start=node('input'),end=node('input'),remove=node('button','移除','quiet');
+    start.type=end.type='datetime-local';start.step=end.step='1';start.required=end.required=true;remove.type='button';
+    const a=node('label','维护开始'),b=node('label','维护结束');a.append(start);b.append(end);row.append(a,b,remove);
+    if(window){start.value=localDateInput(window.start_at);end.value=localDateInput(window.end_at);}
+    const value={row,start,end};context.rows.push(value);remove.addEventListener('click',()=>{context.rows=context.rows.filter(v=>v!==value);row.remove();$('maintenance-reviewed').checked=false;controls();});
+    $('maintenance-windows').append(row);controls();
+  }
+  function render(data){
+    const items=data.devices.map(d=>{
+      const item=node('p');item.append(node('strong','GPU '+d.index+' · '+d.model));
+      item.append(node('span',d.snapshot?' · '+(d.source==='saved'?'版本 '+d.reference.revision:'已确认配置')+' · '+stamp(d.snapshot.coverage.start_at)+' – '+stamp(d.snapshot.coverage.end_at):' · 尚未登记','muted small'));return item;
+    });$('maintenance-current').replaceChildren(...items);
+    const body=data.devices.map(d=>d.snapshot && JSON.stringify({coverage:d.snapshot.coverage,windows:d.snapshot.windows}));
+    const common=body.length && body[0] && body.every(v=>v===body[0])?data.devices[0].snapshot:null;
+    $('maintenance-start').value=common?localDateInput(common.coverage.start_at):'';$('maintenance-end').value=common?localDateInput(common.coverage.end_at):'';
+    context.rows=[];$('maintenance-windows').replaceChildren();for(const window of common?.windows || [])addWindow(window);
+    $('maintenance-reviewed').checked=false;$('maintenance-form').hidden=false;
+    $('maintenance-timezone').textContent='时间采用浏览器时区 '+Intl.DateTimeFormat().resolvedOptions().timeZone+'。';
+    const history=data.history.map(v=>node('p',stamp(v.published_at)+' · '+v.gpu_count+' 张 GPU','muted small'));
+    $('maintenance-history-content').replaceChildren(...history);$('maintenance-history').hidden=!history.length;
+    message(common?'核对后可以保存新的维护安排。':'各 GPU 的范围不同或尚未登记；请明确填写要共同应用的范围和时段。');controls();
+  }
+  async function load(){
+    if(held() || busy || !session().session?.maintenance_calendar_available)return;
+    const id=$('maintenance-node').value;if(!session().session.nodes.includes(id))return;
+    const token=++generation;context={epoch:session().epoch,node:id,data:null,rows:[]};busy=true;$('maintenance-form').hidden=true;$('maintenance-current').replaceChildren();$('maintenance-history').hidden=true;message('正在读取维护日历…');controls();
+    try{
+      const data=await request('/internal/members/general',{node_id:id},'POST',null,'application/vnd.aris.maintenance-calendar+json');
+      if(!active(token))return;
+      if(data.node_id!==id || !Array.isArray(data.devices) || !data.devices.length || data.devices.length>16 || new Set(data.devices.map(v=>v.gpu_uuid)).size!==data.devices.length)throw Error('节点设备已变化，请重新打开日历。');
+      if(data.devices.some(v=>(v.snapshot?.windows?.length || 0)>32))throw Error('原日历包含较多时段，需要先核对后再编辑。');
+      context.data=data;busy=false;render(data);
+    }catch(error){if(active(token))message(error.code==='PERMISSION_DENIED'?'当前账号无权管理维护日历，请刷新页面。':error.message || '维护日历暂不可用。',true);}
+    finally{if(active(token)){busy=false;controls();}}
+  }
+  function open(){
+    if(held() || busy || !session().session?.maintenance_calendar_available)return;
+    clear();$('maintenance-node').replaceChildren(...session().session.nodes.map(id=>new Option(id,id)));dialog.showModal();load();
+  }
+  function range(a,b){
+    const parse=input=>{const text=input.value.length===16?input.value+':00':input.value;const value=new Date(text);if(!text || !Number.isFinite(value.getTime()) || localDateInput(value)!==text)throw Error('请填写有效的本地日期和时间。');return value.toISOString().replace('.000Z','Z');};
+    const start_at=parse(a),end_at=parse(b);if(end_at<=start_at)throw Error('结束时间需要晚于开始时间。');return {start_at,end_at};
+  }
+  function save(event){
+    event.preventDefault();if(!context?.data || busy || held())return;
+    try{
+      if(!$('maintenance-reviewed').checked)throw Error('请先核对并勾选维护安排确认。');
+      const coverage=range($('maintenance-start'),$('maintenance-end'));
+      const windows=context.rows.map(v=>range(v.start,v.end)).sort((a,b)=>a.start_at.localeCompare(b.start_at));
+      for(let i=0;i<windows.length;i++)if(windows[i].start_at<coverage.start_at || windows[i].end_at>coverage.end_at || (i && windows[i].start_at<windows[i-1].end_at))throw Error('维护时段需要位于已核对范围内，且互不重叠。');
+      const parameters={node_id:context.node,targets:context.data.devices.map(v=>({gpu_uuid:v.gpu_uuid,expected:v.reference})),coverage,windows,confirmed_review:true};
+      const lines=[context.node+' · '+context.data.devices.length+' 张 GPU','已核对：'+stamp(coverage.start_at)+' – '+stamp(coverage.end_at),...windows.map(v=>'维护：'+stamp(v.start_at)+' – '+stamp(v.end_at)),windows.length?'覆盖范围内其他时段无已知维护。':'上述范围内无已知维护。','已有预约保持不变；保存后会显示与维护冲突的已有预约数量。'];
+      dialog.close();begin('maintenance.publish_calendar',parameters,[],null,{title:'确认维护日历',lines,scope:{type:'node',id:context.node},onSaved:async()=>clear()});
+    }catch(error){message(error.message,true);}
+  }
+  $('open-maintenance').addEventListener('click',open);$('maintenance-node').addEventListener('change',load);$('maintenance-form').addEventListener('submit',save);$('add-maintenance-window').addEventListener('click',()=>{addWindow();$('maintenance-reviewed').checked=false;});
+  $('maintenance-form').addEventListener('input',event=>{if(event.target!==$('maintenance-reviewed'))$('maintenance-reviewed').checked=false;});
+  for(const id of ['close-maintenance','cancel-maintenance'])$(id).addEventListener('click',clear);
+  dialog.addEventListener('cancel',event=>{event.preventDefault();clear();});
+  return {controls,clear,open};
+};

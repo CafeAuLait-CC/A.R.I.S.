@@ -42,6 +42,7 @@ from aris.interfaces.identity.service import IdentityAdminSurface, IdentityQuery
 from aris.interfaces.identity.slack_directory import SlackDirectoryClient, SlackDirectoryProvider
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries
 from aris.interfaces.members.live import dashboard_origin
+from aris.interfaces.members.maintenance import MaintenanceCalendarPortal
 from aris.interfaces.members.node_access import NodeReservationAccessPortal
 from aris.interfaces.members.own_quota import OwnQuotaSurface
 from aris.interfaces.members.report_corrections import ReportCorrectionPortal
@@ -74,6 +75,12 @@ from aris.modules.nova.commands import (
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.extension import ReservationExtensionService
+from aris.modules.nova.maintenance_commands import PublishMaintenanceCalendarCommand
+from aris.modules.nova.maintenance_schemas import MAINTENANCE_PERMISSION
+from aris.modules.nova.maintenance_service import (
+    MaintenanceCalendarReader,
+    MaintenanceCalendarService,
+)
 from aris.modules.nova.node_access_commands import ManageNodeReservationAccessCommand
 from aris.modules.nova.node_access_service import CAPABILITIES, NodeReservationAccessService
 from aris.modules.nova.report_correction_commands import (
@@ -103,6 +110,7 @@ PORTAL_ROLES = (
             "usage.read_all",
             "usage.read_general",
             "usage.correct_reports",
+            MAINTENANCE_PERMISSION,
         ),
     ),
     DefineRole(
@@ -154,6 +162,7 @@ class MemberRuntimeConfig(AccessContract):
     own_reservation_changes: bool = Field(default=False, strict=True)
     booking: PortalBookingConfig | None = None
     node_reservation_access: bool = Field(default=False, strict=True)
+    maintenance_administration: bool = Field(default=False, strict=True)
     policy_workspace: PortalPolicyConfig | None = None
     report_correction_plans: tuple[CoverageScheduleDefinition, ...] = Field(
         default=(), max_length=8
@@ -183,6 +192,10 @@ class MemberRuntimeConfig(AccessContract):
             raise ValueError("Portal booking requires the owner reservation interface")
         if self.node_reservation_access and self.booking is None:
             raise ValueError("Node access administration requires the shared booking runtime")
+        if self.maintenance_administration and (
+            self.booking is None or not self.booking.maintenance_calendar
+        ):
+            raise ValueError("Maintenance administration requires shared persistent calendar reads")
         if self.own_reservation_changes and not self.workspace_overview:
             raise ValueError("Reservation changes require the personal workspace overview")
         if (
@@ -272,6 +285,13 @@ def validate_member_configuration(
         or config.worker_limits.lease_seconds < 30
     ):
         raise ValueError("Node access requires a 16-second command budget and 30-second lease")
+    if config.maintenance_administration and (
+        config.worker_limits.transaction_timeout_ms < 12000
+        or config.worker_limits.lease_seconds < 30
+    ):
+        raise ValueError(
+            "Maintenance administration requires a 12-second budget and 30-second lease"
+        )
     reserved = [
         settings.read_token,
         slack.bot_token,
@@ -362,6 +382,9 @@ def build_member_components(
         targets,
         rules=config.booking.rules if config.booking else None,
         maintenance=config.booking.maintenance if config.booking else (),
+        maintenance_reader=MaintenanceCalendarReader(config.namespace, clock=clock)
+        if config.booking and config.booking.maintenance_calendar
+        else None,
         clock=clock,
     )
     quota = formal_quota_admission(
@@ -411,10 +434,23 @@ def build_member_components(
         definitions.extend(policy.commands)
     correction_portal = None
     node_access = None
+    maintenance = None
     if config.node_reservation_access:
         node_service = NodeReservationAccessService(administration, config.node_ids)
         definitions.append(ManageNodeReservationAccessCommand(node_service))
         node_access = NodeReservationAccessPortal(login, node_service)
+    if config.maintenance_administration:
+        assert config.booking is not None
+        calendar_service = MaintenanceCalendarService(
+            sessions,
+            config.namespace,
+            targets,
+            config.node_ids,
+            config.booking.maintenance,
+            clock=clock,
+        )
+        definitions.append(PublishMaintenanceCalendarCommand(calendar_service))
+        maintenance = MaintenanceCalendarPortal(login, calendar_service)
     if config.report_correction_plans:
         correction_work = ReportCorrectionWorkService(
             ReportCorrectionSources(
@@ -531,6 +567,7 @@ def build_member_components(
         booking_rules=config.booking.rules if config.booking else None,
         report_corrections=correction_portal,
         node_access=node_access,
+        maintenance=maintenance,
         accounts=PasswordAccountService(
             sessions,
             login,

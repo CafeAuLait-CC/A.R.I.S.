@@ -297,6 +297,13 @@ dialog::backdrop { background: #1926306b; }
 dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; margin: 0 0 0 auto; border-radius: var(--aris-radius) 0 0 var(--aris-radius); border-block: 0; border-right: 0; }
 #member-dialog { width: min(640px, calc(100% - 26px)); }
 #node-access-dialog { width: min(850px, calc(100% - 26px)); }
+#maintenance-dialog { width: min(800px, calc(100% - 26px)); }
+.maintenance-current { margin: 12px 0; padding: 10px 12px; background: var(--aris-canvas); border-radius: 7px; }
+.maintenance-current p + p { margin-top: 8px; }
+.maintenance-window { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 10px; margin-bottom: 10px; }
+.maintenance-ack { margin: 16px 0 10px; }
+#maintenance-history { margin-top: 16px; }
+@media (max-width: 600px) { .maintenance-window { grid-template-columns: minmax(0, 1fr); } }
 #node-access-dialog .table-scroll { max-width: 100%; overflow-x: auto; }
 .node-access-table { width: 100%; min-width: 580px; border-collapse: collapse; font-size: .875rem; }
 .node-access-table th, .node-access-table td { padding: 11px 12px; border-bottom: 1px solid var(--aris-border); text-align: left; vertical-align: top; }

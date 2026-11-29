@@ -121,6 +121,11 @@ def main(argv: list[str] | None = None) -> int:
                                 else []
                             ),
                             *(
+                                ["maintenance.publish_calendar"]
+                                if config.members.maintenance_administration
+                                else []
+                            ),
+                            *(
                                 [
                                     "usage.prepare_report_correction",
                                     "usage.publish_report_correction",

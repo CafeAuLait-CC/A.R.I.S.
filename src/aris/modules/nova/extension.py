@@ -150,6 +150,7 @@ class ReservationExtensionService:
             reference = repo.reference(str(request.reservation_id))
             if reference is None or reference[0] != str(execution.actor_id):
                 raise DomainError("NOT_FOUND", "Reservation is not available", 404)
+            self.availability.require_current_write(session)
             repo.lock_target(reference[1])
             row = repo.lock_reservation(str(request.reservation_id))
             if row is None or row.owner_id != str(execution.actor_id):
@@ -215,7 +216,10 @@ class ReservationExtensionService:
                 exclude_id=row.id,
             )
             self._before_end(old_end)
-            maintenance = self.availability.maintenance_snapshot(row.gpu_uuid)
+            assert final.resource is not None
+            maintenance = self.availability.maintenance_snapshot_in_transaction(
+                session, row.gpu_uuid, final.resource.node_id
+            )
             if maintenance is None or final.rules_fingerprint is None:
                 raise DomainError("NOT_EVALUATED", "Decision configuration changed", 503)
             maintenance_json = maintenance.model_dump(mode="json")

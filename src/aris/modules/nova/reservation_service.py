@@ -137,6 +137,7 @@ class ReservationService:
         self, session: Session, execution: CommandExecution, request: CreateReservation
     ) -> CreatedReservation:
         repo = ReservationRepository(session)
+        self.availability.require_current_write(session)
         repo.lock_target(request.gpu_uuid)
         self._authorize(session, execution, request.gpu_uuid)
         query = AvailabilityQuery(
@@ -191,7 +192,10 @@ class ReservationService:
             final.generated_at,
             exclude_id=reservation_id,
         )
-        maintenance = self.availability.maintenance_snapshot(request.gpu_uuid)
+        assert final.resource is not None
+        maintenance = self.availability.maintenance_snapshot_in_transaction(
+            session, request.gpu_uuid, final.resource.node_id
+        )
         if maintenance is None or final.rules_fingerprint is None:
             raise DomainError("NOT_EVALUATED", "Decision configuration changed", 503)
         maintenance_fingerprint = maintenance.fingerprint

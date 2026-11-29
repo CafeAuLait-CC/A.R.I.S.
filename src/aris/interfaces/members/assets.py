@@ -11,6 +11,7 @@ def script_dependencies() -> str:
     own = (Path(__file__).with_name("static") / "own-quota.js").read_text()
     reports = (Path(__file__).with_name("static") / "report-corrections.js").read_text()
     nodes = (Path(__file__).with_name("static") / "node-access.js").read_text()
+    maintenance = (Path(__file__).with_name("static") / "maintenance.js").read_text()
     return (
         own
         + "\n"
@@ -23,4 +24,6 @@ def script_dependencies() -> str:
         + reports
         + "\n"
         + nodes
+        + "\n"
+        + maintenance
     )

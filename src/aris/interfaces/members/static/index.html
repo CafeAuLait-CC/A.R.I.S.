@@ -109,6 +109,7 @@
         <div class="overview-actions">
           <button id="overview-quota" class="quiet" type="button" aria-controls="own-quota-detail" hidden>我的额度</button>
           <button id="overview-reservations" class="quiet" type="button" aria-controls="reservation-dialog" hidden>我的预约</button>
+          <button id="open-maintenance" class="quiet" type="button" aria-controls="maintenance-dialog" hidden>维护日历</button>
           <button id="refresh-general" class="quiet" type="button"><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-3.8-3a7.4 7.4 0 0 1 12.3-3L20 9M4 15l2.5 3a7.4 7.4 0 0 0 12.3-3"/></svg>刷新状态</button>
           <button id="overview-live-toggle" class="quiet" type="button" aria-pressed="false" hidden disabled>开启实时预览</button>
         </div>
@@ -248,6 +249,23 @@
       <button id="save-member" value="save" type="submit">核对并保存</button>
     </div>
   </form>
+</dialog>
+<dialog id="maintenance-dialog" aria-labelledby="maintenance-title">
+  <div class="dialog-header"><h2 id="maintenance-title">维护日历</h2><button id="close-maintenance" class="quiet" type="button">关闭</button></div>
+  <p class="muted small">明确登记已核对的时间范围。范围以外仍为尚未核对，不会自动延长。</p>
+  <label for="maintenance-node">节点<select id="maintenance-node"></select></label>
+  <p id="maintenance-message" class="muted small" role="status" aria-live="polite"></p>
+  <div id="maintenance-current" class="maintenance-current"></div>
+  <form id="maintenance-form" hidden>
+    <div class="profile-fields"><label for="maintenance-start">已核对范围开始<input id="maintenance-start" type="datetime-local" step="1" required></label><label for="maintenance-end">已核对范围结束<input id="maintenance-end" type="datetime-local" step="1" required></label></div>
+    <p id="maintenance-timezone" class="muted small"></p>
+    <h3>维护时段</h3><p class="muted small">只填写上述范围内的维护时段。没有时段表示已核对范围内无维护。</p>
+    <div id="maintenance-windows"></div><button id="add-maintenance-window" type="button" class="quiet">添加维护时段</button>
+    <label class="check maintenance-ack"><input id="maintenance-reviewed" type="checkbox" required>我已核对这个范围的维护安排，应用到该节点所列的全部 GPU。</label>
+    <p class="muted small">已有预约保持不变；新建及延长预约会核对新日历。保存不会操作 GPU 程序。</p>
+    <div class="dialog-actions"><button id="cancel-maintenance" class="quiet" type="button">取消</button><button id="save-maintenance" type="submit">Save Changes</button></div>
+  </form>
+  <details id="maintenance-history" hidden><summary>最近 10 次保存</summary><div id="maintenance-history-content"></div></details>
 </dialog>
 <dialog id="node-access-dialog" aria-labelledby="node-access-title">
   <div class="dialog-header"><h2 id="node-access-title">节点预约权限</h2><button id="close-node-access" type="button" class="quiet">关闭</button></div>

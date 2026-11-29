@@ -25,6 +25,7 @@ from aris.interfaces.commands.api import authorization, bounded_input
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.assets import script_dependencies
 from aris.interfaces.members.live import PREVIEW_MEDIA_TYPE, PreviewQuery, preview_stream
+from aris.interfaces.members.maintenance import MAINTENANCE_MEDIA_TYPE
 from aris.interfaces.members.node_access import NODE_ACCESS_MEDIA_TYPE
 from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE, OwnQuotaSurface
 from aris.interfaces.members.report_corrections import CORRECTION_MEDIA_TYPE
@@ -315,6 +316,8 @@ def build_router(
                 "report_correction_nodes": list(correction_nodes),
                 "node_reservation_access_available": surface.node_access is not None
                 and identity.role == "admin",
+                "maintenance_calendar_available": surface.maintenance is not None
+                and identity.role == "admin",
                 "reservation_history_available": reservations,
                 "reservation_actions": actions,
                 "reservation_booking": booking.model_dump(mode="json") if booking else None,
@@ -374,6 +377,23 @@ def build_router(
             return JSONResponse(
                 quota_result.model_dump(mode="json"),
                 media_type=OWN_QUOTA_MEDIA_TYPE,
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+            )
+        if request.headers.getlist("accept") == [MAINTENANCE_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if surface.maintenance is None:
+                raise DomainError("NOT_FOUND", "Maintenance calendar is not enabled", 404)
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected maintenance parameters", 422)
+            payload = await bounded_input(request, RootModel[dict[str, JsonValue]])
+            calendar_result = await run_in_threadpool(
+                surface.maintenance.read, raw, request.state.request_id, payload.root
+            )
+            return JSONResponse(
+                calendar_result.model_dump(mode="json"),
+                media_type=MAINTENANCE_MEDIA_TYPE,
                 headers={**PAGE_HEADERS, "Vary": "Accept"},
             )
         if request.headers.getlist("accept") == [NODE_ACCESS_MEDIA_TYPE]:

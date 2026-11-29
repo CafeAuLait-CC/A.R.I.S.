@@ -17,6 +17,7 @@ class PortalBookingConfig(AccessContract):
     maintenance: tuple[MaintenanceCoverage, ...] = Field(min_length=1, max_length=100)
     authority_ref: Path | None = Field(default=None, repr=False)
     enforcement_runtime: PolicyEnforcementRuntime | None = None
+    maintenance_calendar: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def distinct_targets(self) -> "PortalBookingConfig":
@@ -50,6 +51,7 @@ def validate_booking_authority(
     shared = load_m2_config(booking.authority_ref)
     if (
         shared.namespace != namespace
+        or shared.maintenance_calendar != booking.maintenance_calendar
         or shared.enforcement_runtime != booking.enforcement_runtime
         or shared.rules != booking.rules
         or {item.gpu_uuid: item.fingerprint for item in shared.maintenance}

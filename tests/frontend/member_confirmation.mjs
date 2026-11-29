@@ -43,6 +43,7 @@ async function page(layout,options={}) {
       if(control.changeRole)Object.assign(parameters.changes[0],{role:'admin',previous_bindings:[]});
       if(control.changeReport)parameters.day='2026-11-22';
       if(control.changeNode)parameters.changes[0].node_ids=[];
+      if(control.changeMaintenance)parameters.coverage.end_at='2026-11-30T00:00:00Z';
       return response({command_id:'fixture-command',request:{command:control.wrongCommand?'other.command':control.command,scope:control.scope || {type:'global',id:'*'},parameters},outcome:{command_id:'fixture-command',state:control.phase,proof:'f'.repeat(64)}});
     }
     if(path.endsWith('/confirm')){control.confirmed++;assert.equal(JSON.parse(request.body).proof,'f'.repeat(64));control.phase='queued';return response({outcome:{state:'queued'}});}
@@ -71,6 +72,15 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
+  for(const changeMaintenance of [false,true]){
+    let refreshed=0;
+    const p=await page(layout,{changeMaintenance,scope:{type:'node',id:'node-a'}});
+    p.hooks.begin('maintenance.publish_calendar',{node_id:'node-a',coverage:{start_at:'2026-11-19T00:00:00Z',end_at:'2026-11-26T00:00:00Z'},windows:[],targets:[]},[],null,{title:'确认维护日历',lines:['已有预约保持不变'],scope:{type:'node',id:'node-a'},onSaved:async()=>{refreshed++;}});
+    assert.equal(p.control.submitted,0);p.hooks.operate('confirm');await settle();
+    if(changeMaintenance){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);}
+    else{assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert.equal(refreshed,1);assert.equal(p.$('review-status').textContent,'维护日历已保存。');}
+    checks++;
+  }
   for(const changeNode of [false,true]){
     const p=await page(layout,{changeNode});
     p.hooks.begin('identity.manage_node_reservations',{expected_revision:2,policy_fingerprint:'a'.repeat(64),changes:[{user_id:'member-id',node_ids:['node-a'],expected_fingerprint:'b'.repeat(64)}]},[],null,{title:'确认节点预约权限',lines:['Member：允许 node-a'],scope:{type:'global',id:'*'}});
