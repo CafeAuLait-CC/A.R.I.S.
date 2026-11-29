@@ -11,6 +11,7 @@ from aris.core.notifications import models as notification_models  # noqa: F401
 from aris.core.relay import models as relay_models  # noqa: F401
 from aris.core.scheduler import models as scheduler_models  # noqa: F401
 from aris.intelligence import model_records  # noqa: F401
+from aris.interfaces.slack import direct_models  # noqa: F401
 from aris.interfaces.slack import models as slack_models  # noqa: F401
 from aris.modules.lyra import (
     build_lifecycle_models,  # noqa: F401

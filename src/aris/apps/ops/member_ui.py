@@ -33,6 +33,8 @@ from aris.interfaces.members.public import PublicPortalBoundary
 from aris.interfaces.slack.assistant import SlackAssistant
 from aris.interfaces.slack.client import SlackClient
 from aris.interfaces.slack.config import SlackSettings
+from aris.interfaces.slack.direct_runtime import DirectRuntime
+from aris.interfaces.slack.direct_service import DirectService
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
 
 
@@ -203,14 +205,31 @@ def main(argv: list[str] | None = None) -> int:
             if config.models.slack_assistant_user_ids:
                 if not slack.configured:
                     raise ValueError("Slack assistant requires configured Slack authentication")
+                portal_url = config.members.origin + (
+                    "/#models" if public else "/internal/members/ui#models"
+                )
+                direct = (
+                    DirectRuntime(
+                        DirectService(
+                            model_workspace.service,
+                            team=slack.team_id,
+                            users=config.models.slack_assistant_user_ids,
+                            portal_url=portal_url,
+                        ),
+                        model_workspace.executor,
+                        slack,
+                    )
+                    if config.models.slack_direct_messages
+                    else None
+                )
                 slack_assistant = SlackAssistant(
                     model_workspace.service,
                     model_workspace.executor,
                     SlackClient(slack),
                     team_id=slack.team_id,
                     user_ids=config.models.slack_assistant_user_ids,
-                    portal_url=config.members.origin
-                    + ("/#models" if public else "/internal/members/ui#models"),
+                    portal_url=portal_url,
+                    direct=direct,
                 )
         app: ASGIApp = create_app(
             settings,

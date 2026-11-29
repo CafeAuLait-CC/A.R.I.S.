@@ -18,6 +18,7 @@ from sqlalchemy import select, text
 from aris.core.access.schemas import ExternalSubject
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
+from aris.core.db import SCHEMA_REVISION
 from aris.intelligence.chatgpt_local import ChatGPTLocal
 from aris.intelligence.credential_vault import CredentialUnavailable, PrivateModelVault
 from aris.intelligence.functional import FunctionalReadRuntime, bind_read_tool
@@ -357,7 +358,7 @@ def test_model_read_tool_loop_uses_bound_actor_and_keeps_unknown_facts(models):
         with pytest.raises(RuntimeError, match="Captured model read evidence"):
             command.downgrade(Config("alembic.ini"), "0068")
         with m.service.sessions() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0069"
+            assert db.scalar(text("SELECT version_num FROM alembic_version")) == SCHEMA_REVISION
 
     asyncio.run(execute(m, run, respond, tools=(tool,)))
     assert len(calls) == 2 and read == [True]

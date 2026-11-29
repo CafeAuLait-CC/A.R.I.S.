@@ -214,8 +214,12 @@ def create_app(
         if model_workspace is not None:
             await model_workspace.executor.start()
         try:
+            if slack_assistant is not None and slack_assistant.direct is not None:
+                await slack_assistant.direct.start()
             yield
         finally:
+            if slack_assistant is not None and slack_assistant.direct is not None:
+                await slack_assistant.direct.close()
             if model_workspace is not None:
                 await model_workspace.close()
             engine.dispose()

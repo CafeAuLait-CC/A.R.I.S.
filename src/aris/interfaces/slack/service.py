@@ -19,6 +19,7 @@ from aris.interfaces.slack.assistant_contracts import assistant_command, assista
 from aris.interfaces.slack.assistant_relay import SlackAssistantRelay
 from aris.interfaces.slack.client import ModalPublisher, SlackClient, SlackDeliveryError
 from aris.interfaces.slack.config import SlackSettings
+from aris.interfaces.slack.direct_contracts import direct_interaction, direct_message
 from aris.interfaces.slack.home import (
     DETAILS_ACTION,
     details_view,
@@ -184,10 +185,10 @@ class SlackService:
         try:
             media_type = content_type.split(";", 1)[0].lower().strip()
             if media_type == "application/json":
-                if assistant_only:
-                    raise DomainError("NOT_FOUND", "Assistant callback was not found", 404)
                 payload = json_object(body)
                 if payload.get("type") == "url_verification":
+                    if assistant_only:
+                        raise DomainError("NOT_FOUND", "Assistant callback was not found", 404)
                     challenge = payload.get("challenge")
                     if not isinstance(challenge, str) or not 1 <= len(challenge) <= 512:
                         raise ValueError("invalid challenge")
@@ -196,6 +197,15 @@ class SlackService:
                 require_workspace(self.config, envelope.team_id)
                 if envelope.type != "event_callback":
                     raise ValueError("unsupported envelope")
+                if direct_message(payload):
+                    if self.assistant is not None:
+                        return self.assistant.direct_message(payload)
+                    if self.assistant_relay is not None:
+                        return self.assistant_relay.forward(
+                            body, timestamp, signature, "events", content_type=content_type
+                        )
+                if assistant_only:
+                    raise DomainError("NOT_FOUND", "Assistant callback was not found", 404)
                 event = envelope.event
                 home_user = (
                     event.user
@@ -219,6 +229,8 @@ class SlackService:
                 require_workspace(self.config, interaction.team.id)
                 if assistant_interaction(payload):
                     if self.assistant is not None:
+                        if direct_interaction(payload):
+                            return self.assistant.direct_control(payload)
                         return self.assistant.interact(interaction, payload, request_id)
                     if self.assistant_relay is not None:
                         return self.assistant_relay.forward(

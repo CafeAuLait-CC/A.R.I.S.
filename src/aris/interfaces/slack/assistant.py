@@ -1,6 +1,8 @@
 """Signed Slack users share the original owner-scoped, durable model service."""
 
 import asyncio
+import hashlib
+import json
 import logging
 import time
 from functools import partial
@@ -24,6 +26,13 @@ from aris.interfaces.slack.assistant_views import (
     waiting_view,
 )
 from aris.interfaces.slack.client import ModalPublisher, SlackDeliveryError
+from aris.interfaces.slack.direct_contracts import (
+    DIRECT_ACTION,
+    DIRECT_SELECT,
+    DirectControl,
+    DirectMessage,
+)
+from aris.interfaces.slack.direct_runtime import DirectRuntime
 from aris.interfaces.slack.schemas import Interaction, SlackReply, SlashCommand
 
 _LOG = logging.getLogger(__name__)
@@ -55,6 +64,7 @@ class SlackAssistant:
         team_id: str,
         user_ids: tuple[str, ...],
         portal_url: str,
+        direct: DirectRuntime | None = None,
     ) -> None:
         if (
             service is not executor.service
@@ -68,6 +78,79 @@ class SlackAssistant:
             )
         self.service, self.executor, self.publisher = service, executor, publisher
         self.team_id, self.user_ids, self.portal_url = team_id, frozenset(user_ids), portal_url
+        if direct is not None and (
+            direct.service.models is not service
+            or direct.executor is not executor
+            or direct.service.users != self.user_ids
+        ):
+            raise ValueError("Direct messages must share this assistant's explicit owner scope")
+        self.direct = direct
+
+    def direct_message(self, payload: dict[str, Any]) -> SlackReply:
+        if self.direct is None:
+            return SlackReply({"ok": True})
+        event = payload.get("event", {})
+        if event.get("user") not in self.user_ids or not str(event.get("text", "")).strip():
+            return SlackReply({"ok": True})
+        try:
+            message = DirectMessage(
+                team_id=payload["team_id"],
+                event_id=payload["event_id"],
+                user_id=event["user"],
+                channel_id=event["channel"],
+                text=event["text"],
+                ts=event["ts"],
+                thread_ts=event.get("thread_ts", ""),
+            )
+            self.direct.service.receive(message)
+        except DomainError as error:
+            if error.status not in {401, 403, 404}:
+                raise
+            return SlackReply({"ok": True})
+        except (ValueError, KeyError, TypeError):
+            return SlackReply({"ok": True})
+        return SlackReply({"ok": True}, after_ack=self.direct.wake)
+
+    def direct_control(self, payload: dict[str, Any]) -> SlackReply:
+        if self.direct is None:
+            return SlackReply({"ok": True})
+        try:
+            actions = payload["actions"]
+            if len(actions) != 1:
+                raise ValueError("one control is required")
+            action = actions[0]
+            raw = (
+                action["selected_option"]["value"]
+                if action["action_id"] == DIRECT_SELECT
+                else action["value"]
+            )
+            command = DirectControl.model_validate_json(raw)
+            expected_action = (
+                DIRECT_SELECT if command.action == "model" else DIRECT_ACTION + "." + command.action
+            )
+            if action["action_id"] != expected_action:
+                raise ValueError("control type differs")
+            channel = payload["container"]["channel_id"]
+            thread = payload.get("message", {}).get("thread_ts", "")
+            identity = json.dumps(
+                [channel, thread, payload["container"]["message_ts"], action["action_ts"], raw],
+                sort_keys=True,
+            )
+            self.direct.service.receive_control(
+                payload["team"]["id"],
+                payload["user"]["id"],
+                channel,
+                thread,
+                hashlib.sha256(identity.encode()).hexdigest(),
+                command,
+            )
+        except DomainError as error:
+            if error.status not in {401, 403, 404}:
+                raise
+            return SlackReply({"ok": True})
+        except (ValueError, KeyError, TypeError):
+            raise DomainError("VALIDATION_ERROR", "Invalid direct assistant control", 422) from None
+        return SlackReply({"ok": True}, after_ack=self.direct.wake)
 
     def actor(self, team: str, user: str, request_id: str) -> ExternalCommandActor:
         if team != self.team_id or user not in self.user_ids:

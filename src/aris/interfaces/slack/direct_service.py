@@ -1,0 +1,517 @@
+"""Durable direct replies use the same public owner-scoped model service as the portal."""
+
+import hashlib
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+from aris.core.access.schemas import ExternalSubject
+from aris.core.commands.budgets import transaction_budget
+from aris.core.commands.gateway_schemas import ExternalCommandActor
+from aris.core.contracts import DomainError
+from aris.core.notifications.schemas import NotificationDeliveryError, TransportReceipt
+from aris.core.time import utc
+from aris.intelligence.model_service import ModelWorkspaceService
+from aris.intelligence.model_workspace_schemas import AskModel, ModelConnectionView, ModelRunView
+from aris.interfaces.slack.direct_contracts import DirectControl, DirectMessage
+from aris.interfaces.slack.direct_models import DirectConversation, DirectInput, DirectOutput
+from aris.interfaces.slack.direct_repo import DirectRepository
+from aris.interfaces.slack.direct_views import reply_body
+
+
+def encode(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class DirectWork:
+    identifier: UUID
+    actor: ExternalCommandActor
+    owner: UUID
+    request: AskModel
+
+
+@dataclass(frozen=True)
+class DirectDelivery:
+    identifier: UUID
+    channel: str
+    body: dict[str, Any]
+
+
+class DirectService:
+    def __init__(
+        self, models: ModelWorkspaceService, *, team: str, users: tuple[str, ...], portal_url: str
+    ) -> None:
+        if (
+            models.namespace.provider != "slack"
+            or models.namespace.namespace != team
+            or not users
+            or len(set(users)) != len(users)
+        ):
+            raise ValueError("Direct conversations require a matching explicit owner scope")
+        self.models, self.team, self.users, self.portal_url = (
+            models,
+            team,
+            frozenset(users),
+            portal_url,
+        )
+
+    def actor(self, user: str, request: str) -> tuple[ExternalCommandActor, UUID]:
+        if user not in self.users:
+            raise DomainError(
+                "PERMISSION_DENIED", "Direct assistant is not enabled for this user", 403
+            )
+        actor = ExternalCommandActor(
+            subject=ExternalSubject(provider="slack", namespace=self.team, external_id=user),
+            request_id=request,
+        )
+        return actor, self.models.current_owner(actor)
+
+    @contextmanager
+    def transaction(self) -> Iterator[DirectRepository]:
+        with self.models.sessions.begin() as session:
+            transaction_budget(session, 100, 1500, 6000)
+            yield DirectRepository(session, self.team)
+
+    def receive(self, message: DirectMessage) -> bool:
+        if message.team_id != self.team:
+            raise DomainError("PERMISSION_DENIED", "Workspace differs", 403)
+        _, owner = self.actor(message.user_id, "dm-receive-" + digest(message.event_id))
+        body = encode({"text": message.text, "ts": message.ts})
+        fp = digest(encode(message.model_dump(mode="json")))
+        with self.transaction() as repo:
+            repo.add(
+                DirectConversation,
+                {
+                    "id": str(uuid4()),
+                    "team_id": self.team,
+                    "user_id": message.user_id,
+                    "owner_id": str(owner),
+                    "channel_id": message.channel_id,
+                    "thread_ts": message.thread_ts,
+                    "connection_id": None,
+                    "conversation_id": None,
+                    "purpose": "resources",
+                    "version": 1,
+                    "created_at": self.models.clock(),
+                },
+            )
+            binding = repo.scope(message.user_id, message.channel_id, message.thread_ts)
+            assert binding is not None
+            if binding.owner_id != str(owner):
+                raise DomainError("PERMISSION_DENIED", "Direct conversation identity changed", 403)
+            return self._receive(repo, binding, "e:" + message.event_id, fp, body)
+
+    def receive_control(
+        self, team: str, user: str, channel: str, thread: str, external: str, control: DirectControl
+    ) -> bool:
+        if team != self.team:
+            raise DomainError("PERMISSION_DENIED", "Workspace differs", 403)
+        _, owner = self.actor(user, "dm-control-" + external[:64])
+        body = encode({"control": control.model_dump(mode="json", exclude_none=True)})
+        with self.transaction() as repo:
+            binding = repo.binding(str(control.binding_id))
+            if binding is None or (
+                binding.user_id,
+                binding.owner_id,
+                binding.channel_id,
+                binding.thread_ts,
+            ) != (user, str(owner), channel, thread):
+                raise DomainError("NOT_FOUND", "Direct conversation was not found", 404)
+            return self._receive(repo, binding, "i:" + external, digest(body), body)
+
+    def _receive(
+        self,
+        repo: DirectRepository,
+        binding: DirectConversation,
+        external: str,
+        fingerprint: str,
+        body: str,
+    ) -> bool:
+        old = repo.received(external)
+        if old is not None:
+            if old.fingerprint != fingerprint or old.binding_id != binding.id:
+                raise DomainError("CONFLICT", "Slack event identity differs", 409)
+            return False
+        if repo.backlog(binding.id) >= (32 if external.startswith("i:") else 16):
+            raise DomainError(
+                "MODEL_UNAVAILABLE", "Conversation has too many pending messages", 503
+            )
+        created = repo.add(
+            DirectInput,
+            {
+                "id": str(uuid4()),
+                "binding_id": binding.id,
+                "team_id": self.team,
+                "external_id": external,
+                "fingerprint": fingerprint,
+                "payload": body,
+                "model_request": "",
+                "run_id": None,
+                "state": "queued",
+                "created_at": self.models.clock(),
+            },
+        )
+        if not created:
+            existing = repo.received(external)
+            if (
+                existing is None
+                or existing.fingerprint != fingerprint
+                or existing.binding_id != binding.id
+            ):
+                raise DomainError("CONFLICT", "Slack event identity differs", 409)
+        return created
+
+    def _reply(
+        self,
+        repo: DirectRepository,
+        item: DirectInput,
+        binding: DirectConversation,
+        text: str,
+        *,
+        kind: str = "answer",
+        choices: tuple[ModelConnectionView, ...] = (),
+        run: ModelRunView | None = None,
+        label: str = "",
+    ) -> None:
+        body = encode(
+            reply_body(binding, text, self.portal_url, choices=choices, run=run, model_label=label)
+        )
+        # A stable input/kind identity is committed before any outbound request.
+        repo.add(
+            DirectOutput,
+            {
+                "id": str(uuid4()),
+                "input_id": item.id,
+                "kind": kind,
+                "body": body,
+                "fingerprint": digest(body),
+                "state": "ready",
+                "attempts": 0,
+                "available_at": self.models.clock(),
+                "message_ts": None,
+                "error_code": None,
+            },
+        )
+
+    def recover(self) -> int:
+        with self.transaction() as repo:
+            return repo.recover_outputs()
+
+    def next_work(self) -> DirectWork | bool | None:
+        with self.transaction() as repo:
+            item = repo.next_input()
+            if item is None:
+                return None
+            binding = repo.binding(item.binding_id)
+            assert binding is not None
+        identifier = UUID(item.id)
+        try:
+            actor, owner = self.actor(binding.user_id, "dm-input-" + item.id)
+            if str(owner) != binding.owner_id:
+                raise DomainError("PERMISSION_DENIED", "Direct conversation identity changed", 403)
+            connections = tuple(
+                c
+                for c in self.models.workspace(actor).connections
+                if c.enabled and (c.owned or c.shared)
+            )
+            payload = json.loads(item.payload)
+            if item.state == "prepared":
+                return DirectWork(
+                    identifier, actor, owner, AskModel.model_validate_json(item.model_request)
+                )
+            if "control" in payload:
+                self._control(
+                    identifier, DirectControl.model_validate(payload["control"]), connections
+                )
+                return True
+            with self.transaction() as repo:
+                item = repo.input(str(identifier))
+                assert item is not None
+                binding = repo.binding(item.binding_id)
+                assert binding is not None
+                if binding.connection_id is None and len(connections) == 1:
+                    binding.connection_id = str(connections[0].id)
+                    binding.version += 1
+                    if repo.earlier_waiting(item):
+                        # A portal connection may have become usable since the earlier
+                        # question. Wake that saved question before the newer one.
+                        return True
+                if binding.connection_id is None:
+                    if not connections:
+                        item.state = "finished"
+                        self._reply(
+                            repo,
+                            item,
+                            binding,
+                            "Connect a model in the Aris portal, then send your question again.",
+                        )
+                    else:
+                        item.state = "waiting_model"
+                        self._reply(
+                            repo,
+                            item,
+                            binding,
+                            (
+                                "Choose a model below. Your question is saved "
+                                "and will be answered after selection."
+                            ),
+                            kind="choose_model",
+                            choices=connections,
+                        )
+                    return True
+                connection = next(
+                    (c for c in connections if str(c.id) == binding.connection_id), None
+                )
+                if connection is None:
+                    binding.connection_id = None
+                    binding.conversation_id = None
+                    binding.version += 1
+                    item.state = "finished"
+                    self._reply(
+                        repo,
+                        item,
+                        binding,
+                        "This model is no longer available. Choose a model for a new conversation.",
+                        choices=connections,
+                    )
+                    return True
+                conversation = binding.conversation_id
+                connection_id = binding.connection_id
+                purpose = binding.purpose
+            version = None
+            if conversation is not None:
+                current = self.models.read_conversation(actor, UUID(conversation))
+                if not current.can_continue:
+                    raise DomainError("MODEL_CONVERSATION_CHANGED", "Start a new conversation", 409)
+                version = current.conversation.version
+            request = AskModel(
+                connection_id=UUID(connection_id),
+                client_request_id=identifier,
+                prompt=payload["text"],
+                purpose=purpose,
+                conversation_id=UUID(conversation) if conversation else None,
+                expected_version=version,
+            )
+            with self.transaction() as repo:
+                item = repo.input(str(identifier))
+                assert item is not None
+                item.model_request = request.model_dump_json()
+                item.state = "prepared"
+            return DirectWork(identifier, actor, owner, request)
+        except DomainError as error:
+            self.fail_input(identifier, error)
+            return True
+
+    def _control(
+        self, identifier: UUID, command: DirectControl, connections: tuple[ModelConnectionView, ...]
+    ) -> None:
+        with self.transaction() as repo:
+            item = repo.input(str(identifier))
+            assert item is not None
+            binding = repo.binding(item.binding_id)
+            assert binding is not None
+            item.state = "finished"
+            if binding.version != command.version:
+                self._reply(
+                    repo,
+                    item,
+                    binding,
+                    (
+                        "These controls are from an earlier conversation. "
+                        "Use the latest reply's controls."
+                    ),
+                )
+                return
+            choices: tuple[ModelConnectionView, ...] = ()
+            if command.action == "models":
+                binding.connection_id = None
+                binding.conversation_id = None
+                choices = connections
+                text = "Choose the model for your next conversation."
+                if not choices:
+                    text = "No model is available. Connect one in the Aris portal."
+            elif command.action == "model":
+                selected = next((c for c in connections if c.id == command.connection_id), None)
+                if selected is None:
+                    self._reply(
+                        repo,
+                        item,
+                        binding,
+                        "This model is unavailable. Choose from the current connections.",
+                        choices=connections,
+                    )
+                    return
+                binding.connection_id = str(selected.id)
+                binding.conversation_id = None
+                text = "Model selected: " + selected.label + ". You can keep chatting here."
+            elif command.action == "purpose" and command.purpose is not None:
+                binding.purpose = command.purpose
+                binding.conversation_id = None
+                text = (
+                    "New resource conversation started."
+                    if command.purpose == "resources"
+                    else "New general conversation started. Resource tools are disabled."
+                )
+            elif command.action == "new":
+                binding.conversation_id = None
+                text = "New conversation started. Previous conversations remain in the portal."
+            else:
+                raise DomainError("VALIDATION_ERROR", "Invalid direct assistant control", 422)
+            binding.version += 1
+            self._reply(repo, item, binding, text, choices=choices)
+
+    def bind_run(self, work: DirectWork, run: ModelRunView) -> None:
+        with self.transaction() as repo:
+            item = repo.input(str(work.identifier))
+            assert item is not None
+            binding = repo.binding(item.binding_id)
+            assert binding is not None
+            if (
+                binding.owner_id != str(work.owner)
+                or item.state != "prepared"
+                or item.model_request != work.request.model_dump_json()
+            ):
+                raise DomainError("CONFLICT", "Direct message binding changed", 409)
+            item.run_id = str(run.id)
+            binding.conversation_id = str(run.conversation_id)
+
+    def finish_input(self, work: DirectWork, run: ModelRunView) -> None:
+        owner = self.models.current_owner(work.actor)
+        if owner != work.owner:
+            raise DomainError("PERMISSION_DENIED", "Direct conversation identity changed", 403)
+        connection = next(
+            (c for c in self.models.workspace(work.actor).connections if c.id == run.connection_id),
+            None,
+        )
+        label = (connection.label + " · " + connection.model) if connection else "Previous model"
+        with self.transaction() as repo:
+            item = repo.input(str(work.identifier))
+            assert item is not None
+            binding = repo.binding(item.binding_id)
+            assert binding is not None
+            if item.state == "finished":
+                return
+            text = (
+                run.answer
+                if run.state == "completed"
+                else {
+                    "cancelled": "This answer was stopped. You can send another question.",
+                    "interrupted": (
+                        "This answer was interrupted by a service restart. "
+                        "It was not automatically sent again. Please resend your question."
+                    ),
+                }.get(
+                    run.state,
+                    (
+                        "This answer could not be completed. "
+                        "Check the model connection in the portal and try again."
+                    ),
+                )
+            )
+            self._reply(repo, item, binding, text, run=run, label=label)
+            item.state = "finished"
+
+    def fail_input(self, identifier: UUID, error: DomainError) -> None:
+        with self.transaction() as repo:
+            item = repo.input(str(identifier))
+            assert item is not None
+            binding = repo.binding(item.binding_id)
+            assert binding is not None
+            item.state = "finished"
+            if error.code in {"PERMISSION_DENIED", "NOT_FOUND"} or error.status == 401:
+                return
+            message = (
+                "This question could not start. "
+                "Check your connection in the portal, then try again."
+            )
+            if error.code == "MODEL_CONVERSATION_CHANGED":
+                message = "This conversation changed. Use New conversation below to continue."
+            elif error.code == "CONFLICT":
+                message = (
+                    "Another answer is running. Wait for it to finish or stop it "
+                    "in the portal, then send this question again."
+                )
+            self._reply(repo, item, binding, message)
+
+    def claim_delivery(self) -> DirectDelivery | None:
+        with self.transaction() as repo:
+            row = repo.next_output(self.models.clock())
+            if row is None:
+                return None
+            item = repo.input(row.input_id)
+            assert item is not None
+            binding = repo.binding(item.binding_id)
+            assert binding is not None
+            body = json.loads(row.body)
+            if (
+                digest(row.body) != row.fingerprint
+                or body.get("channel") != binding.channel_id
+                or body.get("thread_ts", "") != binding.thread_ts
+            ):
+                row.state = "failed"
+                row.error_code = "DELIVERY_CHANGED"
+                return None
+            row.state = "sending"
+            row.attempts += 1
+            return DirectDelivery(UUID(row.id), binding.channel_id, body)
+
+    def authorize_delivery(self, delivery: DirectDelivery) -> None:
+        with self.transaction() as repo:
+            row = repo.output(str(delivery.identifier))
+            assert row is not None
+            item = repo.input(row.input_id)
+            assert item is not None
+            binding = repo.binding(item.binding_id)
+            assert binding is not None
+        actor, owner = self.actor(binding.user_id, "dm-delivery-" + str(delivery.identifier))
+        if (
+            str(owner) != binding.owner_id
+            or row.state != "sending"
+            or digest(encode(delivery.body)) != row.fingerprint
+        ):
+            raise DomainError("PERMISSION_DENIED", "Direct delivery identity differs", 403)
+        if item.run_id is not None:
+            self.models.read_run(actor, UUID(item.run_id))
+
+    def finish_delivery(
+        self,
+        identifier: UUID,
+        receipt: TransportReceipt | None = None,
+        error: NotificationDeliveryError | None = None,
+    ) -> None:
+        with self.transaction() as repo:
+            row = repo.output(str(identifier))
+            if row is None or row.state != "sending":
+                return
+            if receipt is not None:
+                row.state = "delivered"
+                row.message_ts = receipt.message_ref
+                row.error_code = None
+            elif error is not None:
+                row.error_code = error.code
+                if error.outcome_unknown:
+                    row.state = "uncertain"
+                elif error.retryable and row.attempts < 5:
+                    row.state = "ready"
+                    row.available_at = self.models.clock() + timedelta(
+                        seconds=max(error.retry_after, min(60, 2**row.attempts))
+                    )
+                else:
+                    row.state = "failed"
+            else:
+                row.state = "failed"
+                row.error_code = "RECIPIENT_CHANGED"
+
+    def next_delivery_at(self) -> datetime | None:
+        with self.transaction() as repo:
+            value = repo.next_output_at()
+            return utc(value) if value is not None else None
