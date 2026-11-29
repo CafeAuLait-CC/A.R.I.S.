@@ -278,7 +278,10 @@ def week_retention_in_transaction(
         blockers.append("unsatisfied_daily_evidence_checks")
     if corrections.active_work_ids:
         blockers.append("report_corrections_in_progress")
-    if observations.late_arrivals:
+    frozen_days_complete = len(freezes) == len(corrections.report.days) and all(
+        day.outside_freeze == 0 for day in daily_arrivals
+    )
+    if observations.late_arrivals and not frozen_days_complete:
         blockers.append("late_arrivals_need_review")
     if all(consumer.consumer_id != config.consumer_id for consumer in consumers):
         blockers.append("missing_recording_consumer")
@@ -287,6 +290,14 @@ def week_retention_in_transaction(
     if any(day.outside_freeze for day in daily_arrivals):
         blockers.append("packets_outside_daily_freeze")
     received_before = period.end_at
+    if observations.late_arrivals and frozen_days_complete:
+        # A late receipt is safe only after every relevant packet is included
+        # in the exact original or explicitly selected revised day freeze.
+        # Receipt equality is included by the freeze's <= boundary; prefix
+        # retirement uses a strict < cutoff, hence the one-microsecond successor.
+        received_before = max(
+            received_before, *(freeze.read_at for freeze in freezes.values())
+        ) + timedelta(microseconds=1)
     if builds.builds_without_saved_windows:
         blockers.append("coverage_builds_without_saved_windows")
     if builds.truncated:

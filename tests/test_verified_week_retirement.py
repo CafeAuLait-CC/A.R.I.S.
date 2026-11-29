@@ -77,11 +77,12 @@ __all__ = [
 @pytest.fixture
 def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     state = on_time_weekly_recording
+    seed_received = NOW + timedelta(seconds=180)
 
     class SeedClock(datetime):
         @classmethod
         def now(cls, tz=None):
-            value = NOW + timedelta(seconds=180)
+            value = seed_received
             return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
 
     # The shared recording fixture starts at seq 3. Supply its explicitly excluded
@@ -103,6 +104,12 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     option = getattr(request, "param", 0)
     options = option if isinstance(option, dict) else {"extra": option}
     extra = options.get("extra", 0)
+    interleaved = options.get("interleaved", False)
+    edge = weekly_report_period(legacy.calendar, legacy.calendar.first_week).end_at
+    if interleaved:
+        assert extra == 0
+        extra = 3
+        seed_received = edge + timedelta(seconds=30)
     if extra:
         source = UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a")
         last = VegaUsageArchive(schedules.sessions).head(source).highest_committed_seq
@@ -113,15 +120,24 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
                     state[2][4],
                     heartbeat(
                         seq=last + 1 + offset,
-                        observed_at=(NOW + timedelta(seconds=170, microseconds=offset)).isoformat(),
-                        sent_at=(NOW + timedelta(seconds=180)).isoformat(),
+                        observed_at=(
+                            (edge + timedelta(seconds=(-30, 15, -15)[offset]))
+                            if interleaved
+                            else NOW + timedelta(seconds=170, microseconds=offset)
+                        ).isoformat(),
+                        sent_at=seed_received.isoformat(),
                     ),
                 )
                 assert response.status_code == 200, response.json()
             # Heartbeats alone do not move the last compute replay anchor.
-            idle = resource_batch(seq=last + extra + 1, observed_at=NOW + timedelta(seconds=175))
+            idle = resource_batch(
+                seq=last + extra + 1,
+                observed_at=(edge + timedelta(seconds=30))
+                if interleaved
+                else NOW + timedelta(seconds=175),
+            )
             idle["resources"]["compute"].update(reported_processes=0, gpus=[])
-            idle["sent_at"] = (NOW + timedelta(seconds=180)).isoformat()
+            idle["sent_at"] = seed_received.isoformat()
             response = put(state[2][4], idle)
             assert response.status_code == 200, response.json()
             extra += 1
@@ -189,7 +205,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
                     id=uuid4(),
                     expected_configuration_fingerprint=records.configuration.fingerprint,
                     previous=progress.latest,
-                    limit=8,
+                    limit=1 if interleaved else 8,
                 ),
             )
     maintenance = CompletedBuildMaintenance(schedules.sessions, clock=schedules.clock)
@@ -245,7 +261,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     batch = PayloadRetirementRequest(
         id=uuid4(),
         source=source,
-        before=period.end_at,
+        before=preview.payload_received_before or period.end_at,
         dependency_fingerprint=preview.maintenance_dependency_fingerprint,
         reports=reports,
     )
@@ -255,8 +271,9 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     return schedules, definition, incoming, archive, graph, clock, state[2][4], state[1]
 
 
+@pytest.mark.parametrize("verified_week", [0, {"interleaved": True}], indirect=True)
 def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
-    verified_week, settings, tmp_path, capsys, on_time_weekly_recording
+    verified_week, settings, tmp_path, capsys, on_time_weekly_recording, monkeypatch
 ):
     schedules, definition, incoming, archive, graph, clock, client, _ = verified_week
     original = schedules.verify_daily_week(CONTEXT, definition, incoming.week)
@@ -344,7 +361,7 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
     after_checks = preview_week_retention(schedules, definition, incoming.week)
     assert after_checks.successor_report_fingerprint == later.fingerprint
     assert after_checks.replay_protected_before_at > before_checks.replay_protected_before_at
-    assert after_checks.payload_received_before == after_checks.end_at
+    assert after_checks.payload_received_before >= after_checks.end_at
     assert schedules.verify_daily_week(CONTEXT, definition, incoming.week) == original
 
     # The fixture also has an independent original consumer. Advance it to the
@@ -392,6 +409,18 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
             ),
         )
     clock["now"] = report_clock
+    if incoming.batch.before > original.report.end_at:
+        # The later week's leading packet must itself reach its retention boundary.
+        clock["now"] = later.report.end_at + timedelta(days=7, minutes=6)
+        from aris.modules.vega import payload_retirement_service
+
+        class MaintenanceClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                value = clock["now"]
+                return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+        monkeypatch.setattr(payload_retirement_service, "datetime", MaintenanceClock)
 
     from aris.apps.composition.weekly_retention_workflow import WeeklyRetentionWorkflow
     from aris.modules.lyra.day_detail_models import DayDetailRetirementRow

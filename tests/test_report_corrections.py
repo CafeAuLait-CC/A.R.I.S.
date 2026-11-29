@@ -254,9 +254,9 @@ def test_preparation_and_confirmed_multi_day_publication_keep_original_and_usage
     assert retained.pending_corrections == 0 and retained.revised_days == (p.original.week,)
     assert retained.report_publication == selected.reference
     assert "packets_outside_daily_freeze" not in retained.blockers
-    # This fixture's packets arrived after the closed week, so that separate
-    # mixed-prefix condition must not be silently waived by a report revision.
-    assert "late_arrivals_need_review" in retained.blockers
+    assert retained.observations.late_arrivals > 0
+    assert "late_arrivals_need_review" not in retained.blockers
+    assert retained.payload_received_before > retained.end_at
     first_view = read()
     assert first_view.version.reference == selected.reference
     assert first_view.verified_usage_microseconds == selected.report.verified_usage_microseconds
@@ -280,6 +280,9 @@ def test_preparation_and_confirmed_multi_day_publication_keep_original_and_usage
     )
     selected = publish(p, "use_original_day", day=second_day)
     assert selected.revision == 3 and selected.report.days[0] == first_day
+    reverted = preview_week_retention(p.schedules, p.definition, p.original.week)
+    assert "packets_outside_daily_freeze" in reverted.blockers
+    assert "late_arrivals_need_review" in reverted.blockers
     selected = publish(p, "use_original_week")
     assert selected.revision == 4 and not selected.selected_days
     assert selected.report == p.original.report
