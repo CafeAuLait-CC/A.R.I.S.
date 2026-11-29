@@ -1,8 +1,15 @@
 import hashlib
 import json
-from typing import Literal
+from typing import Any, Literal, cast
 
-from pydantic import AwareDatetime, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from aris.core.contracts import Contract
 from aris.modules.nova.schemas import ReservationWindow
@@ -28,6 +35,14 @@ class BasicReservationRules(AvailabilityContract):
     max_duration_seconds: int = Field(gt=0, le=366 * 86400, strict=True)
     min_notice_seconds: int = Field(ge=0, le=366 * 86400, strict=True)
     max_advance_seconds: int = Field(ge=0, le=366 * 86400, strict=True)
+    max_concurrent_gpus: int | None = Field(default=None, ge=1, le=128, strict=True)
+
+    @model_serializer(mode="wrap")
+    def configured_limits(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = cast(dict[str, Any], handler(self))
+        if self.max_concurrent_gpus is None:
+            data.pop("max_concurrent_gpus", None)
+        return data
 
     @model_validator(mode="after")
     def possible_notice(self) -> "BasicReservationRules":

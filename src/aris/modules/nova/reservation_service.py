@@ -18,6 +18,7 @@ from aris.core.time import utc
 from aris.modules.nova.availability import AvailabilityService
 from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
 from aris.modules.nova.models import Reservation, ReservationEvent
+from aris.modules.nova.owner_concurrency import require_owner_concurrency
 from aris.modules.nova.repo import ReservationRepository
 from aris.modules.nova.reservation_schemas import (
     CancelReservation,
@@ -138,6 +139,13 @@ class ReservationService:
         )
         first = self.availability.assess_in_transaction(session, query)
         self._require_available(first, execution.scope)
+        require_owner_concurrency(
+            repo,
+            execution.actor_id,
+            query,
+            first.rules_snapshot.max_concurrent_gpus if first.rules_snapshot else None,
+            first.generated_at,
+        )
         reservation_id = str(uuid4())
         reservation = Reservation(
             id=reservation_id,
@@ -160,6 +168,14 @@ class ReservationService:
             session, query, exclude_reservation_id=reservation_id
         )
         self._require_available(final, execution.scope)
+        owner_limit = require_owner_concurrency(
+            repo,
+            execution.actor_id,
+            query,
+            final.rules_snapshot.max_concurrent_gpus if final.rules_snapshot else None,
+            final.generated_at,
+            exclude_id=reservation_id,
+        )
         maintenance = self.availability.maintenance_snapshot(request.gpu_uuid)
         if maintenance is None or final.rules_fingerprint is None:
             raise DomainError("NOT_EVALUATED", "Decision configuration changed", 503)
@@ -186,6 +202,7 @@ class ReservationService:
                 assessment=final,
                 maintenance_snapshot=maintenance,
                 maintenance_fingerprint=maintenance_fingerprint,
+                owner_concurrency=owner_limit,
             )
         except ValidationError:
             raise DomainError(

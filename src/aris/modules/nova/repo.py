@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import and_, func, or_, select, text, true
 from sqlalchemy.orm import Session, aliased
 
+from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.modules.nova.availability_schemas import (
     CONFLICT_PREVIEW_LIMIT,
@@ -119,6 +120,42 @@ class ReservationRepository:
             )
         elif dialect != "sqlite":
             raise RuntimeError("unsupported reservation database")
+
+    def lock_owner(self, owner_id: str) -> None:
+        dialect = self.session.get_bind().dialect.name
+        if dialect == "postgresql":
+            if self.session.scalar(text("SHOW transaction_isolation")) != "read committed":
+                raise DomainError(
+                    "NOT_EVALUATED", "Owner reservation limits require READ COMMITTED", 503
+                )
+            lock_id = int.from_bytes(
+                hashlib.sha256(b"aris.nova.owner\x00" + owner_id.encode()).digest()[:8],
+                signed=True,
+            )
+            self.session.execute(
+                text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_id}
+            )
+        elif dialect != "sqlite":
+            raise RuntimeError("unsupported reservation database")
+
+    def owner_intervals(
+        self, owner_id: str, window: ReservationWindow, *, exclude_id: str | None = None
+    ) -> tuple[tuple[str, datetime, datetime], ...]:
+        rows = self.session.execute(
+            select(Reservation.gpu_uuid, Reservation.start_at, Reservation.end_at)
+            .where(
+                Reservation.owner_id == owner_id,
+                Reservation.status.in_(BLOCKING_STATUSES),
+                Reservation.start_at < window.end_at,
+                Reservation.end_at > window.start_at,
+                Reservation.id != exclude_id if exclude_id is not None else true(),
+            )
+            .order_by(Reservation.gpu_uuid, Reservation.start_at, Reservation.end_at)
+            .limit(4097)
+        ).all()
+        if len(rows) > 4096:
+            raise DomainError("NOT_EVALUATED", "Owner reservation interval budget exceeded", 503)
+        return tuple((row[0], utc(row[1]), utc(row[2])) for row in rows)
 
     def add(self, reservation: Reservation) -> None:
         self.session.add(reservation)

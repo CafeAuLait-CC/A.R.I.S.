@@ -75,6 +75,13 @@ def status_view(
             "cancelled": "Cancelled. No changes were made.",
             "failed": "The changes could not be saved. Please check the details and try again.",
         }[outcome.state]
+    if error_code == "CONCURRENT_GPU_LIMIT_REACHED" and (
+        outcome is None or outcome.state == "failed"
+    ):
+        message = (
+            "This would exceed your simultaneous GPU reservation limit across all nodes. "
+            "Choose fewer overlapping GPUs or a different time."
+        )
     actions = []
     if recovery or (outcome is not None and outcome.state == "awaiting_confirmation"):
         if outcome is not None and outcome.state == "queued":

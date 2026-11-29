@@ -1,8 +1,15 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from aris.core.time import utc
 from aris.modules.nova.availability_schemas import (
@@ -11,6 +18,7 @@ from aris.modules.nova.availability_schemas import (
     AvailabilityResult,
     MaintenanceCoverage,
 )
+from aris.modules.nova.owner_concurrency import OwnerConcurrencyEvidence
 from aris.modules.nova.schemas import ReservationStatus
 
 
@@ -53,6 +61,14 @@ class CreationEvidence(AvailabilityContract):
     assessment: AvailabilityResult
     maintenance_snapshot: MaintenanceCoverage
     maintenance_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    owner_concurrency: OwnerConcurrencyEvidence | None = None
+
+    @model_serializer(mode="wrap")
+    def optional_owner_limit(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = cast(dict[str, Any], handler(self))
+        if self.owner_concurrency is None:
+            data.pop("owner_concurrency", None)
+        return data
 
     @model_validator(mode="after")
     def coherent_creation(self) -> "CreationEvidence":
@@ -76,6 +92,18 @@ class CreationEvidence(AvailabilityContract):
                 for window in known.windows
             )
             or known.fingerprint != self.maintenance_fingerprint
+            or (
+                decision.rules_snapshot is not None
+                and decision.rules_snapshot.max_concurrent_gpus
+                != (self.owner_concurrency.maximum if self.owner_concurrency is not None else None)
+            )
+            or (
+                self.owner_concurrency is not None
+                and (
+                    self.owner_concurrency.query != decision.query
+                    or self.owner_concurrency.assessed_at != decision.generated_at
+                )
+            )
         ):
             raise ValueError("creation evidence does not match its reservation")
         return self

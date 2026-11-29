@@ -56,6 +56,7 @@ class MemberBookingAccess(AccessContract):
     max_duration_seconds: int
     min_notice_seconds: int
     max_advance_seconds: int
+    max_concurrent_gpus: int | None = None
 
 
 class MemberPortalSurface:

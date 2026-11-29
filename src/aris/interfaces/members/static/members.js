@@ -867,7 +867,7 @@
   function policySuccess(intent) {return {'policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.revoke_source_approval':'本人批准已撤销。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
   function failedMessage(code,intent) {
     if(intent?.command.startsWith('policy.'))return {CONFLICT:'策略或审核状态已变化，请刷新后重新核对。',PERMISSION_DENIED:'当前账号没有此项策略权限。',POLICY_REVIEW_INCOMPLETE:'当前审核样本或批准尚未满足要求。',POLICY_REVIEW_EXPIRED:'审核样本或批准已过期，请重新核对。',POLICY_NOT_SUPPORTED:'这类规则暂未接入试运行。',VALIDATION_ERROR:'部分策略参数无效，请核对后重试。'}[code] || '策略变更未能保存，请稍后重试。';
-    if(['reservation.create','reservation.extend'].includes(intent?.command))return {CONFLICT:'时段冲突或预约已变化，请重新核对。',PERMISSION_DENIED:'当前账号无权执行这项预约操作。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_FOUND:'设备或本人的预约已不可用。'}[code] || '预约未能保存，请稍后重试。';
+    if(['reservation.create','reservation.extend'].includes(intent?.command))return {CONFLICT:'时段冲突或预约已变化，请重新核对。',CONCURRENT_GPU_LIMIT_REACHED:'这会超过同时预约的 GPU 数量上限，请减少重叠预约或换个时段。',PERMISSION_DENIED:'当前账号无权执行这项预约操作。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_FOUND:'设备或本人的预约已不可用。'}[code] || '预约未能保存，请稍后重试。';
     if(intent?.command.startsWith('reservation.'))return code==='CONFLICT'?'预约状态或版本已变化，请刷新后重新核对。':code==='PERMISSION_DENIED'?'当前账号无权修改这笔预约。':code==='NOT_FOUND'?'这笔本人预约已不可用。':'预约未能保存，请刷新记录后重试。';
     if(intent?.command==='lyra.retry_week_retention')return code==='CONFLICT'?'整理状态已变化，请刷新后再试。':code==='PERMISSION_DENIED'?'当前账号无权恢复这项整理任务。':'暂时无法恢复整理任务，请稍后再试。';
     const known={CONFLICT:'The member directory changed. Reload the selected members before trying again.',PERMISSION_DENIED:'Your permission changed. Sign in with an authorized account.',VALIDATION_ERROR:'Some member details were rejected. Check the entries before trying again.',DEPENDENCY_UNAVAILABLE:'A required service was unavailable.'};
@@ -1083,7 +1083,8 @@
     $('booking-title').textContent=extending?'延长预约':'新建预约';
     for(const id of ['booking-target-field','booking-start-field','booking-purpose-field'])$(id).hidden=extending;
     $('booking-resource').hidden=!extending;$('check-booking').hidden=extending;
-    $('booking-timezone').textContent='时间采用浏览器时区 '+Intl.DateTimeFormat().resolvedOptions().timeZone+'。';
+    const maximum=state.session?.reservation_booking?.max_concurrent_gpus;
+    $('booking-timezone').textContent='时间采用浏览器时区 '+Intl.DateTimeFormat().resolvedOptions().timeZone+'。'+(maximum?' 每人最多同时预约 '+maximum+' 张 GPU（所有节点合计）。':'');
     $('booking-dialog').showModal();bookingControls();
   }
   async function openCreateBooking() {

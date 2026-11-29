@@ -15,6 +15,7 @@ from aris.core.time import utc
 from aris.modules.nova.availability import AvailabilityService
 from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
 from aris.modules.nova.models import Reservation, ReservationEvent
+from aris.modules.nova.owner_concurrency import require_owner_concurrency
 from aris.modules.nova.repo import ReservationRepository
 from aris.modules.nova.reservation_schemas import (
     CreationEvidence,
@@ -95,6 +96,10 @@ class ReservationExtensionService:
                 and evidence.reservation.start_at == utc(row.start_at)
                 and evidence.reservation.end_at <= utc(row.end_at)
                 and evidence.reservation.purpose == row.purpose
+                and (
+                    evidence.owner_concurrency is None
+                    or str(evidence.owner_concurrency.owner_id) == row.owner_id
+                )
             ):
                 return
         raise DomainError("DEPENDENCY_UNAVAILABLE", "Extension creation evidence is invalid", 503)
@@ -164,6 +169,14 @@ class ReservationExtensionService:
             )
             first = self.availability.assess_in_transaction(session, query)
             self._assessment(first, scope, row, request.new_end_at)
+            require_owner_concurrency(
+                repo,
+                execution.actor_id,
+                query,
+                first.rules_snapshot.max_concurrent_gpus if first.rules_snapshot else None,
+                first.generated_at,
+                exclude_id=row.id,
+            )
             row.end_at, row.updated_at = request.new_end_at, first.generated_at
             session.flush()
             self._personal_access(session, execution)
@@ -173,6 +186,14 @@ class ReservationExtensionService:
                 session, query, exclude_reservation_id=row.id
             )
             self._assessment(final, scope, row, request.new_end_at)
+            owner_limit = require_owner_concurrency(
+                repo,
+                execution.actor_id,
+                query,
+                final.rules_snapshot.max_concurrent_gpus if final.rules_snapshot else None,
+                final.generated_at,
+                exclude_id=row.id,
+            )
             self._before_end(old_end)
             maintenance = self.availability.maintenance_snapshot(row.gpu_uuid)
             if maintenance is None or final.rules_fingerprint is None:
@@ -216,6 +237,11 @@ class ReservationExtensionService:
                         "reason": request.reason,
                         "assessment": final.model_dump(mode="json"),
                         "maintenance_snapshot": maintenance_json,
+                        **(
+                            {"owner_concurrency": owner_limit.model_dump(mode="json")}
+                            if owner_limit is not None
+                            else {}
+                        ),
                         **change,
                     },
                 )
