@@ -325,6 +325,12 @@ class CoverageScheduleRepository:
         row = self.session.get(VerifiedDailyCoverageRevisionRow, (str(report_id), str(revision_id)))
         if row is None:
             return None
+        return self._decode_verified_revision(row)
+
+    @staticmethod
+    def _decode_verified_revision(
+        row: VerifiedDailyCoverageRevisionRow,
+    ) -> VerifiedDailyCoverageRevision:
         try:
             raw = row.canonical_revision
             if len(raw.encode()) > 262144:
@@ -334,11 +340,27 @@ class CoverageScheduleRepository:
                 result.original_report_id,
                 result.revision_id,
                 result.fingerprint,
-            ) != (report_id, revision_id, row.fingerprint):
+            ) != (UUID(row.original_report_id), UUID(row.revision_id), row.fingerprint):
                 raise ValueError("verified revision metadata differs")
             return result
         except (ValueError, TypeError, KeyError, RecursionError):
             raise inconsistent() from None
+
+    def verified_revisions(self, report_id: UUID) -> tuple[VerifiedDailyCoverageRevision, ...]:
+        row = VerifiedDailyCoverageRevisionRow
+        values = tuple(
+            self.session.scalars(
+                select(row)
+                .where(row.original_report_id == str(report_id))
+                .order_by(row.revision_id)
+                .limit(33)
+            )
+        )
+        if len(values) > 32:
+            raise DomainError(
+                "REPORT_CORRECTION_TOO_LARGE", "Correction source inventory exceeds its bound", 503
+            )
+        return tuple(self._decode_verified_revision(value) for value in values)
 
     def add_verified_revision(self, value: VerifiedDailyCoverageRevision) -> None:
         row = VerifiedDailyCoverageRevisionRow

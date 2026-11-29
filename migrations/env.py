@@ -25,6 +25,7 @@ from aris.modules.lyra import models as lyra_models  # noqa: F401
 from aris.modules.nova import (
     coverage_schedule_models,  # noqa: F401
     policy_enforcement_models,  # noqa: F401
+    report_correction_models,  # noqa: F401
     weekly_plan_models,  # noqa: F401
 )
 from aris.modules.nova import models as nova_models  # noqa: F401

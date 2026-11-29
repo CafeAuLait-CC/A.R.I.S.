@@ -51,6 +51,12 @@ from aris.modules.nova.coverage_schedule_schemas import (
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.policy_history_record_repo import PolicyHistoricalReviewRepository
 from aris.modules.nova.report_calendar import weekly_report_period
+from aris.modules.nova.report_correction_schemas import ReportVersionReference
+from aris.modules.nova.report_selection import (
+    ReportVersionRead,
+    SelectedCoverageReport,
+    select_report,
+)
 
 
 class DayDetailExternalReferences(AccessContract):
@@ -73,6 +79,7 @@ class WeeklyDailyUsageItem(AccessContract):
 
 
 class WeeklyDailyUsage(AccessContract):
+    version: ReportVersionRead | None = None
     id: UUID
     node_id: str
     scope: Literal["mine", "node"]
@@ -141,6 +148,7 @@ class HistoricalCoverageDayView(AccessContract):
 
 
 class WeeklyDailySources(AccessContract):
+    version: ReportVersionRead | None = None
     assessment_scope: Literal["saved_weekly_daily_sources"] = "saved_weekly_daily_sources"
     id: UUID
     node_id: str
@@ -156,6 +164,9 @@ class WeeklyCoverageDate(AccessContract):
 
 
 class WeeklyCoverageReportView(AccessContract):
+    plan_id: UUID | None = None
+    original: ReportVersionReference | None = None
+    version: ReportVersionRead | None = None
     id: UUID
     node_id: str
     scope: Literal["mine", "node"]
@@ -263,9 +274,11 @@ class CoverageScheduleReader:
         *,
         node_id: str,
         mode: Literal["mine", "node"],
+        version: ReportVersionRead | None = None,
     ) -> WeeklyCoverageReportView:
         result = self._published_report(session, actor, id, node_id=node_id, mode=mode)
-        report = result.report
+        selected = select_report(session, result, now=self.clock(), version=version)
+        report = selected.report
         durations = tuple(
             row for row in report.durations if mode == "node" or row.owner_id == actor.actor_id
         )
@@ -281,6 +294,9 @@ class CoverageScheduleReader:
         )
         self.require_report_in_transaction(session, actor, node_id, mode)
         return WeeklyCoverageReportView(
+            plan_id=result.schedule_id,
+            original=ReportVersionReference(id=result.id, fingerprint=result.fingerprint),
+            version=selected.version,
             id=id,
             node_id=node_id,
             scope=mode,
@@ -288,7 +304,7 @@ class CoverageScheduleReader:
             timezone=report.query.timezone,
             start_at=report.start_at,
             end_at=report.end_at,
-            saved_at=result.created_at,
+            saved_at=selected.saved_at,
             coverage=report.coverage,
             days=tuple(
                 WeeklyCoverageDate(day=source.day, coverage=source.coverage)
@@ -309,11 +325,14 @@ class CoverageScheduleReader:
         *,
         node_id: str,
         mode: Literal["mine", "node"],
+        version: ReportVersionRead | None = None,
     ) -> WeeklyDailySources:
         result = self._published_report(session, actor, id, node_id=node_id, mode=mode)
-        days = self._saved_days(session, actor, node_id, mode, result.report.days)
+        selected = select_report(session, result, now=self.clock(), version=version)
+        days = self._saved_days(session, actor, node_id, mode, selected.report.days)
         self.require_report_in_transaction(session, actor, node_id, mode)
         return WeeklyDailySources(
+            version=selected.version,
             id=id,
             node_id=node_id,
             scope=mode,
@@ -330,8 +349,10 @@ class CoverageScheduleReader:
         *,
         node_id: str,
         mode: Literal["mine", "node"],
+        version: ReportVersionRead | None = None,
     ) -> WeeklyDailyUsage:
         result = self._published_report(session, actor, id, node_id=node_id, mode=mode)
+        selected = select_report(session, result, now=self.clock(), version=version)
         windows = UsageWindowReader(
             self.sessions, personal_node_projection=self.include_node_for_personal, clock=self.clock
         )
@@ -339,12 +360,12 @@ class CoverageScheduleReader:
         summaries = SavedDailySummaryReader(windows).read_many_in_transaction(
             session,
             actor,
-            tuple(day.snapshot_id for day in result.report.days),
+            tuple(day.snapshot_id for day in selected.report.days),
             node_id=node_id,
             mode=mode,
         )
         days = []
-        for source in result.report.days:
+        for source in selected.report.days:
             value = summaries.get(source.snapshot_id)
             if value is not None and (
                 value.source_summary_fingerprint != source.rollup_fingerprint
@@ -373,6 +394,7 @@ class CoverageScheduleReader:
             )
         self.require_report_in_transaction(session, actor, node_id, mode)
         return WeeklyDailyUsage(
+            version=selected.version,
             id=id,
             node_id=node_id,
             scope=mode,
@@ -388,14 +410,16 @@ class CoverageScheduleReader:
         *,
         node_id: str,
         keep_completed_weeks: int,
+        version: ReportVersionRead | None = None,
     ) -> WeeklyDayRetentionPreview:
         result = self._published_report(session, actor, id, node_id=node_id, mode="node")
+        report = select_report(session, result, now=self.clock(), version=version).report
         view = DayRetentionPreviewService(self.sessions, clock=self.clock).read_in_transaction(
             session,
             actor,
             DayRetentionPreviewQuery(
                 node_id=node_id,
-                timezone=result.report.query.timezone,
+                timezone=report.query.timezone,
                 keep_completed_weeks=keep_completed_weeks,
                 days=tuple(
                     DayRetentionReference(
@@ -404,11 +428,11 @@ class CoverageScheduleReader:
                         expected_snapshot_fingerprint=day.snapshot_fingerprint,
                         expected_rollup_fingerprint=day.rollup_fingerprint,
                     )
-                    for day in result.report.days
+                    for day in report.days
                 ),
             ),
         )
-        ids = tuple(day.snapshot_id for day in result.report.days)
+        ids = tuple(day.snapshot_id for day in report.days)
         samples = PolicyHistoricalReviewRepository(session).snapshot_reference_counts(node_id, ids)
         weeks = CoverageScheduleRepository(session).snapshot_reference_counts(ids)
         self.require_report_in_transaction(session, actor, node_id, "node")
@@ -449,9 +473,9 @@ class CoverageScheduleReader:
         timezones = {status.definition.calendar.timezone for status in plans.values()}
         if len(timezones) != 1:
             raise DomainError("CONFLICT", "Node report calendars differ", 409)
-        reports: dict[str, DailyCoveragePeriodResult | CoveragePeriodResult | None] = dict.fromkeys(
-            node_ids
-        )
+        reports: dict[
+            str, DailyCoveragePeriodResult | CoveragePeriodResult | SelectedCoverageReport | None
+        ] = dict.fromkeys(node_ids)
         for node, status in plans.items():
             definition = status.definition
             if week < definition.calendar.first_week:
@@ -497,6 +521,9 @@ class CoverageScheduleReader:
                 if error.code != "NOT_FOUND":
                     raise
         try:
+            for node, result in reports.items():
+                if isinstance(result, DailyCoveragePeriodResult):
+                    reports[node] = select_report(session, result, now=self.clock())
             return combine_coverage_week(week, timezones.pop(), reports)
         except ValueError:
             raise DomainError(

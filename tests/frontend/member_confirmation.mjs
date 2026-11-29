@@ -41,7 +41,8 @@ async function page(layout,options={}) {
       if(control.changeDetails)parameters.profile.email='changed@example.test';
       if(control.defaults){parameters.role_policy_fingerprint='a'.repeat(64);Object.assign(parameters.changes[0],{login_username:null,active:null,role:null,previous_bindings:[]});}
       if(control.changeRole)Object.assign(parameters.changes[0],{role:'admin',previous_bindings:[]});
-      return response({command_id:'fixture-command',request:{command:control.wrongCommand?'other.command':control.command,scope:{type:'global',id:'*'},parameters},outcome:{command_id:'fixture-command',state:control.phase,proof:'f'.repeat(64)}});
+      if(control.changeReport)parameters.day='2026-11-22';
+      return response({command_id:'fixture-command',request:{command:control.wrongCommand?'other.command':control.command,scope:control.scope || {type:'global',id:'*'},parameters},outcome:{command_id:'fixture-command',state:control.phase,proof:'f'.repeat(64)}});
     }
     if(path.endsWith('/confirm')){control.confirmed++;assert.equal(JSON.parse(request.body).proof,'f'.repeat(64));control.phase='queued';return response({outcome:{state:'queued'}});}
     if(path.endsWith('/'+layout.cancel)){control.cancelled++;control.phase='cancelled';return response({outcome:{state:'cancelled'}});}
@@ -69,6 +70,26 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
+  {
+    let refreshed=0;
+    const p=await page(layout,{scope:{type:'node',id:'node-a'}});
+    p.hooks.begin('usage.publish_report_correction',{day:'2026-11-21',work_id:'fixture-work'},[],null,{title:'确认报告修订',lines:['保留原始结果'],scope:{type:'node',id:'node-a'},onSaved:async()=>{refreshed++;}});
+    assert.equal(p.control.submitted,0);
+    p.hooks.operate('confirm');await settle();
+    assert.equal(p.control.confirmed,1);
+    p.control.phase='succeeded';await p.tick();
+    assert.equal(refreshed,1);
+    assert.equal(p.$('review-status').textContent,'报告修订已保存。');
+    checks++;
+  }
+  {
+    const p=await page(layout,{scope:{type:'node',id:'node-a'},changeReport:true});
+    p.hooks.begin('usage.publish_report_correction',{day:'2026-11-21',work_id:'fixture-work'},[],null,{title:'确认报告修订',lines:[],scope:{type:'node',id:'node-a'}});
+    p.hooks.operate('confirm');await settle();
+    assert.equal(p.control.confirmed,0);
+    assert(p.hooks.state.intent.terminal,'a changed report target blocks confirmation');
+    checks++;
+  }
   assert(!layout.html.includes('id="account-remember"'));
   assert(!layout.source.includes("$('account-remember')"));
   assert(!layout.html.includes('Administrator migration'));

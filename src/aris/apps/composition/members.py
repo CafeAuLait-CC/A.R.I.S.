@@ -43,6 +43,7 @@ from aris.interfaces.identity.slack_directory import SlackDirectoryClient, Slack
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries
 from aris.interfaces.members.live import dashboard_origin
 from aris.interfaces.members.own_quota import OwnQuotaSurface
+from aris.interfaces.members.report_corrections import ReportCorrectionPortal
 from aris.interfaces.members.retention_status import RetentionStatusReader
 from aris.interfaces.members.service import MemberPortalSurface
 from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
@@ -70,7 +71,15 @@ from aris.modules.nova.commands import (
     ReleaseReservationCommand,
 )
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
+from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.extension import ReservationExtensionService
+from aris.modules.nova.report_correction_commands import (
+    PrepareReportCorrectionCommand,
+    PublishReportCorrectionCommand,
+)
+from aris.modules.nova.report_correction_sources import ReportCorrectionSources
+from aris.modules.nova.report_correction_work import ReportCorrectionWorkService
+from aris.modules.nova.report_publication_service import ReportPublicationService
 from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.nova.weekly_plan_reader import WeeklyPlanReader
 from aris.modules.vega.gpu_hardware_service import VegaGpuHardwareObservations
@@ -89,6 +98,7 @@ PORTAL_ROLES = (
             "usage.read_own",
             "usage.read_all",
             "usage.read_general",
+            "usage.correct_reports",
         ),
     ),
     DefineRole(
@@ -140,11 +150,22 @@ class MemberRuntimeConfig(AccessContract):
     own_reservation_changes: bool = Field(default=False, strict=True)
     booking: PortalBookingConfig | None = None
     policy_workspace: PortalPolicyConfig | None = None
+    report_correction_plans: tuple[CoverageScheduleDefinition, ...] = Field(
+        default=(), max_length=8
+    )
     retention_status: tuple[RetentionStatusBinding, ...] = Field(default=(), max_length=8)
     retention_retries: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
+        corrections = self.report_correction_plans
+        if len({plan.id for plan in corrections}) != len(corrections) or any(
+            not plan.daily_rollups
+            or plan.calendar.scope.id not in self.node_ids
+            or plan.id not in (*self.coverage_plan_ids, *self.historical_coverage_plan_ids)
+            for plan in corrections
+        ):
+            raise ValueError("Report corrections require configured readable daily node plans")
         if self.policy_workspace is not None and (
             self.policy_workspace.publication.review.namespace != self.namespace
             or any(
@@ -231,6 +252,13 @@ def validate_member_configuration(
     ):
         raise ValueError(
             "Formal quota requires a bounded 20-second worker budget and 45-second lease"
+        )
+    if config.report_correction_plans and (
+        config.worker_limits.transaction_timeout_ms < 12000
+        or config.worker_limits.lease_seconds < 30
+    ):
+        raise ValueError(
+            "Report preparation requires a 12-second command budget and 30-second lease"
         )
     reserved = [
         settings.read_token,
@@ -366,6 +394,22 @@ def build_member_components(
     )
     if policy is not None:
         definitions.extend(policy.commands)
+    correction_portal = None
+    if config.report_correction_plans:
+        correction_work = ReportCorrectionWorkService(
+            ReportCorrectionSources(
+                sessions, config.namespace, config.report_correction_plans, clock=clock
+            ),
+            enabled=True,
+        )
+        correction_publication = ReportPublicationService(correction_work)
+        definitions.extend(
+            (
+                PrepareReportCorrectionCommand(correction_work),
+                PublishReportCorrectionCommand(correction_publication),
+            )
+        )
+        correction_portal = ReportCorrectionPortal(login, correction_publication)
     commands = CommandService(
         sessions,
         definitions,
@@ -464,6 +508,7 @@ def build_member_components(
         else None,
         own_reservation_changes=config.own_reservation_changes,
         booking_rules=config.booking.rules if config.booking else None,
+        report_corrections=correction_portal,
         accounts=PasswordAccountService(
             sessions,
             login,

@@ -28,6 +28,7 @@ from aris.apps.composition.lyra_coverage import (
     LyraCoverageRuntimeConfig,
     build_lyra_coverage_components,
 )
+from aris.apps.composition.report_corrections import ReportCorrectionCoordinator
 from aris.apps.composition.verified_week_retention import (
     RetireVerifiedWeek,
     prepare_verified_week_batch,
@@ -45,6 +46,8 @@ from aris.apps.worker.current_coverage import (
     CurrentCoverageRunner,
     automatic_current_coverage_runner,
 )
+from aris.apps.worker.report_corrections import ReportCorrectionRunner
+from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
@@ -56,6 +59,8 @@ from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefiniti
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.report_calendar import weekly_report_period
+from aris.modules.nova.report_correction_sources import ReportCorrectionSources
+from aris.modules.nova.report_correction_work import ReportCorrectionWorkService
 from aris.modules.nova.weekly_coverage import weekly_coverage_target
 from aris.modules.vega.payload_retirement_schemas import PayloadRetirementContext
 
@@ -72,6 +77,10 @@ class WeeklyCoverageConfig(AccessContract):
     transaction_timeout_ms: int = Field(default=300000, ge=1000, le=300000, strict=True)
     weekly_digest_config: Path | None = None
     weekly_retention_config: Path | None = None
+    report_correction_namespace: IdentityNamespace | None = None
+    report_correction_plans: tuple[CoverageScheduleDefinition, ...] = Field(
+        default=(), max_length=8
+    )
 
     @model_validator(mode="after")
     def explicit_target(self) -> "WeeklyCoverageConfig":
@@ -89,6 +98,32 @@ class WeeklyCoverageConfig(AccessContract):
             self.plans
         ):
             raise ValueError("weekly coverage requires explicit unique plans")
+        if self.report_correction_namespace is not None and (
+            url.drivername != "postgresql+psycopg"
+            or not self.enabled
+            or not self.report_correction_plans
+        ):
+            raise ValueError(
+                "Report correction wakeups require an enabled PostgreSQL daily calendar"
+            )
+        sources = {
+            (plan.configuration.trace.agent_id, plan.calendar.scope.id)
+            for plan in self.plans
+            if plan.daily_rollups
+        }
+        if (
+            bool(self.report_correction_plans) != (self.report_correction_namespace is not None)
+            or len({plan.id for plan in self.report_correction_plans})
+            != len(self.report_correction_plans)
+            or any(
+                not plan.daily_rollups
+                or (plan.configuration.trace.agent_id, plan.calendar.scope.id) not in sources
+                for plan in self.report_correction_plans
+            )
+        ):
+            raise ValueError(
+                "Correction calendars require explicit unique current or historical node sources"
+            )
         return self
 
 
@@ -258,6 +293,7 @@ def run_periodic(
     digests: WeeklyDigestRunner | None = None,
     retentions: WeeklyRetentionRunner | None = None,
     current_coverage: CurrentCoverageRunner | None = None,
+    corrections: ReportCorrectionRunner | None = None,
 ) -> int:
     shutdown = Event()
     output_lock = Lock()
@@ -312,6 +348,7 @@ def run_periodic(
         + (digests is not None)
         + (retentions is not None)
         + (current_coverage is not None)
+        + (corrections is not None)
     ) as pool:
         workers = [pool.submit(run_plan, plan) for plan in config.plans]
         digest_worker = (
@@ -327,10 +364,18 @@ def run_periodic(
             if current_coverage is not None
             else None
         )
+        correction_worker = (
+            pool.submit(corrections.run, stopping, emit_side_effect) if corrections else None
+        )
         pending = set(workers)
         try:
             while pending and not stop_requested():
-                for companion in (digest_worker, retention_worker, coverage_worker):
+                for companion in (
+                    digest_worker,
+                    retention_worker,
+                    coverage_worker,
+                    correction_worker,
+                ):
                     if companion is not None and companion.done():
                         # A failed companion must not remain unnoticed while
                         # the report threads sleep until the next calendar day.
@@ -347,12 +392,16 @@ def run_periodic(
                 retentions.notify()
             if current_coverage is not None:
                 current_coverage.notify()
+            if corrections is not None:
+                corrections.notify()
         if digest_worker is not None:
             digest_worker.result()
         if retention_worker is not None:
             retention_worker.result()
         if coverage_worker is not None:
             coverage_worker.result()
+        if correction_worker is not None:
+            correction_worker.result()
     for worker in pending:
         needs_attention |= worker.result()
     return int(needs_attention)
@@ -768,6 +817,23 @@ def main(argv: list[str] | None = None) -> int:
                         current_config, schedules.sessions, config.database_url.get_secret_value()
                     )
                     if current_config is not None and current_config.enabled
+                    else None,
+                    ReportCorrectionRunner(
+                        ReportCorrectionCoordinator(
+                            ReportCorrectionWorkService(
+                                ReportCorrectionSources(
+                                    schedules.sessions,
+                                    config.report_correction_namespace,
+                                    config.report_correction_plans,
+                                    clock=schedules.clock,
+                                ),
+                                enabled=True,
+                            ),
+                            prefix_proofs_per_tick=config.prefix_proofs_per_tick,
+                        ),
+                        config.database_url.get_secret_value(),
+                    )
+                    if config.report_correction_namespace is not None
                     else None,
                 )
         while True:

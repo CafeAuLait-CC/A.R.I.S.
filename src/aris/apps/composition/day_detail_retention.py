@@ -19,6 +19,9 @@ from aris.modules.lyra.retention_capture_service import (
 )
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
+from aris.modules.nova.report_correction_maintenance import (
+    report_correction_maintenance_in_transaction,
+)
 from aris.modules.vega.archive_guard_service import lock_archive_retirement_in_transaction
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
@@ -46,12 +49,32 @@ def retire_verified_day_detail(
             lock_archive_retirement_in_transaction(db, source)
             lock_pending_recording_retirement_in_transaction(db)
             captured = week_retention_in_transaction(db, schedules, definition, target.week)
+            _, original = schedules.evidence_review_in_transaction(db, definition, target.week)
+            corrections = report_correction_maintenance_in_transaction(
+                db, definition, original, now=schedules.clock()
+            )
+            allowed = any(
+                (
+                    item.target.plan_id,
+                    item.target.snapshot_id,
+                    item.source.snapshot_fingerprint,
+                    item.source.rollup_fingerprint,
+                )
+                == (
+                    target.build_plan_id,
+                    target.snapshot_id,
+                    target.expected_snapshot_fingerprint,
+                    target.expected_rollup_fingerprint,
+                )
+                for item in corrections.day_targets(definition, original)
+            )
             review = captured.reviewed
             if (
-                target.node_id != source.node_id
+                not allowed
+                or target.node_id != source.node_id
                 or review is None
                 or review.report_fingerprint != target.expected_report_fingerprint
-                or review.pending_days
+                or captured.unverified_days
                 or set(captured.blockers) - PREFIX_LIMITS
                 or captured.observations is None
                 or captured.observations.messages != 0

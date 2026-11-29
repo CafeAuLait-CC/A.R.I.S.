@@ -1,0 +1,100 @@
+"use strict";
+window.ARISReportCorrections = ({request,begin,session,held}) => {
+  let context=null, generation=0, timer=null, busy=false;
+  const text=(tag,value,css)=>{const el=document.createElement(tag);if(value!==undefined)el.textContent=value;if(css)el.className=css;return el;};
+  const read=(action,query)=>request('/internal/members/general',{action,query},'POST',null,'application/vnd.aris.report-corrections+json');
+  const active=token=>context && token===generation && context.epoch===session().epoch;
+  function clear(){generation++;clearTimeout(timer);timer=null;context=null;busy=false;}
+  function controls(){if(context){context.panel.querySelectorAll('button,select').forEach(el=>el.disabled=busy || held());context.select.disabled ||= Boolean(context.command);context.prepareButton.textContent=context.command?'继续查看准备进度':'核对所选日';}}
+  function note(message,error=false){if(!context)return;context.note.textContent=message;context.note.classList.toggle('error',error);context.note.setAttribute('role',error?'alert':'status');}
+  const errorText=error=>({PERMISSION_DENIED:'当前账号没有报告修订权限。',CONFLICT:'报告或准备进度已变化，请重新打开报告核对。',REPORT_SOURCE_CHANGED:'又有新的资料到达，请重新准备这一天。',REPORT_CORRECTION_LIMIT:'这份周报已达到准备次数上限。',DEPENDENCY_UNAVAILABLE:'所需资料暂不可用，或原始资料已超过保留期。'}[error.code] || error.message || '暂时无法完成，请稍后重试。');
+  function schedule(token){clearTimeout(timer);timer=setTimeout(()=>{timer=null;if(active(token))load(token);},2000);}
+  async function load(token,before=null){
+    if(!active(token))return;
+    const readVersion=++context.readVersion;
+    try {
+      const data=await read('status',{plan_id:context.view.plan_id,original:context.view.original,...(before?{before_revision:before}:{})});
+      if(!active(token) || readVersion!==context.readVersion)return;
+      context.data=data;render(data,token);
+      if(data.works.some(work=>['pending','running'].includes(work.state))){note('正在准备核实结果…');schedule(token);}
+      else if(!context.command){const recent=[...data.works].reverse().find(work=>work.day===context.selectedDay);note(recent?.state==='no_changes'?'所选日核对完成，没有新的资料变化。':recent?.state==='failed'?'准备未完成，原报告保持不变。':data.works.some(work=>work.state==='ready')?'核实结果已准备好，可核对并采用。':'选择日期核对新增资料；当前周报保持不变。');}
+    }catch(error){if(active(token))note(errorText(error),true);}
+  }
+  function button(label,action){const el=text('button',label,'secondary');el.type='button';el.addEventListener('click',action);return el;}
+  function render(data,token){
+    const c=context;
+    c.current.textContent=data.current?'当前正式修订 '+data.current.revision+' · '+new Date(data.current.published_at).toLocaleString('zh-CN'):'当前采用原始报告。';
+    c.select.replaceChildren(...data.days.map(day=>{const option=text('option',day);option.value=day;return option;}));
+    if(c.selectedDay && data.days.includes(c.selectedDay))c.select.value=c.selectedDay;
+    const names={pending:'准备中',running:'准备中',ready:'可核对',no_changes:'没有新变化',failed:'未能完成',cancelled:'已停止'};
+    const works=[...data.works].reverse();
+    c.works.replaceChildren(...works.map(work=>{
+      const row=text('div',undefined,'policy-history-row');row.append(text('strong',work.day),text('span',names[work.state]));
+      if(work.state==='ready')row.append(button('核对并采用',()=>choose({action:'use_revision',day:work.day,work_id:work.id,expected_verified_fingerprint:work.verified_fingerprint},token)));
+      if(work.state==='failed')row.append(text('small',work.reason==='REPORT_SOURCE_CHANGED'?'来源有更新，可重新准备。':'请重新准备；原报告保持可用。','muted'));
+      return row;
+    }));
+    c.history.replaceChildren(...data.history.map(item=>{
+      const row=text('div',undefined,'policy-history-row');row.append(text('span','修订 '+item.revision+' · '+new Date(item.published_at).toLocaleString('zh-CN')),
+        button('查看此版本',()=>c.openVersion({source:'published',reference:item.reference})));return row;
+    }));
+    if(data.next_before_revision)c.history.append(button('更早版本',()=>load(token,data.next_before_revision)));
+    c.restore.hidden=!data.current?.selected_days.length;
+    c.restoreDay.hidden=!data.current?.selected_days.includes(c.select.value);
+    controls();
+  }
+  async function prepare(token){
+    if(!active(token) || busy || held())return;
+    busy=true;controls();note('正在准备…');context.selectedDay=context.select.value;
+    try {
+      if(!context.command){
+        const data=await read('prepare',{plan_id:context.view.plan_id,original:context.view.original,day:context.selectedDay,expected_current:context.data.current?.reference || null});
+        if(!active(token))return;
+        context.command={prepared:data,key:crypto.randomUUID(),id:null};
+      }
+      await commandProgress(token);
+    }catch(error){if(active(token))note(errorText(error),true);}
+    finally{if(active(token)){busy=false;controls();}}
+  }
+  async function commandProgress(token){
+    if(!active(token))return;
+    const command=context.command;
+    if(!command)return;
+    try {
+      if(!command.id){const result=await request('/internal/commands',{command:command.prepared.command,parameters:command.prepared.parameters},'POST',command.key);if(!active(token))return;command.id=result.outcome?.command_id;if(!command.id)throw new Error('暂时无法确认准备进度。');}
+      const review=await request('/internal/commands/'+encodeURIComponent(command.id)+'/review',undefined,'GET');
+      if(!active(token))return;
+      const canonical=value=>Array.isArray(value)?value.map(canonical):value && typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+      if(review.command_id!==command.id || review.outcome.command_id!==command.id || review.request.command!==command.prepared.command || JSON.stringify(canonical(review.request.parameters))!==JSON.stringify(canonical(command.prepared.parameters)) || review.request.scope.type!=='node' || review.request.scope.id!==context.view.node_id)throw new Error('准备请求不一致，已停止。');
+      const outcome=review.outcome;
+      if(outcome.state==='succeeded'){context.command=null;note(outcome.result.state==='no_changes'?'这一天没有新的资料变化。':'正在准备核实结果…');await load(token);}
+      else if(['failed','expired','cancelled'].includes(outcome.state)){context.command=null;throw {code:outcome.code,message:'未能开始准备，请重试。'};}
+      else if(outcome.state==='queued'){clearTimeout(timer);timer=setTimeout(()=>{timer=null;if(active(token))commandProgress(token);},1500);}
+      else throw new Error('准备请求状态不一致，已停止。');
+    }catch(error){if(active(token))note(errorText(error)+' 点击“核对所选日”可继续查看同一请求。',true);}
+    finally{if(active(token))controls();}
+  }
+  async function choose(action,token){
+    if(!active(token) || busy || held() || !context.data)return;
+    busy=true;controls();note('正在核对修订…');
+    try {
+      const c=context,prepared=await read('prepare_publication',{plan_id:c.view.plan_id,original:c.view.original,expected_current:c.data.current?.reference || null,...action});
+      if(!active(token))return;
+      busy=false;controls();note('请在确认窗口核对后保存。');
+      begin(prepared.command,prepared.parameters,[],null,{title:prepared.title,lines:prepared.lines,scope:prepared.scope,onSaved:async()=>{if(c.epoch===session().epoch && session().session)await c.reload();}});
+    }catch(error){if(active(token))note(errorText(error),true);}
+    finally{if(active(token)){busy=false;controls();}}
+  }
+  function attach({container,view,reload,openVersion}){
+    clear();
+    if(view.scope!=='node' || !view.plan_id || !view.original || !session().session?.report_correction_nodes?.includes(view.node_id))return;
+    const panel=text('details',undefined,'report-corrections-panel'),summary=text('summary','报告修订 · 管理员'),content=text('div'),noteEl=text('p','正在读取修订状态…','muted'),select=text('select'),label=text('label','日期'),prepareButton=button('核对所选日',()=>prepare(token));
+    const current=text('p'),works=text('div'),history=text('div'),actions=text('div',undefined,'export-actions'),restore=button('恢复原始周报',()=>choose({action:'use_original_week'},token)),restoreDay=button('恢复所选日原始结果',()=>choose({action:'use_original_day',day:select.value},token));
+    const token=generation;label.append(select);actions.append(label,prepareButton,restoreDay,restore);restore.hidden=true;restoreDay.hidden=true;
+    content.append(current,text('p','仅在新增资料或更正需要影响已保存周报时使用。准备不会修改当前结果。','muted small'),actions,noteEl,works,text('h4','发布历史'),history);panel.append(summary,content);container.append(panel);
+    context={panel,view,reload,openVersion,current,select,restore,restoreDay,works,history,note:noteEl,prepareButton,epoch:session().epoch,data:null,selectedDay:null,command:null,readVersion:0};
+    select.addEventListener('change',()=>{if(active(token)){context.selectedDay=select.value;restoreDay.hidden=!context.data?.current?.selected_days.includes(select.value);}});
+    panel.addEventListener('toggle',()=>{if(active(token) && panel.open && !context.data)load(token);});
+  }
+  return {attach,clear,controls};
+};

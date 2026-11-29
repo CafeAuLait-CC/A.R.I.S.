@@ -181,6 +181,10 @@ class VegaUsageArchive:
         """Lock before capturing new durable references; retired RR snapshots must retry."""
         return protect_archive_sources_in_transaction(session, source, after_seq=after_seq)
 
+    def freeze_head_in_transaction(self, session: Session, source: UsageArchiveHeadQuery) -> int:
+        source = UsageArchiveHeadQuery.model_validate(source.model_dump(mode="json"))
+        return VegaRepository(session).freeze_archive_head(source.agent_id, source.node_id)
+
     def observed_window_storage_in_transaction(
         self, session: Session, query: UsageArchiveHeadQuery, start: datetime, end: datetime
     ) -> ObservedWindowStorage:

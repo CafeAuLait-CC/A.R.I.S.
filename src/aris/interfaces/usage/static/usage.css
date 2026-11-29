@@ -99,3 +99,11 @@
 
 .usage-surface .secondary { background: var(--aris-surface); border-color: var(--aris-border-control); color: var(--aris-text); }
 .usage-surface input[type="radio"] { display: inline-block; width: auto; min-height: 0; margin-inline-end: 4px; }
+.report-versions-panel { margin-top: 16px; align-items: center; }
+.report-corrections-panel { margin-top: 20px; border-top: 1px solid var(--aris-border-control); padding-top: 16px; }
+.report-corrections-panel summary { cursor: pointer; font-weight: 600; }
+.report-corrections-panel > div { padding-top: 12px; }
+.report-corrections-panel .export-actions { align-items: end; flex-wrap: wrap; }
+.report-corrections-panel .policy-history-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 8px 0; }
+.report-corrections-panel h4 { margin: 20px 0 8px; }
+.report-corrections-panel .error { color: var(--aris-danger, #ad253e); }

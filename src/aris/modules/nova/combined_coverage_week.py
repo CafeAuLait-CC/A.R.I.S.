@@ -15,6 +15,7 @@ from aris.modules.nova.coverage_schedule_schemas import (
     schedule_canonical,
     schedule_fingerprint,
 )
+from aris.modules.nova.report_selection import SelectedCoverageReport
 
 
 class NodeCoverageWeek(AccessContract):
@@ -43,7 +44,9 @@ class CombinedCoverageWeek(AccessContract):
 def combine_coverage_week(
     week: date,
     timezone: str,
-    reports: Mapping[str, DailyCoveragePeriodResult | CoveragePeriodResult | None],
+    reports: Mapping[
+        str, DailyCoveragePeriodResult | CoveragePeriodResult | SelectedCoverageReport | None
+    ],
 ) -> CombinedCoverageWeek:
     UserPrincipal.iana_timezone(timezone)
     if week.weekday() != 0 or not 1 <= len(reports) <= 8:
@@ -72,7 +75,8 @@ def combine_coverage_week(
             verified = snapshot.verified_usage_microseconds
             gaps = None
         else:
-            result = DailyCoveragePeriodResult.model_validate(result.model_dump(mode="json"))
+            if not isinstance(result, SelectedCoverageReport):
+                result = DailyCoveragePeriodResult.model_validate(result.model_dump(mode="json"))
             report = result.report
             if (report.query.node_id, report.query.timezone, report.start_at, report.end_at) != (
                 node_id,

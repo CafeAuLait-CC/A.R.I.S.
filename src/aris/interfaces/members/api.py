@@ -26,6 +26,7 @@ from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.assets import script_dependencies
 from aris.interfaces.members.live import PREVIEW_MEDIA_TYPE, PreviewQuery, preview_stream
 from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE, OwnQuotaSurface
+from aris.interfaces.members.report_corrections import CORRECTION_MEDIA_TYPE
 from aris.interfaces.members.service import GeneralQuery, MemberPortalSurface
 from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE, WorkspaceReader
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicySurface
@@ -266,7 +267,7 @@ def build_router(
                     raise
                 return None, error.code == "DEPENDENCY_UNAVAILABLE"
 
-        navigation, account = await asyncio.gather(
+        navigation, account, correction_nodes = await asyncio.gather(
             asyncio.gather(
                 read(surface.booking_access, identity.user_id),
                 usage_permissions(),
@@ -280,8 +281,18 @@ def build_router(
                 read(surface.reservation_actions, identity.user_id),
             ),
             read(surface.accounts.summary, identity.user_id),
+            read(surface.report_corrections.available_nodes, actor)
+            if surface.report_corrections
+            else asyncio.sleep(0, result=()),
         )
-        booking, usage_state, quota_nodes, policy_available, reservations, actions = navigation
+        (
+            booking,
+            usage_state,
+            quota_nodes,
+            policy_available,
+            reservations,
+            actions,
+        ) = navigation
         current = await run_in_threadpool(surface.login.current, raw)
         if current.subject != view.subject or current.principal.user_id != identity.user_id:
             raise authentication_required()
@@ -300,6 +311,7 @@ def build_router(
                 "workspace_overview_available": workspace_reader is not None,
                 "own_quota_nodes": list(quota_nodes),
                 "policy_workspace_available": policy_available,
+                "report_correction_nodes": list(correction_nodes),
                 "reservation_history_available": reservations,
                 "reservation_actions": actions,
                 "reservation_booking": booking.model_dump(mode="json") if booking else None,
@@ -359,6 +371,25 @@ def build_router(
             return JSONResponse(
                 quota_result.model_dump(mode="json"),
                 media_type=OWN_QUOTA_MEDIA_TYPE,
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+            )
+        if request.headers.getlist("accept") == [CORRECTION_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if surface.report_corrections is None:
+                raise DomainError("NOT_FOUND", "Report corrections are not enabled", 404)
+            if request.query_params:
+                raise DomainError(
+                    "VALIDATION_ERROR", "Unexpected report correction parameters", 422
+                )
+            payload = await bounded_input(request, RootModel[dict[str, JsonValue]])
+            result = await run_in_threadpool(
+                surface.report_corrections.read, raw, request.state.request_id, payload.root
+            )
+            return JSONResponse(
+                result.model_dump(mode="json"),
+                media_type=CORRECTION_MEDIA_TYPE,
                 headers={**PAGE_HEADERS, "Vary": "Accept"},
             )
         if request.headers.getlist("accept") == [POLICY_MEDIA_TYPE]:

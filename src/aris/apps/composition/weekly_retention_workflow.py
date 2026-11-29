@@ -21,6 +21,10 @@ from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefiniti
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.report_calendar import weekly_report_period
+from aris.modules.nova.report_correction_maintenance import (
+    ReportCorrectionMaintenance,
+    report_correction_maintenance,
+)
 from aris.modules.vega.payload_retirement_schemas import PayloadRetirementContext
 from aris.modules.vega.receipt_compaction_service import VegaReceiptMaintenance
 
@@ -92,10 +96,23 @@ class WeeklyRetentionWorkflow:
         ):
             raise DomainError("CONFLICT", "Retention work differs from configured source", 409)
         reviewed = self.schedules.evidence_review(definition, request.week)
+        inventory = report_correction_maintenance(self.schedules, definition, request.week)
+        stored = self.work.exact(request.id)
+        if inventory.active_work_ids:
+            return RetentionStep(
+                state="waiting",
+                stage=stored.stage,
+                reason="WAITING_REPORT_CORRECTIONS",
+                next_due_at=self.schedules.clock() + timedelta(seconds=self.work.retry_seconds),
+                detail=stored.detail,
+            )
         if reviewed.report_fingerprint != request.report_fingerprint:
             raise DomainError("CONFLICT", "Published retention report changed", 409)
-        if reviewed.pending_days:
-            day = reviewed.pending_days[0]
+        unverified = tuple(
+            day for day in reviewed.pending_days if day not in inventory.revised_days
+        )
+        if unverified:
+            day = unverified[0]
             verify_daily_coverage(
                 self.schedules,
                 definition,
@@ -108,9 +125,8 @@ class WeeklyRetentionWorkflow:
             )
         period = weekly_report_period(definition.calendar, request.week)
         targets = daily_coverage_targets(definition, request.week)
-        stored = self.work.exact(request.id)
         if stored.stage == "details":
-            return self._retire_day(request, definition)
+            return self._retire_day(request, definition, inventory)
         cursor = stored.detail.get("proof_day_index", 0)
         if type(cursor) is not int or not 0 <= cursor <= len(targets):
             raise DomainError("CONFLICT", "Retention proof cursor is inconsistent", 409)
@@ -119,11 +135,14 @@ class WeeklyRetentionWorkflow:
             check = next(
                 (check for check in reviewed.checked_days if check.day == target.day), None
             )
-            if check is None:
+            original_day = next(
+                day for day in inventory.original.report.days if day.day == target.day
+            )
+            if check is None and target.day not in inventory.revised_days:
                 raise DomainError("CONFLICT", "Retained reporting day is not checked", 409)
             selection = SealCompletedBuild(
                 plan_id=target.plan_id,
-                expected_snapshot_fingerprint=check.snapshot_fingerprint,
+                expected_snapshot_fingerprint=original_day.snapshot_fingerprint,
                 before=period.end_at,
                 timezone=definition.calendar.timezone,
             )
@@ -157,6 +176,37 @@ class WeeklyRetentionWorkflow:
                 detail={"proof_day_index": cursor + 1, "action": "checked_completed_day"},
             )
         payload_context = PayloadRetirementContext(request_id="weekly-work-" + str(request.id))
+        correction_index = stored.detail.get("correction_proof_index", 0)
+        if stored.detail.get("correction_inventory") != inventory.fingerprint:
+            correction_index = 0
+        if type(correction_index) is not int or not 0 <= correction_index <= len(
+            inventory.candidates
+        ):
+            raise DomainError("CONFLICT", "Correction proof cursor is inconsistent", 409)
+        continuation = {
+            "proof_day_index": cursor,
+            "correction_proof_index": correction_index,
+            "correction_inventory": inventory.fingerprint,
+        }
+        if correction_index < len(inventory.candidates):
+            item = inventory.candidates[correction_index]
+            seal = SealCompletedBuild(
+                plan_id=item.target.plan_id,
+                expected_snapshot_fingerprint=item.source.snapshot_fingerprint,
+                before=period.end_at,
+                timezone=definition.calendar.timezone,
+            )
+            status = self.builds.inspect(seal)
+            context = BuildProofMaintenanceContext(
+                request_id="weekly-correction-" + str(request.id)
+            )
+            if status.state == "needs_seal":
+                self.builds.seal(context, seal)
+            elif status.next_batch is not None:
+                self.builds.retire(context, status.next_batch)
+            else:
+                continuation["correction_proof_index"] = correction_index + 1
+            return RetentionStep(state="ready", stage="proofs", detail=continuation)
         pending = self.receipts.prepare(request.source, UUID(int=0))
         if pending is not None:
             operation = uuid5(
@@ -170,6 +220,7 @@ class WeeklyRetentionWorkflow:
                 state="ready",
                 stage="payloads",
                 detail={
+                    **continuation,
                     "proof_day_index": cursor,
                     "action": "compacted_receipts",
                     "compacted_receipts": 0
@@ -189,6 +240,7 @@ class WeeklyRetentionWorkflow:
                 state="ready",
                 stage="payloads",
                 detail={
+                    **continuation,
                     "proof_day_index": cursor,
                     "action": "retired_payloads",
                     "retired_payloads": result.receipt.retired_payloads,
@@ -201,6 +253,7 @@ class WeeklyRetentionWorkflow:
                     state="ready",
                     stage="details",
                     detail={
+                        **continuation,
                         "proof_day_index": cursor,
                         "detail_day_index": 0,
                         "action": "verified_week_source_complete",
@@ -222,14 +275,14 @@ class WeeklyRetentionWorkflow:
                 state="failed",
                 stage="payloads",
                 reason="WEEK_EVIDENCE_REVIEW_REQUIRED",
-                detail={"proof_day_index": cursor, "blockers": list(preview.blockers)},
+                detail={**continuation, "blockers": list(preview.blockers)},
             )
         if "coverage_build_check_incomplete" in fatal:
             return RetentionStep(
                 state="failed",
                 stage="payloads",
                 reason="RETENTION_INVENTORY_INCOMPLETE",
-                detail={"proof_day_index": cursor},
+                detail=continuation,
             )
         now = self.schedules.clock()
         due = now + timedelta(seconds=self.work.retry_seconds)
@@ -260,20 +313,29 @@ class WeeklyRetentionWorkflow:
             stage="payloads",
             reason=reason,
             next_due_at=due,
-            detail={"proof_day_index": cursor, "blockers": list(preview.blockers)},
+            detail={**continuation, "blockers": list(preview.blockers)},
         )
 
     def _retire_day(
-        self, request: WeekRetentionRequest, definition: CoverageScheduleDefinition
+        self,
+        request: WeekRetentionRequest,
+        definition: CoverageScheduleDefinition,
+        inventory: ReportCorrectionMaintenance,
     ) -> RetentionStep:
         if not self.day_details.enabled:
             raise DomainError("RETENTION_NOT_CONFIGURED", "Day detail maintenance is paused", 503)
         stored = self.work.exact(request.id)
         index = stored.detail.get("detail_day_index", 0)
-        targets = daily_coverage_targets(definition, request.week)
+        targets = inventory.day_targets(definition, inventory.original)
+        if stored.detail.get("detail_inventory") != inventory.fingerprint:
+            index = 0
         if type(index) is not int or not 0 <= index <= len(targets):
             raise DomainError("CONFLICT", "Day detail cursor is inconsistent", 409)
-        detail = {"proof_day_index": 7, "detail_day_index": index}
+        detail = {
+            "proof_day_index": 7,
+            "detail_day_index": index,
+            "detail_inventory": inventory.fingerprint,
+        }
         eligible = datetime.combine(
             request.week + timedelta(weeks=self.day_details.keep_complete_weeks + 1),
             time.min,
@@ -293,10 +355,9 @@ class WeeklyRetentionWorkflow:
                 stage="done",
                 detail={**detail, "action": "verified_week_source_and_details_complete"},
             )
-        target = targets[index]
-        review = self.schedules.evidence_review(definition, request.week)
-        checked = next((item for item in review.checked_days if item.day == target.day), None)
-        if checked is None or stored.lease_token is None:
+        item = targets[index]
+        target, checked = item.target, item.source
+        if stored.lease_token is None:
             raise DomainError("CONFLICT", "Day detail source or work lease is unavailable", 409)
         result = retire_verified_day_detail(
             self.schedules,

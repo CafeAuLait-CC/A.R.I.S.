@@ -39,6 +39,7 @@ from aris.modules.nova.coverage_schedule_reader import (
     WeeklyDailySources,
     WeeklyDailyUsage,
 )
+from aris.modules.nova.report_selection import ReportVersionRead
 from aris.modules.nova.weekly_plan_schemas import WeeklyPlanPage
 from aris.modules.vega.target_schemas import GpuLabelQuery
 
@@ -60,11 +61,18 @@ class WeeklyUsageQuery(AccessContract):
 
 
 class WeeklyUsageRead(AccessContract):
+    version: ReportVersionRead | None = None
     node_id: str = Field(min_length=1, max_length=128)
     mode: Literal["mine", "node"] = "mine"
     id: UUID
     source: Literal["recorded", "daily_rollups"] = "recorded"
     include_labels: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def coverage_version(self) -> "WeeklyUsageRead":
+        if self.version is not None and self.source != "daily_rollups":
+            raise ValueError("Report versions apply to saved daily coverage reports")
+        return self
 
 
 class WeeklyCoverageDetail(AccessContract):
@@ -86,6 +94,7 @@ class CombinedWeeklyUsageRead(AccessContract):
 
 
 class WeeklyDailySourcesRead(AccessContract):
+    version: ReportVersionRead | None = None
     source: Literal["daily_sources"]
     node_id: str = Field(min_length=1, max_length=128)
     mode: Literal["mine", "node"] = "mine"
@@ -93,6 +102,7 @@ class WeeklyDailySourcesRead(AccessContract):
 
 
 class WeeklyDayRetentionRead(AccessContract):
+    version: ReportVersionRead | None = None
     source: Literal["daily_retention_preview"]
     node_id: str = Field(min_length=1, max_length=128)
     mode: Literal["node"] = "node"
@@ -101,6 +111,7 @@ class WeeklyDayRetentionRead(AccessContract):
 
 
 class WeeklyDailyUsageRead(AccessContract):
+    version: ReportVersionRead | None = None
     source: Literal["daily_usage"]
     node_id: str = Field(min_length=1, max_length=128)
     mode: Literal["mine", "node"] = "mine"
@@ -162,7 +173,7 @@ def _daily_report(
         raise DomainError("USAGE_NOT_CONFIGURED", "Coverage plan reading is not enabled", 503)
     deadline = monotonic() + surface.history.timeout_ms / 1000
     view = reader.report_in_transaction(
-        session, actor, query.id, node_id=query.node_id, mode=query.mode
+        session, actor, query.id, node_id=query.node_id, mode=query.mode, version=query.version
     )
     if query.include_labels and output != "json":
         raise DomainError("VALIDATION_ERROR", "Detailed labels are for on-screen reports", 422)
@@ -310,14 +321,25 @@ def weekly_usage(
                         query.id,
                         node_id=query.node_id,
                         keep_completed_weeks=query.keep_completed_weeks,
+                        version=query.version,
                     )
                 elif isinstance(query, WeeklyDailyUsageRead):
                     links = surface.coverage_plans.daily_usage_in_transaction(
-                        session, actor, query.id, node_id=query.node_id, mode=query.mode
+                        session,
+                        actor,
+                        query.id,
+                        node_id=query.node_id,
+                        mode=query.mode,
+                        version=query.version,
                     )
                 else:
                     links = surface.coverage_plans.daily_sources_in_transaction(
-                        session, actor, query.id, node_id=query.node_id, mode=query.mode
+                        session,
+                        actor,
+                        query.id,
+                        node_id=query.node_id,
+                        mode=query.mode,
+                        version=query.version,
                     )
                 rendered = (
                     weekly_daily_usage_csv(links)

@@ -200,6 +200,17 @@ class VegaRepository:
                 )
         return retired
 
+    def freeze_archive_head(self, agent_id: str, node_id: str) -> int:
+        """Share the ingress node row until the caller's short transaction ends."""
+        value = self.session.scalar(
+            select(Node.last_seq)
+            .where(Node.id == node_id, Node.agent_id == agent_id)
+            .with_for_update(read=True)
+        )
+        if value is None:
+            raise DomainError("NOT_FOUND", "Archive source is unavailable", 404)
+        return value
+
     def lock_archive_retirement(self, agent_id: str, node_id: str) -> int:
         row = AgentArchiveState
         retired = self.session.scalar(

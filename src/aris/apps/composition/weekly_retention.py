@@ -34,6 +34,10 @@ from aris.modules.nova.coverage_schedule_schemas import (
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.report_calendar import weekly_report_period
+from aris.modules.nova.report_correction_maintenance import (
+    report_correction_maintenance_in_transaction,
+)
+from aris.modules.nova.report_correction_schemas import ReportVersionReference
 from aris.modules.vega.storage_schemas import ObservedWindowStorage, RetentionPrefixPreview
 from aris.modules.vega.usage_archive_schemas import UsageArchiveFreeze, UsageArchiveHeadQuery
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
@@ -51,6 +55,9 @@ class DailyArrivalPreview(Contract):
 
 
 class WeeklyRetentionPreview(Contract):
+    report_publication: ReportVersionReference | None = None
+    revised_days: tuple[date, ...] = Field(default=(), max_length=7)
+    pending_corrections: int = Field(default=0, ge=0, le=32)
     node_id: str
     week: date
     start_at: AwareDatetime
@@ -76,9 +83,20 @@ class WeeklyRetentionPreview(Contract):
     )
     deletion_enabled: Literal[False] = False
 
+    @property
+    def unverified_days(self) -> tuple[date, ...]:
+        return (
+            tuple(day for day in self.reviewed.pending_days if day not in self.revised_days)
+            if self.reviewed
+            else ()
+        )
+
 
 def week_retirement_dependency_fingerprint(
-    definition: CoverageScheduleDefinition, week: date, report_fingerprint: str
+    definition: CoverageScheduleDefinition,
+    week: date,
+    report_fingerprint: str,
+    selection_fingerprint: str | None = None,
 ) -> str:
     """Immutable report binding; moving current cursors are rechecked independently."""
     return trace_fingerprint(
@@ -89,6 +107,11 @@ def week_retirement_dependency_fingerprint(
                 "definition_fingerprint": definition.fingerprint,
                 "week": week.isoformat(),
                 "report_fingerprint": report_fingerprint,
+                **(
+                    {"report_selection_fingerprint": selection_fingerprint}
+                    if selection_fingerprint
+                    else {}
+                ),
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -168,6 +191,7 @@ def week_retention_in_transaction(
             raise
         return captured.model_copy(update={"blockers": ("week_report_missing",)})
     boundary = period.end_at
+    corrections = report_correction_maintenance_in_transaction(db, definition, report, now=now)
     if definition.session_occupancy:
         boundary -= timedelta(seconds=SessionOccupancyRule().maximum_interruption_seconds)
     replay_before = boundary
@@ -209,8 +233,11 @@ def week_retention_in_transaction(
     pending_work = recording_source_requirements_in_transaction(db, scope, deadline=deadline)
     targets = {target.day: target for target in daily_coverage_targets(definition, week)}
     freezes: dict[date, UsageArchiveFreeze] = {}
-    for day in report.report.days:
+    candidates = {value.source.snapshot_id: value.target for value in corrections.candidates}
+    for day in corrections.report.days:
         target = targets.get(day.day)
+        if target is not None and target.snapshot_id != day.snapshot_id:
+            target = candidates.get(day.snapshot_id)
         if target is None or target.snapshot_id != day.snapshot_id:
             raise DomainError("CONFLICT", "Report day differs from its fixed target", 409)
         freeze = retained_day_archive_boundary_in_transaction(
@@ -234,7 +261,7 @@ def week_retention_in_transaction(
         )
     )
     daily_arrivals = []
-    for day in report.report.days:
+    for day in corrections.report.days:
         freeze = freezes.get(day.day)
         daily_arrivals.append(
             DailyArrivalPreview(
@@ -247,8 +274,10 @@ def week_retention_in_transaction(
             )
         )
     blockers = []
-    if review.pending_days:
+    if any(day not in corrections.revised_days for day in review.pending_days):
         blockers.append("unsatisfied_daily_evidence_checks")
+    if corrections.active_work_ids:
+        blockers.append("report_corrections_in_progress")
     if observations.late_arrivals:
         blockers.append("late_arrivals_need_review")
     if all(consumer.consumer_id != config.consumer_id for consumer in consumers):
@@ -323,8 +352,14 @@ def week_retention_in_transaction(
             "coverage_builds": builds,
             "pending_work": pending_work,
             "maintenance_dependency_fingerprint": week_retirement_dependency_fingerprint(
-                definition, week, review.report_fingerprint
+                definition,
+                week,
+                review.report_fingerprint,
+                corrections.publication.fingerprint if corrections.publication else None,
             ),
+            "report_publication": corrections.publication,
+            "revised_days": tuple(sorted(corrections.revised_days)),
+            "pending_corrections": len(corrections.active_work_ids),
             "payload_received_before": received_before,
             "successor_report_fingerprint": successor_fingerprint,
             "replay_protected_before_at": replay_before,

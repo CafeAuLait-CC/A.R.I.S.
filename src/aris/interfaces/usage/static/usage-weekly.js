@@ -68,9 +68,23 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   }
   async function openItem(item,input,ticket){
     clearRetention();
-    const source=item.source || 'recorded',query={node_id:input.node_id,mode:input.mode,id:item.id,source};
+    const source=item.source || 'recorded',query={node_id:input.node_id,mode:input.mode,id:item.id,source,...(item.version?{version:item.version}:{})};
     const report=await (await request('weekly/read',{...query,...(source==='daily_rollups'?{include_labels:true}:{})})).json();if(ticket!==version)return;
+    if(source==='daily_rollups' && report.view.version)query.version=report.view.version;
     chosen=query;source==='daily_rollups'?renderDaily(report):render(report);
+    if(source==='daily_rollups') {
+      if(report.view.version?.source==='published' || item.version) {
+      const versions=node('div','','report-versions-panel export-actions'),label=node('span',report.view.version?.source==='published'?'当前显示已发布修订':'当前显示原始报告','muted small');
+      versions.append(label);
+      for(const [name,target] of [['查看当前版本',null],['查看原始报告',{source:'original'}]]) {
+        const button=node('button',name,'secondary');button.type='button';button.addEventListener('click',()=>{if(!isBusy())openItem({...item,version:target},input,++version).catch(error=>message(error.message,true));});versions.append(button);
+      }
+      el('weekly-detail').append(versions);
+      }
+      window.arisReportCorrections?.attach({container:el('weekly-detail'),view:report.view,
+        reload:()=>{if(active && chosen?.id===query.id && chosen?.node_id===query.node_id && chosen?.mode===query.mode)return openItem({...item,version:null},input,++version);},
+        openVersion:target=>{if(!isBusy())openItem({...item,version:target},input,++version).catch(error=>message(error.message,true));}});
+    }
     for(const button of el('weekly-list').querySelectorAll('button'))button.setAttribute('aria-current',String(button.dataset.report===item.id && button.dataset.source===source));
     if(source==='daily_rollups')dailyUsagePanel(query,ticket);
     if(source==='daily_rollups' && query.mode==='node')retentionPanel(query,ticket);
@@ -91,7 +105,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
 
   }
 
-  function clearRetention(){for(const selector of ['.day-retention-panel','.weekly-daily-usage'])el('weekly-detail').querySelector(selector)?.remove();}
+  function clearRetention(){window.arisReportCorrections?.clear();for(const selector of ['.day-retention-panel','.weekly-daily-usage','.report-corrections-panel','.report-versions-panel'])el('weekly-detail').querySelector(selector)?.remove();}
   function dailyUsagePanel(query,ticket){
     const panel=node('section','','weekly-daily-usage'),button=node('button','查看每日用量','secondary'),download=node('button','导出每日 CSV','secondary'),actions=node('div','','export-actions'),content=node('div','');button.type='button';download.type='button';download.dataset.export='daily-csv';actions.append(button,download);panel.append(actions,content);el('weekly-detail').append(panel);
     download.addEventListener('click',async()=>{

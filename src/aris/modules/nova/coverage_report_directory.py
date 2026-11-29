@@ -14,6 +14,8 @@ from aris.modules.lyra.usage_history import UsageHistoryQuery
 from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleStatus
 from aris.modules.nova.policy_schemas import PolicyContract
+from aris.modules.nova.report_correction_repo import ReportPublicationRepository
+from aris.modules.nova.report_selection import checked_report_selection
 
 if TYPE_CHECKING:
     from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
@@ -117,9 +119,15 @@ def daily_report_directory(
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Weekly directory clock requires a timezone")
     items = []
+    selections = (
+        ReportPublicationRepository(db).current_many(tuple(value.id for value in values))
+        if values
+        else {}
+    )
     for value in values:
         status = by_id[value.schedule_id]
-        report = value.report
+        selected = checked_report_selection(value, selections.get(value.id), now=now)
+        report = selected.report
         if (
             value.definition_fingerprint != status.definition.fingerprint
             or report.query.node_id != query.node_id
@@ -138,7 +146,7 @@ def daily_report_directory(
                 timezone=report.query.timezone,
                 start_at=report.start_at,
                 end_at=report.end_at,
-                created_at=value.created_at,
+                created_at=selected.saved_at,
                 coverage=report.coverage,
                 recorded_microseconds=sum(
                     row.microseconds

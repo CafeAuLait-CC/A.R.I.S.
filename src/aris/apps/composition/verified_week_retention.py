@@ -48,6 +48,9 @@ PREFIX_LIMITS = frozenset(
 
 
 class RetireVerifiedWeek(Contract):
+    expected_report_selection_fingerprint: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$"
+    )
     week: date
     expected_report_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     batch: PayloadRetirementRequest
@@ -97,7 +100,10 @@ def retire_verified_week_batch(
     config = definition.configuration.trace
     source = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
     dependency = week_retirement_dependency_fingerprint(
-        definition, request.week, request.expected_report_fingerprint
+        definition,
+        request.week,
+        request.expected_report_fingerprint,
+        request.expected_report_selection_fingerprint,
     )
     batch = request.batch
     if (
@@ -124,7 +130,7 @@ def retire_verified_week_batch(
             if (
                 reviewed is None
                 or reviewed.report_fingerprint != request.expected_report_fingerprint
-                or reviewed.pending_days
+                or captured.unverified_days
                 or captured.maintenance_dependency_fingerprint != dependency
                 or batch.before != (captured.payload_received_before or captured.end_at)
                 or set(captured.blockers) - PREFIX_LIMITS
@@ -158,7 +164,7 @@ def _request_from_capture(
     dependency = captured.maintenance_dependency_fingerprint
     if (
         reviewed is None
-        or reviewed.pending_days
+        or captured.unverified_days
         or dependency is None
         or set(captured.blockers) - PREFIX_LIMITS
         or prefix is None
@@ -193,7 +199,12 @@ def _request_from_capture(
         update={"id": uuid5(NAMESPACE_URL, "aris:verified-week-retirement:" + batch.fingerprint)}
     )
     return RetireVerifiedWeek(
-        week=week, expected_report_fingerprint=reviewed.report_fingerprint, batch=batch
+        week=week,
+        expected_report_fingerprint=reviewed.report_fingerprint,
+        batch=batch,
+        expected_report_selection_fingerprint=captured.report_publication.fingerprint
+        if captured.report_publication
+        else None,
     )
 
 
@@ -237,7 +248,7 @@ def retire_next_verified_week_batch(
             reviewed, prefix = captured.reviewed, captured.payload_prefix
             if reviewed is None or reviewed.report_fingerprint != expected_report_fingerprint:
                 raise DomainError("CONFLICT", "Automatic retirement report binding differs", 409)
-            if reviewed.pending_days or set(captured.blockers) - PREFIX_LIMITS:
+            if captured.unverified_days or set(captured.blockers) - PREFIX_LIMITS:
                 return NextVerifiedWeekRetirement(state="waiting", preview=captured)
             if captured.observations is not None and captured.observations.messages == 0:
                 return NextVerifiedWeekRetirement(state="complete", preview=captured)

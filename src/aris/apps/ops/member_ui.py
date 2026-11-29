@@ -115,6 +115,14 @@ def main(argv: list[str] | None = None) -> int:
                                 if config.members.policy_workspace is not None
                                 else ()
                             ),
+                            *(
+                                [
+                                    "usage.prepare_report_correction",
+                                    "usage.publish_report_correction",
+                                ]
+                                if config.members.report_correction_plans
+                                else []
+                            ),
                         ],
                         "autostart": False,
                         "cookie_authentication": True,

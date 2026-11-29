@@ -9,4 +9,5 @@ from aris.interfaces.workbench import script
 def script_dependencies() -> str:
     policy = (Path(__file__).with_name("static") / "policy-workspace.js").read_text()
     own = (Path(__file__).with_name("static") / "own-quota.js").read_text()
-    return own + "\n" + script() + "\n" + field_script() + "\n" + policy
+    reports = (Path(__file__).with_name("static") / "report-corrections.js").read_text()
+    return own + "\n" + script() + "\n" + field_script() + "\n" + policy + "\n" + reports
