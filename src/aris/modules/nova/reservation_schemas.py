@@ -19,7 +19,7 @@ from aris.modules.nova.availability_schemas import (
     MaintenanceCoverage,
 )
 from aris.modules.nova.owner_concurrency import OwnerConcurrencyEvidence
-from aris.modules.nova.quota_admission_schemas import QuotaAdmissionEvidence
+from aris.modules.nova.quota_admission_schemas import FormalQuotaAdmissionEvidence
 from aris.modules.nova.schemas import ReservationStatus
 
 
@@ -63,7 +63,7 @@ class CreationEvidence(AvailabilityContract):
     maintenance_snapshot: MaintenanceCoverage
     maintenance_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     owner_concurrency: OwnerConcurrencyEvidence | None = None
-    quota_admission: QuotaAdmissionEvidence | None = None
+    quota_admission: FormalQuotaAdmissionEvidence | None = None
 
     @model_serializer(mode="wrap")
     def optional_owner_limit(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

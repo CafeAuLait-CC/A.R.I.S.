@@ -28,10 +28,19 @@ from aris.modules.nova.policy_enforcement_support import (
     require_enforcement_source,
     validate_enforcement_runtime,
 )
-from aris.modules.nova.policy_schemas import LimitedQuota, NodeQuotaRules
+from aris.modules.nova.policy_schemas import (
+    LimitedQuota,
+    NodeQuotaRules,
+    QuotaLimit,
+    UnlimitedQuota,
+)
 from aris.modules.nova.policy_source import CompiledPolicy, compile_policy
 from aris.modules.nova.policy_units import PolicyTimeWindow, policy_quota_window
-from aris.modules.nova.quota_admission_schemas import QuotaAdmissionEvidence
+from aris.modules.nova.quota_admission_schemas import (
+    FormalQuotaAdmissionEvidence,
+    QuotaAdmissionEvidence,
+    UnlimitedQuotaAdmissionEvidence,
+)
 from aris.modules.nova.quota_history_service import exact_seconds
 from aris.modules.nova.recorded_quota_balance import fraction, recorded_quota_balance
 from aris.modules.vega.target_schemas import NodeGpuInventoryQuery
@@ -47,7 +56,7 @@ class _QuotaAdmission:
     method: CurrentUsageNode
     compiled: CompiledPolicy
     period: PolicyTimeWindow
-    limit: LimitedQuota
+    limit: QuotaLimit
     captured_until: datetime
     captured: CapturedQuotaInputs | None
     minimum: Fraction
@@ -162,7 +171,6 @@ class FormalQuotaAdmissionService:
         quota = compiled.source.spec.quota
         assert isinstance(quota, NodeQuotaRules)
         limit = next(row.limit for row in quota.node_limits if row.node_id == node_id)
-        assert isinstance(limit, LimitedQuota)
         period = policy_quota_window(
             compiled.source.spec,
             query.start_at
@@ -171,7 +179,7 @@ class FormalQuotaAdmissionService:
         )
         captured = None
         minimum = upper = Fraction()
-        if at > period.start_at:
+        if isinstance(limit, LimitedQuota) and at > period.start_at:
             captured = self.captures.capture_in_transaction(
                 db, actor, self._request(method, period, at)
             )
@@ -215,11 +223,35 @@ class FormalQuotaAdmissionService:
         self._proof(db, result)
         return result
 
-    def _proof(self, db: Session, value: _QuotaAdmission) -> QuotaAdmissionEvidence:
+    def _proof(self, db: Session, value: _QuotaAdmission) -> FormalQuotaAdmissionEvidence:
         inventory = self._inventory(db, value.method, value.query)
         at = self._now()
         if at < value.captured_until or at >= value.period.end_at:
             raise DomainError("QUOTA_NOT_READY", "Quota period changed; retry the request", 503)
+        if isinstance(value.limit, UnlimitedQuota):
+            assert value.selection.source_id is not None
+            assert value.selection.request.quota_period_basis is not None
+            unlimited = UnlimitedQuotaAdmissionEvidence.model_construct(
+                owner_id=value.actor.actor_id,
+                node_id=value.node_id,
+                query=value.query,
+                enforcement=value.selection.reference,
+                runtime_fingerprint=self.runtime.fingerprint,
+                source_id=value.selection.source_id,
+                source_fingerprint=value.compiled.fingerprint,
+                quota_period_basis=value.selection.request.quota_period_basis,
+                period=value.period,
+                limit=value.limit,
+                assessed_at=at,
+                inventory_fingerprint=inventory,
+                fingerprint="0" * 64,
+            )
+            return UnlimitedQuotaAdmissionEvidence.model_validate(
+                {
+                    **unlimited.model_dump(mode="json"),
+                    "fingerprint": unlimited.content_fingerprint(),
+                }
+            )
         schedule = value.method.coverage_schedule
         assert schedule is not None
         count = len(schedule.configuration.gpu_uuids)
@@ -277,7 +309,7 @@ class FormalQuotaAdmissionService:
 
     def finish_in_transaction(
         self, db: Session, value: _QuotaAdmission | None
-    ) -> QuotaAdmissionEvidence | None:
+    ) -> FormalQuotaAdmissionEvidence | None:
         if value is None:
             return None
         current = self._current(db)

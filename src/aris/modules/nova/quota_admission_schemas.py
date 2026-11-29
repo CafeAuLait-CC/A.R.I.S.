@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 from fractions import Fraction
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, model_validator
@@ -12,7 +12,7 @@ from aris.modules.nova.availability_schemas import AvailabilityQuery
 from aris.modules.nova.policy_approval_schemas import approval_fingerprint
 from aris.modules.nova.policy_enforcement_schemas import QuotaPeriodBasis
 from aris.modules.nova.policy_publication_schemas import PublicationReference
-from aris.modules.nova.policy_schemas import LimitedQuota, PolicyContract
+from aris.modules.nova.policy_schemas import LimitedQuota, PolicyContract, UnlimitedQuota
 from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.policy_units import PolicyTimeWindow
 
@@ -92,3 +92,48 @@ class QuotaAdmissionEvidence(PolicyContract):
         ):
             raise ValueError("Quota admission differs from its bounded source and decision")
         return self
+
+
+class UnlimitedQuotaAdmissionEvidence(PolicyContract):
+    """An explicit lack of a usage ceiling, never a claim that actual usage is zero."""
+
+    assessment_scope: Literal["formal_quota_admission"] = "formal_quota_admission"
+    reservation_precharge: Literal[False] = False
+    usage_assessed: Literal[False] = False
+    owner_id: UUID
+    node_id: str = Field(min_length=1, max_length=128)
+    query: AvailabilityQuery
+    enforcement: PublicationReference
+    runtime_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    source_id: UUID
+    source_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    quota_period_basis: QuotaPeriodBasis
+    period: PolicyTimeWindow
+    limit: UnlimitedQuota
+    basis: Literal["unlimited"] = "unlimited"
+    assessed_at: AwareDatetime
+    inventory_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    def content_fingerprint(self) -> str:
+        return approval_fingerprint("formal_quota_admission", self, exclude={"fingerprint"})
+
+    @model_validator(mode="after")
+    def exact_unlimited_decision(self) -> "UnlimitedQuotaAdmissionEvidence":
+        selected = (
+            self.query.start_at
+            if self.quota_period_basis == "reservation_start_week"
+            else self.assessed_at
+        )
+        if (
+            not self.period.start_at <= selected < self.period.end_at
+            or self.assessed_at >= self.period.end_at
+            or self.fingerprint != self.content_fingerprint()
+        ):
+            raise ValueError("Unlimited admission differs from its explicit source and period")
+        return self
+
+
+FormalQuotaAdmissionEvidence = Annotated[
+    QuotaAdmissionEvidence | UnlimitedQuotaAdmissionEvidence, Field(discriminator="basis")
+]

@@ -187,7 +187,9 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
         const balance=value.recorded_balance,remaining=balance?.remaining_upper_bound_gpu_seconds;
         const lower=balance?.captured_remaining_lower_bound_gpu_seconds;
         const range=lower&&remaining?'约 '+(Math.floor(hours(lower)*1000)/1000).toLocaleString('zh-CN')+' – '+(Math.ceil(hours(remaining)*1000)/1000).toLocaleString('zh-CN')+' GPU 小时':null;
-        summary.append(text('dt',range?'剩余额度范围':balance?'剩余额度上限':'完整剩余额度'),text('dd',range??(remaining?hours(remaining).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时':'尚未评估')));card.append(summary);
+        const unlimited=value.limit?.kind==='unlimited';
+        summary.append(text('dt',unlimited?'剩余额度':range?'剩余额度范围':balance?'剩余额度上限':'完整剩余额度'),text('dd',unlimited?'不限额':range??(remaining?hours(remaining).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时':'尚未评估')));card.append(summary);
+        if(unlimited)card.append(text('p','本节点没有周用量上限。预约仍需通过权限、维护、冲突和并发等检查；使用统计独立记录。','muted small'));
         if(balance)card.append(text('p',remaining.numerator===0?'已核实占用已达到当前周额度。':range?'估算范围包含尚未确认的用量，已计入核实短空档；目前仍为试运行，不是预约许可。':'上限按已核实用量计算；补齐待整理或未知时段后，实际剩余额度可能更少。'+(balance.verified_short_gaps_included?' 已计入核实短空档。':''),'muted small'));
         const progress=value.day_progress;
         if(progress) {

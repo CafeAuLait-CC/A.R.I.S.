@@ -74,7 +74,7 @@ __all__ = [
 
 
 @pytest.fixture
-def approval(recording):
+def approval(recording, request):
     s = recording
     catalog, actor = s.service.catalog, s.state.actor
     source = catalog.exact(actor, s.request.query.policy)
@@ -83,6 +83,8 @@ def approval(recording):
     raw["spec"]["quota"]["node_limits"] = raw["spec"]["quota"]["node_limits"][:1]
     raw["spec"]["role_overrides"] = []
     raw["spec"]["idle_reclaim"] = {"mode": "disabled"}
+    if getattr(request, "param", None) == "unlimited":
+        raw["spec"]["quota"]["node_limits"][0]["limit"] = {"kind": "unlimited"}
     drafts = CommandService(
         s.service.sessions,
         [RecordPolicyDraftCommand(catalog)],

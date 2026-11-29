@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from pydantic import SecretStr
-from sqlalchemy import select
+from pydantic import SecretStr, TypeAdapter, ValidationError
+from sqlalchemy import delete, select
 
 from aris.core.access.models import Permission, Role, RoleBinding, RolePermission
 from aris.core.access.schemas import AccessScope
@@ -25,7 +25,11 @@ from aris.modules.nova.models import ReservationEvent
 from aris.modules.nova.policy_enforcement_schemas import PolicyEnforcementQuery
 from aris.modules.nova.policy_units import policy_quota_window
 from aris.modules.nova.quota_admission import FormalQuotaAdmissionService
-from aris.modules.nova.quota_admission_schemas import QuotaAdmissionEvidence
+from aris.modules.nova.quota_admission_schemas import (
+    FormalQuotaAdmissionEvidence,
+    QuotaAdmissionEvidence,
+    UnlimitedQuotaAdmissionEvidence,
+)
 from aris.modules.nova.reservation_schemas import CreationEvidence
 from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.vega.target_schemas import GpuTargetFact, NodeGpuInventoryFact
@@ -307,6 +311,114 @@ def test_formal_current_uncertainty_and_unconfigured_inventory_never_create_succ
     assert unknown.value.code == "QUOTA_NOT_READY"
     with b.f.service.sessions() as db:
         assert db.scalar(select(ReservationEvent).limit(1)) is None
+    b.targets.node_inventory_in_transaction = lambda db, query: NodeGpuInventoryFact(
+        node_id=b.node, gpu_uuids=tuple(sorted((b.gpu, "GPU-new-unconfigured"))), generated_at=now
+    )
+    with pytest.raises(DomainError) as unconfigured:
+        create_booking(b)
+    assert unconfigured.value.code == "QUOTA_NOT_READY"
+
+
+@pytest.mark.parametrize("approval", ["unlimited"], indirect=True)
+def test_unlimited_admission_keeps_real_source_without_fabricating_usage(
+    publication, coverage, monkeypatch
+):
+    b = booking_source(publication, coverage)
+    now = b.f.p.service.catalog.clock()
+
+    def not_needed(*args):
+        pytest.fail("Unlimited admission must not capture or verify a usage balance")
+
+    monkeypatch.setattr(b.guard.captures, "capture_in_transaction", not_needed)
+    monkeypatch.setattr(b.guard.captures, "verify_in_transaction", not_needed)
+    first = create_booking(b, now + timedelta(hours=1))
+    view = first.result["reservation"]
+    with b.f.service.sessions() as db:
+        payload = db.scalar(
+            select(ReservationEvent.payload).where(
+                ReservationEvent.reservation_id == view["id"], ReservationEvent.version == 1
+            )
+        )
+    proof = CreationEvidence.model_validate(payload).quota_admission
+    assert isinstance(proof, UnlimitedQuotaAdmissionEvidence)
+    assert proof.usage_assessed is False and proof.reservation_precharge is False
+    assert str(proof.source_id) == view["policy_version"]
+    assert proof.period.start_at <= now < proof.period.end_at
+    saved = proof.model_dump(mode="json")
+    assert (
+        not {"ledger", "inputs_fingerprint", "minimum_used_gpu_seconds", "captured_until"}
+        & saved.keys()
+    )
+    for field, value in (
+        ("usage_assessed", True),
+        ("limit", {"kind": "limited", "gpu_seconds": 1}),
+        ("owner_id", str(uuid4())),
+    ):
+        with pytest.raises(ValidationError):
+            TypeAdapter(FormalQuotaAdmissionEvidence).validate_python({**saved, field: value})
+    end = proof.query.end_at + timedelta(minutes=5)
+    changed = run(
+        b,
+        "reservation.extend",
+        {
+            "reservation_id": view["id"],
+            "expected_version": 1,
+            "new_end_at": end.isoformat(),
+            "reason": "Unlimited fixture extension",
+        },
+        AccessScope(type="global", id="*"),
+    )
+    assert changed.result["reservation"]["policy_version"] == view["policy_version"]
+    with b.f.service.sessions() as db:
+        extended = db.scalar(
+            select(ReservationEvent.payload).where(
+                ReservationEvent.reservation_id == view["id"], ReservationEvent.version == 2
+            )
+        )
+    delta = TypeAdapter(FormalQuotaAdmissionEvidence).validate_python(extended["quota_admission"])
+    assert delta.basis == "unlimited" and delta.query.start_at == proof.query.end_at
+    assert delta.query.end_at == end and delta.enforcement == proof.enforcement
+    # Lack of a ceiling never overrides a real reservation conflict.
+    with pytest.raises(DomainError) as overlap:
+        create_booking(b, proof.query.start_at)
+    assert overlap.value.code == "CONFLICT"
+    # Current authorization is still mandatory even when usage was not consulted.
+    with b.f.service.sessions.begin() as db:
+        db.execute(delete(RoleBinding).where(RoleBinding.user_id == str(b.f.p.actor.actor_id)))
+    with pytest.raises(DomainError) as denied:
+        create_booking(b, end + timedelta(minutes=5))
+    assert denied.value.code == "PERMISSION_DENIED"
+
+
+@pytest.mark.parametrize("approval", ["unlimited"], indirect=True)
+def test_unlimited_next_week_retains_inventory_period_and_current_selection_guards(
+    publication, coverage, monkeypatch
+):
+    b = booking_source(publication, coverage)
+    query = AvailabilityQuery(
+        gpu_uuid=b.gpu, start_at=b.start, end_at=b.start + timedelta(minutes=10)
+    )
+    with b.f.service.sessions.begin() as db:
+        value = b.guard.begin_in_transaction(db, b.f.p.actor, b.node, query)
+        proof = b.guard.finish_in_transaction(db, value)
+        assert isinstance(proof, UnlimitedQuotaAdmissionEvidence)
+        assert proof.period.start_at <= b.start < proof.period.end_at
+        assert proof.assessed_at < proof.period.start_at
+        assert (
+            b.guard._proof(db, replace(value, minimum=Fraction(10**12), upper=Fraction(10**12)))
+            == proof
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(b.guard, "_current", lambda db: None)
+            with pytest.raises(DomainError) as stale:
+                b.guard.finish_in_transaction(db, value)
+            assert stale.value.code == "QUOTA_NOT_READY"
+        with monkeypatch.context() as patch:
+            patch.setattr(b.guard, "clock", lambda: proof.period.end_at)
+            with pytest.raises(DomainError) as late:
+                b.guard.finish_in_transaction(db, value)
+            assert late.value.code == "QUOTA_NOT_READY"
+    now = b.f.p.service.catalog.clock()
     b.targets.node_inventory_in_transaction = lambda db, query: NodeGpuInventoryFact(
         node_id=b.node, gpu_uuids=tuple(sorted((b.gpu, "GPU-new-unconfigured"))), generated_at=now
     )
