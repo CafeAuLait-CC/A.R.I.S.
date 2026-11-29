@@ -8,7 +8,9 @@ from pydantic import ConfigDict, Field, JsonValue, model_validator
 
 from aris.core.contracts import Contract
 
-Protocol = Literal["chat_completions", "anthropic_messages", "chatgpt_responses"]
+Protocol = Literal[
+    "chat_completions", "openai_responses", "anthropic_messages", "chatgpt_responses"
+]
 Outcome = Literal["completed", "tool_calls", "incomplete", "refused", "failed", "interrupted"]
 
 

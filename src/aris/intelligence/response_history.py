@@ -31,7 +31,7 @@ def replayable_output(items: object) -> tuple[dict[str, JsonValue], ...]:
                 raise ValueError("Invalid reasoning summary")
             allowed = {"id", "type", "summary", "encrypted_content", "status"}
         elif kind == "function_call":
-            if item.get("namespace") != "aris" or any(
+            if item.get("namespace") not in {None, "aris"} or any(
                 not isinstance(item.get(key), str) or not item[key]
                 for key in ("call_id", "name", "arguments")
             ):

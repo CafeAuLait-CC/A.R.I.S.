@@ -96,7 +96,7 @@ def _responses(connection: ModelConnection, request: ModelRequest) -> dict[str, 
                 "type": "function_call",
                 "call_id": call.id,
                 "name": call.name,
-                "namespace": "aris",
+                **({"namespace": "aris"} if connection.protocol == "chatgpt_responses" else {}),
                 "arguments": json.dumps(call.arguments),
             }
             for call in message.calls
@@ -112,7 +112,11 @@ def _responses(connection: ModelConnection, request: ModelRequest) -> dict[str, 
         "store": False,
         "stream": True,
     }
-    if request.tools:
+    if connection.protocol == "openai_responses":
+        body["max_output_tokens"] = connection.output_token_limit
+    if request.tools and connection.protocol == "openai_responses":
+        body["tools"] = [{"type": "function", **tool.model_dump()} for tool in request.tools]
+    elif request.tools:
         body["tools"] = [
             {
                 "type": "namespace",

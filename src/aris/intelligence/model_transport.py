@@ -9,7 +9,13 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from aris.intelligence.model_decode import decode_result, object_value, usage_value
-from aris.intelligence.model_schemas import ModelConnection, ModelRequest, ModelResult, ModelUsage
+from aris.intelligence.model_schemas import (
+    ModelConnection,
+    ModelRequest,
+    ModelResult,
+    ModelUsage,
+    Protocol,
+)
 from aris.intelligence.model_wire import encode_request
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
@@ -60,6 +66,7 @@ class ModelTransport:
             "chat_completions": "chat/completions",
             "anthropic_messages": "messages",
             "chatgpt_responses": "responses",
+            "openai_responses": "responses",
         }[connection.protocol]
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
         if connection.protocol == "anthropic_messages":
@@ -113,13 +120,13 @@ class ModelTransport:
         ) as response:
             if response.status_code != 200:
                 return _failure(response)
-            if connection.protocol == "chatgpt_responses":
+            if connection.protocol in {"chatgpt_responses", "openai_responses"}:
                 if (
                     response.headers.get("content-type", "").split(";")[0].strip()
                     != "text/event-stream"
                 ):
                     return ModelResult(outcome="failed", error_code="invalid_response")
-                return await self._responses(response)
+                return await self._responses(response, connection.protocol)
             raw = bytearray()
             async for chunk in response.aiter_bytes(chunk_size=16384):
                 raw.extend(chunk)
@@ -137,7 +144,7 @@ class ModelTransport:
                     provider_request_id=_request_id(response),
                 )
 
-    async def _responses(self, response: httpx.Response) -> ModelResult:
+    async def _responses(self, response: httpx.Response, protocol: Protocol) -> ModelResult:
         buffer = bytearray()
         data: list[bytes] = []
         total = 0
@@ -158,7 +165,9 @@ class ModelTransport:
                         if data:
                             event = _json(b"\n".join(data))
                             data.clear()
-                            terminal, usage = self._event(event, usage, _request_id(response))
+                            terminal, usage = self._event(
+                                event, usage, _request_id(response), protocol
+                            )
                             if terminal is not None:
                                 return terminal
                     elif line.startswith(b"data:"):
@@ -183,7 +192,7 @@ class ModelTransport:
 
     @staticmethod
     def _event(
-        event: dict[str, Any], prior: ModelUsage, request_id: str | None
+        event: dict[str, Any], prior: ModelUsage, request_id: str | None, protocol: Protocol
     ) -> tuple[ModelResult | None, ModelUsage]:
         kind = event.get("type")
         if kind not in {"response.completed", "response.failed", "response.incomplete"}:
@@ -196,10 +205,10 @@ class ModelTransport:
                 ), prior
             return None, prior
         value = object_value(event.get("response"))
-        usage = usage_value("chatgpt_responses", value.get("usage"))
+        usage = usage_value(protocol, value.get("usage"))
         if kind == "response.completed":
             try:
-                return decode_result("chatgpt_responses", value, request_id), usage
+                return decode_result(protocol, value, request_id), usage
             except (ValueError, ValidationError, RecursionError):
                 return ModelResult(
                     outcome="failed",

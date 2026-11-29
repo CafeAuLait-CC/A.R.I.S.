@@ -141,8 +141,21 @@ def test_connection_configuration_is_admin_only_and_members_never_receive_secret
     assert conflict.value.status == 409
 
 
-def test_external_attempt_is_committed_before_send_and_result_is_durable(models):
+@pytest.mark.parametrize("protocol", ["chat_completions", "openai_responses"])
+def test_external_attempt_is_committed_before_send_and_result_is_durable(models, protocol):
     m = models
+    if protocol == "openai_responses":
+        m.connection = m.service.save_connection(
+            m.actor,
+            m.request.model_copy(
+                update={
+                    "connection_id": uuid4(),
+                    "configuration": m.request.configuration.model_copy(
+                        update={"protocol": protocol}
+                    ),
+                }
+            ),
+        )
     sent = []
 
     def respond(request):
@@ -150,6 +163,21 @@ def test_external_attempt_is_committed_before_send_and_result_is_durable(models)
             rows = list(db.scalars(select(ModelInvocationRow)))
             assert len(rows) == 1 and rows[0].state == "started"
         sent.append(request)
+        if protocol == "openai_responses":
+            from tests.test_model_providers import response_body, sse
+
+            return sse(
+                response_body(
+                    output=[
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "Fixture answer"}],
+                        }
+                    ],
+                    usage={"input_tokens": 100, "output_tokens": 20},
+                )
+            )
         return httpx.Response(200, json=chat())
 
     async def run(runner):

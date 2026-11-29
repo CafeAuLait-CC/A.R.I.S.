@@ -406,3 +406,51 @@ def test_chatgpt_encrypted_reasoning_and_assistant_phase_survive_tool_round_trip
             calls=result.calls,
             response_output=result.response_output,
         )
+
+
+def test_responses_api_keys_use_flat_tools_limits_and_replay_reasoning_without_oauth():
+    req = request()
+    body = encode_request(connection("openai_responses"), req)
+    assert body["tools"][0]["type"] == "function" and body["tools"][0]["name"] == "hardware"
+    assert body["max_output_tokens"] == 4096 and body["store"] is False
+    output = [
+        {"type": "reasoning", "id": "rs-api", "summary": [], "encrypted_content": "opaque"},
+        {
+            "type": "function_call",
+            "id": "fc-api",
+            "call_id": "call-api",
+            "name": "hardware",
+            "arguments": "{}",
+        },
+    ]
+    result, sent = invoke("openai_responses", sse(response_body(output=output)))
+    assert result.outcome == "tool_calls" and result.calls[0].name == "hardware"
+    assert (
+        sent[0].url.path == "/v1/responses"
+        and sent[0].headers["authorization"] == "Bearer test-key"
+    )
+    req = ModelRequest(
+        instructions=req.instructions,
+        tools=req.tools,
+        messages=(
+            *req.messages,
+            ModelMessage(
+                role="assistant", calls=result.calls, response_output=result.response_output
+            ),
+            ModelMessage(role="user", results=(ModelToolResult(call_id="call-api", content="{}"),)),
+        ),
+    )
+    assert (
+        encode_request(connection("openai_responses"), req)["input"][1]["encrypted_content"]
+        == "opaque"
+    )
+    rejected, _ = invoke("chatgpt_responses", sse(response_body(output=output)))
+    assert rejected.outcome == "failed" and not rejected.calls
+    result, _ = invoke(
+        "openai_responses",
+        sse(
+            response_body(status="incomplete", usage={"input_tokens": 9, "output_tokens": 4}),
+            kind="response.incomplete",
+        ),
+    )
+    assert result.outcome == "incomplete" and result.usage.output_tokens == 4

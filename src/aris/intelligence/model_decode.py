@@ -133,7 +133,7 @@ def decode_result(protocol: Protocol, value: object, request_id: str | None = No
                     elif part.get("type") == "refusal":
                         outcome, error = "refused", "refused"
             elif kind == "function_call" and not anthropic:
-                if block.get("namespace") != "aris":
+                if block.get("namespace") != ("aris" if protocol == "chatgpt_responses" else None):
                     raise ValueError("Unrecognized tool namespace")
                 calls.append(_call(block.get("call_id"), block.get("name"), block.get("arguments")))
             elif kind not in {"thinking", "redacted_thinking", "reasoning"}:
@@ -158,7 +158,7 @@ def decode_result(protocol: Protocol, value: object, request_id: str | None = No
         {
             "response_output": (
                 replayable_output(body["output"])
-                if protocol == "chatgpt_responses" and outcome == "tool_calls"
+                if protocol in {"chatgpt_responses", "openai_responses"} and outcome == "tool_calls"
                 else ()
             ),
             "outcome": outcome,
