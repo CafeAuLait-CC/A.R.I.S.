@@ -87,3 +87,23 @@ def test_cancel_expiry_and_revoked_aris_login_never_exchange_code(oauth):
         assert local.view(oauth.owner, flow.connection_id).flow.state == "failed"
     finally:
         local.close()
+
+
+def test_large_model_catalog_has_separate_stream_budget_and_ignores_provider_instructions(oauth):
+    from aris.intelligence.oidc import OAuthUnavailable
+
+    start, query = oauth.start()
+    oauth.finish(start, query)
+    local = ChatGPTLocal(oauth.service)
+    oauth.catalog_padding = 450_000
+    choices = local.catalog(oauth.owner, start.connection_id)
+    assert [item.slug for item in choices.models] == ["fixture-model-b", "fixture-model-a"]
+    assert len(choices.model_dump_json()) < 1024
+    assert "base_instructions" not in choices.model_dump_json()
+    oauth.catalog_padding = 3_000_000
+    with pytest.raises(OAuthUnavailable) as large:
+        local.catalog(oauth.owner, start.connection_id)
+    assert large.value.code == "catalog_too_large"
+    assert oauth.service.view(oauth.owner, start.connection_id) is not None
+    assert len(oauth.token_calls()) == 1
+    local.close()

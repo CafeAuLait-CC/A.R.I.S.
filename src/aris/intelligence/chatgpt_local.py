@@ -1,5 +1,6 @@
 """User-initiated loopback OAuth listeners and account-specific model choices."""
 
+import json
 import logging
 import secrets
 from collections.abc import Callable
@@ -22,7 +23,7 @@ from aris.intelligence.chatgpt_schemas import (
     ChatGPTModel,
     PersonalChatGPTView,
 )
-from aris.intelligence.oidc import OAuthUnavailable, bounded_json
+from aris.intelligence.oidc import OAuthUnavailable
 
 VerifyLogin = Callable[[], None]
 _LOG = logging.getLogger(__name__)
@@ -260,14 +261,29 @@ class ChatGPTLocal:
         before = self.oauth.view(owner, connection)
         token = self.oauth.access_token(owner, connection)
         try:
-            body = bounded_json(
-                self.oauth.client.get(
-                    "https://api.openai.com/v1/models",
-                    headers={"Authorization": "Bearer " + token.get_secret_value()},
-                    timeout=15,
-                    follow_redirects=False,
-                )
-            )
+            with self.oauth.client.stream(
+                "GET",
+                "https://api.openai.com/v1/models",
+                headers={"Authorization": "Bearer " + token.get_secret_value()},
+                timeout=15,
+                follow_redirects=False,
+            ) as response:
+                if response.status_code != 200:
+                    raise OAuthUnavailable(
+                        "ChatGPT model choices could not be loaded",
+                        code="catalog_http_" + str(response.status_code),
+                    )
+                content = bytearray()
+                for chunk in response.iter_bytes(chunk_size=16384):
+                    content.extend(chunk)
+                    if len(content) > 4 * 1024 * 1024:
+                        raise OAuthUnavailable(
+                            "ChatGPT model catalog exceeds its byte budget",
+                            code="catalog_too_large",
+                        )
+                body = json.loads(content)
+                if not isinstance(body, dict):
+                    raise ValueError
             raw = body.get("models")
             if not isinstance(raw, list) or len(raw) > 1024:
                 raise ValueError

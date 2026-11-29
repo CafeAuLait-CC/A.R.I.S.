@@ -40,6 +40,7 @@ class OAuthFixture:
         self.scope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
         self.revocation_status = 200
         self.token_status = 200
+        self.catalog_padding = 0
         self.client = httpx.Client(transport=httpx.MockTransport(self.respond))
         self.vault = PrivateModelVault(tmp_path / "models", create=True)
         self.service = ChatGPTOAuth(self.vault, self.client, clock=lambda: self.clock)
@@ -80,12 +81,14 @@ class OAuthFixture:
                             "slug": "fixture-model-b",
                             "display_name": "Fixture B",
                             "visibility": "list",
+                            "base_instructions": "x" * self.catalog_padding,
                         },
                         {"slug": "hidden", "display_name": "Hidden", "visibility": "hidden"},
                         {
                             "slug": "fixture-model-a",
                             "display_name": "Fixture A",
                             "visibility": "list",
+                            "base_instructions": "x" * self.catalog_padding,
                         },
                     ]
                 },
