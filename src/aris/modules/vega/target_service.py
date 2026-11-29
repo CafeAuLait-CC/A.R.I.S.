@@ -16,6 +16,7 @@ from aris.modules.vega.target_schemas import (
     GpuTargetQuery,
     NodeGpuInventoryFact,
     NodeGpuInventoryQuery,
+    NodeGpuLabelQuery,
 )
 
 
@@ -68,6 +69,14 @@ class VegaTargetService:
             if values is not None
             else None
         )
+
+    def node_labels_in_transaction(
+        self, session: Session, query: NodeGpuLabelQuery
+    ) -> GpuCatalogPage:
+        query = NodeGpuLabelQuery.model_validate(query.model_dump())
+        with session.no_autoflush:
+            labels = VegaRepository(session).node_gpu_labels(query.node_id, query.limit)
+        return GpuCatalogPage(labels=labels[: query.limit], truncated=len(labels) > query.limit)
 
     def gpu_in_transaction(self, session: Session, query: GpuTargetQuery) -> GpuTargetFact | None:
         """Read inside the command owner's transaction without flushing it."""

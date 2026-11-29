@@ -298,6 +298,15 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 #member-dialog { width: min(640px, calc(100% - 26px)); }
 #node-access-dialog { width: min(850px, calc(100% - 26px)); }
 #maintenance-dialog { width: min(800px, calc(100% - 26px)); }
+#reservation-admin-dialog { width: min(800px, calc(100% - 26px)); }
+.reservation-admin-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: end; margin: 14px 0; }
+.reservation-admin-records { display: grid; gap: 12px; margin: 12px 0; }
+.reservation-admin-card { border: 1px solid var(--aris-border); border-radius: 8px; padding: 14px; overflow-wrap: anywhere; }
+.reservation-admin-card header { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
+.reservation-admin-card > p { margin-top: 6px; }
+.reservation-admin-purpose { white-space: pre-wrap; }
+.reservation-admin-warning { color: var(--aris-danger); font-size: .8125rem; }
+@media (max-width: 600px) { .reservation-admin-toolbar { grid-template-columns: minmax(0, 1fr); } }
 .maintenance-current { margin: 12px 0; padding: 10px 12px; background: var(--aris-canvas); border-radius: 7px; }
 .maintenance-current p + p { margin-top: 8px; }
 .maintenance-window { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 10px; margin-bottom: 10px; }

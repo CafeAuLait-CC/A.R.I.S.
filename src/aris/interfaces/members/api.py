@@ -29,6 +29,7 @@ from aris.interfaces.members.maintenance import MAINTENANCE_MEDIA_TYPE
 from aris.interfaces.members.node_access import NODE_ACCESS_MEDIA_TYPE
 from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE, OwnQuotaSurface
 from aris.interfaces.members.report_corrections import CORRECTION_MEDIA_TYPE
+from aris.interfaces.members.reservation_admin import ADMIN_RESERVATIONS_MEDIA_TYPE
 from aris.interfaces.members.service import GeneralQuery, MemberPortalSurface
 from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE, WorkspaceReader
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicySurface
@@ -318,6 +319,9 @@ def build_router(
                 and identity.role == "admin",
                 "maintenance_calendar_available": surface.maintenance is not None
                 and identity.role == "admin",
+                "reservation_administration_available": surface.reservation_administration
+                is not None
+                and identity.role == "admin",
                 "reservation_history_available": reservations,
                 "reservation_actions": actions,
                 "reservation_booking": booking.model_dump(mode="json") if booking else None,
@@ -377,6 +381,23 @@ def build_router(
             return JSONResponse(
                 quota_result.model_dump(mode="json"),
                 media_type=OWN_QUOTA_MEDIA_TYPE,
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+            )
+        if request.headers.getlist("accept") == [ADMIN_RESERVATIONS_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if surface.reservation_administration is None:
+                raise DomainError("NOT_FOUND", "Reservation administration is not enabled", 404)
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected reservation parameters", 422)
+            payload = await bounded_input(request, RootModel[dict[str, JsonValue]])
+            admin_reservations = await run_in_threadpool(
+                surface.reservation_administration.read, raw, request.state.request_id, payload.root
+            )
+            return JSONResponse(
+                admin_reservations.model_dump(mode="json"),
+                media_type=ADMIN_RESERVATIONS_MEDIA_TYPE,
                 headers={**PAGE_HEADERS, "Vary": "Accept"},
             )
         if request.headers.getlist("accept") == [MAINTENANCE_MEDIA_TYPE]:

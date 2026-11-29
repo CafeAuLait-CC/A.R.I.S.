@@ -46,6 +46,7 @@ from aris.interfaces.members.maintenance import MaintenanceCalendarPortal
 from aris.interfaces.members.node_access import NodeReservationAccessPortal
 from aris.interfaces.members.own_quota import OwnQuotaSurface
 from aris.interfaces.members.report_corrections import ReportCorrectionPortal
+from aris.interfaces.members.reservation_admin import AdministrativeReservationPortal
 from aris.interfaces.members.retention_status import RetentionStatusReader
 from aris.interfaces.members.service import MemberPortalSurface
 from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
@@ -65,11 +66,14 @@ from aris.modules.lyra.week_retention_work_schemas import RetentionStatusBinding
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from aris.modules.lyra.weekly_report_service import WeeklyReportReader
 from aris.modules.lyra.window_reader import UsageWindowReader
+from aris.modules.nova.administration import ReservationAdministrationService
 from aris.modules.nova.availability import AvailabilityService
 from aris.modules.nova.commands import (
+    CancelAnyReservationCommand,
     CancelReservationCommand,
     CreateReservationCommand,
     ExtendReservationCommand,
+    ReleaseAnyReservationCommand,
     ReleaseReservationCommand,
 )
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
@@ -91,6 +95,11 @@ from aris.modules.nova.report_correction_commands import (
 from aris.modules.nova.report_correction_sources import ReportCorrectionSources
 from aris.modules.nova.report_correction_work import ReportCorrectionWorkService
 from aris.modules.nova.report_publication_service import ReportPublicationService
+from aris.modules.nova.reservation_admin_queries import (
+    AdministrativeReservationQueries,
+    ReservationAdministrationBoundary,
+)
+from aris.modules.nova.reservation_admin_schemas import ADMIN_RESERVATION_PERMISSIONS
 from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.nova.weekly_plan_reader import WeeklyPlanReader
 from aris.modules.vega.gpu_hardware_service import VegaGpuHardwareObservations
@@ -111,6 +120,7 @@ PORTAL_ROLES = (
             "usage.read_general",
             "usage.correct_reports",
             MAINTENANCE_PERMISSION,
+            *ADMIN_RESERVATION_PERMISSIONS,
         ),
     ),
     DefineRole(
@@ -163,6 +173,7 @@ class MemberRuntimeConfig(AccessContract):
     booking: PortalBookingConfig | None = None
     node_reservation_access: bool = Field(default=False, strict=True)
     maintenance_administration: bool = Field(default=False, strict=True)
+    reservation_administration: bool = Field(default=False, strict=True)
     policy_workspace: PortalPolicyConfig | None = None
     report_correction_plans: tuple[CoverageScheduleDefinition, ...] = Field(
         default=(), max_length=8
@@ -192,6 +203,8 @@ class MemberRuntimeConfig(AccessContract):
             raise ValueError("Portal booking requires the owner reservation interface")
         if self.node_reservation_access and self.booking is None:
             raise ValueError("Node access administration requires the shared booking runtime")
+        if self.reservation_administration and not self.workspace_overview:
+            raise ValueError("Reservation administration requires the workspace overview")
         if self.maintenance_administration and (
             self.booking is None or not self.booking.maintenance_calendar
         ):
@@ -291,6 +304,13 @@ def validate_member_configuration(
     ):
         raise ValueError(
             "Maintenance administration requires a 12-second budget and 30-second lease"
+        )
+    if config.reservation_administration and (
+        config.worker_limits.transaction_timeout_ms < 12000
+        or config.worker_limits.lease_seconds < 30
+    ):
+        raise ValueError(
+            "Reservation administration requires a 12-second budget and 30-second lease"
         )
     reserved = [
         settings.read_token,
@@ -425,6 +445,27 @@ def build_member_components(
                 ),
             )
         )
+    reservation_administration = None
+    if config.reservation_administration:
+        boundary = ReservationAdministrationBoundary(
+            sessions, config.namespace, targets, config.node_ids
+        )
+        admin_reservations = ReservationAdministrationService(
+            sessions, clock=reservations.clock, boundary=boundary
+        )
+        definitions.extend(
+            (
+                CancelAnyReservationCommand(admin_reservations),
+                ReleaseAnyReservationCommand(admin_reservations),
+            )
+        )
+        admin_queries = AdministrativeReservationQueries(
+            boundary,
+            config.booking.maintenance if config.booking else (),
+            persistent_maintenance=config.booking.maintenance_calendar if config.booking else False,
+            clock=clock,
+        )
+        reservation_administration = AdministrativeReservationPortal(login, admin_queries)
     policy = (
         build_portal_policy(sessions, login, config.policy_workspace, clock=clock)
         if config.policy_workspace is not None
@@ -568,6 +609,7 @@ def build_member_components(
         report_corrections=correction_portal,
         node_access=node_access,
         maintenance=maintenance,
+        reservation_administration=reservation_administration,
         accounts=PasswordAccountService(
             sessions,
             login,

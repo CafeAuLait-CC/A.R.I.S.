@@ -110,6 +110,7 @@
           <button id="overview-quota" class="quiet" type="button" aria-controls="own-quota-detail" hidden>我的额度</button>
           <button id="overview-reservations" class="quiet" type="button" aria-controls="reservation-dialog" hidden>我的预约</button>
           <button id="open-maintenance" class="quiet" type="button" aria-controls="maintenance-dialog" hidden>维护日历</button>
+          <button id="open-reservation-admin" class="quiet" type="button" aria-controls="reservation-admin-dialog" hidden>管理预约</button>
           <button id="refresh-general" class="quiet" type="button"><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-3.8-3a7.4 7.4 0 0 1 12.3-3L20 9M4 15l2.5 3a7.4 7.4 0 0 0 12.3-3"/></svg>刷新状态</button>
           <button id="overview-live-toggle" class="quiet" type="button" aria-pressed="false" hidden disabled>开启实时预览</button>
         </div>
@@ -249,6 +250,14 @@
       <button id="save-member" value="save" type="submit">核对并保存</button>
     </div>
   </form>
+</dialog>
+<dialog id="reservation-admin-dialog" aria-labelledby="reservation-admin-title">
+  <div class="dialog-header"><h2 id="reservation-admin-title">管理预约</h2><button id="close-reservation-admin" type="button" class="quiet">关闭</button></div>
+  <p class="muted small">查看本工作区成员的预约。取消或释放只改变预约记录，不会停止 GPU 程序。</p>
+  <div class="reservation-admin-toolbar"><label for="reservation-admin-node">节点<select id="reservation-admin-node"></select></label><label for="reservation-admin-filter">记录范围<select id="reservation-admin-filter"><option value="upcoming">当前与未来</option><option value="all">全部记录</option></select></label><button id="refresh-reservation-admin" type="button" class="quiet">刷新</button></div>
+  <p id="reservation-admin-message" class="muted small" role="status" aria-live="polite"></p>
+  <div id="reservation-admin-records" class="reservation-admin-records"></div>
+  <div class="reservation-pages"><button id="previous-reservation-admin" type="button" class="quiet" disabled>上一页</button><button id="next-reservation-admin" type="button" class="quiet" disabled>下一页</button></div>
 </dialog>
 <dialog id="maintenance-dialog" aria-labelledby="maintenance-title">
   <div class="dialog-header"><h2 id="maintenance-title">维护日历</h2><button id="close-maintenance" class="quiet" type="button">关闭</button></div>

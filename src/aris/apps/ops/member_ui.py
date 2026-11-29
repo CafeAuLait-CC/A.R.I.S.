@@ -111,6 +111,11 @@ def main(argv: list[str] | None = None) -> int:
                                 else []
                             ),
                             *(
+                                ["reservation.cancel_any", "reservation.release_any"]
+                                if config.members.reservation_administration
+                                else []
+                            ),
+                            *(
                                 policy_command_names(config.members.policy_workspace)
                                 if config.members.policy_workspace is not None
                                 else ()

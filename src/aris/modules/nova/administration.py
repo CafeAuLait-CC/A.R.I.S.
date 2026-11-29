@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -23,12 +23,25 @@ from aris.modules.nova.reservation_schemas import (
 from aris.modules.nova.reservation_service import atomic_reservation_write
 
 
+class AdministrativeReservationBoundary(Protocol):
+    def require_in_transaction(
+        self, session: Session, execution: CommandExecution, owner_id: str, gpu_uuid: str
+    ) -> None: ...
+
+
 class ReservationAdministrationService:
     """Explicit global capacity reductions; no resource or quota override."""
 
-    def __init__(self, sessions: sessionmaker[Session], *, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        *,
+        clock: Callable[[], datetime],
+        boundary: AdministrativeReservationBoundary | None = None,
+    ) -> None:
         self.sessions, self.clock = sessions, clock
         self.access = AccessService(sessions)
+        self.boundary = boundary
 
     def _authorize(
         self, session: Session, execution: CommandExecution, operation: Literal["cancel", "release"]
@@ -92,6 +105,8 @@ class ReservationAdministrationService:
             row = repo.lock_reservation(str(request.reservation_id))
             if row is None:
                 raise DomainError("NOT_FOUND", "Reservation is not available", 404)
+            if self.boundary is not None:
+                self.boundary.require_in_transaction(session, execution, row.owner_id, row.gpu_uuid)
             self._authorize(session, execution, operation)
             if row.gpu_uuid != reference[1]:
                 raise DomainError(
@@ -113,6 +128,8 @@ class ReservationAdministrationService:
             row.updated_at = now
             session.flush()
             self._authorize(session, execution, operation)
+            if self.boundary is not None:
+                self.boundary.require_in_transaction(session, execution, row.owner_id, row.gpu_uuid)
             now = self._time(row, operation)
             row.updated_at = now
             effective_end = min(now, utc(row.end_at)) if operation == "release" else None

@@ -102,6 +102,17 @@ class VegaRepository:
             for row in rows
         )
 
+    def node_gpu_labels(self, node_id: str, limit: int) -> tuple[GpuInventoryLabel, ...]:
+        return tuple(
+            GpuInventoryLabel(gpu_uuid=id, node_id=node, index=index, model=model)
+            for id, node, index, model in self.session.execute(
+                select(GpuDevice.gpu_uuid, GpuDevice.node_id, GpuDevice.index, GpuDevice.model)
+                .where(GpuDevice.node_id == node_id)
+                .order_by(GpuDevice.index, GpuDevice.gpu_uuid)
+                .limit(limit + 1)
+            )
+        )
+
     def node_gpu_inventory(self, node_id: str) -> tuple[str, ...] | None:
         rows = self.session.execute(
             select(Node.id, GpuDevice.gpu_uuid)

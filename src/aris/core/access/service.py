@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from pydantic import ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -13,6 +15,7 @@ from aris.core.access.schemas import (
     UserLabel,
     UserLabelQuery,
     UserPrincipal,
+    WorkspaceMembershipQuery,
 )
 from aris.core.contracts import DomainError
 
@@ -39,6 +42,15 @@ class AccessService:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Identity configuration is invalid", 503
             ) from None
+
+    def member_ids_in_transaction(
+        self, session: Session, query: WorkspaceMembershipQuery
+    ) -> tuple[UUID, ...]:
+        """Historical membership facts; the caller must authorize its domain read/write."""
+        query = WorkspaceMembershipQuery.model_validate(query.model_dump(mode="json"))
+        with session.no_autoflush:
+            present = AccessRepository(session).workspace_members(query)
+        return tuple(id for id in query.user_ids if str(id) in present)
 
     def resolve_external(self, subject: ExternalSubject) -> UserPrincipal | None:
         with self.sessions() as session:

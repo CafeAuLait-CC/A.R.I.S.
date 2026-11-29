@@ -12,6 +12,7 @@ def script_dependencies() -> str:
     reports = (Path(__file__).with_name("static") / "report-corrections.js").read_text()
     nodes = (Path(__file__).with_name("static") / "node-access.js").read_text()
     maintenance = (Path(__file__).with_name("static") / "maintenance.js").read_text()
+    reservation_admin = (Path(__file__).with_name("static") / "reservation-admin.js").read_text()
     return (
         own
         + "\n"
@@ -26,4 +27,6 @@ def script_dependencies() -> str:
         + nodes
         + "\n"
         + maintenance
+        + "\n"
+        + reservation_admin
     )

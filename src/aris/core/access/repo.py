@@ -18,6 +18,7 @@ from aris.core.access.schemas import (
     ExternalUserLookup,
     NodeUserLookup,
     UserLabelQuery,
+    WorkspaceMembershipQuery,
 )
 
 
@@ -32,6 +33,20 @@ class AccessRepository:
             .where(User.id.in_([str(value) for value in query.user_ids]))
             .execution_options(populate_existing=True)
         ).all()
+
+    def workspace_members(self, query: WorkspaceMembershipQuery) -> frozenset[str]:
+        return frozenset(
+            self.session.scalars(
+                select(User.id)
+                .join(ExternalIdentity, ExternalIdentity.user_id == User.id)
+                .where(
+                    User.id.in_(tuple(str(v) for v in query.user_ids)),
+                    ExternalIdentity.provider == query.provider,
+                    ExternalIdentity.namespace == query.namespace,
+                )
+                .distinct()
+            )
+        )
 
     def external_targets(self, lookup: ExternalUserLookup) -> Sequence[ExternalIdentity]:
         return self.session.scalars(

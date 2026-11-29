@@ -22,6 +22,7 @@ from aris.interfaces.members.general_hardware import GeneralNode, general_node
 from aris.interfaces.members.maintenance import MaintenanceCalendarPortal
 from aris.interfaces.members.node_access import NodeReservationAccessPortal
 from aris.interfaces.members.report_corrections import ReportCorrectionPortal
+from aris.interfaces.members.reservation_admin import AdministrativeReservationPortal
 from aris.interfaces.members.retention_status import RetentionStatusReader, RetentionStatusView
 from aris.interfaces.usage.service import CalendarWindow, UsageHistorySurface, UTCWindow
 from aris.modules.lyra.general_usage import GeneralUsageService, GeneralUsageTotal
@@ -83,6 +84,7 @@ class MemberPortalSurface:
         report_corrections: ReportCorrectionPortal | None = None,
         node_access: NodeReservationAccessPortal | None = None,
         maintenance: MaintenanceCalendarPortal | None = None,
+        reservation_administration: AdministrativeReservationPortal | None = None,
     ) -> None:
         self.members, self.authenticator, self.commands = members, authenticator, commands
         self.accounts = accounts
@@ -103,6 +105,12 @@ class MemberPortalSurface:
         if maintenance is not None and maintenance.login is not self.login:
             raise ValueError("Maintenance login must match the member portal")
         self.maintenance = maintenance
+        if (
+            reservation_administration is not None
+            and reservation_administration.login is not self.login
+        ):
+            raise ValueError("Reservation administration login must match the member portal")
+        self.reservation_administration = reservation_administration
 
     def booking_access(self, user_id: UUID) -> MemberBookingAccess | None:
         """Current UI hints, with no grant and no promise a requested window is available."""

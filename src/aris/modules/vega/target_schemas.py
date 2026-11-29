@@ -43,6 +43,14 @@ class GpuCatalogQuery(Contract):
     limit: int = Field(default=100, ge=1, le=100, strict=True)
 
 
+class NodeGpuLabelQuery(Contract):
+    """Last-known labels including absent devices; no claim of current availability."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    node_id: str = Field(min_length=1, max_length=128)
+    limit: int = Field(default=100, ge=1, le=100, strict=True)
+
+
 class GpuInventoryLabel(Contract):
     model_config = ConfigDict(extra="forbid", frozen=True)
     gpu_uuid: str

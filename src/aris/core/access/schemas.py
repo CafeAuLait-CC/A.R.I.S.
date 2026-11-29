@@ -98,6 +98,14 @@ class UserLabelQuery(AccessContract):
     user_ids: tuple[UUID, ...] = Field(max_length=128)
 
 
+class WorkspaceMembershipQuery(AccessContract):
+    """Historical directory membership, including suspended users; never an access grant."""
+
+    provider: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_.-]*$")
+    namespace: Identifier
+    user_ids: tuple[UUID, ...] = Field(max_length=128)
+
+
 class UserLabel(AccessContract):
     user_id: UUID
     display_name: str = Field(min_length=1, max_length=128)
