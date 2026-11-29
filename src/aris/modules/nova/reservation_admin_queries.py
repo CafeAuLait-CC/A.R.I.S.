@@ -17,8 +17,10 @@ from aris.core.access.schemas import (
 from aris.core.access.service import AccessService
 from aris.core.commands.schemas import ActorContext, CommandExecution
 from aris.core.contracts import DomainError
+from aris.core.scheduler.schemas import canonical
 from aris.core.time import utc
 from aris.modules.nova.availability_schemas import MaintenanceCoverage
+from aris.modules.nova.coverage_schedule_schemas import schedule_fingerprint
 from aris.modules.nova.maintenance_service import MaintenanceCalendarReader
 from aris.modules.nova.reservation_admin_repo import AdministrativeReservationRepository
 from aris.modules.nova.reservation_admin_schemas import (
@@ -50,6 +52,10 @@ class ReservationAdministrationBoundary:
             node_ids,
         )
         self.access = AccessService(sessions)
+        self.fingerprint = schedule_fingerprint(
+            "reservation_administration_boundary",
+            canonical({"namespace": namespace.model_dump(), "nodes": sorted(node_ids)}),
+        )
 
     def in_workspace(self, db: Session, user_id: UUID) -> bool:
         return bool(self.member_ids(db, (user_id,)))
@@ -72,8 +78,15 @@ class ReservationAdministrationBoundary:
             raise DomainError("PERMISSION_DENIED", "Reservation workspace differs", 403)
 
     def require_in_transaction(
-        self, db: Session, execution: CommandExecution, owner_id: str, gpu_uuid: str
+        self,
+        db: Session,
+        execution: CommandExecution,
+        owner_id: str,
+        gpu_uuid: str,
+        expected_fingerprint: str | None,
     ) -> None:
+        if expected_fingerprint != self.fingerprint:
+            raise DomainError("CONFLICT", "Administrative scope changed; read it again", 409)
         if (
             db.get_bind().dialect.name == "postgresql"
             and db.scalar(text("SHOW transaction_isolation")) != "read committed"
@@ -211,6 +224,7 @@ class AdministrativeReservationQueries:
         self.require_reader(db, actor, query.node_id)
         return AdministrativeReservationPage(
             node_id=query.node_id,
+            boundary_fingerprint=self.boundary.fingerprint,
             generated_at=now,
             items=tuple(items),
             next_cursor=MineCursor(

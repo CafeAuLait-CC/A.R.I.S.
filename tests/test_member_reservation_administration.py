@@ -20,17 +20,28 @@ from aris.core.access.admin_schemas import (
 )
 from aris.core.access.administration import AccessAdministrationService
 from aris.core.access.models import ExternalIdentity
-from aris.core.commands.schemas import ActorContext, CommandContext, CommandRequest, ConfirmCommand
+from aris.core.access.schemas import AccessRequest
+from aris.core.commands.schemas import (
+    ActorContext,
+    CommandContext,
+    CommandExecution,
+    CommandRequest,
+    ConfirmCommand,
+)
 from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.interfaces.members.reservation_admin import ADMIN_RESERVATIONS_MEDIA_TYPE
+from aris.modules.nova.administration import ReservationAdministrationService
 from aris.modules.nova.availability_schemas import AvailabilityWindow
 from aris.modules.nova.maintenance_schemas import MAINTENANCE_PERMISSION
 from aris.modules.nova.models import Reservation, ReservationEvent
+from aris.modules.nova.reservation_admin_commands import CancelWorkspaceReservationCommand
+from aris.modules.nova.reservation_admin_queries import ReservationAdministrationBoundary
 from aris.modules.nova.reservation_admin_schemas import (
     ADMIN_RESERVATION_PERMISSIONS,
     AdministrativeReservationQuery,
 )
+from aris.modules.nova.reservation_schemas import AdministrativeReservationChange
 from aris.modules.vega.models import GpuDevice, Node
 from tests.test_maintenance_calendar import ENABLED as CALENDARS
 from tests.test_maintenance_calendar import payload as calendar_payload
@@ -134,10 +145,11 @@ def create(p, start=1, end=2):
 def change(p, row, operation="cancel"):
     return pending(
         p,
-        "reservation." + operation + "_any",
+        "reservation.admin_" + operation,
         {
             "reservation_id": row["id"],
             "expected_owner_id": str(p.user),
+            "boundary_fingerprint": p.queries.boundary.fingerprint,
             "expected_version": row["version"],
             "reason": "Administrator test from member portal.",
         },
@@ -199,10 +211,11 @@ def test_admin_cookie_cancel_and_release_preserve_the_member_and_original_window
                 client,
                 "/internal/commands",
                 {
-                    "command": "reservation.cancel_any",
+                    "command": "reservation.admin_cancel",
                     "parameters": {
                         "reservation_id": first["id"],
                         "expected_owner_id": str(p.user),
+                        "boundary_fingerprint": p.queries.boundary.fingerprint,
                         "expected_version": 1,
                         "reason": "Not permitted",
                     },
@@ -215,10 +228,11 @@ def test_admin_cookie_cancel_and_release_preserve_the_member_and_original_window
         saved = perform(
             client,
             p.components,
-            "reservation.cancel_any",
+            "reservation.admin_cancel",
             {
                 "reservation_id": first["id"],
                 "expected_owner_id": str(p.user),
+                "boundary_fingerprint": p.queries.boundary.fingerprint,
                 "expected_version": 1,
                 "reason": "Cancelled by administrator from member portal.",
             },
@@ -261,10 +275,11 @@ def test_admin_cookie_cancel_and_release_preserve_the_member_and_original_window
         released = perform(
             client,
             p.components,
-            "reservation.release_any",
+            "reservation.admin_release",
             {
                 "reservation_id": second["id"],
                 "expected_owner_id": str(p.user),
+                "boundary_fingerprint": p.queries.boundary.fingerprint,
                 "expected_version": 1,
                 "reason": "Released by administrator from member portal.",
             },
@@ -417,6 +432,7 @@ def test_public_admin_reservations_keep_cookie_csrf_and_member_boundaries(
             ).status_code
             == 403
         )
+
         assert (
             client.post(
                 "/account/login",
@@ -434,6 +450,53 @@ def test_public_admin_reservations_keep_cookie_csrf_and_member_boundaries(
             ).status_code
             == 403
         )
+
+
+@pytest.mark.parametrize("portal", [ENABLED], indirect=True)
+def test_scope_bound_admin_request_cannot_run_on_a_wider_or_unscoped_executor(administrative):
+    p = administrative
+    created = create(p)
+    waiting = change(p, created)
+    request = AdministrativeReservationChange(
+        reservation_id=created["id"],
+        expected_owner_id=p.user,
+        expected_version=1,
+        reason="Scoped fixture",
+        boundary_fingerprint=p.queries.boundary.fingerprint,
+    )
+    unscoped = ReservationAdministrationService(p.manager.sessions, clock=lambda: p.clock[0])
+    with pytest.raises(ValueError):
+        CancelWorkspaceReservationCommand(unscoped)
+    broader = ReservationAdministrationService(
+        p.manager.sessions,
+        clock=lambda: p.clock[0],
+        boundary=ReservationAdministrationBoundary(
+            p.manager.sessions,
+            p.queries.boundary.namespace,
+            p.queries.boundary.targets,
+            ("node-a", "node-b", "node-other"),
+        ),
+    )
+    with pytest.raises(ValueError):
+        CancelWorkspaceReservationCommand(broader).normalize(request.model_dump(mode="json"))
+    principal = p.manager.access.require_permission(
+        AccessRequest(user_id=p.admin, permission="reservation.cancel_any", scope=GLOBAL)
+    )
+    for target, code in ((unscoped, "PERMISSION_DENIED"), (broader, "CONFLICT")):
+        with p.manager.sessions.begin() as db, pytest.raises(DomainError) as denied:
+            target.cancel_in_transaction(
+                db,
+                CommandExecution(
+                    actor_id=p.admin,
+                    request_id="different-admin-scope",
+                    command_id=waiting.command_id,
+                    scope=GLOBAL,
+                ),
+                principal,
+                request,
+            )
+        assert denied.value.code == code
+    assert page(p).items[0].reservation.status == "confirmed"
 
 
 @pytest.mark.parametrize("portal", [ENABLED], indirect=True)

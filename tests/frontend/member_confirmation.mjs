@@ -73,15 +73,15 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
-  for(const command of ['reservation.cancel_any','reservation.release_any']){
+  for(const command of ['reservation.admin_cancel','reservation.admin_release']){
     let refreshed=0;const p=await page(layout);
     p.hooks.begin(command,{reservation_id:'fixture-reservation',expected_owner_id:'member-a',expected_version:3,reason:'Administrator test'},[],null,{title:'确认管理员预约操作',lines:['Member A','不会停止 GPU 程序'],scope:{type:'global',id:'*'},onSaved:async()=>{refreshed++;}});
     assert.equal(p.control.submitted,0);assert(!p.$('review-content').children.some(v=>v.textContent==='本人的预约'));
     p.hooks.operate('confirm');await settle();assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert.equal(refreshed,1);
-    assert(p.$('review-status').textContent.includes(command==='reservation.cancel_any'?'已取消这笔预约':'已释放剩余预约时段'));checks++;
+    assert(p.$('review-status').textContent.includes(command==='reservation.admin_cancel'?'已取消这笔预约':'已释放剩余预约时段'));checks++;
   }
   {
-    const p=await page(layout,{changeAdminOwner:true});p.hooks.begin('reservation.cancel_any',{reservation_id:'fixture-reservation',expected_owner_id:'member-a',expected_version:3,reason:'Administrator test'},[],null,{title:'确认管理员预约操作',lines:['Member A'],scope:{type:'global',id:'*'}});
+    const p=await page(layout,{changeAdminOwner:true});p.hooks.begin('reservation.admin_cancel',{reservation_id:'fixture-reservation',expected_owner_id:'member-a',expected_version:3,reason:'Administrator test'},[],null,{title:'确认管理员预约操作',lines:['Member A'],scope:{type:'global',id:'*'}});
     p.hooks.operate('confirm');await settle();assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal,'a changed owner blocks confirmation');checks++;
   }
   for(const changeMaintenance of [false,true]){

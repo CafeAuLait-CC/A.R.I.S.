@@ -24,8 +24,15 @@ from aris.modules.nova.reservation_service import atomic_reservation_write
 
 
 class AdministrativeReservationBoundary(Protocol):
+    fingerprint: str
+
     def require_in_transaction(
-        self, session: Session, execution: CommandExecution, owner_id: str, gpu_uuid: str
+        self,
+        session: Session,
+        execution: CommandExecution,
+        owner_id: str,
+        gpu_uuid: str,
+        expected_fingerprint: str | None,
     ) -> None: ...
 
 
@@ -95,6 +102,10 @@ class ReservationAdministrationService:
     ) -> AdministrativeReservationResult:
         if principal.user_id != execution.actor_id:
             raise DomainError("PERMISSION_DENIED", "Administrative actor differs", 403)
+        if self.boundary is None and request.boundary_fingerprint is not None:
+            raise DomainError(
+                "PERMISSION_DENIED", "Scoped administration requires its boundary", 403
+            )
         with atomic_reservation_write(session):
             self._authorize(session, execution, operation)
             repo = ReservationRepository(session)
@@ -106,7 +117,9 @@ class ReservationAdministrationService:
             if row is None:
                 raise DomainError("NOT_FOUND", "Reservation is not available", 404)
             if self.boundary is not None:
-                self.boundary.require_in_transaction(session, execution, row.owner_id, row.gpu_uuid)
+                self.boundary.require_in_transaction(
+                    session, execution, row.owner_id, row.gpu_uuid, request.boundary_fingerprint
+                )
             self._authorize(session, execution, operation)
             if row.gpu_uuid != reference[1]:
                 raise DomainError(
@@ -129,7 +142,9 @@ class ReservationAdministrationService:
             session.flush()
             self._authorize(session, execution, operation)
             if self.boundary is not None:
-                self.boundary.require_in_transaction(session, execution, row.owner_id, row.gpu_uuid)
+                self.boundary.require_in_transaction(
+                    session, execution, row.owner_id, row.gpu_uuid, request.boundary_fingerprint
+                )
             now = self._time(row, operation)
             row.updated_at = now
             effective_end = min(now, utc(row.end_at)) if operation == "release" else None

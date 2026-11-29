@@ -34,6 +34,7 @@ class AdministrativeReservationItem(AvailabilityContract):
 
 class AdministrativeReservationPage(AvailabilityContract):
     node_id: str
+    boundary_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     generated_at: AwareDatetime
     items: tuple[AdministrativeReservationItem, ...] = Field(max_length=20)
     next_cursor: MineCursor | None

@@ -28,8 +28,8 @@
   const maintenance=window.ARISMaintenanceCalendar({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),localDateInput});
   const isMaintenance=command=>command==='maintenance.publish_calendar';
   const reservationAdmin=window.ARISReservationAdministration({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
-  const isAdminReservation=command=>['reservation.cancel_any','reservation.release_any'].includes(command);
-  const adminReservationSuccess=intent=>intent.command==='reservation.cancel_any'?'已取消这笔预约，原记录与历史保留。':'已释放剩余预约时段；不会停止 GPU 程序。';
+  const isAdminReservation=command=>['reservation.admin_cancel','reservation.admin_release'].includes(command);
+  const adminReservationSuccess=intent=>intent.command==='reservation.admin_cancel'?'已取消这笔预约，原记录与历史保留。':'已释放剩余预约时段；不会停止 GPU 程序。';
   const maintenanceSuccess=intent=>'维护日历已保存。'+(Number.isInteger(intent.outcome?.result?.affected_reservations) && intent.outcome.result.affected_reservations>0?' 有 '+intent.outcome.result.affected_reservations+' 笔已有预约与维护时段相交，预约保持不变。':'');
   const reportSuccess=command=>command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。';
   const isReportChange=command=>['usage.publish_report_correction','usage.cancel_report_correction'].includes(command);

@@ -173,6 +173,7 @@ class OwnerReservationChangePreview(AvailabilityContract):
 
 class AdministrativeReservationChange(OwnerReservationChange):
     expected_owner_id: UUID
+    boundary_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class AdministrativeReservationState(AvailabilityContract):

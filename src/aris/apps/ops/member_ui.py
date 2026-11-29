@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
                                 else []
                             ),
                             *(
-                                ["reservation.cancel_any", "reservation.release_any"]
+                                ["reservation.admin_cancel", "reservation.admin_release"]
                                 if config.members.reservation_administration
                                 else []
                             ),

@@ -69,11 +69,9 @@ from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.nova.administration import ReservationAdministrationService
 from aris.modules.nova.availability import AvailabilityService
 from aris.modules.nova.commands import (
-    CancelAnyReservationCommand,
     CancelReservationCommand,
     CreateReservationCommand,
     ExtendReservationCommand,
-    ReleaseAnyReservationCommand,
     ReleaseReservationCommand,
 )
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
@@ -95,6 +93,10 @@ from aris.modules.nova.report_correction_commands import (
 from aris.modules.nova.report_correction_sources import ReportCorrectionSources
 from aris.modules.nova.report_correction_work import ReportCorrectionWorkService
 from aris.modules.nova.report_publication_service import ReportPublicationService
+from aris.modules.nova.reservation_admin_commands import (
+    CancelWorkspaceReservationCommand,
+    ReleaseWorkspaceReservationCommand,
+)
 from aris.modules.nova.reservation_admin_queries import (
     AdministrativeReservationQueries,
     ReservationAdministrationBoundary,
@@ -455,8 +457,8 @@ def build_member_components(
         )
         definitions.extend(
             (
-                CancelAnyReservationCommand(admin_reservations),
-                ReleaseAnyReservationCommand(admin_reservations),
+                CancelWorkspaceReservationCommand(admin_reservations),
+                ReleaseWorkspaceReservationCommand(admin_reservations),
             )
         )
         admin_queries = AdministrativeReservationQueries(
