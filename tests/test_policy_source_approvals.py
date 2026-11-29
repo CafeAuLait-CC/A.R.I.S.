@@ -92,6 +92,33 @@ def approval(recording, request):
             "max_advance_seconds": 172800,
             "max_concurrent_gpus": 1,
         }
+    if getattr(request, "param", None) == "global_roles":
+        raw["spec"]["quota"]["node_limits"][0]["limit"] = {"kind": "limited", "gpu_seconds": 0}
+        raw["spec"]["reservation"] = {
+            "max_duration_seconds": 1200,
+            "min_notice_seconds": 60,
+            "max_advance_seconds": 604800,
+            "max_concurrent_gpus": 1,
+        }
+        raw["spec"]["role_overrides"] = [
+            {
+                "role": "fixture-secondary-approver",
+                "priority": 20,
+                "limits": {
+                    "quota_limit": {"kind": "unlimited"},
+                    "max_duration_seconds": 3600,
+                    "max_concurrent_gpus": 2,
+                },
+            },
+            {
+                "role": "fixture-profile-editor",
+                "priority": 10,
+                "limits": {
+                    "quota_limit": {"kind": "limited", "gpu_seconds": 3600},
+                    "max_duration_seconds": 1800,
+                },
+            },
+        ]
     drafts = CommandService(
         s.service.sessions,
         [RecordPolicyDraftCommand(catalog)],

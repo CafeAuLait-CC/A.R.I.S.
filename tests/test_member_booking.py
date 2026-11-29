@@ -70,7 +70,7 @@ def test_portal_hints_follow_current_rules_and_failed_rules_do_not_block_account
     )
     reader = components.portal.booking_rules_reader
     monkeypatch.setattr(
-        reader, "rules_reader", SimpleNamespace(rules_in_transaction=lambda db: rules)
+        reader, "rules_reader", SimpleNamespace(rules_in_transaction=lambda db, **kwargs: rules)
     )
     with TestClient(app) as client:
         _, session = login(client)
@@ -78,7 +78,7 @@ def test_portal_hints_follow_current_rules_and_failed_rules_do_not_block_account
         assert session["reservation_booking"]["max_concurrent_gpus"] == 1
         assert not session["reservation_booking_unavailable"]
 
-        def unavailable(db):
+        def unavailable(db, **kwargs):
             raise DomainError("QUOTA_NOT_READY", "Configured source differs", 503)
 
         reader.rules_reader = SimpleNamespace(rules_in_transaction=unavailable)

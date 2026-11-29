@@ -12,6 +12,7 @@ from sqlalchemy import delete, select
 
 from aris.core.access.models import Permission, Role, RoleBinding, RolePermission
 from aris.core.access.schemas import AccessScope
+from aris.core.access.service import AccessService
 from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.schemas import CommandContext, CommandRequest, ConfirmCommand
 from aris.core.commands.service import CommandService
@@ -119,7 +120,9 @@ def booking_source(publication, coverage, *, fallback_rules=None):
         (cfg,),
         clock=clock,
     )
-    guard = FormalQuotaAdmissionService(runtime, capture, targets, clock=clock)
+    guard = FormalQuotaAdmissionService(
+        runtime, capture, targets, roles=AccessService(sessions), clock=clock
+    )
     now = clock()
     source = f.p.service.catalog.exact(f.p.actor, f.query.source).source
     week = policy_quota_window(source.spec, now)
@@ -588,3 +591,117 @@ def test_current_rules_channel_prevents_policy_switch_during_a_booking_transacti
         assert future.result(timeout=5).state == "succeeded"
     with sessions() as db:
         assert b.guard.rules_in_transaction(db) == fallback
+
+
+@pytest.mark.parametrize("approval", ["global_roles"], indirect=True)
+def test_formal_role_priority_and_downgrade_apply_current_limits_without_resetting_history(
+    publication, coverage
+):
+    with publication.service.sessions.begin() as db:
+        lower = db.scalar(select(Role.id).where(Role.name == "fixture-profile-editor"))
+        db.add(
+            RoleBinding(
+                id=str(uuid4()),
+                user_id=str(publication.actor.actor_id),
+                role_id=lower,
+                scope_type="global",
+                scope_id="*",
+            )
+        )
+    b = booking_source(publication, coverage)
+    sessions, now = b.f.service.sessions, b.f.p.service.catalog.clock()
+    start = now + timedelta(hours=1)
+    params = {
+        "gpu_uuid": b.gpu,
+        "start_at": start.isoformat(),
+        "end_at": (start + timedelta(minutes=30)).isoformat(),
+        "purpose": "Explicit global role",
+    }
+    query = AvailabilityQuery(**{key: params[key] for key in ("gpu_uuid", "start_at", "end_at")})
+    assert b.create.availability.assess(query).code == "POLICY_REJECTED"
+    assert b.create.availability.assess(query, actor_id=b.f.p.actor.actor_id).code == "AVAILABLE"
+    made = run(b, "reservation.create", params, AccessScope(type="node", id=b.node)).result[
+        "reservation"
+    ]
+    with sessions() as db:
+        original = db.scalar(
+            select(ReservationEvent.payload).where(
+                ReservationEvent.reservation_id == made["id"], ReservationEvent.version == 1
+            )
+        )
+    proof = CreationEvidence.model_validate(original)
+    assert (
+        proof.quota_admission.basis == "unlimited"
+        and proof.quota_admission.role_context.selected_role == "fixture-secondary-approver"
+    )
+    assert proof.quota_admission.role_context.facts.matched_roles == (
+        "fixture-profile-editor",
+        "fixture-secondary-approver",
+    )
+    assert (
+        proof.owner_concurrency.maximum == 2
+        and proof.assessment.rules_snapshot.max_duration_seconds == 3600
+    )
+    changed = run(
+        b,
+        "reservation.extend",
+        {
+            "reservation_id": made["id"],
+            "expected_version": 1,
+            "new_end_at": (start + timedelta(minutes=45)).isoformat(),
+            "reason": "Role duration",
+        },
+        AccessScope(type="global", id="*"),
+    )
+    assert changed.result["reservation"]["version"] == 2
+    with sessions.begin() as db:
+        secondary = db.scalar(select(Role.id).where(Role.name == "fixture-secondary-approver"))
+        db.execute(
+            delete(RoleBinding).where(
+                RoleBinding.user_id == str(b.f.p.actor.actor_id), RoleBinding.role_id == secondary
+            )
+        )
+    with pytest.raises(DomainError) as shorter:
+        run(
+            b,
+            "reservation.extend",
+            {
+                "reservation_id": made["id"],
+                "expected_version": 2,
+                "new_end_at": (start + timedelta(minutes=50)).isoformat(),
+                "reason": "New lower role",
+            },
+            AccessScope(type="global", id="*"),
+        )
+    assert shorter.value.message == "TOTAL_WINDOW_TOO_LONG"
+    future = create_booking(b).result["reservation"]
+    with sessions() as db:
+        payload = db.scalar(
+            select(ReservationEvent.payload).where(
+                ReservationEvent.reservation_id == future["id"], ReservationEvent.version == 1
+            )
+        )
+        limited = CreationEvidence.model_validate(payload).quota_admission
+        assert (
+            db.scalar(
+                select(ReservationEvent.payload).where(
+                    ReservationEvent.reservation_id == made["id"], ReservationEvent.version == 1
+                )
+            )
+            == original
+        )
+    assert (
+        limited.limit.gpu_seconds == 3600
+        and limited.role_context.selected_role == "fixture-profile-editor"
+    )
+    assert limited.basis == "period_not_started"
+    with sessions.begin() as db:
+        primary = db.scalar(select(Role.id).where(Role.name == "fixture-profile-editor"))
+        db.execute(
+            delete(RoleBinding).where(
+                RoleBinding.user_id == str(b.f.p.actor.actor_id), RoleBinding.role_id == primary
+            )
+        )
+    with pytest.raises(DomainError) as base:
+        create_booking(b, b.start + timedelta(minutes=20))
+    assert base.value.code == "GPU_QUOTA_REACHED"

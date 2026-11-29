@@ -178,7 +178,9 @@ class ReservationExtensionService:
             query = AvailabilityQuery(
                 gpu_uuid=row.gpu_uuid, start_at=old_end, end_at=request.new_end_at
             )
-            first = self.availability.assess_in_transaction(session, query)
+            first = self.availability.assess_in_transaction(
+                session, query, actor_id=execution.actor_id
+            )
             self._assessment(first, scope, row, request.new_end_at)
             require_owner_concurrency(
                 repo,
@@ -204,7 +206,7 @@ class ReservationExtensionService:
             self._before_end(old_end)
             self._node_access(session, execution, row.gpu_uuid, expected=scope)
             final = self.availability._assess_in_transaction(
-                session, query, exclude_reservation_id=row.id
+                session, query, exclude_reservation_id=row.id, actor_id=execution.actor_id
             )
             self._assessment(final, scope, row, request.new_end_at)
             owner_limit = require_owner_concurrency(

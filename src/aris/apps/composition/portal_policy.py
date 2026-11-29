@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from aris.apps.composition.quota_sources import current_period_reader
 from aris.core.access.schemas import AccessScope, UserPrincipal
+from aris.core.access.service import AccessService
 from aris.core.access.sessions import LoginSessionService
 from aris.core.commands.schemas import CommandExecution
 from aris.core.commands.service import DatabaseCommand
@@ -148,6 +149,8 @@ def build_portal_policy(
                 clock=clock,
                 day_progress=progress,
                 period_coverage=period,
+                roles=AccessService(sessions),
+                namespace=config.publication.review.namespace,
             )
             if config.current_usage_nodes
             else None,

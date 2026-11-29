@@ -4,10 +4,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from aris.core.access.service import AccessService
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.current_period_schemas import CurrentPeriodCoverageRequest
@@ -27,6 +29,12 @@ from aris.modules.nova.policy_enforcement_schemas import (
 from aris.modules.nova.policy_enforcement_support import (
     require_enforcement_source,
     validate_enforcement_runtime,
+)
+from aris.modules.nova.policy_role_context import (
+    PolicyRoleContext,
+    resolve_limits,
+    role_query,
+    select_role_context,
 )
 from aris.modules.nova.policy_schemas import (
     LimitedQuota,
@@ -61,6 +69,8 @@ class _QuotaAdmission:
     captured: CapturedQuotaInputs | None
     minimum: Fraction
     upper: Fraction
+    rules: BasicReservationRules
+    role_context: PolicyRoleContext | None
 
 
 class FormalQuotaAdmissionService:
@@ -70,10 +80,12 @@ class FormalQuotaAdmissionService:
         captures: CurrentQuotaCaptureService,
         targets: VegaTargetService,
         *,
+        roles: AccessService,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.runtime = validate_enforcement_runtime(runtime)
         self.captures, self.targets = captures, targets
+        self.roles = roles
         self.clock = clock or (lambda: datetime.now(UTC))
         if {
             node.coverage_schedule.configuration.fingerprint
@@ -134,12 +146,27 @@ class FormalQuotaAdmissionService:
             raise DomainError("QUOTA_NOT_READY", "Formal policy is not yet effective", 503)
         return compiled
 
-    def rules_in_transaction(self, db: Session) -> BasicReservationRules:
+    def _roles(
+        self, db: Session, compiled: CompiledPolicy, owner: UUID, *, freeze: bool = False
+    ) -> PolicyRoleContext | None:
+        if not compiled.source.spec.role_overrides:
+            return None
+        facts = self.roles.global_roles_in_transaction(
+            db, role_query(compiled, owner, self.runtime.namespace), freeze=freeze
+        )
+        return select_role_context(compiled, facts)
+
+    def rules_in_transaction(
+        self, db: Session, *, actor_id: UUID | None = None
+    ) -> BasicReservationRules:
         """Shared current rules only; this neither grants access nor assesses usage."""
         selection = self._current(db)
         if selection is None:
             return self.runtime.rules
         compiled = self._source(db, selection)
+        if actor_id is not None:
+            context = self._roles(db, compiled, actor_id)
+            return resolve_limits(compiled, self.runtime.nodes[0].node_id, context).rules
         return BasicReservationRules(**compiled.source.spec.reservation.model_dump())
 
     @staticmethod
@@ -178,13 +205,15 @@ class FormalQuotaAdmissionService:
         if method is None:
             raise DomainError("QUOTA_NOT_READY", "Active policy has no configured node source", 503)
         compiled = self._source(db, selection)
+        role_context = self._roles(db, compiled, actor.actor_id, freeze=True)
+        effective = resolve_limits(compiled, node_id, role_context)
         self._inventory(db, method, query)
         at = self._now()
         if at < selection.published_at:
             raise DomainError("QUOTA_NOT_READY", "Quota clock precedes activation", 503)
         quota = compiled.source.spec.quota
         assert isinstance(quota, NodeQuotaRules)
-        limit = next(row.limit for row in quota.node_limits if row.node_id == node_id)
+        limit = effective.limit
         period = policy_quota_window(
             compiled.source.spec,
             query.start_at
@@ -233,6 +262,8 @@ class FormalQuotaAdmissionService:
             captured,
             minimum,
             upper,
+            effective.rules,
+            role_context,
         )
         self._proof(db, result)
         return result
@@ -246,6 +277,7 @@ class FormalQuotaAdmissionService:
             assert value.selection.source_id is not None
             assert value.selection.request.quota_period_basis is not None
             unlimited = UnlimitedQuotaAdmissionEvidence.model_construct(
+                role_context=value.role_context,
                 owner_id=value.actor.actor_id,
                 node_id=value.node_id,
                 query=value.query,
@@ -293,6 +325,7 @@ class FormalQuotaAdmissionService:
         assert value.selection.source_id is not None
         assert value.selection.request.quota_period_basis is not None
         draft = QuotaAdmissionEvidence.model_construct(
+            role_context=value.role_context,
             owner_id=value.actor.actor_id,
             node_id=value.node_id,
             query=value.query,
@@ -339,11 +372,13 @@ class FormalQuotaAdmissionService:
             raise DomainError(
                 "QUOTA_NOT_READY", "Active quota policy changed; retry the request", 503
             )
-        if rules is not None and rules != BasicReservationRules(
-            **value.compiled.source.spec.reservation.model_dump()
-        ):
+        if rules is not None and rules != value.rules:
             raise DomainError(
                 "QUOTA_NOT_READY", "Reservation rules differ from the selected policy", 503
+            )
+        if self._roles(db, value.compiled, value.actor.actor_id) != value.role_context:
+            raise DomainError(
+                "QUOTA_NOT_READY", "Current policy roles changed; retry the request", 503
             )
         if value.captured is not None:
             self.captures.verify_in_transaction(db, value.actor, value.captured)

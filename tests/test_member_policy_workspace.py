@@ -756,10 +756,111 @@ def test_current_recorded_calculation_is_exact_and_never_invents_remaining_quota
     )
     assert unknown_role.reason == "ROLE_OVERRIDES_NOT_EVALUATED" and unknown_role.limit is None
     assert unknown_role.recorded_balance is None
+    from aris.core.access.schemas import CurrentGlobalRoles, GlobalRoleQuery
+    from aris.modules.nova.policy_role_context import select_role_context
+
+    role_context = select_role_context(
+        role_source,
+        CurrentGlobalRoles(
+            query=GlobalRoleQuery(
+                user_id=p.actor.actor_id,
+                provider="slack",
+                namespace="TFIXTURE",
+                role_names=("fixture-reviewer",),
+            ),
+            directory_revision=1,
+            matched_roles=("fixture-reviewer",),
+        ),
+    )
+    known_role = assess_current_recorded_usage(
+        role_source,
+        current.model_copy(update={"source_fingerprint": role_source.fingerprint}),
+        p.actor,
+        method,
+        at,
+        evidence,
+        role_context=role_context,
+    )
+    assert known_role.limit.gpu_seconds == 2 and known_role.role_context == role_context
+    assert Fraction(
+        known_role.recorded_weighted_gpu_seconds.numerator,
+        known_role.recorded_weighted_gpu_seconds.denominator,
+    ) == Fraction(1, 3)
+    assert Fraction(
+        known_role.recorded_balance.remaining_upper_bound_gpu_seconds.numerator,
+        known_role.recorded_balance.remaining_upper_bound_gpu_seconds.denominator,
+    ) == Fraction(5, 3)
     with pytest.raises(DomainError, match="selection differs"):
         assess_current_recorded_usage(
             compiled, current, p.actor, method, at, own_model_evidence(query, uuid4(), method)
         )
+
+
+@pytest.mark.parametrize("approval", ["global_roles"], indirect=True)
+def test_current_usage_reads_current_global_roles_and_rejects_a_change_during_read(publication):
+    from aris.core.access.service import AccessService
+
+    p = publication
+    with p.service.sessions.begin() as db:
+        lower = db.scalar(select(Role.id).where(Role.name == "fixture-profile-editor"))
+        db.add(
+            RoleBinding(
+                id=str(uuid4()),
+                user_id=str(p.actor.actor_id),
+                role_id=lower,
+                scope_type="global",
+                scope_id="*",
+            )
+        )
+    assert publish(p, propose(p)).state == "succeeded"
+    current = p.service.history(p.actor, p.query.source.name).current
+    source = p.service.catalog.exact(p.actor, current.source).source
+    method = CurrentUsageNode(
+        node_id=source.spec.quota.node_limits[0].node_id,
+        expected_timing_fingerprint="c" * 64,
+        expected_posting_configuration_fingerprint="d" * 64,
+    )
+    remove = {"active": False}
+
+    def totals(actor, query):
+        if remove["active"]:
+            with p.service.sessions.begin() as db:
+                role = db.scalar(select(Role.id).where(Role.name == "fixture-secondary-approver"))
+                db.execute(
+                    delete(RoleBinding).where(
+                        RoleBinding.user_id == str(actor.actor_id), RoleBinding.role_id == role
+                    )
+                )
+        return own_model_evidence(query, actor.actor_id, method)
+
+    usage = CurrentPolicyUsageService(
+        p.service,
+        SimpleNamespace(model_totals=totals),
+        (method,),
+        clock=p.service.catalog.clock,
+        roles=AccessService(p.service.sessions),
+        namespace=p.service.requirements.review.namespace,
+    )
+    query = CurrentPolicyUsageQuery(
+        name=current.source.name, node_id=method.node_id, expected_current=current.reference
+    )
+    result = usage.read(p.actor, query)
+    assert (
+        result.state == "unlimited"
+        and result.limit.kind == "unlimited"
+        and result.recorded_weighted_gpu_seconds is not None
+    )
+    assert result.role_context.selected_role == "fixture-secondary-approver"
+    remove["active"] = True
+    with pytest.raises(DomainError, match="roles changed"):
+        usage.read(p.actor, query)
+    remove["active"] = False
+    after = usage.read(p.actor, query)
+    assert (
+        after.limit.gpu_seconds == 3600
+        and after.recorded_weighted_gpu_seconds == result.recorded_weighted_gpu_seconds
+    )
+    assert after.role_context.selected_role == "fixture-profile-editor"
 
 
 def test_remaining_upper_bound_uses_verified_gaps_without_adding_overlapping_sources(publication):

@@ -27,7 +27,6 @@ def require_enforcement_source(compiled: CompiledPolicy, runtime: PolicyEnforcem
         or not isinstance(quota, NodeQuotaRules)
         or quota.window.kind != "calendar_week"
         or quota.window.week_starts_on != "monday"
-        or spec.role_overrides
         or spec.idle_reclaim.mode != "disabled"
         or {limit.node_id for limit in quota.node_limits}
         != {node.node_id for node in runtime.nodes}

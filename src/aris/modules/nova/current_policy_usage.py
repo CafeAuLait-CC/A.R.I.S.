@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from aris.core.access.admin_schemas import IdentityNamespace
+from aris.core.access.service import AccessService
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.current_coverage_progress import (
@@ -29,6 +31,13 @@ from aris.modules.nova.policy_catalog_schemas import PolicySourceReference, Poli
 from aris.modules.nova.policy_publication_schemas import (
     PolicyPublicationPage,
     PublicationReference,
+)
+from aris.modules.nova.policy_role_context import (
+    PolicyRoleContext,
+    RoleScopedEvidence,
+    resolve_limits,
+    role_query,
+    select_role_context,
 )
 from aris.modules.nova.policy_schemas import NodeQuotaRules, PolicyContract, PolicyName, QuotaLimit
 from aris.modules.nova.policy_simulation import ExactGpuSeconds
@@ -106,7 +115,7 @@ class CurrentPolicyPublicationReader(Protocol):
     ) -> PolicyPublicationPage | UsageSelectionPage: ...
 
 
-class CurrentPolicyUsage(PolicyContract):
+class CurrentPolicyUsage(RoleScopedEvidence):
     assessment_scope: Literal["shadow_current_recorded_usage", "formal_current_recorded_usage"] = (
         "shadow_current_recorded_usage"
     )
@@ -139,7 +148,11 @@ class CurrentPolicyUsage(PolicyContract):
     @model_validator(mode="after")
     def fixed_recorded_scope(self) -> "CurrentPolicyUsage":
         if (
-            not self.period.start_at <= self.assessed_at < self.period.end_at
+            (
+                self.role_context is not None
+                and self.role_context.facts.query.user_id != self.owner_id
+            )
+            or not self.period.start_at <= self.assessed_at < self.period.end_at
             or self.assessed_at < self.publication.published_at
             or (self.evidence is None and self.assessed_at != self.period.start_at)
             or self.assessment_scope
@@ -211,6 +224,7 @@ def assess_current_recorded_usage(
     evidence: RecordedModelTotals | None,
     day_progress: CurrentDayCoverageProgress | None = None,
     period_coverage: CurrentPeriodCoverage | None = None,
+    role_context: PolicyRoleContext | None = None,
 ) -> CurrentPolicyUsage:
     compiled_source = compile_policy(compiled.source)
     if compiled_source != compiled or (
@@ -235,6 +249,10 @@ def assess_current_recorded_usage(
         raise DomainError(
             "POLICY_NOT_SUPPORTED", "This node has no quota in the selected source", 409
         )
+    if role_context is not None:
+        if role_context.facts.query.user_id != actor.actor_id:
+            raise DomainError("CONFLICT", "Current policy role owner differs", 409)
+        limit = resolve_limits(compiled, method.node_id, role_context).limit
     period = policy_quota_window(spec, at)
     if day_progress is not None and (
         day_progress.query.expected_configuration_fingerprint
@@ -276,7 +294,7 @@ def assess_current_recorded_usage(
             or (evidence.query.start_at, evidence.query.end_at) != (period.start_at, at)
         ):
             raise DomainError("CONFLICT", "Current usage selection differs", 409)
-        if spec.role_overrides:
+        if spec.role_overrides and role_context is None:
             reason = "ROLE_OVERRIDES_NOT_EVALUATED"
             limit = None
         elif any(
@@ -315,6 +333,7 @@ def assess_current_recorded_usage(
     if balance is not None and balance.remaining_upper_bound_gpu_seconds.numerator == 0:
         state, reason = "recorded_limit_reached", "RECORDED_LIMIT_REACHED"
     draft = CurrentPolicyUsage.model_construct(
+        role_context=role_context,
         assessment_scope="formal_current_recorded_usage"
         if publication.mode == "enforced"
         else "shadow_current_recorded_usage",
@@ -353,6 +372,8 @@ class CurrentPolicyUsageService:
         clock: Callable[[], datetime] | None = None,
         day_progress: DayProgressReader | None = None,
         period_coverage: CurrentPeriodReader | None = None,
+        roles: AccessService | None = None,
+        namespace: IdentityNamespace | None = None,
     ) -> None:
         if not 1 <= len(nodes) <= 8 or len({node.node_id for node in nodes}) != len(nodes):
             raise ValueError("Current usage requires explicit unique node methods")
@@ -360,6 +381,9 @@ class CurrentPolicyUsageService:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.day_progress = day_progress
         self.period_coverage = period_coverage
+        if (roles is None) != (namespace is None):
+            raise ValueError("Current role reads require an explicit workspace and reader")
+        self.roles, self.namespace = roles, namespace
 
     def read(self, actor: ActorContext, query: CurrentPolicyUsageQuery) -> CurrentPolicyUsage:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
@@ -372,6 +396,16 @@ class CurrentPolicyUsageService:
             raise DomainError("CONFLICT", "The current trial policy changed; refresh it first", 409)
         source = self.publications.catalog.exact(actor, before.source)
         compiled = compile_policy(source.source)
+        role_context = None
+        if (
+            compiled.source.spec.role_overrides
+            and self.roles is not None
+            and self.namespace is not None
+        ):
+            role_context = select_role_context(
+                compiled,
+                self.roles.global_roles(role_query(compiled, actor.actor_id, self.namespace)),
+            )
         at = self.clock()
         if at.tzinfo is None or at.utcoffset() is None:
             raise ValueError("Current policy usage requires a zoned clock")
@@ -446,9 +480,14 @@ class CurrentPolicyUsageService:
                 ) from None
             coverage = self.period_coverage.read(actor, request)
         result = assess_current_recorded_usage(
-            compiled, before, actor, method, at, evidence, progress, coverage
+            compiled, before, actor, method, at, evidence, progress, coverage, role_context
         )
         after = self.publications.history(actor, query.name, limit=1).current
         if after != before:
             raise DomainError("CONFLICT", "The trial policy changed during the read", 409)
+        if role_context is not None and self.roles is not None:
+            if self.roles.global_roles(role_context.facts.query) != role_context.facts:
+                raise DomainError(
+                    "CONFLICT", "Current global policy roles changed during the read", 409
+                )
         return result

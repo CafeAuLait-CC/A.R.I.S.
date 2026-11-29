@@ -12,7 +12,8 @@ from aris.modules.nova.availability_schemas import AvailabilityQuery
 from aris.modules.nova.policy_approval_schemas import approval_fingerprint
 from aris.modules.nova.policy_enforcement_schemas import QuotaPeriodBasis
 from aris.modules.nova.policy_publication_schemas import PublicationReference
-from aris.modules.nova.policy_schemas import LimitedQuota, PolicyContract, UnlimitedQuota
+from aris.modules.nova.policy_role_context import RoleScopedEvidence
+from aris.modules.nova.policy_schemas import LimitedQuota, UnlimitedQuota
 from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.policy_units import PolicyTimeWindow
 
@@ -21,7 +22,7 @@ def exact(value: ExactGpuSeconds) -> Fraction:
     return Fraction(value.numerator, value.denominator)
 
 
-class QuotaAdmissionEvidence(PolicyContract):
+class QuotaAdmissionEvidence(RoleScopedEvidence):
     assessment_scope: Literal["formal_quota_admission"] = "formal_quota_admission"
     reservation_precharge: Literal[False] = False
     owner_id: UUID
@@ -59,7 +60,11 @@ class QuotaAdmissionEvidence(PolicyContract):
             // timedelta(microseconds=1),
         )
         if (
-            self.captured_until > self.assessed_at
+            (
+                self.role_context is not None
+                and self.role_context.facts.query.user_id != self.owner_id
+            )
+            or self.captured_until > self.assessed_at
             or self.assessed_at >= self.period.end_at
             or exact(self.maximum_model_weight) <= 0
             or exact(self.minimum_used_gpu_seconds)
@@ -94,7 +99,7 @@ class QuotaAdmissionEvidence(PolicyContract):
         return self
 
 
-class UnlimitedQuotaAdmissionEvidence(PolicyContract):
+class UnlimitedQuotaAdmissionEvidence(RoleScopedEvidence):
     """An explicit lack of a usage ceiling, never a claim that actual usage is zero."""
 
     assessment_scope: Literal["formal_quota_admission"] = "formal_quota_admission"
@@ -126,7 +131,11 @@ class UnlimitedQuotaAdmissionEvidence(PolicyContract):
             else self.assessed_at
         )
         if (
-            not self.period.start_at <= selected < self.period.end_at
+            (
+                self.role_context is not None
+                and self.role_context.facts.query.user_id != self.owner_id
+            )
+            or not self.period.start_at <= selected < self.period.end_at
             or self.assessed_at >= self.period.end_at
             or self.fingerprint != self.content_fingerprint()
         ):

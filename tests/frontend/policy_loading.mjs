@@ -22,6 +22,7 @@ for(const layout of layouts){
   window.ARISPolicyFields=()=>({isDirty:()=>false,source(){},clear(){},setBusy(){}});
   const nodes=['node-a','node-b','node-c'];
   const source={metadata:{name:'fixture',version:1},spec:{reservation:{max_duration_seconds:3600,min_notice_seconds:0,max_advance_seconds:86400,max_concurrent_gpus:1},gpu_time_weights:{default_weight:{numerator:1,denominator:1}},timezone:'UTC',quota:{scope:'per_node',window:{kind:'calendar_week',week_starts_on:'monday'},node_limits:nodes.map(node_id=>({node_id,limit:{kind:'unlimited'}}))}}};
+  source.spec.role_overrides=[{role:'admin',priority:10,limits:{quota_limit:{kind:'unlimited'},max_duration_seconds:14400,max_concurrent_gpus:4}}];
   const pending=[],calls=[];
   let epoch=1;
   const request=async(path,{action,query})=>{
@@ -45,6 +46,8 @@ for(const layout of layouts){
   assert.equal(pending.length,6,'Next node starts after the first bounded group');
   pending.slice(4).forEach(item=>item.resolve());await opening;
   assert.equal($('policy-message').textContent,'');
+  assert($('policy-source-summary').children.some(row=>row.textContent==='全局角色 admin'));
+  assert($('policy-source-summary').children.some(row=>row.textContent.includes('优先级 10') && row.textContent.includes('并发 4 张 GPU')));
   assert.equal($('policy-sample-nodes').children.length,3);
   const ids=$('policy-sample-nodes').children.map(card=>card.children.find(child=>child.children.some(value=>value.id?.startsWith('policy-record-'))).children[0].id);
   assert.deepEqual(ids,['policy-record-0','policy-record-1','policy-record-2'],'Out-of-order replies retain stable labels and unique input IDs');

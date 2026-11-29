@@ -106,6 +106,32 @@ class WorkspaceMembershipQuery(AccessContract):
     user_ids: tuple[UUID, ...] = Field(max_length=128)
 
 
+class GlobalRoleQuery(ExternalUserLookup):
+    """Explicit current workspace roles to match, never a permission request."""
+
+    role_names: tuple[Identifier, ...] = Field(min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def canonical_names(self) -> "GlobalRoleQuery":
+        if tuple(sorted(set(self.role_names))) != self.role_names:
+            raise ValueError("Requested roles must be distinct and sorted")
+        return self
+
+
+class CurrentGlobalRoles(AccessContract):
+    query: GlobalRoleQuery
+    directory_revision: int = Field(ge=1, strict=True)
+    matched_roles: tuple[Identifier, ...] = Field(max_length=32)
+
+    @model_validator(mode="after")
+    def bounded_matches(self) -> "CurrentGlobalRoles":
+        if tuple(sorted(set(self.matched_roles))) != self.matched_roles or not set(
+            self.matched_roles
+        ) <= set(self.query.role_names):
+            raise ValueError("Role matches differ from the requested bounded names")
+        return self
+
+
 class UserLabel(AccessContract):
     user_id: UUID
     display_name: str = Field(min_length=1, max_length=128)

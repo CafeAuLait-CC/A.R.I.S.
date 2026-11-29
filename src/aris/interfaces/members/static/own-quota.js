@@ -14,6 +14,7 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
     if(value.state==='not_selected'){target.append(text('p','尚未选择可用策略。','muted'));return;}
     const enforced=value.mode==='enforced';
     const card=text('section','','policy-sample-node');card.append(text('h3',value.node_id+' · '+(enforced?'正式版本 ':'试运行版本 ')+value.source_version));
+    if(value.quota_role)card.append(text('p','适用角色例外：'+value.quota_role+'。','muted small'));
     if(enforced)card.append(text('p','新建和延长预约会按预约开始所在周核对额度；本周用满仍可预约下一周。','muted small'));
     card.append(text('p',moment(value.period.start_at)+' – '+moment(value.period.end_at),'muted small'));
     const metrics=text('dl','','own-quota-metrics');

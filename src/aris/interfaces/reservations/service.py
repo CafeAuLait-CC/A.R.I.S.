@@ -224,7 +224,9 @@ class PersonalReservationQueries:
     def creation_rules(self, context: ExternalCommandActor) -> BasicReservationRules | None:
         """Current form defaults only; execution always assesses the full request again."""
         with self._query_session(context) as (session, principal):
-            rules = self.reservations.availability.rules_in_transaction(session)
+            rules = self.reservations.availability.rules_in_transaction(
+                session, actor_id=principal.user_id
+            )
             self._recheck_identity(session, context, principal.user_id)
             return rules
 
@@ -257,7 +259,9 @@ class PersonalReservationQueries:
                     user_id=principal.user_id, permission="reservation.create", scope=scope
                 ),
             )
-            result = self.reservations.availability.assess_in_transaction(session, query)
+            result = self.reservations.availability.assess_in_transaction(
+                session, query, actor_id=principal.user_id
+            )
             if result.resource is not None:
                 # A read can see a later durable resource projection. Never
                 # disclose its window assessment under an earlier node grant.

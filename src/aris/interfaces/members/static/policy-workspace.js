@@ -42,6 +42,8 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
     const weekdays={monday:'周一',tuesday:'周二',wednesday:'周三',thursday:'周四',friday:'周五',saturday:'周六',sunday:'周日'};
     rows.push(['额度周期',spec.quota.window.kind==='calendar_week'?'自然周 · '+weekdays[spec.quota.window.week_starts_on]+'开始':'滚动 7 天']);
     if(spec.quota.scope==='per_node')for(const node of spec.quota.node_limits)rows.push([node.node_id+' 每人额度',node.limit.kind==='limited'?node.limit.gpu_seconds/3600+' GPU 小时':'不限额']);
+    for(const role of spec.role_overrides || []){const parts=['优先级 '+role.priority];if(role.limits.quota_limit)parts.push(role.limits.quota_limit.kind==='unlimited'?'不限额':'额度 '+role.limits.quota_limit.gpu_seconds/3600+' GPU 小时');if(role.limits.max_duration_seconds)parts.push('最长 '+role.limits.max_duration_seconds/3600+' 小时');if(role.limits.max_concurrent_gpus)parts.push('并发 '+role.limits.max_concurrent_gpus+' 张 GPU');rows.push(['全局角色 '+role.role,parts.join(' · ')]);}
+    if(spec.role_overrides?.length)rows.push(['角色口径','按当前全局绑定取最高优先级一条；历史样本核对基础配额，不推定历史角色。']);
     const list=$('policy-source-summary');list.replaceChildren();for(const [label,value] of rows)list.append(text('dt',label),text('dd',value));
   }
   function choose(prepared) {
@@ -181,6 +183,7 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
       const hours=value=>Number(value.numerator)/Number(value.denominator)/3600;
       for(const value of values) {
         const card=text('section',undefined,'policy-sample-node');card.append(text('h3',value.node_id));
+        if(value.role_context?.selected_role)card.append(text('p','适用角色例外：'+value.role_context.selected_role+'。','muted small'));
         const amount=value.recorded_weighted_gpu_seconds,summary=text('dl',undefined,'policy-rules');
         summary.append(text('dt','已记录用量'),text('dd',amount?hours(amount).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时':'暂不可评估'));
         summary.append(text('dt','当前周额度'),text('dd',value.limit?.kind==='limited'?value.limit.gpu_seconds/3600+' GPU 小时':value.limit?.kind==='unlimited'?'不限额':'待评估'));

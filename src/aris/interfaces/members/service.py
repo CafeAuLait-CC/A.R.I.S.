@@ -125,7 +125,7 @@ class MemberPortalSurface:
         with access.sessions() as session:
             transaction_budget(session, 100, 1000, 3000)
             rules = (
-                self.booking_rules_reader.rules_in_transaction(session)
+                self.booking_rules_reader.rules_in_transaction(session, actor_id=user_id)
                 if self.booking_rules_reader
                 else self.booking_rules
             )

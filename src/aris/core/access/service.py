@@ -1,6 +1,7 @@
 from uuid import UUID
 
 from pydantic import ValidationError
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.access.models import User
@@ -8,15 +9,18 @@ from aris.core.access.repo import AccessRepository
 from aris.core.access.schemas import (
     AccessRequest,
     AuthorizedUsersQuery,
+    CurrentGlobalRoles,
     ExternalSubject,
     ExternalUserLookup,
     ExternalUserTarget,
+    GlobalRoleQuery,
     NodeUserLookup,
     UserLabel,
     UserLabelQuery,
     UserPrincipal,
     WorkspaceMembershipQuery,
 )
+from aris.core.commands.budgets import transaction_budget
 from aris.core.contracts import DomainError
 
 
@@ -65,6 +69,50 @@ class AccessService:
             return tuple(
                 UserLabel(user_id=user.id, display_name=user.display_name)
                 for user in AccessRepository(session).user_labels(query)
+            )
+
+    def global_roles(self, query: GlobalRoleQuery) -> CurrentGlobalRoles:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1000, 3000)
+            return self.global_roles_in_transaction(db, query)
+
+    def global_roles_in_transaction(
+        self, session: Session, query: GlobalRoleQuery, *, freeze: bool = False
+    ) -> CurrentGlobalRoles:
+        """Current bounded role facts; domain callers still own authorization and decisions."""
+        query = GlobalRoleQuery.model_validate(query.model_dump(mode="json"))
+        if (
+            freeze
+            and session.get_bind().dialect.name == "postgresql"
+            and session.scalar(text("SHOW transaction_isolation")) != "read committed"
+        ):
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Current role decisions require READ COMMITTED", 503
+            )
+        with session.no_autoflush:
+            repo = AccessRepository(session)
+            directory = repo.role_directory(freeze=freeze)
+            if (
+                directory is None
+                or directory[:2] != (query.provider, query.namespace)
+                or not directory[3]
+            ):
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Role directory is not initialized for this workspace",
+                    503,
+                )
+            target = self.external_target_in_transaction(
+                session, ExternalUserLookup(**query.model_dump(exclude={"role_names"}))
+            )
+            if target is None:
+                raise DomainError(
+                    "PERMISSION_DENIED", "Role owner is not an active workspace member", 403
+                )
+            return CurrentGlobalRoles(
+                query=query,
+                directory_revision=directory[2],
+                matched_roles=repo.global_role_names(query),
             )
 
     def resolve_external_in_transaction(

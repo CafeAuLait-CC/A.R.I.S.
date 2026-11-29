@@ -109,7 +109,9 @@ def test_current_rule_reader_controls_cross_node_concurrency_without_rewriting_h
     configured(booking)
     availability = booking[0].availability
     active = {"rules": availability.rules.model_copy(update={"max_concurrent_gpus": 1})}
-    availability.rules_reader = SimpleNamespace(rules_in_transaction=lambda db: active["rules"])
+    availability.rules_reader = SimpleNamespace(
+        rules_in_transaction=lambda db, **kwargs: active["rules"]
+    )
     first = create(booking).result["reservation"]["id"]
     before = counts(booking)
     denied(

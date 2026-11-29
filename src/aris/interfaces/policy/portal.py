@@ -359,6 +359,9 @@ class PortalPolicySurface:
             approve = ApprovePolicySource.model_validate(data)
             self._name(approve.source.name)
             approval_preview = self.approvals.preview(actor, approve)
+            roles = self.publications.catalog.exact(
+                actor, approve.source
+            ).source.spec.role_overrides
             return PreparedPolicyChange(
                 command="policy.approve_source",
                 parameters=approve.model_dump(mode="json"),
@@ -368,6 +371,13 @@ class PortalPolicySurface:
                     "审核节点："
                     + "、".join(item.reference.node_id for item in approval_preview.samples),
                     "只追加本人的批准；试运行版本仍需明确选择。",
+                    *(
+                        (
+                            "角色例外按当前全局绑定取最高优先级；样本只核对基础配额，不推定历史角色。",
+                        )
+                        if roles
+                        else ()
+                    ),
                 ),
             )
         if action == "approvals":

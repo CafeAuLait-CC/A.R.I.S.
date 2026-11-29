@@ -4,9 +4,11 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from aris.core.access.models import (
+    AccessDirectoryState,
     ExternalIdentity,
     NodeUserMapping,
     Permission,
+    Role,
     RoleBinding,
     RolePermission,
     User,
@@ -16,6 +18,7 @@ from aris.core.access.schemas import (
     AuthorizedUsersQuery,
     ExternalSubject,
     ExternalUserLookup,
+    GlobalRoleQuery,
     NodeUserLookup,
     UserLabelQuery,
     WorkspaceMembershipQuery,
@@ -45,6 +48,32 @@ class AccessRepository:
                     ExternalIdentity.namespace == query.namespace,
                 )
                 .distinct()
+            )
+        )
+
+    def role_directory(self, *, freeze: bool) -> tuple[str | None, str | None, int, bool] | None:
+        row = AccessDirectoryState
+        statement = select(row.provider, row.namespace, row.revision, row.completed_at).where(
+            row.id == "primary"
+        )
+        if freeze:
+            statement = statement.with_for_update(read=True)
+        value = self.session.execute(statement).one_or_none()
+        return (value[0], value[1], value[2], value[3] is not None) if value else None
+
+    def global_role_names(self, query: GlobalRoleQuery) -> tuple[str, ...]:
+        return tuple(
+            self.session.scalars(
+                select(Role.name)
+                .join(RoleBinding, RoleBinding.role_id == Role.id)
+                .where(
+                    RoleBinding.user_id == str(query.user_id),
+                    RoleBinding.scope_type == "global",
+                    RoleBinding.scope_id == "*",
+                    Role.name.in_(query.role_names),
+                )
+                .distinct()
+                .order_by(Role.name)
             )
         )
 

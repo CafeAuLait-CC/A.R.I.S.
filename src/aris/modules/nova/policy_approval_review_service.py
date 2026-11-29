@@ -104,7 +104,6 @@ class PolicyApprovalReviewService:
         if (
             spec.quota.scope != "per_node"
             or len(spec.quota.node_limits) > 8
-            or spec.role_overrides
             or spec.idle_reclaim.mode != "disabled"
         ):
             raise DomainError(

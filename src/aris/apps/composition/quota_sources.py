@@ -6,6 +6,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.access.history_service import NodeUserHistoryService
+from aris.core.access.service import AccessService
 from aris.modules.lyra.current_period_service import CurrentPeriodCoverageService
 from aris.modules.lyra.current_session_service import CurrentCapturedSessionService
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
@@ -52,4 +53,6 @@ def formal_quota_admission(
         ),
         clock=clock,
     )
-    return FormalQuotaAdmissionService(runtime, captures, targets, clock=clock)
+    return FormalQuotaAdmissionService(
+        runtime, captures, targets, roles=AccessService(sessions), clock=clock
+    )

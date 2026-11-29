@@ -65,6 +65,7 @@ class OwnPolicyUsage(PolicyContract):
     source_name: PolicyName
     source_version: int | None = Field(default=None, ge=1)
     selection_revision: int | None = Field(default=None, ge=1)
+    quota_role: PolicyName | None = None
     period: PolicyTimeWindow | None = None
     assessed_at: AwareDatetime
     limit: QuotaLimit | None = None
@@ -103,6 +104,7 @@ class OwnPolicyUsage(PolicyContract):
                         self.period_coverage,
                         self.recorded_balance,
                         self.reason,
+                        self.quota_role,
                     )
                 )
             )
@@ -361,6 +363,8 @@ class OwnPolicyUsageService:
                     self.nodes,
                     day_progress=self.day_progress,
                     period_coverage=self.period_coverage,
+                    roles=AccessService(self.sessions),
+                    namespace=self.namespace,
                     clock=self.clock,
                 ).read(
                     actor,
@@ -380,6 +384,7 @@ class OwnPolicyUsageService:
                     source_name=self.name,
                     source_version=result.publication.source.version,
                     selection_revision=result.publication.revision,
+                    quota_role=result.role_context.selected_role if result.role_context else None,
                     period=result.period,
                     assessed_at=result.assessed_at,
                     limit=result.limit,

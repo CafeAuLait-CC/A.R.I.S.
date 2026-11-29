@@ -1,6 +1,7 @@
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
+from uuid import UUID
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -32,7 +33,9 @@ class MaintenanceReader(Protocol):
 
 
 class ReservationRulesReader(Protocol):
-    def rules_in_transaction(self, session: Session) -> BasicReservationRules | None: ...
+    def rules_in_transaction(
+        self, session: Session, *, actor_id: UUID | None = None
+    ) -> BasicReservationRules | None: ...
 
 
 class AvailabilityService:
@@ -59,21 +62,29 @@ class AvailabilityService:
                 raise ValueError("duplicate GPU maintenance coverage")
             self._maintenance[snapshot.gpu_uuid] = snapshot
 
-    def assess(self, query: AvailabilityQuery) -> AvailabilityResult:
+    def assess(
+        self, query: AvailabilityQuery, *, actor_id: UUID | None = None
+    ) -> AvailabilityResult:
         with self.sessions() as session:
-            return self.assess_in_transaction(session, query)
+            return self.assess_in_transaction(session, query, actor_id=actor_id)
 
     def assess_in_transaction(
-        self, session: Session, query: AvailabilityQuery
+        self, session: Session, query: AvailabilityQuery, *, actor_id: UUID | None = None
     ) -> AvailabilityResult:
-        return self._assess_in_transaction(session, query)
+        return self._assess_in_transaction(session, query, actor_id=actor_id)
 
     def maintenance_snapshot(self, gpu_uuid: str) -> MaintenanceCoverage | None:
         """Explicit startup facts only; booking evidence uses the transactional method."""
         return self._maintenance.get(gpu_uuid)
 
-    def rules_in_transaction(self, session: Session) -> BasicReservationRules | None:
-        return self.rules_reader.rules_in_transaction(session) if self.rules_reader else self.rules
+    def rules_in_transaction(
+        self, session: Session, *, actor_id: UUID | None = None
+    ) -> BasicReservationRules | None:
+        return (
+            self.rules_reader.rules_in_transaction(session, actor_id=actor_id)
+            if self.rules_reader
+            else self.rules
+        )
 
     def maintenance_snapshot_in_transaction(
         self, session: Session, gpu_uuid: str, node_id: str
@@ -96,6 +107,7 @@ class AvailabilityService:
         query: AvailabilityQuery,
         *,
         exclude_reservation_id: str | None = None,
+        actor_id: UUID | None = None,
     ) -> AvailabilityResult:
         # Only Nova's provisional-write recheck excludes its own freshly inserted
         # ID. The public read contract always includes every blocking reservation.
@@ -104,7 +116,7 @@ class AvailabilityService:
             raise ValueError("availability clock requires a timezone")
         now = utc(now)
         with session.no_autoflush:
-            rules = self.rules_in_transaction(session)
+            rules = self.rules_in_transaction(session, actor_id=actor_id)
             resource = self.targets.gpu_in_transaction(
                 session, GpuTargetQuery(gpu_uuid=query.gpu_uuid)
             )

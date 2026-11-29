@@ -116,14 +116,10 @@ class PolicyApprovalService:
             )
         source = self._current(actor, request)
         spec = source.source.spec
-        if (
-            spec.quota.scope != "per_node"
-            or spec.role_overrides
-            or spec.idle_reclaim.mode != "disabled"
-        ):
+        if spec.quota.scope != "per_node" or spec.idle_reclaim.mode != "disabled":
             raise DomainError(
                 "POLICY_NOT_SUPPORTED",
-                "This approval requires per-node quotas without role overrides or idle reclaim",
+                "This approval requires per-node quotas with idle reclaim disabled",
                 409,
             )
         if (
