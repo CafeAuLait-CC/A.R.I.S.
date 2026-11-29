@@ -200,6 +200,14 @@ def test_chatgpt_requires_terminal_event_even_after_text_and_preserves_failure_u
     )
     assert len(sent) == 1 and result.outcome == "completed" and result.text == "Available"
     assert result.usage.input_tokens == 15 and result.provider_request_id == "req-1"
+    missing_type = sse(response_body(usage={"input_tokens": 15, "output_tokens": 6}))
+    missing_type.headers.pop("content-type")
+    result, _ = invoke("chatgpt_responses", missing_type)
+    assert result.outcome == "completed" and result.usage.output_tokens == 6
+    wrong_type = sse(response_body())
+    wrong_type.headers["content-type"] = "text/html"
+    result, _ = invoke("chatgpt_responses", wrong_type)
+    assert result.outcome == "failed" and result.error_code == "invalid_response"
     result, _ = invoke(
         "chatgpt_responses",
         httpx.Response(

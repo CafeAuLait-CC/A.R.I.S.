@@ -125,10 +125,8 @@ class ModelTransport:
             if response.status_code != 200:
                 return _failure(response)
             if connection.protocol in {"chatgpt_responses", "openai_responses"}:
-                if (
-                    response.headers.get("content-type", "").split(";")[0].strip()
-                    != "text/event-stream"
-                ):
+                declared_type = response.headers.get("content-type", "").split(";")[0].strip()
+                if declared_type and declared_type != "text/event-stream":
                     kind = response.headers.get("content-type", "").split(";")[0].strip()
                     safe_kind = kind if re.fullmatch(r"[A-Za-z0-9.+/-]{1,80}", kind) else "unknown"
                     _LOG.warning(
