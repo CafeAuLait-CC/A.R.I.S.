@@ -723,6 +723,8 @@ def test_remaining_upper_bound_uses_verified_gaps_without_adding_overlapping_sou
         own_verified_retained_gap_microseconds=30000000,
         gap_assessment_complete=False,
         session_evidence_fingerprint="b" * 64,
+        unverified_short_gap_microseconds=7_000_000,
+        session_boundary_uncertainty_gpu_microseconds=13_000_000,
     )
     draft = CurrentPeriodCoverage.model_construct(
         query=UsageWindowQuery(**query.model_dump(exclude={"snapshot"}), owner_id=p.actor.actor_id),
@@ -745,19 +747,21 @@ def test_remaining_upper_bound_uses_verified_gaps_without_adding_overlapping_sou
     coverage = CurrentPeriodCoverage.model_validate(
         {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
     )
-    for rates, expected, basis, included in (
-        ([], 150, "uniform_session", True),
+    for rates, expected, basis, included, upper in (
+        ([], 150, "uniform_session", True, 295),
         (
             [{"model": "other GPU", "weight": {"numerator": 2, "denominator": 1}}],
             150,
             "minimum_session_weight",
             True,
+            470,
         ),
         (
             [{"model": "fixture GPU", "weight": {"numerator": 2, "denominator": 1}}],
             240,
             "recorded_models",
             False,
+            590,
         ),
     ):
         rules["spec"]["gpu_time_weights"]["model_weights"] = rates
@@ -782,6 +786,49 @@ def test_remaining_upper_bound_uses_verified_gaps_without_adding_overlapping_sou
             == result.limit.gpu_seconds - expected
         )
         assert not balance.complete_usage_assessed and result.remaining_gpu_seconds is None
+        assert balance.captured_bound_reason == "CAPTURED_SOURCES_ALIGNED"
+        assert balance.captured_uncertainty_gpu_microseconds == 145_000_000
+        assert balance.captured_usage_upper_bound_gpu_seconds.numerator == upper
+        assert balance.captured_remaining_lower_bound_gpu_seconds.numerator == 1000 - upper
+        assert not balance.current_ledger_revisions_verified
+        assert not balance.admission_authorized
+    from aris.modules.nova.recorded_quota_balance import recorded_quota_balance
+
+    def changed_part(**updates):
+        changed = coverage.model_copy(
+            update={
+                "parts": (part.model_copy(update=updates),),
+                "requires_review": updates.get("requires_review", False),
+            }
+        )
+        return CurrentPeriodCoverage.model_validate(
+            {**changed.model_dump(mode="json"), "fingerprint": changed.content_fingerprint()}
+        )
+
+    for changed, expected_reason in (
+        (None, "COVERAGE_NOT_AVAILABLE"),
+        (changed_part(requires_review=True), "SOURCE_REVIEW_REQUIRED"),
+        (
+            changed_part(
+                unverified_short_gap_microseconds=None,
+                session_boundary_uncertainty_gpu_microseconds=None,
+            ),
+            "SESSION_NOT_ASSESSED",
+        ),
+    ):
+        unavailable = recorded_quota_balance(
+            spec.spec.quota.node_limits[0].limit, spec.spec.gpu_time_weights, raw, changed
+        )
+        assert unavailable.captured_bound_reason == expected_reason
+        assert unavailable.captured_usage_upper_bound_gpu_seconds is None
+        assert unavailable.captured_remaining_lower_bound_gpu_seconds is None
+    mismatch = recorded_quota_balance(
+        spec.spec.quota.node_limits[0].limit,
+        spec.spec.gpu_time_weights,
+        own_model_evidence(query, p.actor.actor_id, method, amount=121000000),
+        coverage,
+    )
+    assert mismatch.captured_bound_reason == "RESIDENCY_CAPTURE_MISMATCH"
     rules["spec"]["gpu_time_weights"]["model_weights"] = []
     rules["spec"]["quota"]["node_limits"][0]["limit"]["gpu_seconds"] = 130
     compiled = compile_policy(GpuAllocationPolicy.model_validate(rules))

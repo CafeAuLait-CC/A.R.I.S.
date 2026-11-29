@@ -188,6 +188,19 @@ def test_current_period_binds_session_evidence_and_keeps_unavailable_separate_fr
     assert result.own_verified_retained_gap_microseconds == 0
     assert result.own_verified_session_microseconds == 30_000_000
     assert result.session_evidence_state == "assessed" and not result.quota_usage_available
+    assert result.parts[0].unverified_short_gap_microseconds == 0
+    assert result.parts[0].session_boundary_uncertainty_gpu_microseconds == 0
+
+    def incomplete_context(subject, query, **kwargs):
+        return read_sessions(subject, query, **kwargs).model_copy(
+            update={"adjacent_context_loaded": False, "unverified_gap_microseconds": 13_000_000}
+        )
+
+    reader.current_sessions = SimpleNamespace(read=incomplete_context)
+    incomplete = reader.read(actor, request)
+    assert incomplete.parts[0].unverified_short_gap_microseconds == 13_000_000
+    assert incomplete.parts[0].session_boundary_uncertainty_gpu_microseconds == 120_000_000
+    assert incomplete.session_evidence_state == "partial"
 
     def unavailable(*args, **kwargs):
         raise DomainError("DEPENDENCY_UNAVAILABLE", "Session source unavailable", 503)
@@ -198,6 +211,8 @@ def test_current_period_binds_session_evidence_and_keeps_unavailable_separate_fr
     assert partial.own_verified_retained_gap_microseconds is None
     assert partial.own_verified_session_microseconds is None
     assert partial.session_evidence_state == "not_assessed"
+    assert partial.parts[0].unverified_short_gap_microseconds is None
+    assert partial.parts[0].session_boundary_uncertainty_gpu_microseconds is None
 
     def denied(*args, **kwargs):
         raise DomainError("PERMISSION_DENIED", "Current authority was revoked", 403)

@@ -67,7 +67,7 @@ def _part(
             "pending_gpu_microseconds": count * ((end - processed) // MICROSECOND),
             "requires_review": review,
             **(
-                _session_fields(sessions, start, processed, owner_id, fingerprint)
+                _session_fields(sessions, start, processed, owner_id, fingerprint, count)
                 if sessions is not None
                 else {}
             ),
@@ -81,6 +81,7 @@ def _session_fields(
     end: datetime,
     owner_id: UUID | None,
     origin: str | None,
+    count: int,
 ) -> dict[str, int | bool | str]:
     evidence = DailySessionOccupancy.model_validate(evidence.model_dump(mode="json"))
     if (evidence.start_at, evidence.end_at) != (start, end) or owner_id is None or origin is None:
@@ -91,6 +92,18 @@ def _session_fields(
         ),
         "gap_assessment_complete": evidence.adjacent_context_loaded
         and evidence.unverified_gap_microseconds == 0,
+        "unverified_short_gap_microseconds": evidence.unverified_gap_microseconds,
+        # Without both adjacent windows, a later observation can still join a
+        # session across either edge. Bound that possibility by two rule windows
+        # per GPU, clipped to the captured time; never treat missing context as 0.
+        "session_boundary_uncertainty_gpu_microseconds": (
+            0
+            if evidence.adjacent_context_loaded
+            else min(
+                count * ((end - start) // MICROSECOND),
+                count * 2 * evidence.rule.maximum_interruption_seconds * 1000000,
+            )
+        ),
         "session_evidence_fingerprint": trace_fingerprint(
             "current_period_session", origin + ":" + captured_session_fingerprint(evidence)
         ),
@@ -358,6 +371,7 @@ class CurrentPeriodCoverageService:
                                 part.processed_until,
                                 actor.actor_id,
                                 part.source_fingerprint,
+                                result.gpu_count,
                             ),
                         }
                     )

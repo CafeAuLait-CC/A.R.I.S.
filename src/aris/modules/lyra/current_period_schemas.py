@@ -67,6 +67,10 @@ class CurrentCoveragePart(IntervalContract):
     own_verified_retained_gap_microseconds: int | None = Field(default=None, ge=0, strict=True)
     gap_assessment_complete: bool | None = Field(default=None, strict=True)
     session_evidence_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    unverified_short_gap_microseconds: int | None = Field(default=None, ge=0, strict=True)
+    session_boundary_uncertainty_gpu_microseconds: int | None = Field(
+        default=None, ge=0, strict=True
+    )
 
     @model_validator(mode="after")
     def source_and_time(self) -> "CurrentCoveragePart":
@@ -88,6 +92,12 @@ class CurrentCoveragePart(IntervalContract):
             or (self.own_verified_retained_gap_microseconds is None)
             != (self.session_evidence_fingerprint is None)
             or (self.source_fingerprint is None and self.session_evidence_fingerprint is not None)
+            or (self.unverified_short_gap_microseconds is None)
+            != (self.session_boundary_uncertainty_gpu_microseconds is None)
+            or (
+                self.unverified_short_gap_microseconds is not None
+                and self.session_evidence_fingerprint is None
+            )
             or (
                 self.own_verified_microseconds is not None
                 and self.own_verified_microseconds > self.known_gpu_microseconds
@@ -154,6 +164,15 @@ class CurrentPeriodCoverage(IntervalContract):
                     (part.processed_until - part.start_at) // MICROSECOND
                 ):
                     raise ValueError("Own session evidence exceeds the captured GPU time")
+            captured = self.gpu_count * ((part.processed_until - part.start_at) // MICROSECOND)
+            if any(
+                amount is not None and amount > captured
+                for amount in (
+                    part.unverified_short_gap_microseconds,
+                    part.session_boundary_uncertainty_gpu_microseconds,
+                )
+            ):
+                raise ValueError("Session uncertainty exceeds the captured GPU time")
         if (
             self.query.owner_id is None
             or position != self.query.end_at

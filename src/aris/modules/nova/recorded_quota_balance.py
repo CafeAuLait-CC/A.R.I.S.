@@ -1,7 +1,7 @@
 """A remaining-credit upper bound; unobserved usage is never assumed to be zero."""
 
 from fractions import Fraction
-from typing import Literal
+from typing import Literal, NotRequired, TypedDict
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -19,6 +19,21 @@ def fraction(value: ExactGpuSeconds) -> Fraction:
     return Fraction(value.numerator, value.denominator)
 
 
+CapturedBoundReason = Literal[
+    "CAPTURED_SOURCES_ALIGNED",
+    "COVERAGE_NOT_AVAILABLE",
+    "SOURCE_REVIEW_REQUIRED",
+    "SESSION_NOT_ASSESSED",
+    "RESIDENCY_CAPTURE_MISMATCH",
+]
+
+
+class _CapturedBound(TypedDict):
+    captured_bound_reason: CapturedBoundReason
+    captured_usage_upper_bound_gpu_seconds: NotRequired[ExactGpuSeconds]
+    captured_uncertainty_gpu_microseconds: NotRequired[int]
+
+
 class RecordedQuotaBalance(PolicyContract):
     assessment_scope: Literal["recorded_remaining_upper_bound"] = "recorded_remaining_upper_bound"
     admission_authorized: Literal[False] = False
@@ -32,6 +47,11 @@ class RecordedQuotaBalance(PolicyContract):
     model_weight_basis: Literal["recorded_models", "uniform_session", "minimum_session_weight"]
     residency_evidence_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     period_coverage_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    captured_usage_upper_bound_gpu_seconds: ExactGpuSeconds | None = None
+    captured_remaining_lower_bound_gpu_seconds: ExactGpuSeconds | None = None
+    captured_uncertainty_gpu_microseconds: int | None = Field(default=None, ge=0, strict=True)
+    captured_bound_reason: CapturedBoundReason = "COVERAGE_NOT_AVAILABLE"
+    current_ledger_revisions_verified: Literal[False] = False
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
     def content_fingerprint(self) -> str:
@@ -39,15 +59,84 @@ class RecordedQuotaBalance(PolicyContract):
 
     @model_validator(mode="after")
     def exact_bound(self) -> "RecordedQuotaBalance":
+        upper = self.captured_usage_upper_bound_gpu_seconds
+        remaining = self.captured_remaining_lower_bound_gpu_seconds
         if (
             fraction(self.remaining_upper_bound_gpu_seconds)
             != max(Fraction(), self.limit_gpu_seconds - fraction(self.minimum_used_gpu_seconds))
             or self.verified_short_gaps_included != (self.model_weight_basis != "recorded_models")
             or (self.verified_short_gaps_included and self.period_coverage_fingerprint is None)
+            or (upper is not None) != (self.captured_bound_reason == "CAPTURED_SOURCES_ALIGNED")
+            or (upper is None) != (remaining is None)
+            or (upper is None) != (self.captured_uncertainty_gpu_microseconds is None)
+            or (
+                upper is not None
+                and (
+                    self.period_coverage_fingerprint is None
+                    or fraction(upper) < fraction(self.minimum_used_gpu_seconds)
+                    or remaining is None
+                    or fraction(remaining)
+                    != max(Fraction(), self.limit_gpu_seconds - fraction(upper))
+                )
+            )
             or self.fingerprint != self.content_fingerprint()
         ):
             raise ValueError("Remaining-credit bound differs from the verified minimum usage")
         return self
+
+
+def _captured_upper_bound(
+    weights: GpuTimeWeights,
+    residency: RecordedModelTotals,
+    coverage: CurrentPeriodCoverage | None,
+    minimum: Fraction,
+) -> _CapturedBound:
+    # This is a bound on the supplied captures, not an admission certificate.
+    # Revisions after their fixed ledger heads need a separate live check.
+    if coverage is None:
+        return {"captured_bound_reason": "COVERAGE_NOT_AVAILABLE"}
+    if coverage.requires_review:
+        return {"captured_bound_reason": "SOURCE_REVIEW_REQUIRED"}
+    if (coverage.own_verified_microseconds or 0) != residency.recorded_microseconds:
+        return {"captured_bound_reason": "RESIDENCY_CAPTURE_MISMATCH"}
+    uncertainty = (
+        coverage.unknown_gpu_microseconds
+        + coverage.uncovered_gpu_microseconds
+        + coverage.pending_gpu_microseconds
+    )
+    for part in coverage.parts:
+        if part.source_fingerprint is None:
+            # The entire missing part is already pending, including any sessions.
+            continue
+        if (
+            part.unverified_short_gap_microseconds is None
+            or part.session_boundary_uncertainty_gpu_microseconds is None
+        ):
+            return {"captured_bound_reason": "SESSION_NOT_ASSESSED"}
+        uncertainty += (
+            part.unverified_short_gap_microseconds
+            + part.session_boundary_uncertainty_gpu_microseconds
+        )
+    maximum_rate = max(
+        Fraction(rate.numerator, rate.denominator)
+        for rate in (weights.default_weight, *(row.weight for row in weights.model_weights))
+    )
+    weighted = sum(
+        (
+            weighted_gpu_seconds(1, row.model, weights) * row.recorded_microseconds
+            for row in residency.amounts
+        ),
+        Fraction(),
+    )
+    gaps = coverage.own_verified_retained_gap_microseconds or 0
+    upper = weighted + Fraction(gaps + uncertainty, 1000000) * maximum_rate
+    # Uncertain categories may overlap. Summing them overestimates possible use,
+    # which is intentional for this upper bound; the original totals stay intact.
+    return {
+        "captured_bound_reason": "CAPTURED_SOURCES_ALIGNED",
+        "captured_usage_upper_bound_gpu_seconds": exact_seconds(max(minimum, upper)),
+        "captured_uncertainty_gpu_microseconds": uncertainty,
+    }
 
 
 def recorded_quota_balance(
@@ -90,6 +179,8 @@ def recorded_quota_balance(
                 minimum = session
                 included = True
                 basis = "uniform_session" if len(rates) == 1 else "minimum_session_weight"
+    captured = _captured_upper_bound(weights, residency, coverage, minimum)
+    captured_upper = captured.get("captured_usage_upper_bound_gpu_seconds")
     draft = RecordedQuotaBalance.model_construct(
         owner_id=residency.owner_id,
         node_id=residency.query.node_id,
@@ -102,6 +193,12 @@ def recorded_quota_balance(
         model_weight_basis=basis,
         residency_evidence_fingerprint=residency.fingerprint,
         period_coverage_fingerprint=coverage.fingerprint if coverage is not None else None,
+        **captured,
+        captured_remaining_lower_bound_gpu_seconds=(
+            exact_seconds(max(Fraction(), limit.gpu_seconds - fraction(captured_upper)))
+            if isinstance(captured_upper, ExactGpuSeconds)
+            else None
+        ),
         fingerprint="0" * 64,
     )
     return RecordedQuotaBalance.model_validate(
