@@ -101,10 +101,13 @@
       <header class="workbench-page-heading"><div><h1 id="models-title">Aris 助手</h1><p>查询已授权的硬件、本人用量与预约。</p></div><button id="models-refresh" type="button" class="quiet">刷新连接与用量</button></header>
       <p id="models-message" class="notice" role="status" aria-live="polite" hidden></p>
       <div class="panel model-chat">
+        <div class="model-conversation-picker"><label for="models-conversation">本人对话<select id="models-conversation"><option value="">新对话</option></select></label><button id="models-new-chat" type="button" class="quiet">新对话</button><button id="models-more-chats" type="button" class="quiet" hidden>更多对话</button></div>
+        <section id="models-thread" aria-labelledby="models-thread-title" hidden><h2 id="models-thread-title"></h2><button id="models-older-turns" type="button" class="quiet" hidden>更早的消息</button><div id="models-messages" aria-live="polite"></div></section>
+        <p id="models-conversation-note" class="muted small">新对话可选择模型；对话内容仅本人可见。</p>
         <form id="models-question-form"><label for="models-connection">模型连接<select id="models-connection"></select></label><label for="models-question">你的问题<textarea id="models-question" rows="4" maxlength="8192" required placeholder="例如：目前有哪些 GPU 空闲？"></textarea></label><div class="dialog-actions"><button id="models-send" type="submit">发送</button><button id="models-cancel" type="button" class="quiet" hidden>停止回答</button></div></form>
         <p class="muted small">模型建议与采样事实分开；预约变更仍需在原预约界面确认。</p>
         <div id="models-answer" class="model-answer" aria-live="polite" hidden><h2>回答</h2><div id="models-answer-text"></div></div>
-        <details id="models-history" hidden><summary>最近的问题</summary><div id="models-history-list"></div></details>
+        <details id="models-history" hidden><summary>早前的单次问题</summary><div id="models-history-list"></div></details>
       </div>
       <details id="chatgpt-panel" class="panel" hidden><summary>个人 ChatGPT 连接</summary>
         <p id="chatgpt-account" class="muted small"></p>

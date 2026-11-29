@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.model_schemas import ModelConnection, ModelContract, Protocol
@@ -48,12 +48,22 @@ class ModelWorkspaceView(ModelContract):
     chatgpt: PersonalChatGPTView | None = None
     active_run: "ModelRunView | None" = None
     recent_runs: tuple["ModelRunSummary", ...] = Field(default=(), max_length=20)
+    conversations: tuple["ModelConversationSummary", ...] = Field(default=(), max_length=20)
+    conversations_more: bool = False
 
 
 class AskModel(ModelContract):
     connection_id: UUID
     client_request_id: UUID
     prompt: str = Field(min_length=1, max_length=8192, repr=False)
+    conversation_id: UUID | None = None
+    expected_version: int | None = Field(default=None, ge=1, strict=True)
+
+    @model_validator(mode="after")
+    def conversation_version(self) -> "AskModel":
+        if (self.conversation_id is None) != (self.expected_version is None):
+            raise ValueError("Continuing a conversation requires its current version")
+        return self
 
     @field_validator("prompt")
     @classmethod
@@ -73,6 +83,10 @@ class ModelRunView(ModelContract):
     created_at: datetime
     finished_at: datetime | None
     business_commands_executed: Literal[False] = False
+    conversation_id: UUID | None = None
+    turn_index: int | None = None
+    context_turns: int = Field(default=0, ge=0, le=16)
+    context_omitted: int = Field(default=0, ge=0)
 
 
 class ModelRunSummary(ModelContract):
@@ -80,6 +94,27 @@ class ModelRunSummary(ModelContract):
     prompt_excerpt: str = Field(max_length=160)
     state: str
     created_at: datetime
+
+
+class ModelConversationSummary(ModelContract):
+    id: UUID
+    connection_id: UUID
+    title: str = Field(max_length=96)
+    version: int = Field(ge=1, le=2000)
+    updated_at: datetime
+
+
+class ModelConversationPage(ModelContract):
+    items: tuple[ModelConversationSummary, ...] = Field(max_length=20)
+    before: datetime | None = None
+    before_id: UUID | None = None
+
+
+class ModelConversationView(ModelContract):
+    conversation: ModelConversationSummary
+    runs: tuple[ModelRunView, ...] = Field(max_length=4)
+    before_turn: int | None = Field(default=None, ge=1)
+    can_continue: bool
 
 
 class ModelUsageView(ModelContract):

@@ -6,6 +6,7 @@ window.ARISModels = ({ $, request, session }) => {
   let connections = [], editId = null, editVersion = 0, proposed = null, saving = false;
   let pendingAsk = null;
   let recent = [];
+  let conversation = null, conversations = [], turns = [], olderTurn = null, moreChats = false, canContinue = true;
   const active = value => value && ['pending', 'running'].includes(value.state);
   const call = body => request(endpoint, body, 'POST', null, media);
   const chatgpt = window.ARISChatGPT({ $, call, session, reload: () => open() });
@@ -23,9 +24,10 @@ window.ARISModels = ({ $, request, session }) => {
     $('models-message').classList.toggle('working', working);
   }
   function controls() {
-    $('models-send').disabled = busy || active(run) || !connections.some(item => item.enabled);
-    $('models-connection').disabled = busy || active(run);
-    $('models-question').disabled = busy || active(run);
+    $('models-send').disabled = busy || active(run) || !canContinue || !connections.some(item => item.enabled);
+    $('models-connection').disabled = busy || active(run) || Boolean(conversation);
+    $('models-question').disabled = busy || active(run) || !canContinue;
+    for (const id of ['models-conversation', 'models-new-chat', 'models-more-chats', 'models-older-turns']) $(id).disabled = busy || active(run);
     $('models-cancel').hidden = !active(run);
     $('models-cancel').disabled = busy;
     document.querySelectorAll('#models-history-list button').forEach(node => node.disabled = busy || active(run));
@@ -36,6 +38,8 @@ window.ARISModels = ({ $, request, session }) => {
   function clear() {
     version++; visible = false; busy = saving = false; run = null; connections = [];
     editId = null; proposed = null; pendingAsk = null; recent = []; clearTimer(); chatgpt.clear();
+    conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
+    renderConversationList(); renderThread();
     $('models-key').value = ''; $('models-question').value = '';
     $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     $('models-history-list').replaceChildren(); $('models-history').hidden = true;
@@ -71,8 +75,67 @@ window.ARISModels = ({ $, request, session }) => {
     if (!editId || !connections.some(item => item.id === editId)) configureConnection();
     else $('models-edit').value = editId;
     recent = value.recent_runs; renderHistory();
-    if (value.active_run) { run = value.active_run; renderRun(); }
+    conversations = value.conversations; moreChats = value.conversations_more; renderConversationList();
+    if (value.active_run) { run = value.active_run; }
     controls();
+  }
+  function renderConversationList() {
+    $('models-conversation').replaceChildren(new Option('新对话', ''), ...conversations.map(item => new Option(item.title, item.id)));
+    if (conversation) $('models-conversation').value = conversation.id;
+    $('models-more-chats').hidden = !moreChats;
+  }
+  function newChat() {
+    if (busy || active(run)) return;
+    clearTimer(); conversation = null; turns = []; olderTurn = null; canContinue = true; run = null; pendingAsk = null;
+    $('models-question').value = ''; $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
+    renderConversationList(); renderThread(); message(''); controls();
+  }
+  function renderThread() {
+    $('models-thread').hidden = !conversation;
+    $('models-thread-title').textContent = conversation?.title || '';
+    $('models-older-turns').hidden = !olderTurn;
+    $('models-conversation-note').textContent = !conversation ? '新对话可选择模型；对话内容仅本人可见。' : !canContinue ? '模型连接已改变或不可用，请开始新对话。' : '已固定此对话的模型；仅发送近期最多 16 轮已完成问答。硬件等实时状态会重新查询。';
+    $('models-messages').replaceChildren(...turns.map(item => {
+      const node = element('article', undefined, 'model-turn');
+      node.append(element('h3', '你'), element('div', item.prompt, 'model-prompt'));
+      node.append(element('h3', 'Aris'));
+      const answer = element('div', undefined, 'model-answer-text');
+      if (item.answer_html !== undefined) answer.innerHTML = item.answer_html;
+      else answer.textContent = item.answer;
+      if (!item.answer) answer.textContent = active(item) ? '正在思考…' : item.state === 'cancelled' ? '已停止回答。' : '这次回答未完成。可继续提问。';
+      node.append(answer);
+      if (item.context_omitted) node.append(element('p', '本次带入最近 ' + item.context_turns + ' 轮；更早的 ' + item.context_omitted + ' 轮未发送给模型。', 'muted small'));
+      return node;
+    }));
+  }
+  function acceptTurn(value) {
+    run = value;
+    if (!value.conversation_id) return;
+    conversation = conversation?.id === value.conversation_id ? {...conversation, version:Math.max(conversation.version,value.turn_index)} : {id:value.conversation_id,connection_id:value.connection_id,title:value.prompt.slice(0,96),version:value.turn_index,updated_at:value.created_at};
+    turns = [...turns.filter(item => item.id !== value.id), value].sort((a,b) => a.turn_index-b.turn_index);
+    if (!conversations.some(item => item.id === conversation.id)) conversations.unshift(conversation);
+    else conversations = conversations.map(item => item.id === conversation.id ? conversation : item);
+    $('models-connection').value = value.connection_id;
+    renderConversationList(); renderThread();
+  }
+  async function loadConversation(id, older = false) {
+    const epoch = session().epoch;
+    const value = await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})});
+    if (!current(epoch)) return;
+    conversation = value.conversation; canContinue = value.can_continue;
+    turns = older ? [...value.runs, ...turns] : value.runs;
+    olderTurn = value.before_turn; run = turns.at(-1) || null; pendingAsk = null;
+    $('models-question').value = ''; $('models-connection').value = conversation.connection_id;
+    $('models-answer').hidden = true; renderConversationList(); renderThread();
+    if (run) renderRun(); controls(); schedule();
+  }
+  async function chooseConversation(id, older = false) {
+    if (busy || active(run)) return;
+    if (!id) { newChat(); return; }
+    const epoch = session().epoch; busy = true; controls(); message('正在读取对话…', false, true);
+    try { await loadConversation(id, older); if (current(epoch) && !active(run)) message(''); }
+    catch(error) { if (current(epoch)) message(error.message, true); }
+    finally { if(current(epoch)) { busy = false; controls(); } }
   }
   function renderHistory() {
     $('models-history-list').replaceChildren();
@@ -115,13 +178,18 @@ window.ARISModels = ({ $, request, session }) => {
   }
   async function open() {
     const epoch = session().epoch, token = ++version;
+    busy = true; controls();
     message('正在读取模型连接…', false, true);
-    const value = await call({ action: 'connections' });
-    if (!current(epoch) || token !== version) return;
-    renderConnections(value);
-    if (!run && recent.length) await readHistory(recent[0].id);
-    await refreshUsage();
-    if (current(epoch) && token === version) message(active(run) ? '正在思考…' : '', false, active(run));
+    try {
+      const value = await call({ action: 'connections' });
+      if (!current(epoch) || token !== version) return;
+      renderConnections(value);
+      const selected = value.active_run?.conversation_id || conversation?.id || conversations[0]?.id;
+      if (selected) await loadConversation(selected);
+      else if (!run && recent.length) await readHistory(recent[0].id, true);
+      await refreshUsage();
+      if (current(epoch) && token === version) message(active(run) ? '正在思考…' : '', false, active(run));
+    } finally { if (current(epoch) && token === version) { busy = false; controls(); } }
   }
   function renderRun() {
     if (!run) return;
@@ -129,7 +197,8 @@ window.ARISModels = ({ $, request, session }) => {
       invalid_request: '提供方不支持当前模型名称或协议参数，请检查模型连接。',
       timeout: '回答超时，已停止等待。', process_restarted: '服务重启中断了这次回答，可以重新提问。',
       output_limit: '回答超过大小限制，请缩小问题范围。', cancelled: '已停止回答。' };
-    $('models-answer').hidden = active(run) || !run.answer;
+    $('models-answer').hidden = Boolean(run.conversation_id) || active(run) || !run.answer;
+    if (run.conversation_id) acceptTurn(run);
     if (run.answer_html !== undefined) $('models-answer-text').innerHTML = run.answer_html;
     else $('models-answer-text').textContent = run.answer || '';
     if (active(run)) message('正在思考…', false, true);
@@ -151,18 +220,19 @@ window.ARISModels = ({ $, request, session }) => {
       if (!current(epoch) || !run || run.id !== id) return;
       run = value; renderRun();
       if (active(run)) schedule(); else {
-        recent = [{ id: run.id, prompt_excerpt: run.prompt.slice(0,160), state:run.state }, ...recent.filter(item => item.id !== run.id)].slice(0,20);
+        if (!run.conversation_id) recent = [{ id: run.id, prompt_excerpt: run.prompt.slice(0,160), state:run.state }, ...recent.filter(item => item.id !== run.id)].slice(0,20);
         renderHistory(); await refreshUsage();
       }
     } catch (error) { if (current(epoch)) message('暂时无法读取回答状态；刷新连接与用量后可继续查看。', true); }
   }
-  async function readHistory(id) {
-    if (busy) return;
+  async function readHistory(id, opening = false) {
+    if (busy && !opening) return;
     const epoch = session().epoch;
     try {
       const value = await call({ action: 'run', run_id: id });
       if (!current(epoch)) return;
-      clearTimer(); run = value; $('models-question').value = value.prompt;
+      clearTimer(); conversation = null; turns = []; olderTurn = null; canContinue = true; run = value;
+      renderConversationList(); renderThread(); $('models-question').value = value.prompt;
       renderRun(); schedule();
     } catch (error) { if (current(epoch)) message(error.message, true); }
   }
@@ -170,14 +240,14 @@ window.ARISModels = ({ $, request, session }) => {
     event.preventDefault(); if (busy || active(run)) return;
     const epoch = session().epoch, prompt = $('models-question').value.trim(), id = $('models-connection').value;
     if (!prompt || !id) return;
-    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt };
+    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {}) };
     busy = true; controls(); message('正在思考…', false, true);
     $('models-answer').hidden = true;
     try {
       const value = await call({ action: 'ask', request: pendingAsk });
       if (!current(epoch)) return;
       pendingAsk = null;
-      run = value; renderRun(); schedule();
+      $('models-question').value = ''; run = value; renderRun(); schedule();
     } catch (error) { if (current(epoch)) message(error.message, true); }
     finally { if (current(epoch)) { busy = false; controls(); } }
   });
@@ -189,6 +259,20 @@ window.ARISModels = ({ $, request, session }) => {
     finally { if (current(epoch)) { busy = false; controls(); } }
   });
   $('models-refresh').addEventListener('click', () => open().then(schedule).catch(error => message(error.message, true)));
+  $('models-new-chat').addEventListener('click', newChat);
+  $('models-conversation').addEventListener('change', () => chooseConversation($('models-conversation').value));
+  $('models-older-turns').addEventListener('click', () => chooseConversation(conversation.id, true));
+  $('models-more-chats').addEventListener('click', async () => {
+    if (busy || active(run) || !conversations.length) return;
+    const epoch = session().epoch, last = conversations.at(-1); busy = true; controls();
+    try {
+      const value = await call({action:'conversations',before:last.updated_at,before_id:last.id});
+      if (!current(epoch)) return;
+      conversations = [...conversations, ...value.items.filter(item => !conversations.some(old => old.id === item.id))];
+      moreChats = Boolean(value.before); renderConversationList();
+    } catch(error) { if(current(epoch)) message(error.message, true); }
+    finally { if(current(epoch)) { busy = false; controls(); } }
+  });
   $('models-usage-scope').addEventListener('change', () => refreshUsage().catch(error => message(error.message, true)));
   $('models-new').addEventListener('click', () => { $('models-edit').value = ''; configureConnection(); });
   $('models-edit').addEventListener('change', () => configureConnection(connections.find(item => item.id === $('models-edit').value)));

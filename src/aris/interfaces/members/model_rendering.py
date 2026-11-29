@@ -5,7 +5,7 @@ from html import escape
 from markdown_it import MarkdownIt
 from pydantic import Field
 
-from aris.intelligence.model_workspace_schemas import ModelRunView
+from aris.intelligence.model_workspace_schemas import ModelConversationView, ModelRunView
 
 # Use the documented safe preset, with every automatic URL-bearing feature disabled.
 # The model remains free to print a URL as text; it cannot load an image or inject a DOM ID.
@@ -36,3 +36,14 @@ def render_answer(value: str) -> str:
 
 def render_model_run(value: ModelRunView) -> RenderedModelRun:
     return RenderedModelRun(**value.model_dump(), answer_html=render_answer(value.answer))
+
+
+class RenderedConversation(ModelConversationView):
+    runs: tuple[RenderedModelRun, ...] = Field(max_length=4)
+
+
+def render_conversation(value: ModelConversationView) -> RenderedConversation:
+    return RenderedConversation(
+        **value.model_dump(exclude={"runs"}),
+        runs=tuple(render_model_run(run) for run in value.runs),
+    )

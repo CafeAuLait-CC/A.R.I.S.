@@ -22,12 +22,20 @@ from aris.core.time import utc
 from aris.intelligence.chatgpt_local import ChatGPTLocal
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.credential_vault import PrivateModelVault
-from aris.intelligence.model_records import ModelConnectionRow, ModelInvocationRow, ModelRunRow
+from aris.intelligence.model_records import (
+    ModelConnectionRow,
+    ModelConversationRow,
+    ModelInvocationRow,
+    ModelRunRow,
+)
 from aris.intelligence.model_repo import ModelRepository
-from aris.intelligence.model_schemas import ModelConnection, ModelRequest, ModelResult
+from aris.intelligence.model_schemas import ModelConnection, ModelMessage, ModelRequest, ModelResult
 from aris.intelligence.model_workspace_schemas import (
     AskModel,
     ModelConnectionView,
+    ModelConversationPage,
+    ModelConversationSummary,
+    ModelConversationView,
     ModelRunSummary,
     ModelRunView,
     ModelUsageView,
@@ -49,6 +57,7 @@ class ModelExecution:
     configuration: ModelConnection
     credential: SecretStr | None = field(repr=False)
     credential_id: UUID
+    history: tuple[ModelMessage, ...] = field(default=(), repr=False)
 
 
 class ModelWorkspaceService:
@@ -120,6 +129,8 @@ class ModelWorkspaceService:
             owner, admin = self.actor(db, actor), self._admin(db, actor)
             rows = ModelRepository(db, self.namespace).connections(owner, admin=admin)
             history = ModelRepository(db, self.namespace).history(owner)
+            legacy = ModelRepository(db, self.namespace).history(owner, legacy_only=True)
+            conversations = ModelRepository(db, self.namespace).conversations(owner)
             view = ModelWorkspaceView(
                 connections=tuple(self.connection_view(row, owner, admin) for row in rows),
                 can_manage_shared=admin,
@@ -134,8 +145,10 @@ class ModelWorkspaceService:
                         state=row.state,
                         created_at=utc(row.created_at),
                     )
-                    for row in history
+                    for row in legacy
                 ),
+                conversations=tuple(self.conversation_view(row) for row in conversations[:20]),
+                conversations_more=len(conversations) > 20,
             )
         if self.chatgpt is not None:
             view = view.model_copy(
@@ -323,6 +336,10 @@ class ModelWorkspaceService:
             {
                 "id": row.id,
                 "connection_id": row.connection_id,
+                "conversation_id": row.conversation_id,
+                "turn_index": row.turn_index,
+                "context_turns": row.context_turns,
+                "context_omitted": row.context_omitted,
                 "state": row.state,
                 "prompt": row.prompt,
                 "answer": row.answer,
@@ -331,6 +348,79 @@ class ModelWorkspaceService:
                 "finished_at": utc(row.finished_at) if row.finished_at is not None else None,
             }
         )
+
+    @staticmethod
+    def conversation_view(row: ModelConversationRow) -> ModelConversationSummary:
+        return ModelConversationSummary(
+            id=row.id,
+            connection_id=row.connection_id,
+            title=row.title,
+            version=row.version,
+            updated_at=utc(row.updated_at),
+        )
+
+    @staticmethod
+    def connection_boundary(row: ModelConnectionRow) -> str:
+        config = ModelConnection.model_validate_json(row.configuration)
+        return fingerprint(
+            json.dumps(
+                [
+                    config.protocol,
+                    config.base_url.rstrip("/"),
+                    config.model,
+                    config.anthropic_version if config.protocol == "anthropic_messages" else None,
+                ]
+            )
+        )
+
+    def conversations(
+        self,
+        actor: ExternalCommandActor,
+        *,
+        before: datetime | None = None,
+        before_id: UUID | None = None,
+    ) -> ModelConversationPage:
+        if (before is None) != (before_id is None):
+            raise DomainError("VALIDATION_ERROR", "Use both conversation cursor fields", 422)
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            rows = ModelRepository(db, self.namespace).conversations(
+                self.actor(db, actor), before, before_id
+            )
+            items = tuple(self.conversation_view(row) for row in rows[:20])
+            return ModelConversationPage(
+                items=items,
+                before=items[-1].updated_at if len(rows) > 20 else None,
+                before_id=items[-1].id if len(rows) > 20 else None,
+            )
+
+    def read_conversation(
+        self, actor: ExternalCommandActor, identifier: UUID, *, before_turn: int | None = None
+    ) -> ModelConversationView:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            repo = ModelRepository(db, self.namespace)
+            row = repo.conversation(owner, identifier)
+            if row is None:
+                raise DomainError("NOT_FOUND", "Conversation was not found", 404)
+            rows = repo.conversation_runs(owner, identifier, before_turn)
+            connection = repo.connection(UUID(row.connection_id))
+            can_continue = False
+            try:
+                current = self.usable(connection, owner)
+                can_continue = (
+                    self.connection_boundary(current) == row.connection_boundary
+                    and row.version < 2000
+                )
+            except DomainError:
+                pass
+            return ModelConversationView(
+                conversation=self.conversation_view(row),
+                runs=tuple(self.run_view(run) for run in reversed(rows[:4])),
+                before_turn=rows[3].turn_index if len(rows) > 4 else None,
+                can_continue=can_continue,
+            )
 
     @staticmethod
     def usable(row: ModelConnectionRow | None, owner: UUID) -> ModelConnectionRow:
@@ -348,7 +438,8 @@ class ModelWorkspaceService:
         return row
 
     def submit(self, actor: ExternalCommandActor, request: AskModel) -> tuple[ModelRunView, bool]:
-        digest = fingerprint(request.model_dump_json())
+        # Omitted optional fields keep the exact fingerprint of pre-conversation requests.
+        digest = fingerprint(request.model_dump_json(exclude_none=True))
         try:
             with self.sessions.begin() as db:
                 transaction_budget(db, 100, 1500, 6000)
@@ -362,6 +453,51 @@ class ModelWorkspaceService:
                         )
                     return self.run_view(previous), False
                 connection = self.usable(repo.connection(request.connection_id), owner)
+                now = self.clock()
+                if request.conversation_id is None:
+                    conversation = ModelConversationRow(
+                        id=str(uuid4()),
+                        owner_id=str(owner),
+                        identity_provider=self.namespace.provider,
+                        identity_namespace=self.namespace.namespace,
+                        connection_id=connection.id,
+                        connection_boundary=self.connection_boundary(connection),
+                        title=request.prompt[:96],
+                        version=1,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    db.add(conversation)
+                    db.flush()
+                else:
+                    existing = repo.conversation(owner, request.conversation_id, lock=True)
+                    if existing is None:
+                        raise DomainError("NOT_FOUND", "Conversation was not found", 404)
+                    conversation = existing
+                    if (
+                        conversation.connection_id != connection.id
+                        or conversation.connection_boundary != self.connection_boundary(connection)
+                    ):
+                        raise DomainError(
+                            "MODEL_CONVERSATION_CHANGED",
+                            "This conversation uses a different model; start a new conversation",
+                            409,
+                        )
+                    if (
+                        conversation.version != request.expected_version
+                        or conversation.version >= 2000
+                    ):
+                        raise DomainError(
+                            "MODEL_CONVERSATION_CHANGED",
+                            "Reload this conversation before continuing",
+                            409,
+                        )
+                    if not repo.advance_conversation(conversation, request.expected_version, now):
+                        raise DomainError(
+                            "MODEL_CONVERSATION_CHANGED",
+                            "Reload this conversation before continuing",
+                            409,
+                        )
                 row = ModelRunRow(
                     id=str(uuid4()),
                     owner_id=str(owner),
@@ -371,16 +507,18 @@ class ModelWorkspaceService:
                     client_request_id=str(request.client_request_id),
                     connection_id=connection.id,
                     connection_version=connection.version,
+                    conversation_id=conversation.id,
+                    turn_index=conversation.version,
                     input_fingerprint=digest,
                     prompt=request.prompt,
                     answer="",
                     state="pending",
-                    created_at=self.clock(),
+                    created_at=now,
                 )
                 db.add(row)
                 db.flush()
                 return self.run_view(row), True
-        except IntegrityError:
+        except (IntegrityError, DomainError) as error:
             # Re-enter through current authorization after a concurrent duplicate commit.
             with self.sessions() as db:
                 transaction_budget(db, 100, 1500, 6000)
@@ -390,6 +528,8 @@ class ModelWorkspaceService:
                 )
                 if previous is not None and previous.input_fingerprint == digest:
                     return self.run_view(previous), False
+            if isinstance(error, DomainError):
+                raise
             raise DomainError(
                 "MODEL_BUSY", "Wait for your current answer before sending another question", 409
             ) from None
@@ -443,6 +583,35 @@ class ModelWorkspaceService:
                     "CONFLICT", "Model connection changed before the request started", 409
                 )
             configuration = ModelConnection.model_validate_json(connection.configuration)
+            history: list[ModelMessage] = []
+            if row.conversation_id is not None:
+                conversation = repo.conversation(owner, UUID(row.conversation_id))
+                if (
+                    conversation is None
+                    or conversation.connection_boundary != self.connection_boundary(connection)
+                ):
+                    raise DomainError(
+                        "MODEL_CONVERSATION_CHANGED", "Conversation model changed", 409
+                    )
+                assert row.turn_index is not None
+                completed, total = repo.completed_context(
+                    owner, UUID(row.conversation_id), row.turn_index
+                )
+                pairs = []
+                size = 0
+                for previous in completed:
+                    pair = (
+                        ModelMessage(role="user", text=previous.prompt),
+                        ModelMessage(role="assistant", text=previous.answer),
+                    )
+                    count = sum(len(message.model_dump_json().encode()) for message in pair)
+                    if size + count > 131072:
+                        break
+                    size += count
+                    pairs.append(pair)
+                history = [message for pair in reversed(pairs) for message in pair]
+                row.context_turns = len(pairs)
+                row.context_omitted = total - len(pairs)
             credential_id = UUID(connection.credential_id)
             credential = None
             if configuration.protocol != "chatgpt_responses":
@@ -455,7 +624,7 @@ class ModelWorkspaceService:
                 credential = SecretStr(key)
             row.state = "running"
             return ModelExecution(
-                self.run_view(row), owner, configuration, credential, credential_id
+                self.run_view(row), owner, configuration, credential, credential_id, tuple(history)
             )
 
     def begin_invocation(

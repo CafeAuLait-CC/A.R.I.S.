@@ -6,13 +6,18 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 
 from aris.core.access.admin_schemas import IdentityNamespace
-from aris.intelligence.model_records import ModelConnectionRow, ModelInvocationRow, ModelRunRow
+from aris.intelligence.model_records import (
+    ModelConnectionRow,
+    ModelConversationRow,
+    ModelInvocationRow,
+    ModelRunRow,
+)
 from aris.intelligence.model_usage import ModelUsageGroup, ModelUsageTotals
 
 
@@ -21,7 +26,7 @@ class ModelRepository:
         self.session, self.namespace = session, namespace
 
     def _namespace(
-        self, model: type[ModelConnectionRow] | type[ModelRunRow]
+        self, model: type[ModelConnectionRow] | type[ModelRunRow] | type[ModelConversationRow]
     ) -> tuple[ColumnElement[bool], ColumnElement[bool]]:
         return (
             model.identity_provider == self.namespace.provider,
@@ -66,15 +71,83 @@ class ModelRepository:
         )
         return self.session.scalar(query.with_for_update() if lock else query)
 
-    def history(self, owner: UUID) -> tuple[ModelRunRow, ...]:
+    def history(self, owner: UUID, *, legacy_only: bool = False) -> tuple[ModelRunRow, ...]:
+        query = select(ModelRunRow).where(
+            ModelRunRow.owner_id == str(owner), *self._namespace(ModelRunRow)
+        )
+        if legacy_only:
+            query = query.where(ModelRunRow.conversation_id.is_(None))
         return tuple(
             self.session.scalars(
-                select(ModelRunRow)
-                .where(ModelRunRow.owner_id == str(owner), *self._namespace(ModelRunRow))
-                .order_by(ModelRunRow.created_at.desc(), ModelRunRow.id.desc())
-                .limit(20)
+                query.order_by(ModelRunRow.created_at.desc(), ModelRunRow.id.desc()).limit(20)
             )
         )
+
+    def conversations(
+        self, owner: UUID, before: datetime | None = None, before_id: UUID | None = None
+    ) -> tuple[ModelConversationRow, ...]:
+        row = ModelConversationRow
+        query = select(row).where(row.owner_id == str(owner), *self._namespace(row))
+        if before is not None and before_id is not None:
+            query = query.where(
+                or_(
+                    row.updated_at < before, and_(row.updated_at == before, row.id < str(before_id))
+                )
+            )
+        return tuple(
+            self.session.scalars(query.order_by(row.updated_at.desc(), row.id.desc()).limit(21))
+        )
+
+    def conversation(
+        self, owner: UUID, identifier: UUID, *, lock: bool = False
+    ) -> ModelConversationRow | None:
+        row = ModelConversationRow
+        query = select(row).where(
+            row.id == str(identifier), row.owner_id == str(owner), *self._namespace(row)
+        )
+        return self.session.scalar(query.with_for_update() if lock else query)
+
+    def advance_conversation(self, row: ModelConversationRow, expected: int, now: datetime) -> bool:
+        changed = self.session.execute(
+            update(ModelConversationRow)
+            .where(ModelConversationRow.id == row.id, ModelConversationRow.version == expected)
+            .values(version=expected + 1, updated_at=now)
+            .returning(ModelConversationRow.id)
+        )
+        return changed.scalar_one_or_none() is not None
+
+    def conversation_runs(
+        self, owner: UUID, identifier: UUID, before: int | None = None
+    ) -> tuple[ModelRunRow, ...]:
+        row = ModelRunRow
+        query = select(row).where(
+            row.conversation_id == str(identifier),
+            row.owner_id == str(owner),
+            *self._namespace(row),
+        )
+        if before is not None:
+            query = query.where(row.turn_index < before)
+        return tuple(self.session.scalars(query.order_by(row.turn_index.desc()).limit(5)))
+
+    def completed_context(
+        self, owner: UUID, identifier: UUID, turn: int
+    ) -> tuple[tuple[ModelRunRow, ...], int]:
+        row = ModelRunRow
+        conditions = (
+            row.conversation_id == str(identifier),
+            row.owner_id == str(owner),
+            row.turn_index < turn,
+            row.state == "completed",
+            row.answer != "",
+            *self._namespace(row),
+        )
+        total = self.session.scalar(select(func.count()).select_from(row).where(*conditions)) or 0
+        rows = tuple(
+            self.session.scalars(
+                select(row).where(*conditions).order_by(row.turn_index.desc()).limit(16)
+            )
+        )
+        return rows, total
 
     def invocation(self, identifier: UUID) -> ModelInvocationRow | None:
         return self.session.scalar(

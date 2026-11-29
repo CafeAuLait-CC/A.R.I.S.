@@ -400,10 +400,12 @@ def test_simultaneous_duplicate_submission_creates_one_request(models, settings)
 
 
 def test_model_configuration_and_usage_history_prevent_schema_downgrade(models):
+    command.downgrade(Config("alembic.ini"), "0067")
     with pytest.raises(RuntimeError, match="Model configuration or usage history"):
         command.downgrade(Config("alembic.ini"), "0066")
     with models.service.sessions() as db:
         assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0067"
+    command.upgrade(Config("alembic.ini"), "head")
 
 
 def test_personal_chatgpt_catalog_selection_execution_and_signout_are_owner_scoped(
@@ -439,11 +441,14 @@ def test_personal_chatgpt_catalog_selection_execution_and_signout_are_owner_scop
             m.actor, SavePersonalChatGPT(expected_version=0, model="fixture-model-b")
         )
     m.connection = selected
+    calls = []
 
     def respond(request):
         assert request.headers["authorization"] == "Bearer access-one"
         assert request.url.path == "/v1/responses"
         from tests.test_model_providers import response_body, sse
+
+        calls.append(json.loads(request.content))
 
         return sse(response_body(usage={"input_tokens": 21, "output_tokens": 4}))
 
@@ -452,14 +457,34 @@ def test_personal_chatgpt_catalog_selection_execution_and_signout_are_owner_scop
         assert created
         runner.launch(m.member_actor, m.member, view.id)
         await runner._tasks[view.id]
-        return m.service.read_run(m.member_actor, view.id)
+        continued, _ = m.service.submit(
+            m.member_actor,
+            AskModel(
+                connection_id=selected.id,
+                client_request_id=uuid4(),
+                prompt="Continue this conversation",
+                conversation_id=view.conversation_id,
+                expected_version=1,
+            ),
+        )
+        runner.launch(m.member_actor, m.member, continued.id)
+        await runner._tasks[continued.id]
+        return m.service.read_run(m.member_actor, continued.id)
 
     try:
         saved = asyncio.run(execute(m, run, respond))
         assert saved.state == "completed" and saved.answer == "Available"
         with m.service.sessions() as db:
-            invocation = db.scalars(select(ModelInvocationRow)).one()
-            assert invocation.protocol == "chatgpt_responses" and invocation.input_tokens == 21
+            invocations = list(db.scalars(select(ModelInvocationRow)))
+            assert len(invocations) == 2
+            assert all(
+                value.protocol == "chatgpt_responses" and value.input_tokens == 21
+                for value in invocations
+            )
+        assert saved.context_turns == 1 and len(calls) == 2
+        assert "Continue this conversation" in json.dumps(calls[1]) and "Available" in json.dumps(
+            calls[1]
+        )
         result = m.service.disconnect_chatgpt(m.member_actor)
         assert result.connected is False and result.remote_revocation_confirmed is True
         assert not next(
@@ -528,3 +553,11 @@ def test_grouped_usage_keeps_full_totals_when_model_detail_is_bounded(models):
     assert view.totals.missing_cost_reports == 129 and view.totals.full_cost_usd is None
     assert sum(group.totals.attempts for group in view.by_model) == 128
     assert not m.service.usage(m.actor, m.clock[0] - timedelta(days=1), m.clock[0]).by_model
+    # Both directions must retain nonempty legacy questions and their invocation FK rows.
+    command.downgrade(Config("alembic.ini"), "0067")
+    with m.service.sessions() as db:
+        assert db.scalar(text("SELECT count(*) FROM model_runs")) == 129
+        assert db.scalar(text("SELECT count(*) FROM model_invocations")) == 129
+    command.upgrade(Config("alembic.ini"), "head")
+    restored = m.service.usage(m.member_actor, m.clock[0] - timedelta(days=1), m.clock[0])
+    assert restored == view

@@ -15,12 +15,13 @@ from aris.intelligence.model_schemas import ModelContract
 from aris.intelligence.model_service import ModelWorkspaceService
 from aris.intelligence.model_workspace_schemas import (
     AskModel,
+    ModelConversationView,
     ModelRunView,
     SaveModelConnection,
     SavePersonalChatGPT,
 )
 from aris.intelligence.oidc import OAuthUnavailable
-from aris.interfaces.members.model_rendering import render_model_run
+from aris.interfaces.members.model_rendering import render_conversation, render_model_run
 
 MODEL_MEDIA_TYPE = "application/vnd.aris.models+json"
 
@@ -51,6 +52,18 @@ class ReadRun(ModelContract):
     run_id: UUID
 
 
+class ReadConversations(ModelContract):
+    action: Literal["conversations"]
+    before: AwareDatetime | None = None
+    before_id: UUID | None = None
+
+
+class ReadConversation(ModelContract):
+    action: Literal["conversation"]
+    conversation_id: UUID
+    before_turn: int | None = Field(default=None, ge=1, le=2001, strict=True)
+
+
 class ChatGPTAction(ModelContract):
     action: Literal["chatgpt_status", "chatgpt_catalog", "chatgpt_disconnect"]
 
@@ -76,6 +89,8 @@ type ModelInput = Annotated[
     | ReadModelUsage
     | Ask
     | ReadRun
+    | ReadConversations
+    | ReadConversation
     | ChatGPTAction
     | ChatGPTStart
     | ChatGPTCancel
@@ -167,6 +182,17 @@ class ModelPortal:
             result = run
             if created:
                 launch = run.id
+        elif isinstance(query, ReadConversations):
+            result = await asyncio.to_thread(
+                self.service.conversations, actor, before=query.before, before_id=query.before_id
+            )
+        elif isinstance(query, ReadConversation):
+            result = await asyncio.to_thread(
+                self.service.read_conversation,
+                actor,
+                query.conversation_id,
+                before_turn=query.before_turn,
+            )
         else:
             if query.action == "cancel":
                 await self.executor.cancel(actor, query.run_id)
@@ -193,4 +219,6 @@ class ModelPortal:
             except DomainError:
                 await asyncio.to_thread(self.service.cancel, actor, launch)
                 raise
+        if isinstance(result, ModelConversationView):
+            return render_conversation(result)
         return render_model_run(result) if isinstance(result, ModelRunView) else result

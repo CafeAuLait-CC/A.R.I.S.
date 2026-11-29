@@ -48,6 +48,28 @@ class ModelConnectionRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class ModelConversationRow(Base):
+    __tablename__ = "model_conversations"
+    __table_args__ = (
+        CheckConstraint("version>0 AND version<=2000", name="ck_model_conversation_version"),
+        CheckConstraint(
+            "length(title)>0 AND length(title)<=96", name="ck_model_conversation_title"
+        ),
+        CheckConstraint("length(connection_boundary)=64", name="ck_model_conversation_boundary"),
+        Index("ix_model_conversations_owner_time", "owner_id", "updated_at", "id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    identity_provider: Mapped[str] = mapped_column(String(64))
+    identity_namespace: Mapped[str] = mapped_column(String(128))
+    connection_id: Mapped[str] = mapped_column(ForeignKey("model_connections.id"))
+    connection_boundary: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(96))
+    version: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ModelRunRow(Base):
     __tablename__ = "model_runs"
     __table_args__ = (
@@ -62,6 +84,7 @@ class ModelRunRow(Base):
         ),
         CheckConstraint("length(input_fingerprint)=64", name="ck_model_run_input"),
         Index("ix_model_runs_owner_time", "owner_id", "created_at"),
+        Index("uq_model_run_conversation_turn", "conversation_id", "turn_index", unique=True),
         Index(
             "uq_model_run_active_owner",
             "owner_id",
@@ -78,6 +101,28 @@ class ModelRunRow(Base):
     client_request_id: Mapped[str] = mapped_column(String(36))
     connection_id: Mapped[str] = mapped_column(ForeignKey("model_connections.id"))
     connection_version: Mapped[int] = mapped_column(Integer)
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("model_conversations.id"))
+    turn_index: Mapped[int | None] = mapped_column(
+        Integer,
+        CheckConstraint(
+            "(conversation_id IS NULL AND turn_index IS NULL) OR "
+            "(conversation_id IS NOT NULL AND turn_index IS NOT NULL "
+            "AND turn_index>0 AND turn_index<=2000)",
+            name="ck_model_run_conversation_turn",
+        ),
+    )
+    context_turns: Mapped[int] = mapped_column(
+        Integer,
+        CheckConstraint("context_turns>=0 AND context_turns<=16", name="ck_model_run_context"),
+        server_default="0",
+        default=0,
+    )
+    context_omitted: Mapped[int] = mapped_column(
+        Integer,
+        CheckConstraint("context_omitted>=0", name="ck_model_run_context_omitted"),
+        server_default="0",
+        default=0,
+    )
     input_fingerprint: Mapped[str] = mapped_column(String(64))
     prompt: Mapped[str] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text)

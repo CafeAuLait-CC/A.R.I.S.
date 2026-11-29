@@ -176,7 +176,14 @@ def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
     refreshed = client.post(
         "/internal/members/general", headers=headers, json={"action": "connections"}
     )
-    assert refreshed.json()["recent_runs"][0]["id"] == run["id"]
+    assert refreshed.json()["conversations"][0]["id"] == run["conversation_id"]
+    conversation = client.post(
+        "/internal/members/general",
+        headers=headers,
+        json={"action": "conversation", "conversation_id": run["conversation_id"]},
+    )
+    assert conversation.status_code == 200
+    assert conversation.json()["runs"][0]["answer_html"] == "<p>Fixture answer</p>\n"
     headers = login(client)
     assert (
         client.post(

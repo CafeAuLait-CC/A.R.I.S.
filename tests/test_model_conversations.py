@@ -1,0 +1,270 @@
+"""Conversation ownership, optimistic concurrency, bounded context and provider replay."""
+
+import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import httpx
+import pytest
+from alembic import command
+from alembic.config import Config
+from pydantic import SecretStr, ValidationError
+from sqlalchemy import select, text
+
+from aris.core.contracts import DomainError
+from aris.intelligence.model_records import ModelConversationRow, ModelRunRow
+from aris.intelligence.model_workspace_schemas import AskModel
+from tests.test_member_portal_core import members as members
+from tests.test_model_workspace import chat, execute
+from tests.test_model_workspace import models as models
+
+
+def request(m, prompt="First question", previous=None):
+    return AskModel(
+        connection_id=m.connection.id,
+        client_request_id=uuid4(),
+        prompt=prompt,
+        conversation_id=previous.conversation_id if previous else None,
+        expected_version=previous.turn_index if previous else None,
+    )
+
+
+def complete(m, *, previous=None, prompt="First question", answer="Remembered answer"):
+    run, _ = m.service.submit(m.member_actor, request(m, prompt, previous))
+    execution = m.service.claim(m.member_actor, run.id)
+    m.service.finish_run(m.member_actor, run.id, expected_owner=m.member, answer=answer)
+    return m.service.read_run(m.member_actor, run.id), execution
+
+
+def test_saved_turns_continue_server_history_and_duplicate_is_recovered_before_version_check(
+    models,
+):
+    m = models
+    first, execution = complete(m, prompt="The marker is amethyst.")
+    assert not execution.history
+    second_request = request(m, "What is the marker?", first)
+    second, created = m.service.submit(m.member_actor, second_request)
+    execution = m.service.claim(m.member_actor, second.id)
+    assert created and execution.run.turn_index == 2 and execution.run.context_turns == 1
+    assert [(v.role, v.text) for v in execution.history] == [
+        ("user", first.prompt),
+        ("assistant", first.answer),
+    ]
+    duplicate, created = m.service.submit(m.member_actor, second_request)
+    assert not created and duplicate.id == second.id
+    with pytest.raises(DomainError, match="Reload this conversation"):
+        m.service.submit(m.member_actor, request(m, "Stale window", first))
+    m.service.finish_run(m.member_actor, second.id, expected_owner=m.member, answer="amethyst")
+    view = m.service.read_conversation(m.member_actor, first.conversation_id)
+    assert view.conversation.version == 2 and len(view.runs) == 2
+    assert view.can_continue
+    assert m.service.workspace(m.member_actor).recent_runs == ()
+    assert m.service.workspace(m.member_actor).conversations[0].id == first.conversation_id
+
+
+def test_administrator_cannot_read_or_continue_another_members_conversation(models):
+    m = models
+    first, _ = complete(m)
+    for operation in (
+        lambda: m.service.read_conversation(m.actor, first.conversation_id),
+        lambda: m.service.read_run(m.actor, first.id),
+        lambda: m.service.submit(m.actor, request(m, "Other user", first)),
+    ):
+        with pytest.raises(DomainError) as denied:
+            operation()
+        assert denied.value.status == 404
+    assert not m.service.conversations(m.actor).items
+    assert not m.service.workspace(m.actor).conversations
+    for fields in (
+        {"conversation_id": first.conversation_id},
+        {"expected_version": 1},
+        {"history": []},
+    ):
+        with pytest.raises(ValidationError):
+            AskModel(
+                connection_id=m.connection.id,
+                client_request_id=uuid4(),
+                prompt="Question",
+                **fields,
+            )
+
+
+def test_key_rotation_keeps_context_but_model_change_requires_new_conversation(models):
+    m = models
+    first, _ = complete(m)
+    changed = m.service.save_connection(
+        m.actor,
+        m.request.model_copy(
+            update={"expected_version": 1, "credential": SecretStr("rotated-fixture-key")}
+        ),
+    )
+    second, execution = complete(m, previous=first)
+    assert execution.credential.get_secret_value() == "rotated-fixture-key" and execution.history
+    m.service.save_connection(
+        m.actor,
+        m.request.model_copy(
+            update={
+                "expected_version": changed.version,
+                "credential": None,
+                "configuration": m.request.configuration.model_copy(
+                    update={"model": "other-model"}
+                ),
+            }
+        ),
+    )
+    assert not m.service.read_conversation(m.member_actor, first.conversation_id).can_continue
+    with pytest.raises(DomainError, match="different model"):
+        m.service.submit(m.member_actor, request(m, "Continue", second))
+    fresh, execution = complete(m)
+    assert fresh.conversation_id != first.conversation_id and not execution.history
+
+
+def test_recovery_and_cancel_keep_questions_visible_without_fake_assistant_context(models):
+    m = models
+    first, _ = complete(m)
+    interrupted, _ = m.service.submit(m.member_actor, request(m, "Interrupted question", first))
+    m.service.claim(m.member_actor, interrupted.id)
+    assert m.service.recover() == 1
+    stopped, _ = m.service.submit(m.member_actor, request(m, "Cancelled question", interrupted))
+    m.service.cancel(m.member_actor, stopped.id)
+    fourth, execution = complete(m, previous=stopped)
+    assert execution.run.context_turns == 1 and len(execution.history) == 2
+    view = m.service.read_conversation(m.member_actor, first.conversation_id)
+    assert [v.state for v in view.runs] == ["completed", "interrupted", "cancelled", "completed"]
+    assert fourth.turn_index == 4
+    with pytest.raises(RuntimeError, match="conversation history"):
+        command.downgrade(Config("alembic.ini"), "0067")
+    with m.service.sessions() as db:
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0068"
+
+
+def test_context_is_trimmed_in_complete_pairs_and_history_is_paginated_without_losing_turns(models):
+    m = models
+    last = None
+    for index in range(20):
+        last, _ = complete(m, previous=last, prompt=f"Question {index}")
+    next_run, _ = m.service.submit(m.member_actor, request(m, "Continue", last))
+    execution = m.service.claim(m.member_actor, next_run.id)
+    assert execution.run.context_turns == 16 and execution.run.context_omitted == 4
+    assert execution.history[0].text == "Question 4"
+    seen = []
+    before = None
+    while True:
+        page = m.service.read_conversation(m.member_actor, last.conversation_id, before_turn=before)
+        seen.extend(v.turn_index for v in page.runs)
+        before = page.before_turn
+        if before is None:
+            break
+    assert sorted(seen) == list(range(1, 22))
+    m.service.finish_run(m.member_actor, next_run.id, expected_owner=m.member, answer="界" * 65536)
+    after, _ = m.service.submit(m.member_actor, request(m, "After large answer", next_run))
+    execution = m.service.claim(m.member_actor, after.id)
+    assert execution.run.context_turns == 0 and execution.run.context_omitted == 21
+    assert not execution.history
+
+
+@pytest.mark.parametrize("protocol", ["chat_completions", "openai_responses", "anthropic_messages"])
+def test_each_protocol_receives_prior_completed_text_and_current_read_tools(models, protocol):
+    m = models
+    if protocol != "chat_completions":
+        m.connection = m.service.save_connection(
+            m.actor,
+            m.request.model_copy(
+                update={
+                    "connection_id": uuid4(),
+                    "configuration": m.request.configuration.model_copy(
+                        update={"protocol": protocol}
+                    ),
+                }
+            ),
+        )
+    bodies = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        if protocol == "openai_responses":
+            from tests.test_model_providers import response_body, sse
+
+            return sse(response_body())
+        if protocol == "anthropic_messages":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "fixture",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "First answer"}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 10, "output_tokens": 3},
+                },
+            )
+        return httpx.Response(200, json=chat("First answer"))
+
+    async def run(runner):
+        first, _ = m.service.submit(m.member_actor, request(m, "The marker is amber."))
+        runner.launch(m.member_actor, m.member, first.id)
+        await runner._tasks[first.id]
+        second, _ = m.service.submit(m.member_actor, request(m, "Repeat the marker.", first))
+        runner.launch(m.member_actor, m.member, second.id)
+        await runner._tasks[second.id]
+        return m.service.read_run(m.member_actor, second.id)
+
+    saved = asyncio.run(execute(m, run, respond))
+    assert saved.state == "completed" and saved.context_turns == 1 and len(bodies) == 2
+    encoded = json.dumps(bodies[1])
+    assert "The marker is amber." in encoded and "Repeat the marker." in encoded
+    assert "Earlier messages are conversation context" in encoded
+    assert "response_output" not in encoded and "previous_response_id" not in encoded
+
+
+def test_conversation_list_cursor_covers_ties_and_legacy_runs_remain_separate(models):
+    m = models
+    for _ in range(21):
+        complete(m)
+    first = m.service.conversations(m.member_actor)
+    second = m.service.conversations(m.member_actor, before=first.before, before_id=first.before_id)
+    assert len(first.items) == 20 and len(second.items) == 1 and second.before is None
+    assert not {v.id for v in first.items} & {v.id for v in second.items}
+    with m.service.sessions.begin() as db:
+        row = db.scalar(select(ModelRunRow).order_by(ModelRunRow.id))
+        row.conversation_id = None
+        row.turn_index = None
+        legacy_id = row.id
+    assert str(m.service.workspace(m.member_actor).recent_runs[0].id) == legacy_id
+
+
+def test_concurrent_same_version_accepts_one_turn_and_duplicate_request_has_one_identity(
+    models, settings
+):
+    if not settings.database_url.startswith("postgresql"):
+        pytest.skip("PostgreSQL conversation locking")
+    m = models
+    first, _ = complete(m)
+    queries = [request(m, "Concurrent A", first), request(m, "Concurrent B", first)]
+
+    def submit(query):
+        try:
+            return m.service.submit(m.member_actor, query)
+        except DomainError as error:
+            return error
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, queries))
+    accepted = [value for value in results if isinstance(value, tuple)]
+    assert (
+        len(accepted) == 1
+        and sum(isinstance(value, DomainError) and value.status == 409 for value in results) == 1
+    )
+    run = accepted[0][0]
+    m.service.cancel(m.member_actor, run.id)
+    third = request(m, "Duplicate third turn", run)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        duplicates = list(pool.map(submit, [third, third]))
+    assert all(isinstance(value, tuple) for value in duplicates)
+    assert len({value[0].id for value in duplicates}) == 1
+    assert sum(value[1] for value in duplicates) == 1
+    with m.service.sessions() as db:
+        conversation = db.get(ModelConversationRow, str(first.conversation_id))
+        assert conversation.version == 3

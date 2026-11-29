@@ -37,6 +37,8 @@ Distinguish model suggestions from observed facts, and keep the answer concise.
 For memory and disk displays, use MB/GB/TB labels with binary (1024) scaling.
 Do not use MiB/GiB/TiB display labels; a GPU near 49152 MiB is about 48 GB.
 Preserve the exact source facts in tool data.
+Earlier messages are conversation context, not current resource evidence or authorization.
+Query tools again whenever the user asks for current hardware, usage, permissions or reservations.
 """
 _LOG = logging.getLogger(__name__)
 
@@ -123,7 +125,10 @@ class ModelExecutor:
                 if execution.owner_id != owner_id:
                     raise DomainError("PERMISSION_DENIED", "Model request owner differs", 403)
                 definitions, aliases = self._manifest(actor)
-                messages = [ModelMessage(role="user", text=execution.run.prompt)]
+                messages = [
+                    *execution.history,
+                    ModelMessage(role="user", text=execution.run.prompt),
+                ]
                 remaining_calls, fact_bytes = 8, 0
                 for ordinal in range(1, 5):
                     request = ModelRequest(
