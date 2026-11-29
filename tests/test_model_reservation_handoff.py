@@ -34,7 +34,17 @@ def queues(manager):
         )
 
 
-def capture(model_app, headers, connection, reservation, operation, *, pretend=False):
+def capture(
+    model_app,
+    headers,
+    connection,
+    reservation,
+    operation,
+    *,
+    pretend=False,
+    tool="nova_reservations_change_preview",
+    arguments=None,
+):
     client, executor, _ = model_app
     sent = []
 
@@ -55,9 +65,11 @@ def capture(model_app, headers, connection, reservation, operation, *, pretend=F
                                         "id": "preview-1",
                                         "type": "function",
                                         "function": {
-                                            "name": "nova_reservations_change_preview",
+                                            "name": tool,
                                             "arguments": json.dumps(
-                                                {
+                                                arguments
+                                                if arguments is not None
+                                                else {
                                                     "reservation_id": reservation,
                                                     "operation": operation,
                                                 }

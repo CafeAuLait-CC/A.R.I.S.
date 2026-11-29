@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.access.admin_schemas import IdentityNamespace
-from aris.core.access.schemas import AccessRequest, AccessScope
+from aris.core.access.schemas import AccessRequest, AccessScope, UserPrincipal
 from aris.core.access.service import AccessService
 from aris.core.audit import AuditEntry
 from aris.core.commands.budgets import transaction_budget
@@ -59,6 +59,7 @@ class ModelExecution:
     credential: SecretStr | None = field(repr=False)
     credential_id: UUID
     history: tuple[ModelMessage, ...] = field(default=(), repr=False)
+    timezone: str = "UTC"
 
 
 class ModelWorkspaceService:
@@ -75,7 +76,9 @@ class ModelWorkspaceService:
         self.access = AccessService(sessions)
         self.chatgpt = chatgpt
 
-    def actor(self, db: Session, actor: ExternalCommandActor, *, admin: bool = False) -> UUID:
+    def principal(
+        self, db: Session, actor: ExternalCommandActor, *, admin: bool = False
+    ) -> UserPrincipal:
         if (actor.subject.provider, actor.subject.namespace) != (
             self.namespace.provider,
             self.namespace.namespace,
@@ -95,7 +98,10 @@ class ModelWorkspaceService:
                     scope=AccessScope(type="global", id="*"),
                 ),
             )
-        return principal.user_id
+        return principal
+
+    def actor(self, db: Session, actor: ExternalCommandActor, *, admin: bool = False) -> UUID:
+        return self.principal(db, actor, admin=admin).user_id
 
     def _admin(self, db: Session, actor: ExternalCommandActor) -> bool:
         try:
@@ -594,7 +600,8 @@ class ModelWorkspaceService:
     def claim(self, actor: ExternalCommandActor, run_id: UUID) -> ModelExecution:
         with self.sessions.begin() as db:
             transaction_budget(db, 100, 1500, 6000)
-            owner = self.actor(db, actor)
+            principal = self.principal(db, actor)
+            owner = principal.user_id
             repo = ModelRepository(db, self.namespace)
             row = repo.run(owner, run_id, lock=True)
             if row is None or row.state != "pending" or row.host_id != self.vault.host_id:
@@ -646,7 +653,13 @@ class ModelWorkspaceService:
                 credential = SecretStr(key)
             row.state = "running"
             return ModelExecution(
-                self.run_view(row), owner, configuration, credential, credential_id, tuple(history)
+                self.run_view(row),
+                owner,
+                configuration,
+                credential,
+                credential_id,
+                tuple(history),
+                principal.timezone,
             )
 
     def begin_invocation(

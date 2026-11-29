@@ -18,11 +18,20 @@ from aris.intelligence.functional import (
 )
 from aris.intelligence.read_plan import ReadPlan, ReadTask, execute_read_plan
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries, GeneralNode
-from aris.interfaces.reservations.schemas import LabeledMinePage, LabeledReservationChangePreview
+from aris.interfaces.reservations.schemas import (
+    LabeledMinePage,
+    LabeledReservationBookingPreview,
+    LabeledReservationChangePreview,
+)
 from aris.interfaces.reservations.service import PersonalReservationQueries
 from aris.interfaces.usage.personal import PersonalUsageQueries, PersonalUsageSummary, ReportPeriod
 from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
-from aris.modules.nova.reservation_schemas import MineQuery, OwnerReservationPreviewQuery
+from aris.modules.nova.booking_preview_schemas import PreviewReservationExtension
+from aris.modules.nova.reservation_schemas import (
+    CreateReservation,
+    MineQuery,
+    OwnerReservationPreviewQuery,
+)
 from aris.modules.vega.target_schemas import GpuCatalogPage
 
 
@@ -217,6 +226,18 @@ def build_functional_reads(
                 (
                     bind_read_tool(
                         "nova.reservations.choices", AccessContract, GpuCatalogPage, choices
+                    ),
+                    bind_read_tool(
+                        "nova.reservations.create_preview",
+                        CreateReservation,
+                        LabeledReservationBookingPreview,
+                        reservations.preview_creation,
+                    ),
+                    bind_read_tool(
+                        "nova.reservations.extend_preview",
+                        PreviewReservationExtension,
+                        LabeledReservationBookingPreview,
+                        reservations.preview_extension,
                     ),
                     bind_read_tool(
                         "nova.reservations.availability",

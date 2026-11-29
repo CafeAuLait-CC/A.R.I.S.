@@ -17,6 +17,7 @@ from aris.core.contracts import DomainError
 from aris.interfaces.commands.auth import UserCommandAuthenticator
 from aris.interfaces.reservations.schemas import (
     LabeledMinePage,
+    LabeledReservationBookingPreview,
     LabeledReservationChangePreview,
     OwnedReservationDetail,
     ReservationQueryLimits,
@@ -26,7 +27,10 @@ from aris.modules.nova.availability_schemas import (
     AvailabilityResult,
     BasicReservationRules,
 )
+from aris.modules.nova.booking_preview_schemas import PreviewReservationExtension
+from aris.modules.nova.booking_previews import ReservationBookingPreviews
 from aris.modules.nova.reservation_schemas import (
+    CreateReservation,
     MineQuery,
     MineResult,
     OwnerReservationPreviewQuery,
@@ -173,6 +177,65 @@ class PersonalReservationQueries:
                 ),
             )
             return LabeledReservationChangePreview(
+                proposal=result, resource_label=labels[0] if labels else None
+            )
+
+    def preview_creation(
+        self, context: ExternalCommandActor, query: CreateReservation
+    ) -> LabeledReservationBookingPreview:
+        return self._preview_booking(context, query)
+
+    def preview_extension(
+        self, context: ExternalCommandActor, query: PreviewReservationExtension
+    ) -> LabeledReservationBookingPreview:
+        return self._preview_booking(context, query)
+
+    def _preview_booking(
+        self,
+        context: ExternalCommandActor,
+        query: CreateReservation | PreviewReservationExtension,
+    ) -> LabeledReservationBookingPreview:
+        with self._query_session(context) as (session, principal):
+            previews = ReservationBookingPreviews(self.reservations)
+            actor = ActorContext(actor_id=principal.user_id, request_id=context.request_id)
+            result = (
+                previews.create_in_transaction(session, actor, query)
+                if isinstance(query, CreateReservation)
+                else previews.extend_in_transaction(session, actor, query)
+            )
+            labels = (
+                self.labels.labels_in_transaction(
+                    session, GpuLabelQuery(gpu_uuids=(result.assessment.query.gpu_uuid,))
+                )
+                if self.labels
+                else ()
+            )
+            if len(labels) > 1:
+                raise DomainError("DEPENDENCY_UNAVAILABLE", "Resource labels are ambiguous", 503)
+            self._recheck_identity(session, context, principal.user_id)
+            permission = (
+                "reservation.create" if result.operation == "create" else "reservation.extend"
+            )
+            if result.assessment.resource is not None:
+                self.access.require_in_transaction(
+                    session,
+                    AccessRequest(
+                        user_id=principal.user_id,
+                        permission=permission,
+                        scope=AccessScope(type="node", id=result.assessment.resource.node_id),
+                    ),
+                )
+            if result.operation == "extend":
+                self._recheck_mine(session, context, principal.user_id)
+                self.access.require_in_transaction(
+                    session,
+                    AccessRequest(
+                        user_id=principal.user_id,
+                        permission="reservation.extend_own",
+                        scope=AccessScope(type="global", id="*"),
+                    ),
+                )
+            return LabeledReservationBookingPreview(
                 proposal=result, resource_label=labels[0] if labels else None
             )
 

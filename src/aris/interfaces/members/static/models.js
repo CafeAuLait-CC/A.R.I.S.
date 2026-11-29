@@ -116,7 +116,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
       return node;
     }));
   }
-  const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估'};
+  const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览'};
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
   function appendSources(node, item) {
     if (item.purpose === 'chat') return;
@@ -156,6 +156,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
         list.append(element('li',(label ? label.node_id + ' · GPU ' + label.index : '本人的预约') + ' · ' + sourceTime(row.start_at) + ' – ' + sourceTime(row.end_at)));
       }
       node.append(list, element('p',facts.page.reservations.length ? '以上为当时读取的预约；后续变更请查看我的预约。' : '当时没有匹配的预约。','muted small'));
+    } else if (['nova.reservations.create_preview','nova.reservations.extend_preview'].includes(source.tool)) {
+      const proposal=facts.proposal, query=proposal.assessment.query, label=facts.resource_label;
+      node.append(element('p',(label ? label.node_id+' · GPU '+label.index : '预约设备')+' · '+sourceTime(proposal.reservation?.start_at || query.start_at)+' – '+sourceTime(query.end_at)));
+      if (proposal.operation === 'create') node.append(element('p','用途：'+proposal.parameters.purpose));
+      node.append(element('p',proposal.assessment.code === 'AVAILABLE' ? '时段预检通过；确认保存时仍会核对额度、并发和维护。' : '时段预检未通过：'+proposal.assessment.reason,'muted small'));
+      node.append(element('p','只读取了预览，没有创建或延长预约。','muted small'));
     } else if (source.tool === 'nova.reservations.change_preview') {
       const proposal = facts.proposal, label = facts.resource_label;
       node.append(element('p',(label ? label.node_id + ' · GPU ' + label.index : '本人的预约') + ' · ' + sourceTime(proposal.reservation.start_at) + ' – ' + sourceTime(proposal.reservation.end_at)));
@@ -165,7 +171,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, openReservations,
   function appendSuggestions(node, item) {
     for (const suggestion of item.reservation_suggestions || []) {
       if (Date.now() >= new Date(suggestion.expires_at).getTime()) { node.append(element('p','该预约建议已过期，可以重新询问。','muted small')); continue; }
-      const button = element('button', suggestion.operation === 'cancel' ? '核对取消预约' : '核对释放预约', 'quiet');
+      const button = element('button', ({cancel:'核对取消预约',release:'核对释放预约',create:'核对新建预约',extend:'核对延长预约'}[suggestion.operation] || '核对预约'), 'quiet');
       button.type = 'button'; button.dataset.modelProposal = suggestion.evidence_id;
       button.addEventListener('click', () => openSuggestion(item.id, suggestion.evidence_id)); node.append(button);
     }

@@ -12,30 +12,50 @@ from aris.core.contracts import DomainError
 from aris.intelligence.functional import FunctionalReadRuntime, ReadToolCall
 from aris.intelligence.model_schemas import ModelContract
 from aris.intelligence.model_workspace_schemas import ModelRunView
-from aris.interfaces.reservations.schemas import LabeledReservationChangePreview
+from aris.interfaces.reservations.schemas import (
+    LabeledReservationBookingPreview,
+    LabeledReservationChangePreview,
+)
+from aris.modules.nova.reservation_schemas import CreateReservation
+
+ReservationPreview = LabeledReservationChangePreview | LabeledReservationBookingPreview
 
 
 class ModelReservationSuggestion(ModelContract):
     evidence_id: UUID
-    operation: Literal["cancel", "release"]
+    operation: Literal["cancel", "release", "create", "extend"]
     expires_at: AwareDatetime
 
 
 class ModelReservationHandoff(ModelContract):
-    proposal: LabeledReservationChangePreview
+    proposal: ReservationPreview
 
 
 def captured_proposals(
     run: ModelRunView,
-) -> tuple[tuple[ModelReservationSuggestion, LabeledReservationChangePreview], ...]:
+) -> tuple[tuple[ModelReservationSuggestion, ReservationPreview], ...]:
     if run.state != "completed" or run.purpose != "resources":
         return ()
     result = []
     for source in run.evidence:
-        if source.tool != "nova.reservations.change_preview" or source.facts is None:
+        if source.facts is None:
             continue
         try:
-            proposal = LabeledReservationChangePreview.model_validate(source.facts)
+            proposal: ReservationPreview
+            if source.tool == "nova.reservations.change_preview":
+                proposal = LabeledReservationChangePreview.model_validate(source.facts)
+            elif source.tool in {
+                "nova.reservations.create_preview",
+                "nova.reservations.extend_preview",
+            }:
+                proposal = LabeledReservationBookingPreview.model_validate(source.facts)
+                if (
+                    source.tool != "nova.reservations." + proposal.proposal.operation + "_preview"
+                    or proposal.proposal.assessment.code != "AVAILABLE"
+                ):
+                    continue
+            else:
+                continue
         except ValidationError:
             continue
         expires = min(source.read_at, proposal.proposal.generated_at) + timedelta(minutes=5)
@@ -72,22 +92,37 @@ def recheck_proposal(
             raise DomainError("MODEL_PROPOSAL_EXPIRED", "This suggestion expired; ask again", 409)
 
     unexpired()
-    result = tools.open_session("nova", actor, max_calls=1).invoke(
-        ReadToolCall(
+    if isinstance(original, LabeledReservationBookingPreview):
+        parameters = original.proposal.parameters
+        arguments = parameters.model_dump(mode="json")
+        if not isinstance(parameters, CreateReservation):
+            arguments.pop("reason")
+        call = ReadToolCall(
+            name="nova.reservations." + suggestion.operation + "_preview", arguments=arguments
+        )
+    else:
+        call = ReadToolCall(
             name="nova.reservations.change_preview",
             arguments={
                 "reservation_id": str(original.proposal.reservation.id),
                 "operation": suggestion.operation,
             },
         )
+    result = tools.open_session("nova", actor, max_calls=1).invoke(call)
+    current: ReservationPreview = (
+        LabeledReservationBookingPreview.model_validate(result.facts)
+        if isinstance(original, LabeledReservationBookingPreview)
+        else LabeledReservationChangePreview.model_validate(result.facts)
     )
-    current = LabeledReservationChangePreview.model_validate(result.facts)
     unexpired()
     if (
         current.proposal.command != original.proposal.command
         or current.proposal.parameters != original.proposal.parameters
-        or current.proposal.reservation.id != original.proposal.reservation.id
-        or current.proposal.reservation.version != original.proposal.reservation.version
+        or current.resource_label != original.resource_label
+        or (
+            isinstance(current, LabeledReservationBookingPreview)
+            and current.proposal.assessment.code != "AVAILABLE"
+        )
     ):
         raise DomainError("MODEL_PROPOSAL_CHANGED", "The reservation changed; ask again", 409)
     return ModelReservationHandoff(proposal=current)

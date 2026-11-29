@@ -1099,8 +1099,15 @@
   }
   function reviewModelReservation(value) {
     const proposal=value.proposal, row=proposal.reservation, label=value.resource_label;
-    const format=date=>new Date(date).toLocaleString('zh-CN',{timeZone:state.session.actor.timezone});
-    begin(proposal.command,proposal.parameters,[],{label:label?label.node_id+' · GPU '+label.index:'本人的预约',window:format(row.start_at)+' – '+format(row.end_at)});
+    const zone=state.session.actor.timezone;
+    const format=date=>new Date(date).toLocaleString('zh-CN',{timeZone:zone});
+    const start=row?.start_at || proposal.parameters.start_at;
+    const end=proposal.operation === 'extend' ? proposal.parameters.new_end_at : row?.end_at || proposal.parameters.end_at;
+    begin(proposal.command,proposal.parameters,[],{
+      label:label?label.node_id+' · GPU '+label.index:'本人的预约',
+      window:format(start)+' – '+format(end)+' · '+zone,
+      ...(proposal.operation === 'create' && label ? {scope:{type:'node',id:label.node_id}} : {}),
+    });
   }
   function localDateInput(value) {
     const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);

@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from datetime import timedelta
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -242,3 +244,69 @@ def test_chatgpt_general_request_also_omits_tool_namespace():
         ),
     )
     assert "tools" not in body and not body["store"] and body["stream"]
+
+
+@pytest.mark.parametrize("protocol", ["chat_completions", "openai_responses", "anthropic_messages"])
+def test_resource_answers_receive_current_server_time_and_current_user_timezone(models, protocol):
+    from sqlalchemy import update
+
+    from aris.core.access.models import User
+    from tests.test_model_conversations import request
+
+    m = models
+    if protocol != "chat_completions":
+        m.connection = m.service.save_connection(
+            m.actor,
+            m.request.model_copy(
+                update={
+                    "connection_id": uuid4(),
+                    "configuration": m.request.configuration.model_copy(
+                        update={"protocol": protocol}
+                    ),
+                }
+            ),
+        )
+    with m.manager.sessions.begin() as db:
+        db.execute(update(User).where(User.id == str(m.member)).values(timezone="Asia/Shanghai"))
+    bodies = []
+
+    def respond(query):
+        body = json.loads(query.content)
+        bodies.append(body)
+        text = json.dumps(body)
+        assert "Current user timezone: " + ("Asia/Shanghai" if len(bodies) == 1 else "UTC") in text
+        assert m.clock[0].isoformat() in text
+        if len(bodies) == 1:
+            assert m.clock[0].astimezone(ZoneInfo("Asia/Shanghai")).isoformat() in text
+        if protocol == "openai_responses":
+            from tests.test_model_providers import response_body, sse
+
+            return sse(response_body())
+        if protocol == "anthropic_messages":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "fixture",
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Hello"}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 10, "output_tokens": 3},
+                },
+            )
+        return httpx.Response(200, json=chat("Hello"))
+
+    async def run(runner):
+        first, _ = m.service.submit(m.member_actor, request(m, "What time is tomorrow?"))
+        runner.launch(m.member_actor, m.member, first.id)
+        await runner._tasks[first.id]
+        with m.manager.sessions.begin() as db:
+            db.execute(update(User).where(User.id == str(m.member)).values(timezone="UTC"))
+        m.clock[0] += timedelta(days=1)
+        second, _ = m.service.submit(m.member_actor, request(m, "What time is it now?", first))
+        runner.launch(m.member_actor, m.member, second.id)
+        await runner._tasks[second.id]
+        return m.service.read_run(m.member_actor, second.id)
+
+    saved = asyncio.run(execute(m, run, respond))
+    assert saved.state == "completed" and len(bodies) == 2 and saved.context_turns == 1
