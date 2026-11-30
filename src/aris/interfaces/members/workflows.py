@@ -8,6 +8,12 @@ from aris.core.access.schemas import AccessContract
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.plugins.host import ReadWorkflowHost, ReadWorkflowResult, RunReadWorkflow, WorkflowCatalog
+from aris.plugins.registry_schemas import (
+    ReadWorkflowHistory,
+    ReadWorkflowManagement,
+    WorkflowHistoryQuery,
+)
+from aris.plugins.registry_service import ReadWorkflowRegistry
 
 
 class ReadWorkflowCatalog(AccessContract):
@@ -19,20 +25,68 @@ class ReadWorkflow(AccessContract):
     request: RunReadWorkflow
 
 
+class ReadRegistry(AccessContract):
+    intent: Literal["read_workflow_management"]
+
+
+class ReadRegistryHistory(AccessContract):
+    intent: Literal["read_workflow_history"]
+    request: WorkflowHistoryQuery
+
+
 _INPUT: TypeAdapter[
-    Annotated[ReadWorkflowCatalog | ReadWorkflow, Field(discriminator="intent")]
-] = TypeAdapter(Annotated[ReadWorkflowCatalog | ReadWorkflow, Field(discriminator="intent")])
+    Annotated[
+        ReadWorkflowCatalog | ReadWorkflow | ReadRegistry | ReadRegistryHistory,
+        Field(discriminator="intent"),
+    ]
+] = TypeAdapter(
+    Annotated[
+        ReadWorkflowCatalog | ReadWorkflow | ReadRegistry | ReadRegistryHistory,
+        Field(discriminator="intent"),
+    ]
+)
 
 
 def workflow_read(
-    host: ReadWorkflowHost, actor: ExternalCommandActor, payload: dict[str, JsonValue]
-) -> WorkflowCatalog | ReadWorkflowResult:
+    host: ReadWorkflowHost,
+    actor: ExternalCommandActor,
+    payload: dict[str, JsonValue],
+    *,
+    registry: ReadWorkflowRegistry | None = None,
+) -> WorkflowCatalog | ReadWorkflowResult | ReadWorkflowManagement | ReadWorkflowHistory:
     try:
         query = _INPUT.validate_python(payload)
     except ValidationError:
         raise DomainError(
             "PLUGIN_INPUT_INVALID", "Check the selected workflow and parameters", 422
         ) from None
+    if isinstance(query, ReadRegistry | ReadRegistryHistory):
+        if registry is None:
+            raise DomainError("PLUGIN_UNAVAILABLE", "Workflow management is unavailable", 503)
+        return (
+            registry.management(actor)
+            if isinstance(query, ReadRegistry)
+            else registry.history(actor, query.request)
+        )
+    builtins = host.catalog()
     if isinstance(query, ReadWorkflowCatalog):
-        return host.catalog()
-    return host.execute(actor, query.request)
+        if registry is None:
+            return builtins
+        return WorkflowCatalog(
+            workflows=(
+                *builtins.workflows,
+                *(host.describe(item.manifest) for item in registry.active(actor)),
+            )
+        )
+    if registry is None or any(
+        item.manifest.plugin_id == query.request.plugin_id for item in builtins.workflows
+    ):
+        return host.execute(actor, query.request)
+    captured = registry.current(actor, query.request.plugin_id)
+    selected = ReadWorkflowHost(host.runtime, approved_capabilities=host.approved, clock=host.clock)
+    selected.install(
+        captured.manifest, approved_permissions=frozenset(captured.manifest.permissions)
+    )
+    return selected.execute(
+        actor, query.request, current_guard=lambda: registry.guard_current(actor, captured)
+    )

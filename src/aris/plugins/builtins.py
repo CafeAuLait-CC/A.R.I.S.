@@ -4,7 +4,7 @@ from aris.intelligence.functional import FunctionalReadRuntime, RoleId, ToolName
 from aris.plugins.host import ReadWorkflowHost
 from aris.plugins.manifest import ReadWorkflowManifest
 
-_GRANTS: frozenset[ToolName] = frozenset(
+WORKFLOW_CAPABILITIES: frozenset[ToolName] = frozenset(
     {"vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine"}
 )
 
@@ -70,7 +70,7 @@ def built_in_manifests() -> tuple[ReadWorkflowManifest, ...]:
 
 
 def build_builtin_host(runtime: FunctionalReadRuntime) -> ReadWorkflowHost:
-    host = ReadWorkflowHost(runtime, approved_capabilities=_GRANTS)
+    host = ReadWorkflowHost(runtime, approved_capabilities=WORKFLOW_CAPABILITIES)
     roles: tuple[RoleId, ...] = ("vega", "lyra", "nova")
     available = {tool.name for role in roles for tool in runtime.manifest(role).tools}
     for manifest in built_in_manifests():

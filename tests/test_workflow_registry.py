@@ -1,0 +1,312 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+
+from aris.core.commands.gateway_schemas import ExternalCommandActor
+from aris.core.commands.schemas import CommandExecution
+from aris.core.contracts import DomainError
+from aris.interfaces.members.workflows import workflow_read
+from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE
+from aris.plugins.builtins import built_in_manifests
+from aris.plugins.host import ReadWorkflowHost
+from aris.plugins.registry_models import ReadWorkflowHistoryRow, ReadWorkflowRow
+from aris.plugins.registry_schemas import (
+    ChangeReadWorkflowState,
+    SaveReadWorkflow,
+    WorkflowHistoryQuery,
+)
+from aris.plugins.registry_service import GLOBAL, ReadWorkflowRegistry
+from tests.test_member_portal_api import (
+    MEMBER_TOKEN,
+    WORKSPACE_READ_PATH,
+    issue,
+    login,
+    members,
+    perform,
+    portal,
+    post,
+    register,
+)
+from tests.test_read_task_plan import Output, runtime
+from tests.test_read_workflow_plugins import definition
+
+__all__ = ["members", "portal"]
+
+
+def request(manifest=None, revision=0, enabled=True):
+    manifest = manifest or definition()
+    return SaveReadWorkflow(
+        manifest_json=manifest.model_dump_json(),
+        expected_revision=revision,
+        approved_permissions=manifest.permissions,
+        enabled=enabled,
+    )
+
+
+def context(admin, command_id=None):
+    return CommandExecution(
+        actor_id=admin,
+        command_id=command_id or uuid4(),
+        request_id="fixture-workflow-registry",
+        scope=GLOBAL,
+    )
+
+
+def count(sessions, model):
+    with sessions() as db:
+        return db.scalar(select(func.count()).select_from(model))
+
+
+@pytest.mark.parametrize("portal", [True], indirect=True)
+def test_workflow_lifecycle_uses_original_confirmation_and_preserves_history_and_member_scope(
+    portal,
+):
+    app, graph, manager, admin = portal
+    service = ReadWorkflowRegistry(manager.sessions, manager.administration.namespace)
+    manifest = built_in_manifests()[0].model_copy(
+        update={
+            "plugin_id": "plugin.fixture.status",
+            "provided_tools": ("plugin.fixture.status.run",),
+            "name": "Synthetic node status",
+        }
+    )
+    saved = request(manifest)
+    user = register(manager, admin)
+    issue(manager, admin, user)
+    with TestClient(app) as client:
+        login(client)
+        assert client.get("/internal/members/session").json()["workflow_management_available"]
+        submitted = post(
+            client,
+            "/internal/commands",
+            {"command": "plugin.save_read_workflow", "parameters": saved.model_dump(mode="json")},
+            "registry-save",
+        )
+        assert (
+            submitted.status_code == 202
+            and submitted.json()["outcome"]["state"] == "awaiting_confirmation"
+        )
+        assert count(manager.sessions, ReadWorkflowRow) == 0
+        result = perform(
+            client,
+            graph,
+            "plugin.save_read_workflow",
+            saved.model_dump(mode="json"),
+            "registry-save",
+        )
+        assert result["outcome"]["result"]["revision"] == 1
+        identifier = UUID(result["command_id"])
+        with manager.sessions.begin() as db:
+            assert service.change(db, context(admin, identifier), saved).revision == 1
+        assert count(manager.sessions, ReadWorkflowHistoryRow) == 1
+        payload = {
+            "intent": "read_workflow",
+            "request": {
+                "plugin_id": manifest.plugin_id,
+                "version": manifest.version,
+                "fingerprint": manifest.fingerprint,
+                "parameters": {"node_id": "node-a"},
+            },
+        }
+        facts = post(client, WORKSPACE_READ_PATH, payload, accept=WORKSPACE_MEDIA_TYPE)
+        assert facts.status_code == 200 and facts.json()["tasks"][0]["state"] == "available"
+        updated = manifest.model_copy(
+            update={"version": "1.1.0", "name": "Updated synthetic status"}
+        )
+        result = perform(
+            client,
+            graph,
+            "plugin.save_read_workflow",
+            request(updated, 1).model_dump(mode="json"),
+            "registry-update",
+        )
+        assert result["outcome"]["result"]["revision"] == 2
+        assert (
+            post(client, WORKSPACE_READ_PATH, payload, accept=WORKSPACE_MEDIA_TYPE).status_code
+            == 409
+        )
+        for revision, state in ((2, "disabled"), (3, "enabled"), (4, "removed")):
+            change = ChangeReadWorkflowState(
+                plugin_id=manifest.plugin_id, expected_revision=revision, state=state
+            )
+            result = perform(
+                client,
+                graph,
+                "plugin.change_read_workflow_state",
+                change.model_dump(mode="json"),
+                "registry-" + state,
+            )
+            assert result["outcome"]["result"]["state"] == state
+        catalog = post(
+            client,
+            WORKSPACE_READ_PATH,
+            {"intent": "read_workflow_catalog"},
+            accept=WORKSPACE_MEDIA_TYPE,
+        ).json()
+        assert all(
+            item["manifest"]["plugin_id"] != manifest.plugin_id for item in catalog["workflows"]
+        )
+        result = perform(
+            client,
+            graph,
+            "plugin.save_read_workflow",
+            request(updated, 5).model_dump(mode="json"),
+            "registry-reinstall",
+        )
+        assert result["outcome"]["result"]["revision"] == 6
+        history = post(
+            client,
+            WORKSPACE_READ_PATH,
+            {
+                "intent": "read_workflow_history",
+                "request": {"plugin_id": manifest.plugin_id, "limit": 2},
+            },
+            accept=WORKSPACE_MEDIA_TYPE,
+        ).json()
+        assert [item["workflow"]["revision"] for item in history["entries"]] == [6, 5] and history[
+            "next_before_revision"
+        ] == 5
+        assert post(client, "/internal/members/logout", {}).status_code == 200
+        login(client, MEMBER_TOKEN)
+        assert not client.get("/internal/members/session").json()["workflow_management_available"]
+        assert (
+            post(
+                client,
+                WORKSPACE_READ_PATH,
+                {"intent": "read_workflow_management"},
+                accept=WORKSPACE_MEDIA_TYPE,
+            ).status_code
+            == 403
+        )
+        assert (
+            post(
+                client,
+                WORKSPACE_READ_PATH,
+                {"intent": "read_workflow_history", "request": {"plugin_id": manifest.plugin_id}},
+                accept=WORKSPACE_MEDIA_TYPE,
+            ).status_code
+            == 403
+        )
+        for command, parameters in (
+            ("plugin.save_read_workflow", request(updated, 6).model_dump(mode="json")),
+            (
+                "plugin.change_read_workflow_state",
+                {"plugin_id": manifest.plugin_id, "expected_revision": 6, "state": "removed"},
+            ),
+        ):
+            assert (
+                post(
+                    client,
+                    "/internal/commands",
+                    {"command": command, "parameters": parameters},
+                    "member-" + command,
+                ).status_code
+                == 403
+            )
+        payload["request"].update(version=updated.version, fingerprint=updated.fingerprint)
+        facts = post(client, WORKSPACE_READ_PATH, payload, accept=WORKSPACE_MEDIA_TYPE)
+        assert facts.status_code == 200 and facts.json()["tasks"][0]["state"] == "available"
+        assert count(manager.sessions, ReadWorkflowHistoryRow) == 6
+
+
+def test_workflow_registration_rejects_authority_changes_and_discards_results_after_disable(
+    members,
+):
+    manager, admin, subject, _ = members
+    service = ReadWorkflowRegistry(manager.sessions, manager.administration.namespace)
+    actor = ExternalCommandActor(subject=subject, request_id="fixture-registry-runtime")
+    saved = request()
+    with manager.sessions.begin() as db:
+        first = service.change(db, context(admin), saved)
+    for invalid in (
+        request(built_in_manifests()[0]),
+        request(
+            definition(
+                permissions=["identity.write"],
+                steps=[{"id": "bad", "capability": "identity.write"}],
+            )
+        ),
+        request(definition(version="1.0.0", name="same-version-new-content"), 1),
+    ):
+        with pytest.raises(DomainError):
+            with manager.sessions.begin() as db:
+                service.change(db, context(admin), invalid)
+    with pytest.raises(DomainError) as namespace:
+        service.management(
+            actor.model_copy(
+                update={"subject": subject.model_copy(update={"namespace": "different"})}
+            )
+        )
+    assert namespace.value.code == "PERMISSION_DENIED"
+    seen = []
+
+    def read(current, query):
+        seen.append(current.subject)
+        with manager.sessions.begin() as db:
+            service.change(
+                db,
+                context(admin),
+                ChangeReadWorkflowState(
+                    plugin_id=first.manifest.plugin_id, expected_revision=1, state="disabled"
+                ),
+            )
+        return Output(value="captured own fact")
+
+    host = ReadWorkflowHost(runtime(read), approved_capabilities=frozenset({"lyra.usage.mine"}))
+    payload = {
+        "intent": "read_workflow",
+        "request": {
+            "plugin_id": first.manifest.plugin_id,
+            "version": first.manifest.version,
+            "fingerprint": first.fingerprint,
+        },
+    }
+    with pytest.raises(DomainError) as changed:
+        workflow_read(host, actor, payload, registry=service)
+    assert changed.value.code == "PLUGIN_CHANGED" and seen == [subject]
+    assert service.active(actor) == ()
+    history = service.history(actor, WorkflowHistoryQuery(plugin_id=first.manifest.plugin_id))
+    assert [item.workflow.state for item in history.entries] == ["disabled", "enabled"]
+
+
+def test_postgres_workflow_updates_serialize_and_failed_commands_leave_no_partial_registry(
+    members, database_url
+):
+    if not database_url.startswith("postgresql"):
+        pytest.skip("requires PostgreSQL registry arbitration")
+    manager, admin, subject, _ = members
+    service = ReadWorkflowRegistry(manager.sessions, manager.administration.namespace)
+    with manager.sessions.begin() as db:
+        service.change(db, context(admin), request())
+    barrier = Barrier(2)
+
+    def update(version):
+        barrier.wait()
+        try:
+            with manager.sessions.begin() as db:
+                value = service.change(db, context(admin), request(definition(version=version), 1))
+            return value.revision
+        except DomainError as error:
+            return error.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(update, "1.1.0"), pool.submit(update, "1.2.0")
+        assert {a.result(timeout=10), b.result(timeout=10)} == {2, "PLUGIN_CHANGED"}
+    actor = ExternalCommandActor(subject=subject, request_id="fixture-registry-rollback")
+    current = service.current(actor, "plugin.fixture.usage")
+    with pytest.raises(RuntimeError, match="abort fixture"):
+        with manager.sessions.begin() as db:
+            service.change(
+                db,
+                context(admin),
+                ChangeReadWorkflowState(
+                    plugin_id=current.manifest.plugin_id, expected_revision=2, state="disabled"
+                ),
+            )
+            raise RuntimeError("abort fixture")
+    assert service.current(actor, current.manifest.plugin_id) == current
+    assert count(manager.sessions, ReadWorkflowHistoryRow) == 2

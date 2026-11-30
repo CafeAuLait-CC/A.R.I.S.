@@ -1,0 +1,330 @@
+"""The host owns persistent lifecycle transactions; manifests receive no database handles."""
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import Literal, cast
+from uuid import UUID, uuid4
+
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session, sessionmaker
+
+from aris.core.access.admin_schemas import IdentityNamespace
+from aris.core.access.schemas import AccessRequest, AccessScope, ExternalUserLookup
+from aris.core.access.service import AccessService
+from aris.core.audit import AuditEntry
+from aris.core.commands.budgets import transaction_budget
+from aris.core.commands.gateway_schemas import ExternalCommandActor
+from aris.core.commands.schemas import CommandExecution
+from aris.core.contracts import DomainError
+from aris.core.time import utc
+from aris.plugins.builtins import WORKFLOW_CAPABILITIES, built_in_manifests
+from aris.plugins.manifest import ReadWorkflowManifest
+from aris.plugins.registry_models import ReadWorkflowHistoryRow, ReadWorkflowRow
+from aris.plugins.registry_repo import ReadWorkflowRepository
+from aris.plugins.registry_schemas import (
+    ChangeReadWorkflowState,
+    ReadWorkflowHistory,
+    ReadWorkflowManagement,
+    RegisteredReadWorkflow,
+    SaveReadWorkflow,
+    WorkflowHistoryEntry,
+    WorkflowHistoryQuery,
+    WorkflowState,
+)
+
+GLOBAL = AccessScope(type="global", id="*")
+
+
+def inconsistent() -> DomainError:
+    return DomainError("PLUGIN_UNAVAILABLE", "Workflow registration is unavailable", 503)
+
+
+class ReadWorkflowRegistry:
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        namespace: IdentityNamespace,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self.sessions, self.namespace, self.clock = sessions, namespace, clock
+        self.access = AccessService(sessions)
+        self.builtins = built_in_manifests()
+        self.reserved_ids = frozenset(value.plugin_id for value in self.builtins)
+
+    def administrator(self, db: Session, owner: UUID) -> None:
+        target = self.access.external_target_in_transaction(
+            db,
+            ExternalUserLookup(
+                provider=self.namespace.provider, namespace=self.namespace.namespace, user_id=owner
+            ),
+        )
+        if target is None:
+            raise DomainError("PERMISSION_DENIED", "Workflow administrator is unavailable", 403)
+        self.access.require_in_transaction(
+            db, AccessRequest(user_id=owner, permission="identity.manage", scope=GLOBAL)
+        )
+
+    def actor(self, db: Session, actor: ExternalCommandActor, *, admin: bool = False) -> UUID:
+        if (actor.subject.provider, actor.subject.namespace) != (
+            self.namespace.provider,
+            self.namespace.namespace,
+        ):
+            raise DomainError("PERMISSION_DENIED", "Workflow workspace differs", 403)
+        principal = self.access.resolve_external_in_transaction(db, actor.subject)
+        if principal is None:
+            raise DomainError("PERMISSION_DENIED", "Please sign in to continue", 403)
+        if admin:
+            self.administrator(db, principal.user_id)
+        return principal.user_id
+
+    def view(self, row: ReadWorkflowRow) -> RegisteredReadWorkflow:
+        try:
+            manifest = ReadWorkflowManifest.model_validate_json(row.manifest)
+            if (
+                row.namespace != self.namespace.namespace
+                or row.plugin_id != manifest.plugin_id
+                or row.plugin_id in self.reserved_ids
+                or manifest.model_dump_json() != row.manifest
+                or len(row.manifest.encode()) > 32768
+                or set(manifest.permissions) - WORKFLOW_CAPABILITIES
+            ):
+                raise ValueError("Workflow registration differs")
+            return RegisteredReadWorkflow(
+                manifest=manifest,
+                fingerprint=row.fingerprint,
+                revision=row.revision,
+                state=cast(WorkflowState, row.state),
+                created_at=utc(row.created_at),
+                updated_at=utc(row.updated_at),
+            )
+        except (ValueError, TypeError, RecursionError):
+            raise inconsistent() from None
+
+    def management(self, actor: ExternalCommandActor) -> ReadWorkflowManagement:
+        try:
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, 3000)
+                self.actor(db, actor, admin=True)
+                rows = ReadWorkflowRepository(db, self.namespace.namespace).catalog()
+                if len(rows) > 64:
+                    raise inconsistent()
+                result = ReadWorkflowManagement(
+                    workflows=tuple(self.view(row) for row in rows),
+                    approved_capabilities=tuple(sorted(WORKFLOW_CAPABILITIES)),
+                    builtins=tuple(value.model_copy(deep=True) for value in self.builtins),
+                    read_at=utc(self.clock()),
+                )
+                self.actor(db, actor, admin=True)
+                return result
+        except DBAPIError:
+            raise inconsistent() from None
+
+    def active(self, actor: ExternalCommandActor) -> tuple[RegisteredReadWorkflow, ...]:
+        try:
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, 3000)
+                self.actor(db, actor)
+                rows = ReadWorkflowRepository(db, self.namespace.namespace).catalog(
+                    enabled_only=True
+                )
+                if len(rows) > 30:
+                    raise inconsistent()
+                result = tuple(self.view(row) for row in rows)
+                self.actor(db, actor)
+                return result
+        except DBAPIError:
+            raise inconsistent() from None
+
+    def current(self, actor: ExternalCommandActor, plugin_id: str) -> RegisteredReadWorkflow:
+        try:
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, 3000)
+                self.actor(db, actor)
+                row = ReadWorkflowRepository(db, self.namespace.namespace).get(plugin_id)
+                if row is None or row.state != "enabled":
+                    raise DomainError("PLUGIN_CHANGED", "Workflow is no longer enabled", 409)
+                result = self.view(row)
+                self.actor(db, actor)
+                return result
+        except DBAPIError:
+            raise inconsistent() from None
+
+    def guard_current(self, actor: ExternalCommandActor, captured: RegisteredReadWorkflow) -> None:
+        if self.current(actor, captured.manifest.plugin_id) != captured:
+            raise DomainError("PLUGIN_CHANGED", "Workflow changed; reload before running it", 409)
+
+    @staticmethod
+    def historical(row: ReadWorkflowHistoryRow) -> RegisteredReadWorkflow:
+        try:
+            if sha256(row.canonical_result.encode()).hexdigest() != row.result_fingerprint:
+                raise ValueError("Workflow history differs")
+            result = RegisteredReadWorkflow.model_validate_json(row.canonical_result)
+            if (
+                result.manifest.plugin_id != row.plugin_id
+                or result.revision != row.revision
+                or result.updated_at != utc(row.recorded_at)
+            ):
+                raise ValueError("Workflow history binding differs")
+            return result
+        except (ValueError, TypeError, RecursionError):
+            raise inconsistent() from None
+
+    def history(
+        self, actor: ExternalCommandActor, query: WorkflowHistoryQuery
+    ) -> ReadWorkflowHistory:
+        try:
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, 3000)
+                self.actor(db, actor, admin=True)
+                repo = ReadWorkflowRepository(db, self.namespace.namespace)
+                row = repo.get(query.plugin_id)
+                if row is None:
+                    raise DomainError("NOT_FOUND", "Workflow was not found", 404)
+                self.view(row)
+                rows = repo.history(query.plugin_id, query.before_revision, query.limit + 1)
+                result = ReadWorkflowHistory(
+                    entries=tuple(
+                        WorkflowHistoryEntry(
+                            workflow=self.historical(item),
+                            actor_id=item.actor_id,
+                            action=cast(Literal["saved", "state_changed"], item.action),
+                        )
+                        for item in rows[: query.limit]
+                    ),
+                    next_before_revision=rows[query.limit - 1].revision
+                    if len(rows) > query.limit
+                    else None,
+                )
+                self.actor(db, actor, admin=True)
+                return result
+        except DBAPIError:
+            raise inconsistent() from None
+
+    def change(
+        self,
+        db: Session,
+        execution: CommandExecution,
+        request: SaveReadWorkflow | ChangeReadWorkflowState,
+    ) -> RegisteredReadWorkflow:
+        self.administrator(db, execution.actor_id)
+        if execution.scope != GLOBAL:
+            raise DomainError("PERMISSION_DENIED", "Workflow scope differs", 403)
+        request = (
+            SaveReadWorkflow.model_validate(request.model_dump(mode="json"))
+            if isinstance(request, SaveReadWorkflow)
+            else ChangeReadWorkflowState.model_validate(request.model_dump(mode="json"))
+        )
+        operation = "saved" if isinstance(request, SaveReadWorkflow) else "state_changed"
+        request_fp = sha256((operation + "\x00" + request.model_dump_json()).encode()).hexdigest()
+        repo = ReadWorkflowRepository(db, self.namespace.namespace)
+        repo.lock_registry()
+        previous = repo.operation(execution.command_id)
+        if previous is not None:
+            if (previous.namespace, previous.actor_id, previous.request_fingerprint) != (
+                self.namespace.namespace,
+                str(execution.actor_id),
+                request_fp,
+            ):
+                raise DomainError("CONFLICT", "Workflow operation differs", 409)
+            return self.historical(previous)
+        manifest = request.manifest if isinstance(request, SaveReadWorkflow) else None
+        plugin_id = (
+            manifest.plugin_id
+            if manifest is not None
+            else cast(ChangeReadWorkflowState, request).plugin_id
+        )
+        if plugin_id in self.reserved_ids:
+            raise DomainError("PERMISSION_DENIED", "Built-in workflows cannot be replaced", 403)
+        row = repo.get(plugin_id, lock=True)
+        old = self.view(row) if row is not None else None
+        if request.expected_revision != (old.revision if old else 0):
+            raise DomainError("PLUGIN_CHANGED", "Workflow changed; reload before saving", 409)
+        now = utc(self.clock())
+        if old is not None and now < old.updated_at:
+            raise inconsistent()
+        if isinstance(request, SaveReadWorkflow):
+            assert manifest is not None
+            if set(request.approved_permissions) - WORKFLOW_CAPABILITIES:
+                raise DomainError(
+                    "PLUGIN_PERMISSION_NOT_APPROVED",
+                    "This capability is not supported by the read host",
+                    403,
+                )
+            if (
+                old is not None
+                and manifest.fingerprint != old.fingerprint
+                and tuple(map(int, manifest.version.split(".")))
+                <= tuple(map(int, old.manifest.version.split(".")))
+            ):
+                raise DomainError(
+                    "PLUGIN_CHANGED",
+                    "Increase the manifest version before changing its content",
+                    409,
+                )
+            state: WorkflowState = "enabled" if request.enabled else "disabled"
+        else:
+            if old is None:
+                raise DomainError("NOT_FOUND", "Workflow was not found", 404)
+            state = request.state
+            if old.state == "removed" and state != "removed":
+                raise DomainError(
+                    "PLUGIN_CHANGED", "Review the manifest before installing it again", 409
+                )
+        if (
+            state == "enabled"
+            and (old is None or old.state != "enabled")
+            and repo.count(enabled_only=True) >= 30
+        ):
+            raise DomainError("PLUGIN_LIMIT", "Thirty custom workflows are already enabled", 409)
+        if row is None:
+            assert manifest is not None
+            if repo.count() >= 64:
+                raise DomainError(
+                    "PLUGIN_LIMIT", "Workflow registry has reached its saved-entry limit", 409
+                )
+            row = ReadWorkflowRow(
+                namespace=self.namespace.namespace, plugin_id=plugin_id, created_at=now
+            )
+            repo.add(row)
+        if manifest is not None:
+            row.manifest, row.fingerprint = manifest.model_dump_json(), manifest.fingerprint
+        row.state, row.revision, row.updated_at = state, (old.revision + 1 if old else 1), now
+        result = self.view(row)
+        db.flush()
+        body = result.model_dump_json()
+        if len(body.encode()) > 65536:
+            raise inconsistent()
+        repo.add(
+            ReadWorkflowHistoryRow(
+                command_id=str(execution.command_id),
+                namespace=self.namespace.namespace,
+                plugin_id=plugin_id,
+                revision=result.revision,
+                actor_id=str(execution.actor_id),
+                action=operation,
+                request_fingerprint=request_fp,
+                result_fingerprint=sha256(body.encode()).hexdigest(),
+                canonical_result=body,
+                recorded_at=now,
+            )
+        )
+        db.add(
+            AuditEntry(
+                id=str(uuid4()),
+                actor=str(execution.actor_id),
+                action="plugin.read_workflow_" + operation,
+                target=plugin_id,
+                request_id=execution.request_id,
+                recorded_at=now,
+                changes={
+                    "namespace": self.namespace.namespace,
+                    "revision": result.revision,
+                    "state": result.state,
+                    "manifest_fingerprint": result.fingerprint,
+                    "approved_capabilities": list(result.manifest.permissions),
+                },
+            )
+        )
+        return result

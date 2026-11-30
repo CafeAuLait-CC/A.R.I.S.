@@ -17,6 +17,7 @@ def script_dependencies() -> str:
     usage = (Path(__file__).with_name("static") / "model-usage.js").read_text()
     models = (Path(__file__).with_name("static") / "models.js").read_text()
     reminders = (Path(__file__).with_name("static") / "reminders.js").read_text()
+    extensions = (Path(__file__).with_name("static") / "workflow-registry.js").read_text()
     return (
         own
         + "\n"
@@ -41,4 +42,6 @@ def script_dependencies() -> str:
         + models
         + "\n"
         + reminders
+        + "\n"
+        + extensions
     )

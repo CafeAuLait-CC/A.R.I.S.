@@ -35,6 +35,7 @@ from aris.modules.nova import (
 from aris.modules.nova import models as nova_models  # noqa: F401
 from aris.modules.reminders import models as reminder_models  # noqa: F401
 from aris.modules.vega import models  # noqa: F401
+from aris.plugins import registry_models  # noqa: F401
 
 target_metadata = Base.metadata
 

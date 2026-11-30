@@ -129,10 +129,18 @@ class ReadWorkflowHost:
         *,
         cancelled: Event | None = None,
         deadline_clock: Callable[[], float] = monotonic,
+        current_guard: Callable[[], None] | None = None,
     ) -> ReadWorkflowResult:
         request = RunReadWorkflow.model_validate(request.model_dump(mode="json"))
         actor = ExternalCommandActor.model_validate(actor.model_dump(mode="json"))
         manifest = self._current(request)
+
+        def current() -> None:
+            self._current(request)
+            if current_guard is not None:
+                current_guard()
+
+        current()
         if len(canonical(request.parameters).encode()) > 16384 or set(request.parameters) - {
             item.name for item in manifest.parameters
         }:
@@ -179,7 +187,7 @@ class ReadWorkflowHost:
                 plan,
                 clock=deadline_clock,
                 cancelled=cancelled,
-                before_task=lambda: self._current(request),
+                before_task=current,
             )
         except DomainError:
             raise
@@ -187,7 +195,7 @@ class ReadWorkflowHost:
             raise DomainError(
                 "PLUGIN_UNAVAILABLE", "This workflow is temporarily unavailable", 503
             ) from None
-        self._current(request)
+        current()
         complete = all(item.state == "available" for item in result.tasks)
         partial = any(item.state == "available" for item in result.tasks)
         return ReadWorkflowResult(

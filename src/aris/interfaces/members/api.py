@@ -339,6 +339,8 @@ def build_router(
                 "slack_roster_available": surface.roster_source is not None,
                 "live_preview_available": surface.live_preview_origin is not None,
                 "workspace_overview_available": workspace_reader is not None,
+                "workflow_management_available": workspace_reader is not None
+                and identity.role == "admin",
                 "reminders_available": reminders_available,
                 "model_workspace_available": model_workspace is not None,
                 "own_quota_nodes": list(quota_nodes),

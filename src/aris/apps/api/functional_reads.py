@@ -10,19 +10,35 @@ from aris.interfaces.members.workflows import workflow_read
 from aris.interfaces.members.workspace import WorkspaceReader
 from aris.plugins.builtins import build_builtin_host
 from aris.plugins.host import ReadWorkflowResult, WorkflowCatalog
+from aris.plugins.registry_schemas import ReadWorkflowHistory, ReadWorkflowManagement
+from aris.plugins.registry_service import ReadWorkflowRegistry
 
 
 def build_reader(runtime: FunctionalReadRuntime, login: LoginSessionService) -> WorkspaceReader:
     workflows = build_builtin_host(runtime)
+    registry = ReadWorkflowRegistry(login.sessions, login.namespace)
 
     def read(
         token: str, request_id: str, payload: dict[str, JsonValue]
-    ) -> ReadToolFact | WorkspaceBrief | ReadWorkflowResult | WorkflowCatalog:
+    ) -> (
+        ReadToolFact
+        | WorkspaceBrief
+        | ReadWorkflowResult
+        | WorkflowCatalog
+        | ReadWorkflowManagement
+        | ReadWorkflowHistory
+    ):
         session = login.current(token)
         actor = ExternalCommandActor(subject=session.subject, request_id=request_id)
         result = (
-            workflow_read(workflows, actor, payload)
-            if payload.get("intent") in {"read_workflow_catalog", "read_workflow"}
+            workflow_read(workflows, actor, payload, registry=registry)
+            if payload.get("intent")
+            in {
+                "read_workflow_catalog",
+                "read_workflow",
+                "read_workflow_management",
+                "read_workflow_history",
+            }
             else dispatch_functional_read(runtime, actor, payload)
         )
         current = login.current(token)

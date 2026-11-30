@@ -97,6 +97,27 @@
         </div>
       </div>
     </section>
+    <section id="extensions-panel" aria-labelledby="extensions-title" hidden>
+      <header class="workbench-page-heading members-heading"><div><h1 id="extensions-title">扩展</h1><p>管理团队可用的只读快捷查询。</p></div><button id="extensions-refresh" type="button" class="quiet">刷新</button></header>
+      <p id="extensions-message" class="notice" role="status" aria-live="polite" hidden></p>
+      <div class="extensions-grid">
+        <aside class="panel"><div class="policy-section-heading"><h2>已安装的扩展</h2><button id="extensions-new" type="button" class="quiet">添加扩展</button></div><label class="check"><input id="extensions-removed" type="checkbox">显示已移除</label><div id="extensions-list"></div></aside>
+        <div>
+          <section id="extensions-editor" class="panel" hidden>
+            <h2 id="extensions-editor-title">添加扩展</h2><p id="extensions-current" class="muted small"></p>
+            <form id="extensions-form" autocomplete="off">
+              <label for="extensions-json">JSON 清单<textarea id="extensions-json" class="extensions-json" rows="16" maxlength="16384" spellcheck="false" required></textarea></label>
+              <p class="muted small">最多 16 KB。更新清单内容时，请提高版本号。</p>
+              <label class="check"><input id="extensions-enabled" type="checkbox" checked>启用此扩展</label>
+              <div class="dialog-actions"><button id="extensions-template" type="button" class="quiet">使用 GPU 状态模板</button><button type="submit">保存更改</button></div>
+            </form>
+            <div id="extensions-state" class="dialog-actions" hidden><button id="extensions-enable" type="button" class="quiet" hidden>启用</button><button id="extensions-disable" type="button" class="quiet" hidden>停用</button><button id="extensions-remove" type="button" class="quiet danger" hidden>移除</button></div>
+            <details id="extensions-history" hidden><summary>变更记录</summary><div id="extensions-history-content"></div><button id="extensions-history-more" type="button" class="quiet" hidden>更早记录</button></details>
+          </section>
+          <details class="panel"><summary>内置快捷查询</summary><div id="extensions-builtins"></div></details>
+        </div>
+      </div>
+    </section>
     <section id="models-panel" aria-labelledby="models-title" hidden>
       <header class="workbench-page-heading"><div><h1 id="models-title">Aris 助手</h1><p>查询已授权的硬件、本人用量、预约和提醒。</p></div><button id="models-refresh" type="button" class="quiet">刷新连接与用量</button></header>
       <p id="models-message" class="notice" role="status" aria-live="polite" hidden></p>

@@ -7,7 +7,7 @@
   let memberEditor = null;
   let overviewBusy = false, overviewVersion = 0, overviewPreset = 'week', archiveNodes = [];
   const usage = window.arisUsage;
-  const memberViews = ['general','members','profile','policy','models'];
+  const memberViews = ['general','members','profile','policy','models','extensions'];
   const loadingViews = new Map();
   const readyViews = new Set();
   const memberLists = new Map();
@@ -22,6 +22,7 @@
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
   const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
+  const extensions=window.ARISWorkflowRegistry?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),onSaved:()=>{resetPersonalWorkspace();$('personal-workspace').hidden=!state.session?.workspace_overview_available;}});
   const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   window.arisReportCorrections=window.ARISReportCorrections({request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
@@ -36,6 +37,8 @@
   const maintenanceSuccess=intent=>'维护日历已保存。'+(Number.isInteger(intent.outcome?.result?.affected_reservations) && intent.outcome.result.affected_reservations>0?' 有 '+intent.outcome.result.affected_reservations+' 笔已有预约与维护时段相交，预约保持不变。':'');
   const reportSuccess=command=>command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。';
   const isReportChange=command=>['usage.publish_report_correction','usage.cancel_report_correction'].includes(command);
+  const isWorkflow=command=>['plugin.save_read_workflow','plugin.change_read_workflow_state'].includes(command);
+  const workflowSuccess=intent=>intent.command==='plugin.save_read_workflow'?'扩展已保存。':({enabled:'扩展已启用。',disabled:'扩展已停用。',removed:'扩展已移除。'}[intent.parameters.state] || '扩展已保存。');
   const reminderSuccess=intent=>intent.command==='reminder.create_own'?(intent.parameters.repeat?'重复提醒已创建。':'提醒已创建。'):(intent.parameters.expected_series_version?'已停止重复提醒。':'提醒已取消。');
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
@@ -53,7 +56,7 @@
     $('bulk-controls').hidden=!state.selected.size;
     policyWorkspace.controls();ownQuota.controls();window.arisReportCorrections.controls();nodeAccess.controls();maintenance.controls();reservationAdmin.controls();
     models?.controls?.();
-    reminders.controls();
+    reminders.controls();extensions?.controls();
     $('selection-count').textContent='已选 '+state.selected.size+' 人';
     const selected=[...state.selected].map(id=>state.rows.get(id));
     $('bulk-member').disabled=disabled || !selected.some(row=>row?.user);
@@ -84,7 +87,7 @@
     workbench.pending(false);
     resetPersonalWorkspace();
     resetRetentionStatus();
-    policyWorkspace.clear();ownQuota.clear();nodeAccess.clear();maintenance.clear();reservationAdmin.clear();models?.clear();reminders.clear();
+    policyWorkspace.clear();ownQuota.clear();nodeAccess.clear();maintenance.clear();reservationAdmin.clear();models?.clear();reminders.clear();extensions?.clear();
     stopLivePreview(false);
     overviewSnapshot=[];renderedHardware='';openGpu=null;
     clearTimeout(reviewTimer);reviewTimer=null;
@@ -117,7 +120,7 @@
   function prepareMember(name) {
     if(readyViews.has(name))return;
     if(loadingViews.has(name))return loadingViews.get(name);
-    const loadView={general:refreshOverview,members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>models?.open()}[name];
+    const loadView={general:refreshOverview,members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>models?.open(),extensions:()=>extensions?.open()}[name];
     const epoch=state.epoch;
     const before=name==='policy'?loadingViews.get('members'):null;
     const pending=Promise.resolve(before).then(()=>{
@@ -139,6 +142,7 @@
     if(hash==='members' && state.session.actor.role==='admin')return {module:'members'};
     if(hash==='policy' && state.session.policy_workspace_available)return {module:'policy'};
     if(hash==='models' && state.session.model_workspace_available)return {module:'models'};
+    if(hash==='extensions' && state.session.workflow_management_available && state.session.actor.role==='admin')return {module:'extensions'};
     return {module:hash==='profile'?'profile':'general'};
   }
   function localUrl() {return new URL(window.location.href);}
@@ -151,13 +155,14 @@
       features.own_quota_nodes,features.reservation_history_available,features.reservation_booking,
       features.reservation_booking_unavailable,
       features.reservation_actions,features.workspace_overview_available,features.live_preview_available,features.model_workspace_available,
-      features.slack_roster_available,features.reminders_available,features.usage_unavailable,usageGrants,
+      features.slack_roster_available,features.reminders_available,features.workflow_management_available,features.usage_unavailable,usageGrants,
     ]);
   }
   function configureWorkspace(actor) {
     workbench.session(actor);
     workbench.policy(Boolean(state.session.policy_workspace_available));
     workbench.models?.(Boolean(state.session.model_workspace_available));
+    workbench.extensions?.(Boolean(state.session.workflow_management_available));
     workbench.usage(state.session.usage_access);
     $('welcome-title').textContent='欢迎回来，'+actor.display_name.trim().split(/\s+/)[0];
   }
@@ -755,13 +760,13 @@
     state.intent.reviewParameters=structuredClone(parameters);
     state.intent.reservation=reservation;state.intent.policy=policy;
     const reservationChange=command.startsWith('reservation.');
-    const policyChange=command.startsWith('policy.') || command.startsWith('reminder.') || isReportChange(command) || isNodeAccess(command) || isMaintenance(command);
+    const policyChange=command.startsWith('policy.') || command.startsWith('reminder.') || isReportChange(command) || isNodeAccess(command) || isMaintenance(command) || isWorkflow(command);
     $('review-dialog').lang=reservationChange || policyChange?'zh-CN':'en';
-    $('review-title').textContent=command.startsWith('reminder.')?'确认提醒':isAdminReservation(command)?'确认管理员预约操作':isMaintenance(command)?'确认维护日历':isNodeAccess(command)?'确认节点预约权限':reservationChange?'确认预约变更':isReportChange(command)?(command==='usage.cancel_report_correction'?'确认停止准备':'确认报告修订'):policyChange?'确认策略变更':'Confirm changes';
+    $('review-title').textContent=isWorkflow(command)?'确认扩展变更':command.startsWith('reminder.')?'确认提醒':isAdminReservation(command)?'确认管理员预约操作':isMaintenance(command)?'确认维护日历':isNodeAccess(command)?'确认节点预约权限':reservationChange?'确认预约变更':isReportChange(command)?(command==='usage.cancel_report_correction'?'确认停止准备':'确认报告修订'):policyChange?'确认策略变更':'Confirm changes';
     $('confirm-review').textContent=reservationChange || policyChange?'确认变更':'Confirm changes';
     $('withdraw-review').textContent=reservationChange || policyChange?'取消':'Cancel';
     const content=$('review-content');content.replaceChildren();describeReview(content,state.intent,parameters);
-    reviewView('confirmation',command.startsWith('reminder.')?'核对提醒内容和时间后确认。':isAdminReservation(command)?'核对成员、GPU 和预约时段后确认。':isMaintenance(command)?'核对范围和维护安排后确认。':isNodeAccess(command)?'核对所选成员和节点后确认。':reservationChange?'核对这笔预约后确认。':isReportChange(command)?'核对报告修订后确认。':policyChange?'核对策略及操作范围后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
+    reviewView('confirmation',isWorkflow(command)?'核对扩展内容和所需能力后确认。':command.startsWith('reminder.')?'核对提醒内容和时间后确认。':isAdminReservation(command)?'核对成员、GPU 和预约时段后确认。':isMaintenance(command)?'核对范围和维护安排后确认。':isNodeAccess(command)?'核对所选成员和节点后确认。':reservationChange?'核对这笔预约后确认。':isReportChange(command)?'核对报告修订后确认。':policyChange?'核对策略及操作范围后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
     $('review-dialog').showModal();controls();
   }
   function reviewMemberChanges(selected,values) {
@@ -783,7 +788,7 @@
     const delay=immediate?250:Math.min(5000,500*2**Math.min(intent.pollCount++,4));
     reviewTimer=setTimeout(()=>{reviewTimer=null;advanceReview();},delay);
   }
-  function savingText(intent) {if(intent.command.startsWith('reminder.'))return '正在保存提醒…';if(isAdminReservation(intent.command))return '正在保存预约变更…';if(isMaintenance(intent.command))return '正在保存维护日历…';if(isNodeAccess(intent.command))return '正在保存节点预约权限…';if(isReportChange(intent.command))return intent.command==='usage.cancel_report_correction'?'正在停止准备…':'正在保存报告修订…';if(intent.command.startsWith('policy.'))return '正在保存策略变更…';if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
+  function savingText(intent) {if(isWorkflow(intent.command))return '正在保存扩展…';if(intent.command.startsWith('reminder.'))return '正在保存提醒…';if(isAdminReservation(intent.command))return '正在保存预约变更…';if(isMaintenance(intent.command))return '正在保存维护日历…';if(isNodeAccess(intent.command))return '正在保存节点预约权限…';if(isReportChange(intent.command))return intent.command==='usage.cancel_report_correction'?'正在停止准备…':'正在保存报告修订…';if(intent.command.startsWith('policy.'))return '正在保存策略变更…';if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
   function safeTarget(change,intent) {
     if(change.type==='register_identity')return change.subject.provider==='slack' && change.subject.namespace===state.session.workspace_namespace && intent.selected.includes(change.subject.external_id) && change.mappings.every(link=>state.session.nodes.includes(link.node_id));
     if(change.type==='remove_node_user')return intent.users.has(change.expected_user_id) && state.session.nodes.includes(change.node_id);
@@ -802,6 +807,7 @@
     return JSON.stringify(ordered(copy));
   }
   function describeReview(content,intent,parameters) {
+    if(isWorkflow(intent.command)){content.append(el('h3',intent.policy?.title || '只读扩展变更'));for(const line of intent.policy?.lines || [])content.append(el('p',line));return;}
     if(intent.command.startsWith('reminder.')){content.append(el('h3',intent.policy?.title || '本人的提醒'));for(const line of intent.policy?.lines || [])content.append(el('p',line));return;}
     if(intent.command.startsWith('reservation.') && !isAdminReservation(intent.command)) {
       const titles={'reservation.cancel':'取消预约','reservation.release':'释放预约','reservation.create':'新建预约','reservation.extend':'延长预约'};
@@ -809,7 +815,7 @@
       if(intent.command==='reservation.create')content.append(el('p','用途：'+parameters.purpose));
       else if(intent.command==='reservation.extend')content.append(el('p','延长后将保留新的结束时刻；不会启动或停止 GPU 上的程序。'));
       else content.append(el('p',intent.command==='reservation.cancel'?'取消后，这个预约时段将不再保留。':'释放剩余预约时段；不会停止 GPU 上的程序。'));
-    } else if(intent.command.startsWith('policy.') || isReportChange(intent.command) || isNodeAccess(intent.command) || isMaintenance(intent.command) || isAdminReservation(intent.command)) {
+    } else if(intent.command.startsWith('policy.') || isReportChange(intent.command) || isNodeAccess(intent.command) || isMaintenance(intent.command) || isWorkflow(intent.command) || isAdminReservation(intent.command)) {
       content.append(el('h3',intent.policy?.title || '策略变更'));
       for(const line of intent.policy?.lines || [])content.append(el('p',line));
     } else if(intent.command==='lyra.retry_week_retention') {
@@ -850,6 +856,7 @@
   }
   async function applySavedChanges(intent) {
     intent.needsRefresh=true;
+    if(isWorkflow(intent.command)){if(intent.policy?.onSaved)await intent.policy.onSaved();intent.needsRefresh=false;intent.successApplied=true;notice(workflowSuccess(intent));return;}
     if(intent.command.startsWith('reminder.')) {if(intent.policy?.onSaved)await intent.policy.onSaved();intent.needsRefresh=false;intent.successApplied=true;notice(reminderSuccess(intent));return;}
     if(isAdminReservation(intent.command)) {
       if(intent.policy?.onSaved)await intent.policy.onSaved();
@@ -902,6 +909,7 @@
   }
   function policySuccess(intent) {return {'policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.revoke_source_approval':'本人批准已撤销。','policy.configure_enforcement':intent.parameters.enabled?'正式配额规则已生效。':'正式配额规则已停用。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
   function failedMessage(code,intent) {
+    if(isWorkflow(intent?.command))return {PLUGIN_CHANGED:'扩展版本或状态已变化，请刷新列表后核对。',PERMISSION_DENIED:'当前账号没有扩展管理权限。',PLUGIN_PERMISSION_NOT_APPROVED:'当前宿主不支持此扩展需要的能力。',PLUGIN_LIMIT:'扩展数量已达上限。',VALIDATION_ERROR:'请核对清单内容、版本号和所需能力。'}[code] || '扩展未能保存，请稍后重试。';
     if(intent?.command.startsWith('reminder.'))return {CONFLICT:'提醒已变化或已开始投递，请刷新列表核对。',PERMISSION_DENIED:'当前账号暂不能使用个人提醒。',NOT_FOUND:'这条提醒已不可用。',REMINDER_TIME_INVALID:'请选择至少一分钟后、三十天以内的时间。',REMINDER_LIMIT:'待提醒数量已达上限，请先取消不需要的提醒。'}[code] || '提醒未能保存，请稍后重试。';
     if(isAdminReservation(intent?.command))return {CONFLICT:'预约已变化，请重新打开列表核对。',PERMISSION_DENIED:'当前账号无权管理这笔预约。',NOT_FOUND:'这笔预约已不可用。'}[code] || '预约未能修改，请重新核对当前记录。';
     if(isMaintenance(intent?.command))return {CONFLICT:'日历或设备已变化，请重新打开维护日历核对。',PERMISSION_DENIED:'当前账号无权管理维护日历。',VALIDATION_ERROR:'请核对时间范围和维护时段。'}[code] || '维护日历未能保存，请稍后重试。';
@@ -927,9 +935,9 @@
       }
       const data=await request('/internal/commands/'+encodeURIComponent(intent.commandId)+'/review',undefined,'GET');
       const expectedScope=intent.policy?.scope || intent.reservation?.scope || {type:'global',id:'*'};
-      if(data.command_id!==intent.commandId || data.outcome.command_id!==intent.commandId || data.request.command!==intent.command || data.request.scope.type!==expectedScope.type || data.request.scope.id!==expectedScope.id){const error=new Error('The canonical request target differs. Confirmation is blocked.');error.localTerminal=intent.command.startsWith('reservation.') || intent.command.startsWith('reminder.') || intent.command.startsWith('policy.') || isReportChange(intent.command) || isNodeAccess(intent.command) || isMaintenance(intent.command);throw error;}
+      if(data.command_id!==intent.commandId || data.outcome.command_id!==intent.commandId || data.request.command!==intent.command || data.request.scope.type!==expectedScope.type || data.request.scope.id!==expectedScope.id){const error=new Error('The canonical request target differs. Confirmation is blocked.');error.localTerminal=intent.command.startsWith('reservation.') || intent.command.startsWith('reminder.') || intent.command.startsWith('policy.') || isReportChange(intent.command) || isNodeAccess(intent.command) || isMaintenance(intent.command) || isWorkflow(intent.command);throw error;}
       const parameters=data.request.parameters;
-      if((intent.command.startsWith('reservation.') || intent.command.startsWith('reminder.') || intent.command.startsWith('policy.') || isReportChange(intent.command) || isNodeAccess(intent.command) || isMaintenance(intent.command)) && reviewFingerprint(parameters)!==reviewFingerprint(intent.parameters)){const error=new Error('操作内容已变化，已阻止确认。请关闭窗口后重新核对。');error.localTerminal=true;throw error;}
+      if((intent.command.startsWith('reservation.') || intent.command.startsWith('reminder.') || intent.command.startsWith('policy.') || isReportChange(intent.command) || isNodeAccess(intent.command) || isMaintenance(intent.command) || isWorkflow(intent.command)) && reviewFingerprint(parameters)!==reviewFingerprint(intent.parameters)){const error=new Error('操作内容已变化，已阻止确认。请关闭窗口后重新核对。');error.localTerminal=true;throw error;}
       intent.reviewParameters=structuredClone(parameters);
       if(intent.command==='identity.manage_members' && !parameters.changes.every(change=>safeTarget(change,intent)))throw new Error('The canonical member selection differs. Confirmation is blocked.');
       const signature=JSON.stringify(parameters);
@@ -938,7 +946,7 @@
       if(['succeeded','failed','expired','cancelled'].includes(outcome.state)) {
         intent.terminal=true;intent.pendingOperation=null;
         if(outcome.state==='succeeded') {
-          try {intent.outcome=outcome;await applySavedChanges(intent);reviewView('terminal',intent.command.startsWith('reminder.')?reminderSuccess(intent):isAdminReservation(intent.command)?adminReservationSuccess(intent):isMaintenance(intent.command)?maintenanceSuccess(intent):isNodeAccess(intent.command)?'节点预约权限已保存。':isReportChange(intent.command)?reportSuccess(intent.command):intent.command.startsWith('policy.')?policySuccess(intent):intent.command.startsWith('reservation.')?reservationSuccess(intent):intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
+          try {intent.outcome=outcome;await applySavedChanges(intent);reviewView('terminal',isWorkflow(intent.command)?workflowSuccess(intent):intent.command.startsWith('reminder.')?reminderSuccess(intent):isAdminReservation(intent.command)?adminReservationSuccess(intent):isMaintenance(intent.command)?maintenanceSuccess(intent):isNodeAccess(intent.command)?'节点预约权限已保存。':isReportChange(intent.command)?reportSuccess(intent.command):intent.command.startsWith('policy.')?policySuccess(intent):intent.command.startsWith('reservation.')?reservationSuccess(intent):intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
           catch(error){reviewView('terminal',error.message || 'Changes saved. Retrying the page update automatically.',true,true);}
         } else if(outcome.state==='failed')reviewView('terminal',failedMessage(outcome.code,intent),true);
         else if(outcome.state==='expired')reviewView('terminal','These changes expired before they could be saved. Your edits are kept.',true);
@@ -1298,7 +1306,8 @@
       label.append(input);$('workspace-parameters').append(label);
     }
   }
-  async function refreshPersonalWorkspace() {
+  async function refreshPersonalWorkspace({refreshCatalog=false}={}) {
+    if(refreshCatalog)workspaceCatalog=null;
     if(!state.session?.workspace_overview_available || $('workspace-detail').hidden)return;
     const epoch=state.epoch, version=++workspaceVersion;
     const current=()=>epoch===state.epoch && version===workspaceVersion && !$('workspace-detail').hidden;
@@ -1310,9 +1319,11 @@
       if(workspaceCatalog===null) {
         const catalog=await request('/internal/members/general',{intent:'read_workflow_catalog'},'POST',null,'application/vnd.aris.workspace+json');
         if(!current())return;
+        const preferred=$('workspace-workflow').value;
         workspaceCatalog=catalog.workflows;
         $('workspace-workflow').replaceChildren(...workspaceCatalog.map(item=>new Option(item.manifest.name,item.manifest.plugin_id)));
-        if(workspaceCatalog.some(item=>item.manifest.plugin_id==='plugin.aris.personal_overview'))$('workspace-workflow').value='plugin.aris.personal_overview';
+        if(workspaceCatalog.some(item=>item.manifest.plugin_id===preferred))$('workspace-workflow').value=preferred;
+        else if(workspaceCatalog.some(item=>item.manifest.plugin_id==='plugin.aris.personal_overview'))$('workspace-workflow').value='plugin.aris.personal_overview';
         workflowFields();
       }
       const selected=selectedWorkflow();
@@ -1342,7 +1353,7 @@
     if(open)refreshPersonalWorkspace();
     else {workspaceVersion++;$('workspace-refresh').disabled=false;$('workspace-facts').setAttribute('aria-busy','false');}
   });
-  $('workspace-filters').addEventListener('submit',event=>{event.preventDefault();refreshPersonalWorkspace();});
+  $('workspace-filters').addEventListener('submit',event=>{event.preventDefault();refreshPersonalWorkspace({refreshCatalog:true});});
   $('workspace-workflow').addEventListener('change',()=>{workflowFields();refreshPersonalWorkspace();});
   $('workspace-parameters').addEventListener('change',refreshPersonalWorkspace);
   const shortDate=value=>value.slice(5).replace('-','/');

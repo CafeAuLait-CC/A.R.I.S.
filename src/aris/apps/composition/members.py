@@ -114,6 +114,8 @@ from aris.modules.vega.service import VegaService
 from aris.modules.vega.target_service import VegaTargetService
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 from aris.modules.vega.usage_span import VegaUsageSpans
+from aris.plugins.registry_commands import ChangeReadWorkflowStateCommand, SaveReadWorkflowCommand
+from aris.plugins.registry_service import ReadWorkflowRegistry
 
 PORTAL_ROLES = (
     DefineRole(
@@ -440,6 +442,13 @@ def build_member_components(
         ManageMembersCommand(manager),
         EditOwnProfileCommand(manager),
     ]
+    if config.workspace_overview:
+        workflows = ReadWorkflowRegistry(
+            sessions, config.namespace, **({"clock": clock} if clock is not None else {})
+        )
+        definitions.extend(
+            (SaveReadWorkflowCommand(workflows), ChangeReadWorkflowStateCommand(workflows))
+        )
     reminders = (
         build_reminders(sessions, config.namespace, config.reminder_user_ids, clock=clock)
         if config.reminder_user_ids

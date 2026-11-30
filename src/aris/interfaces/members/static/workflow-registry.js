@@ -1,0 +1,113 @@
+"use strict";
+window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
+  const media='application/vnd.aris.workspace+json';
+  const labels={enabled:'已启用',disabled:'已停用',removed:'已移除'};
+  const capabilities={'vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约'};
+  let generation=0,busy=false,data=null,selected=null,historyVersion=0,historyNext=null;
+  const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
+  const message=(text,error=false)=>{const item=$('extensions-message');item.textContent=text;item.hidden=!text;item.classList.toggle('error',error);};
+  const permitted=()=>Boolean(session().session?.workflow_management_available && session().session.actor.role==='admin');
+  const valid=(token,epoch)=>token===generation && epoch===session().epoch && permitted();
+  const call=payload=>request('/internal/members/general',payload,'POST',null,media);
+  const permissionText=manifest=>(manifest.permissions || []).map(value=>capabilities[value] || value).join(' · ');
+  function controls(){
+    const blocked=busy || held() || !data || !permitted();
+    for(const item of document.querySelectorAll('#extensions-panel input,#extensions-panel textarea,#extensions-panel button'))item.disabled=blocked;
+    $('extensions-refresh').disabled=busy || held() || !permitted();
+    $('extensions-new').disabled=busy || held() || !permitted() || !data;
+    $('extensions-history-more').hidden=!historyNext;
+  }
+  function clear(){
+    generation++;historyVersion++;busy=false;data=null;selected=null;historyNext=null;
+    $('extensions-list').replaceChildren();$('extensions-builtins').replaceChildren();$('extensions-history-content').replaceChildren();
+    $('extensions-json').value='';$('extensions-current').textContent='';$('extensions-editor-title').textContent='添加扩展';$('extensions-enabled').checked=true;$('extensions-editor').hidden=true;$('extensions-history').hidden=true;message('');controls();
+  }
+  function select(item=null){
+    historyVersion++;historyNext=null;selected=item;
+    $('extensions-editor').hidden=false;$('extensions-editor-title').textContent=item?item.manifest.name:'添加扩展';
+    $('extensions-current').textContent=item?item.manifest.plugin_id+' · '+item.manifest.version+' · '+labels[item.state]+' · 修订 '+item.revision:'新的只读快捷查询';
+    $('extensions-json').value=item?JSON.stringify(item.manifest,null,2):'';
+    $('extensions-enabled').checked=!item || item.state==='enabled';
+    $('extensions-state').hidden=!item || item.state==='removed';
+    $('extensions-enable').hidden=item?.state!=='disabled';$('extensions-disable').hidden=item?.state!=='enabled';
+    $('extensions-remove').hidden=!item || item.state==='removed';
+    $('extensions-history').hidden=!item;$('extensions-history').open=false;$('extensions-history-content').replaceChildren();
+    list();controls();
+  }
+  function list(){
+    const values=(data?.workflows || []).filter(item=>$('extensions-removed').checked || item.state!=='removed');
+    $('extensions-list').replaceChildren(...values.map(item=>{
+      const button=node('button',undefined,'quiet extension-item');button.type='button';button.setAttribute('aria-pressed',String(selected?.manifest.plugin_id===item.manifest.plugin_id));
+      button.append(node('strong',item.manifest.name),node('span',item.manifest.version+' · '+labels[item.state],'muted small'));
+      button.addEventListener('click',()=>{if(!busy && !held())select(item);});return button;
+    }));
+    if(!values.length)$('extensions-list').append(node('p','尚未添加扩展。','muted small'));
+  }
+  async function load({force=false,id=selected?.manifest.plugin_id}={}){
+    if(!permitted() || busy || (!force && held()))return;
+    const token=++generation,epoch=session().epoch;busy=true;message('正在读取扩展…');controls();
+    try{
+      const next=await call({intent:'read_workflow_management'});
+      if(!valid(token,epoch))return;
+      if(!Array.isArray(next.workflows) || next.workflows.length>64 || !Array.isArray(next.builtins))throw Error('扩展列表暂时不可用。');
+      data=next;busy=false;
+      $('extensions-builtins').replaceChildren(...next.builtins.map(item=>{const card=node('div',undefined,'extension-builtin');card.append(node('strong',item.name),node('p',item.description,'muted small'));return card;}));
+      select(next.workflows.find(item=>item.manifest.plugin_id===id) || null);message('');
+    }catch(error){if(valid(token,epoch)){data=null;message(error.status===403?'当前账号没有扩展管理权限。':'暂时无法读取扩展，请刷新重试。',true);}}
+    finally{if(valid(token,epoch)){busy=false;controls();}}
+  }
+  async function saved(id){
+    await load({force:true,id});onSaved();
+  }
+  function template(){
+    if(!data || held() || busy)return;
+    select();const value=structuredClone(data.builtins.find(item=>item.plugin_id==='plugin.aris.node_status'));
+    if(!value)return;
+    value.plugin_id='plugin.custom.node_status';value.name='节点状态查询';value.provided_tools=[value.plugin_id+'.run'];
+    $('extensions-json').value=JSON.stringify(value,null,2);message('可修改名称、标识和参数；保存前会显示权限和启用范围。');
+  }
+  function save(event){
+    event.preventDefault();if(!data || busy || held() || !permitted())return;
+    try{
+      const raw=$('extensions-json').value;
+      if(new TextEncoder().encode(raw).length>16384)throw Error('清单不能超过 16 KB。');
+      const value=JSON.parse(raw);
+      if(!value || typeof value!=='object' || Array.isArray(value) || !/^plugin\.[a-z][a-z0-9_.-]{0,79}$/.test(value.plugin_id) || typeof value.name!=='string' || !value.name || typeof value.version!=='string' || !Array.isArray(value.permissions) || !value.permissions.length || value.permissions.some(item=>!data.approved_capabilities.includes(item)))throw Error('请核对标识、名称、版本和所需能力。');
+      if(data.builtins.some(item=>item.plugin_id===value.plugin_id))throw Error('内置快捷查询不能覆盖，请使用新的扩展标识。');
+      if(selected && selected.manifest.plugin_id!==value.plugin_id)throw Error('修改标识时，请先点击“添加扩展”。');
+      if(!selected && data.workflows.some(item=>item.manifest.plugin_id===value.plugin_id))throw Error('该标识已经登记，请先从左侧选择它。');
+      const enabled=$('extensions-enabled').checked;
+      begin('plugin.save_read_workflow',{manifest_json:raw,expected_revision:selected?.revision || 0,approved_permissions:value.permissions,enabled},new Set(),null,{
+        title:selected?.state==='removed'?'重新安装只读扩展':selected?'更新只读扩展':'安装只读扩展',
+        lines:[value.name+' · '+value.version,value.plugin_id,'所需能力：'+permissionText(value),enabled?'保存后启用，已登录成员可按本人权限使用。':'保存后停用。','只执行声明的只读查询，不加载脚本或修改预约。'],onSaved:()=>saved(value.plugin_id),
+      });
+    }catch(error){message(error instanceof SyntaxError?'JSON 格式有误，请检查清单。':error.message,true);}
+  }
+  function state(next){
+    if(!selected || busy || held() || !permitted())return;
+    const item=selected;
+    begin('plugin.change_read_workflow_state',{plugin_id:item.manifest.plugin_id,expected_revision:item.revision,state:next},new Set(),null,{
+      title:{enabled:'启用扩展',disabled:'停用扩展',removed:'移除扩展'}[next],
+      lines:[item.manifest.name+' · '+item.manifest.version,item.manifest.plugin_id,'所需能力：'+permissionText(item.manifest),next==='enabled'?'已登录成员可按本人权限使用。':'停止后续快捷查询；变更记录保留。'],onSaved:()=>saved(item.manifest.plugin_id),
+    });
+  }
+  async function history(more=false){
+    if(!selected || !permitted() || held() || busy)return;
+    const item=selected,epoch=session().epoch,token=++historyVersion;
+    if(!more){historyNext=null;$('extensions-history-content').replaceChildren();}
+    $('extensions-history-more').disabled=true;
+    try{
+      const result=await call({intent:'read_workflow_history',request:{plugin_id:item.manifest.plugin_id,limit:20,...(more && historyNext?{before_revision:historyNext}:{})}});
+      if(token!==historyVersion || epoch!==session().epoch || !permitted() || selected!==item)return;
+      $('extensions-history-content').append(...result.entries.map(entry=>node('p','修订 '+entry.workflow.revision+' · '+entry.workflow.manifest.version+' · '+labels[entry.workflow.state]+' · '+new Date(entry.workflow.updated_at).toLocaleString('zh-CN'),'muted small')));
+      historyNext=result.next_before_revision;
+    }catch(error){if(token===historyVersion && epoch===session().epoch && permitted())message(error.status===403?'当前账号没有扩展管理权限。':'暂时无法读取变更记录。',true);}
+    finally{if(token===historyVersion && epoch===session().epoch && permitted())controls();}
+  }
+  $('extensions-refresh').addEventListener('click',()=>load());$('extensions-new').addEventListener('click',()=>select());
+  $('extensions-template').addEventListener('click',template);$('extensions-form').addEventListener('submit',save);
+  $('extensions-removed').addEventListener('change',()=>{list();controls();});
+  $('extensions-enable').addEventListener('click',()=>state('enabled'));$('extensions-disable').addEventListener('click',()=>state('disabled'));$('extensions-remove').addEventListener('click',()=>state('removed'));
+  $('extensions-history').addEventListener('toggle',()=>{if($('extensions-history').open)history();});$('extensions-history-more').addEventListener('click',()=>history(true));
+  return {clear,controls,open:load};
+};
