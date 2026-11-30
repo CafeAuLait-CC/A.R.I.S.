@@ -1,12 +1,13 @@
 import hashlib
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from aris.core.access.schemas import AccessContract, AccessScope
+from aris.modules.reminders.recurrence import RecurrenceRule, next_occurrence
 
 PERMISSION = "reminder.manage_own"
 KIND = "reminder.personal.once"
@@ -17,6 +18,7 @@ GLOBAL = AccessScope(type="global", id="*")
 class ReminderContent(AccessContract):
     due_at: AwareDatetime
     text: str = Field(min_length=1, max_length=1000, repr=False)
+    repeat: RecurrenceRule | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("due_at")
     @classmethod
@@ -30,6 +32,18 @@ class ReminderContent(AccessContract):
         if not value or any(ord(c) < 32 and c not in "\n\t" for c in value):
             raise ValueError("Enter readable reminder text")
         return value
+
+    @model_validator(mode="after")
+    def valid_first_occurrence(self) -> "ReminderContent":
+        if self.repeat is not None:
+            try:
+                before = self.due_at - timedelta(microseconds=1)
+            except OverflowError:
+                raise ValueError("Choose a valid starting instant") from None
+            first = next_occurrence(self.due_at, self.repeat, before)
+            if first is None or first.due_at != self.due_at or first.ordinal != 0:
+                raise ValueError("Choose a valid first occurrence")
+        return self
 
 
 class CreateReminder(ReminderContent):
@@ -47,12 +61,24 @@ class PreviewReminderCancellation(AccessContract):
 class CancelReminder(AccessContract):
     id: UUID
     expected_version: int = Field(ge=1, strict=True)
+    expected_series_version: int | None = Field(
+        default=None, ge=1, strict=True, exclude_if=lambda value: value is None
+    )
 
 
 class ReminderQuery(AccessContract):
     state: Literal["upcoming", "history"] = "upcoming"
     after: UUID | None = None
     limit: int = Field(default=20, ge=1, le=50, strict=True)
+
+
+class RecurrenceView(AccessContract):
+    series_id: UUID
+    series_version: int = Field(ge=1, strict=True)
+    rule: RecurrenceRule
+    state: Literal["active", "cancelled", "completed"]
+    next_due_at: AwareDatetime | None
+    skipped: int = Field(ge=0, strict=True)
 
 
 class ReminderView(AccessContract):
@@ -64,6 +90,7 @@ class ReminderView(AccessContract):
     created_at: AwareDatetime
     updated_at: AwareDatetime
     delivery: Literal["queued", "running", "delivered", "failed", "uncertain"] | None = None
+    repeat: RecurrenceView | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ReminderPage(AccessContract):
@@ -96,6 +123,12 @@ class ReminderPreview(AccessContract):
                 and self.reminder.state == "scheduled"
                 and self.parameters.id == self.reminder.id
                 and self.parameters.expected_version == self.reminder.version
+                and self.parameters.expected_series_version
+                == (
+                    self.reminder.repeat.series_version
+                    if self.reminder.repeat is not None
+                    else None
+                )
             )
         if not valid:
             raise ValueError("Reminder preview differs from its operation")

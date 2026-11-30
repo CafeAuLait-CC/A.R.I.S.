@@ -196,11 +196,17 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const facts = source.facts;
     if(source.tool==='nova.reminders.mine') {
       node.append(element('h4','Nova · 本人的提醒'));
-      for(const row of (facts.reminders || []).slice(0,20))node.append(element('p',sourceTime(row.due_at)+' · '+({scheduled:'待提醒',cancelled:'已取消',expired:'已过期',dispatching:({delivered:'已发送',failed:'发送失败',uncertain:'投递结果待确认'}[row.delivery] || '正在投递')}[row.state] || '状态待确认')+' · '+row.text,'reminder-body'));
+      for(const row of (facts.reminders || []).slice(0,20)){
+        const time=row.repeat?new Date(row.due_at).toLocaleString('zh-CN',{timeZone:row.repeat.rule.timezone}):sourceTime(row.due_at);
+        node.append(element('p',time+' · '+({scheduled:'待提醒',cancelled:'已取消',expired:'已过期',dispatching:({delivered:'已发送',failed:'发送失败',uncertain:'投递结果待确认'}[row.delivery] || '正在投递')}[row.state] || '状态待确认')+' · '+row.text,'reminder-body'));
+        if(row.repeat)node.append(element('p',window.ARISReminderRuleText(row.repeat),'muted small'));
+      }
       if(!facts.reminders?.length)node.append(element('p','当时没有匹配的本人提醒。','muted small'));
     } else if(['nova.reminders.create_preview','nova.reminders.cancel_preview'].includes(source.tool)) {
-      const reminder=facts.reminder || facts.parameters;
-      node.append(element('p',sourceTime(reminder.due_at)+' · '+reminder.text,'reminder-body'),element('p','只读取了提醒预览，没有保存或取消提醒。','muted small'));
+      const reminder=facts.reminder || facts.parameters,zone=reminder.repeat?.rule?.timezone || reminder.repeat?.timezone;
+      const time=zone?new Date(reminder.due_at).toLocaleString('zh-CN',{timeZone:zone}):sourceTime(reminder.due_at);
+      node.append(element('p',time+' · '+reminder.text,'reminder-body'),element('p','只读取了提醒预览，没有保存或取消提醒。','muted small'));
+      if(reminder.repeat)node.append(element('p',window.ARISReminderRuleText(reminder.repeat),'muted small'));
     } else if (source.tool === 'vega.hardware.general') {
       node.append(element('p', facts.node_id + ' · ' + ({ONLINE:'当时在线',STALE:'当时状态陈旧',OFFLINE:'当时离线'}[facts.status] || '当时状态未知') + (facts.observed_at ? ' · 采样 ' + sourceTime(facts.observed_at) : ' · 无采样')));
       const wrap = element('div', undefined, 'model-answer-text'), table = element('table'), head = element('tr');
@@ -238,7 +244,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function appendSuggestions(node, item) {
     for(const suggestion of item.reminder_suggestions || []) {
       if(Date.now()>=new Date(suggestion.expires_at).getTime()){node.append(element('p','该提醒建议已过期，可以重新询问。','muted small'));continue;}
-      const button=element('button',suggestion.operation==='create'?'核对新建提醒':'核对取消提醒','quiet');button.type='button';button.dataset.modelProposal=suggestion.evidence_id;
+      const repeat=item.evidence?.find(source=>source.id===suggestion.evidence_id)?.facts?.reminder?.repeat;
+      const button=element('button',suggestion.operation==='create'?'核对新建提醒':repeat?'核对停止重复':'核对取消提醒','quiet');button.type='button';button.dataset.modelProposal=suggestion.evidence_id;
       button.addEventListener('click',()=>openReminderSuggestion(item.id,suggestion.evidence_id));node.append(button);
     }
     for (const suggestion of item.reservation_suggestions || []) {

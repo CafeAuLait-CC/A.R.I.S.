@@ -29,6 +29,18 @@ class ReminderRepository:
             statement = statement.with_for_update()
         return self.session.scalar(statement.execution_options(populate_existing=True))
 
+    def get_many(self, ids: tuple[UUID, ...]) -> dict[str, ReminderRow]:
+        if len(ids) > 50 or len(set(ids)) != len(ids):
+            raise ValueError("Reminder instance page requires at most fifty distinct IDs")
+        if not ids:
+            return {}
+        return {
+            row.id: row
+            for row in self.session.scalars(
+                select(ReminderRow).where(ReminderRow.id.in_(tuple(map(str, ids))))
+            )
+        }
+
     def scheduled_count(self, owner: UUID, namespace: str) -> int:
         return (
             self.session.scalar(

@@ -40,6 +40,7 @@ from aris.modules.reminders.schemas import (
     CreateReminder,
     PreviewReminderCancellation,
     PreviewReminderCreation,
+    RecurrenceView,
     ReminderPage,
     ReminderPreview,
     ReminderQuery,
@@ -47,6 +48,7 @@ from aris.modules.reminders.schemas import (
     event_id,
     fingerprint,
 )
+from aris.modules.reminders.series_service import ReminderSeriesService
 
 
 class ReminderTemplate(NotificationTemplate):
@@ -93,6 +95,7 @@ class ReminderService:
             + sha256((namespace.provider + "/" + namespace.namespace).encode()).hexdigest()[:16]
         )
         self.access = AccessService(sessions)
+        self.series = ReminderSeriesService(self)
         self.scheduler: SchedulerService | None = None
         self.notifications = NotificationService(
             sessions,
@@ -130,7 +133,9 @@ class ReminderService:
         return principal.user_id
 
     @staticmethod
-    def view(row: ReminderRow, delivery: str | None = None) -> ReminderView:
+    def view(
+        row: ReminderRow, delivery: str | None = None, *, repeat: RecurrenceView | None = None
+    ) -> ReminderView:
         saved = CreateReminder(id=UUID(row.id), due_at=utc(row.due_at), text=row.body)
         if fingerprint(saved, UUID(row.owner_id), row.namespace) != row.fingerprint:
             raise DomainError(
@@ -146,8 +151,12 @@ class ReminderService:
                 "created_at": utc(row.created_at),
                 "updated_at": utc(row.updated_at),
                 "delivery": delivery,
+                "repeat": repeat,
             }
         )
+
+    def describe(self, db: Session, row: ReminderRow) -> ReminderView:
+        return self.view(row, repeat=self.series.info(db, row))
 
     def read(self, subject: ExternalSubject, query: ReminderQuery) -> ReminderPage:
         query = ReminderQuery.model_validate(query.model_dump(mode="json"))
@@ -157,12 +166,16 @@ class ReminderService:
                 owner = self.actor(db, subject)
                 rows = ReminderRepository(db).page(owner, self.namespace.namespace, query)
                 selected = rows[: query.limit]
+                repeats = self.series.page(db, selected)
                 states = self.notifications.delivery_states_in_transaction(
                     db, tuple(UUID(row.notice_event_id) for row in selected), owner
                 )
                 result = ReminderPage(
                     reminders=tuple(
-                        self.view(row, states.get(UUID(row.notice_event_id))) for row in selected
+                        self.view(
+                            row, states.get(UUID(row.notice_event_id)), repeat=repeats.get(row.id)
+                        )
+                        for row in selected
                     ),
                     next_cursor=UUID(selected[-1].id) if len(rows) > query.limit else None,
                     read_at=self.clock(),
@@ -235,7 +248,9 @@ class ReminderService:
                     result = ReminderPreview(
                         operation="create",
                         command="reminder.create_own",
-                        parameters=CreateReminder(id=id, due_at=query.due_at, text=query.text),
+                        parameters=CreateReminder(
+                            id=id, due_at=query.due_at, text=query.text, repeat=query.repeat
+                        ),
                         generated_at=now,
                     )
                 else:
@@ -249,7 +264,7 @@ class ReminderService:
                         or row.namespace != self.namespace.namespace
                     ):
                         raise DomainError("NOT_FOUND", "Reminder was not found", 404)
-                    view = self.view(row)
+                    view = self.describe(db, row)
                     if view.state != "scheduled":
                         raise DomainError(
                             "CONFLICT", "This reminder has changed or delivery has started", 409
@@ -257,7 +272,13 @@ class ReminderService:
                     result = ReminderPreview(
                         operation="cancel",
                         command="reminder.cancel_own",
-                        parameters=CancelReminder(id=view.id, expected_version=view.version),
+                        parameters=CancelReminder(
+                            id=view.id,
+                            expected_version=view.version,
+                            expected_series_version=(
+                                view.repeat.series_version if view.repeat is not None else None
+                            ),
+                        ),
                         reminder=view,
                         generated_at=now,
                     )
@@ -296,31 +317,60 @@ class ReminderService:
         request = CreateReminder.model_validate(request.model_dump(mode="json"))
         repo = ReminderRepository(db)
         repo.lock_owner(execution.actor_id, self.namespace.namespace)
+        if request.repeat is not None:
+            return self.series.start(db, execution, request)
+        row, created = self._create_instance(db, execution.actor_id, execution.request_id, request)
+        if created:
+            self.audit(db, execution, row, "reminder.created", utc(row.created_at))
+        return self.view(row)
+
+    def _create_instance(
+        self,
+        db: Session,
+        owner: UUID,
+        request_id: str,
+        request: CreateReminder,
+        *,
+        series_id: str | None = None,
+        series_ordinal: int | None = None,
+        minimum_delay: timedelta = timedelta(minutes=1),
+    ) -> tuple[ReminderRow, bool]:
+        """Caller holds the owner lock; the outer service owns the transaction."""
+        if request.repeat is not None or (series_id is None) != (series_ordinal is None):
+            raise ValueError("An instance requires plain content and a matching series position")
+        if self.scheduler is None:
+            raise DomainError("PERMISSION_DENIED", "Reminder scheduler is unavailable", 403)
+        repo = ReminderRepository(db)
         old = repo.get(request.id, lock=True)
-        fp = fingerprint(request, execution.actor_id, self.namespace.namespace)
+        fp = fingerprint(request, owner, self.namespace.namespace)
         if old is not None:
-            if old.owner_id != str(execution.actor_id) or old.namespace != self.namespace.namespace:
+            if old.owner_id != str(owner) or old.namespace != self.namespace.namespace:
                 raise DomainError("NOT_FOUND", "Reminder was not found", 404)
-            if old.fingerprint != fp:
+            if old.fingerprint != fp or (old.series_id, old.series_ordinal) != (
+                series_id,
+                series_ordinal,
+            ):
                 raise DomainError("CONFLICT", "Reminder ID has different content", 409)
             if old.state != "scheduled":
                 raise DomainError("CONFLICT", "This reminder has already been handled", 409)
-            return self.view(old)
+            return old, False
         now = utc(self.clock())
-        if not now + timedelta(minutes=1) <= request.due_at <= now + timedelta(days=30):
+        if request.due_at <= now or not now + minimum_delay <= request.due_at <= now + timedelta(
+            days=30
+        ):
             raise DomainError(
                 "REMINDER_TIME_INVALID",
                 "Choose a time between one minute and thirty days from now",
                 422,
             )
-        if repo.scheduled_count(execution.actor_id, self.namespace.namespace) >= 100:
+        if repo.scheduled_count(owner, self.namespace.namespace) >= 100:
             raise DomainError(
                 "REMINDER_LIMIT", "You already have one hundred scheduled reminders", 409
             )
         row = ReminderRow(
             id=str(request.id),
             namespace=self.namespace.namespace,
-            owner_id=str(execution.actor_id),
+            owner_id=str(owner),
             notice_event_id=str(event_id(request.id)),
             body=request.text,
             fingerprint=fp,
@@ -329,24 +379,25 @@ class ReminderService:
             updated_at=now,
             state="scheduled",
             version=1,
+            series_id=series_id,
+            series_ordinal=series_ordinal,
         )
         repo.add(row)
         db.flush()
         self.scheduler.enqueue_in_transaction(
             db,
-            SchedulerContext(request_id=execution.request_id),
+            SchedulerContext(request_id=request_id),
             ScheduledTask(
                 key="personal.reminder/" + str(request.id),
                 kind=self.kind,
-                owner_id=execution.actor_id,
+                owner_id=owner,
                 scope=GLOBAL,
                 scheduled_for=request.due_at,
                 payload={"reminder_id": str(request.id)},
             ),
         )
-        self.audit(db, execution, row, "reminder.created", now)
         notify_database_work(db, WAKE_CHANNEL, "changed")
-        return self.view(row)
+        return row, True
 
     def cancel_in_transaction(
         self, db: Session, execution: CommandExecution, request: CancelReminder
@@ -354,30 +405,34 @@ class ReminderService:
         self.owner(db, execution.actor_id)
         if execution.scope != GLOBAL or self.scheduler is None:
             raise DomainError("PERMISSION_DENIED", "Reminder command scope differs", 403)
-        # Scheduler execution takes job then reminder. Cancellation uses the same order.
+        # Scheduler execution and cancellation both take job, owner, then instance.
         self.scheduler.cancel_in_transaction(
             db,
             SchedulerContext(request_id=execution.request_id),
             task_identity("personal.reminder/" + str(request.id)),
             execution.actor_id,
         )
-        row = ReminderRepository(db).get(request.id, lock=True)
+        repo = ReminderRepository(db)
+        repo.lock_owner(execution.actor_id, self.namespace.namespace)
+        row = repo.get(request.id, lock=True)
         if (
             row is None
             or row.owner_id != str(execution.actor_id)
             or row.namespace != self.namespace.namespace
         ):
             raise DomainError("NOT_FOUND", "Reminder was not found", 404)
+        series = self.series.prepare_stop(db, row, request)
         if row.state == "cancelled" and row.version == request.expected_version + 1:
-            return self.view(row)
+            return self.describe(db, row)
         if row.state != "scheduled" or row.version != request.expected_version:
             raise DomainError("CONFLICT", "Reminder has changed or delivery has started", 409)
         row.state = "cancelled"
         row.version += 1
         row.updated_at = utc(self.clock())
+        self.series.stop(db, series, execution, utc(row.updated_at))
         self.audit(db, execution, row, "reminder.cancelled", row.updated_at)
         notify_database_work(db, WAKE_CHANNEL, "changed")
-        return self.view(row)
+        return self.describe(db, row)
 
     def delivery_guard(self, db: Session, owner: UUID, event: UUID) -> None:
         self.owner(db, owner)
@@ -390,7 +445,9 @@ class ReminderService:
             raise DomainError(
                 "REMINDER_UNAVAILABLE", "Reminder is cancelled, expired or unavailable", 409
             )
-        self.view(row)
+        view = self.describe(db, row)
+        if view.repeat is not None and view.repeat.state == "cancelled":
+            raise DomainError("REMINDER_UNAVAILABLE", "Recurring reminder was stopped", 409)
 
     def validate(self, request: ScheduledTask) -> None:
         if (
@@ -405,7 +462,9 @@ class ReminderService:
         self, db: Session, request: ScheduledTask, deadline: float
     ) -> dict[str, JsonValue]:
         self.validate(request)
-        row = ReminderRepository(db).get(UUID(str(request.payload["reminder_id"])), lock=True)
+        repo = ReminderRepository(db)
+        repo.lock_owner(request.owner_id, self.namespace.namespace)
+        row = repo.get(UUID(str(request.payload["reminder_id"])), lock=True)
         if (
             row is None
             or row.owner_id != str(request.owner_id)
@@ -456,4 +515,5 @@ class ReminderService:
                     request_id="reminder-" + row.id,
                 ),
             )
+        self.series.advance(db, row, "reminder-repeat-" + str(request.id), now)
         return {"state": row.state, "reminder_id": row.id}

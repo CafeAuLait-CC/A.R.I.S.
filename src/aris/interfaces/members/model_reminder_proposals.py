@@ -81,6 +81,7 @@ def recheck_reminder(
     arguments = original.parameters.model_dump(mode="json")
     if suggestion.operation == "cancel":
         arguments.pop("expected_version")
+        arguments.pop("expected_series_version", None)
     try:
         result = tools.open_session("nova", actor, max_calls=1).invoke(
             ReadToolCall(

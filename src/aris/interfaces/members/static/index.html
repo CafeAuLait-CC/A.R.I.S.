@@ -331,10 +331,12 @@
 <dialog id="models-confirm" aria-labelledby="models-confirm-title"><div class="dialog-header"><h2 id="models-confirm-title">Confirm Changes</h2><button id="models-confirm-close" type="button" class="quiet">Cancel</button></div><dl id="models-confirm-content" class="policy-rules"></dl><p id="models-confirm-status" class="muted small" role="status"></p><div class="dialog-actions"><button id="models-confirm-cancel" type="button" class="quiet">Cancel</button><button id="models-confirm-save" type="button">Confirm Changes</button></div></dialog>
 <dialog id="reminders-dialog" aria-labelledby="reminders-title">
   <div class="dialog-header"><h2 id="reminders-title">我的提醒</h2><button id="close-reminders" type="button" class="quiet">关闭</button></div>
-  <p class="muted small">到期后由 Slack bot 私信本人。支持单次提醒，最多提前 30 天；离线恢复后最多补发 24 小时内的提醒。</p>
+  <p class="muted small">到期后由 Slack bot 私信本人。可设为单次、每天、工作日或每周提醒；首次最多提前 30 天。离线恢复后最多补发 24 小时内的一次提醒。</p>
   <form id="reminder-form">
     <label for="reminder-due">提醒时间<input id="reminder-due" type="datetime-local" step="1" required></label>
     <p id="reminder-timezone" class="muted small"></p>
+    <label for="reminder-repeat">重复<select id="reminder-repeat"><option value="">不重复</option><option value="daily">每天</option><option value="weekdays">每周一至周五</option><option value="weekly">每周</option></select></label>
+    <label id="reminder-until-label" for="reminder-until" hidden>结束日期（可选）<input id="reminder-until" type="date"><span class="muted small">未设置时持续提醒，直到你停止。</span></label>
     <label for="reminder-text">内容<textarea id="reminder-text" maxlength="1000" rows="3" required></textarea></label>
     <div class="dialog-actions"><button id="save-reminder" type="submit">创建提醒</button></div>
   </form>

@@ -95,8 +95,11 @@ def work(manager):
 
 
 @pytest.mark.parametrize("portal", [CONFIG], indirect=True)
-def test_assistant_reminder_reads_and_confirmation_round_trip(model_app, portal):
+@pytest.mark.parametrize("recurring", [False, True])
+def test_assistant_reminder_reads_and_confirmation_round_trip(model_app, portal, recurring):
     client, graph, manager, owner, headers, connection, parameters = setup(model_app, portal)
+    if recurring:
+        parameters["repeat"] = {"frequency": "daily", "timezone": "UTC"}
     before = work(manager)
     result = captured(model_app, headers, connection, parameters)
     assert len(result["reminder_suggestions"]) == 1 and not result["reservation_suggestions"]
@@ -136,6 +139,9 @@ def test_assistant_reminder_reads_and_confirmation_round_trip(model_app, portal)
     cancel = captured(model_app, headers, connection, {"id": preview["parameters"]["id"]}, "cancel")
     cancel_preview = suggestion(client, headers, cancel).json()["proposal"]
     assert cancel_preview["reminder"]["text"] == parameters["text"]
+    if recurring:
+        assert cancel_preview["parameters"]["expected_series_version"] == 1
+        assert cancel_preview["reminder"]["repeat"]["rule"]["frequency"] == "daily"
     perform(
         client,
         graph,
