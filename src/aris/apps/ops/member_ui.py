@@ -149,6 +149,11 @@ def main(argv: list[str] | None = None) -> int:
                             "identity.manage_members",
                             "identity.edit_own_profile",
                             *(
+                                ["plugin.save_read_workflow", "plugin.change_read_workflow_state"]
+                                if config.members.workspace_overview
+                                else []
+                            ),
+                            *(
                                 ["lyra.retry_week_retention"]
                                 if config.members.retention_retries
                                 else []

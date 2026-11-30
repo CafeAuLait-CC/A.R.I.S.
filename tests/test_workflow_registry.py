@@ -1,11 +1,16 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import func, select
 
+from aris.apps.composition.members import MemberRuntimeConfig
+from aris.apps.ops import member_ui
+from aris.core.access.schemas import ExternalSubject
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.commands.schemas import CommandExecution
 from aris.core.contracts import DomainError
@@ -35,6 +40,45 @@ from tests.test_read_task_plan import Output, runtime
 from tests.test_read_workflow_plugins import definition
 
 __all__ = ["members", "portal"]
+
+
+def test_launcher_validation_lists_optional_workflow_commands_without_database(monkeypatch, capsys):
+    config = member_ui.LocalMemberConfig(
+        environment="test",
+        database_url=SecretStr("sqlite+pysqlite:///unavailable-fixture.sqlite3"),
+        read_token=SecretStr("fixture-read-key-12345678901234567890"),
+        members=MemberRuntimeConfig(
+            namespace={"provider": "slack", "namespace": "TDEMO"},
+            node_ids=("node-a",),
+            user_tokens=(
+                {
+                    "token": "fixture-member-key-1234567890123456789",
+                    "subject": ExternalSubject(
+                        provider="slack", namespace="TDEMO", external_id="UADMIN"
+                    ),
+                },
+            ),
+            confirmation_key=SecretStr("fixture-confirm-key-1234567890123456789"),
+        ),
+    )
+    monkeypatch.setattr(member_ui, "read_private", lambda *_: config)
+    monkeypatch.setattr(member_ui, "build_engine", lambda *_a, **_k: pytest.fail("DB accessed"))
+    for enabled in (False, True):
+        config = config.model_copy(
+            update={"members": config.members.model_copy(update={"workspace_overview": enabled})}
+        )
+        assert member_ui.main(["--config", "unused-fixture.json", "--validate"]) == 0
+        value = json.loads(capsys.readouterr().out)
+        assert value["database_accessed"] is False
+        assert value["commands"] == [
+            "identity.manage_members",
+            "identity.edit_own_profile",
+            *(
+                ["plugin.save_read_workflow", "plugin.change_read_workflow_state"]
+                if enabled
+                else []
+            ),
+        ]
 
 
 def request(manifest=None, revision=0, enabled=True):
