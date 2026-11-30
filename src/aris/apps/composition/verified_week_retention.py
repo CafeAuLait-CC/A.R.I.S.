@@ -227,6 +227,7 @@ def retire_next_verified_week_batch(
     *,
     week: date,
     expected_report_fingerprint: str,
+    successor_definitions: tuple[CoverageScheduleDefinition, ...] = (),
 ) -> NextVerifiedWeekRetirement:
     """Trusted automatic step: select and retire one current prefix under the same locks."""
     definition = CoverageScheduleDefinition.model_validate(definition.model_dump(mode="json"))
@@ -244,7 +245,9 @@ def retire_next_verified_week_batch(
             transaction_budget(db, 1000, 3000, 30000)
             lock_archive_retirement_in_transaction(db, source)
             lock_pending_recording_retirement_in_transaction(db)
-            captured = week_retention_in_transaction(db, schedules, definition, week)
+            captured = week_retention_in_transaction(
+                db, schedules, definition, week, successor_definitions=successor_definitions
+            )
             reviewed, prefix = captured.reviewed, captured.payload_prefix
             if reviewed is None or reviewed.report_fingerprint != expected_report_fingerprint:
                 raise DomainError("CONFLICT", "Automatic retirement report binding differs", 409)

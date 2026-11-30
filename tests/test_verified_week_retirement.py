@@ -271,11 +271,26 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     return schedules, definition, incoming, archive, graph, clock, state[2][4], state[1]
 
 
-@pytest.mark.parametrize("verified_week", [0, {"interleaved": True}], indirect=True)
+@pytest.mark.parametrize(
+    "verified_week,split_calendar",
+    [(0, False), ({"interleaved": True}, False), (0, True)],
+    indirect=["verified_week"],
+)
 def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
-    verified_week, settings, tmp_path, capsys, on_time_weekly_recording, monkeypatch
+    verified_week, settings, tmp_path, capsys, on_time_weekly_recording, monkeypatch, split_calendar
 ):
     schedules, definition, incoming, archive, graph, clock, client, _ = verified_week
+    from aris.modules.vega import payload_retirement_service
+
+    class MaintenanceClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = clock["now"]
+            return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
+
+    # Keep the simulated closed-week clock consistent with its fixed read cutoff.
+    clock["now"] += timedelta(seconds=1)
+    monkeypatch.setattr(payload_retirement_service, "datetime", MaintenanceClock)
     original = schedules.verify_daily_week(CONTEXT, definition, incoming.week)
     ctx = PayloadRetirementContext(request_id="fixture-verified-week-retire")
     result = retire_verified_week_batch(schedules, definition, ctx, incoming)
@@ -326,11 +341,26 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
     for _ in range(8):
         assert not graph.run_once()["failures"]
     assert schedules.evidence_review(definition, incoming.week).pending_days == ()
+    next_week = incoming.week + timedelta(days=7)
+    following_definition = definition
+    if split_calendar:
+        following_definition = CoverageScheduleDefinition.model_validate(
+            {
+                **definition.model_dump(mode="json"),
+                "calendar": {
+                    **definition.calendar.model_dump(mode="json"),
+                    "namespace": definition.calendar.namespace + "-current",
+                    "first_week": next_week,
+                },
+            }
+        )
+        config = config.model_copy(update={"plans": (following_definition,)})
+    alternatives = (following_definition,) if split_calendar else ()
     for _ in range(64):
         day = daily_coverage_step(
             schedules.sessions,
-            definition,
-            incoming.week + timedelta(days=7),
+            following_definition,
+            next_week,
             clock=schedules.clock,
             status_only=False,
             prefix_proofs_per_tick=8,
@@ -341,10 +371,9 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
             break
     else:
         pytest.fail("Next reporting day did not finish after the original payloads expired")
-    next_week = incoming.week + timedelta(days=7)
-    clock["now"] = weekly_report_period(definition.calendar, next_week).scheduled_for + timedelta(
-        minutes=1
-    )
+    clock["now"] = max(
+        clock["now"], weekly_report_period(definition.calendar, next_week).scheduled_for
+    ) + timedelta(minutes=1)
     for _ in range(128):
         successor = run_tick(config, schedules, clock=schedules.clock)
         assert not successor["needs_attention"], successor
@@ -352,13 +381,39 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
             break
     else:
         pytest.fail("Next weekly report did not finish after the original payloads expired")
-    later = schedules.verify_daily_week(CONTEXT, definition, next_week)
+    later = schedules.verify_daily_week(CONTEXT, following_definition, next_week)
     assert later.week == next_week and len(later.report.days) == 7
-    before_checks = preview_week_retention(schedules, definition, incoming.week)
+    before_checks = preview_week_retention(
+        schedules, definition, incoming.week, successor_definitions=alternatives
+    )
     assert before_checks.successor_report_fingerprint is None
-    for day in schedules.evidence_review(definition, next_week).pending_days:
-        verify_daily_coverage(schedules, definition, day, record=True, transaction_timeout_ms=30000)
-    after_checks = preview_week_retention(schedules, definition, incoming.week)
+    for day in schedules.evidence_review(following_definition, next_week).pending_days:
+        verify_daily_coverage(
+            schedules, following_definition, day, record=True, transaction_timeout_ms=30000
+        )
+    if split_calendar:
+        assert (
+            preview_week_retention(
+                schedules, definition, incoming.week
+            ).successor_report_fingerprint
+            is None
+        )
+        wrong_source = following_definition.model_copy(
+            update={
+                "configuration": following_definition.configuration.model_copy(
+                    update={"gpu_uuids": ("GPU-other",)}
+                )
+            }
+        )
+        assert (
+            preview_week_retention(
+                schedules, definition, incoming.week, successor_definitions=(wrong_source,)
+            ).successor_report_fingerprint
+            is None
+        )
+    after_checks = preview_week_retention(
+        schedules, definition, incoming.week, successor_definitions=alternatives
+    )
     assert after_checks.successor_report_fingerprint == later.fingerprint
     assert after_checks.replay_protected_before_at > before_checks.replay_protected_before_at
     assert after_checks.payload_received_before >= after_checks.end_at
@@ -367,7 +422,6 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
     # The fixture also has an independent original consumer. Advance it to the
     # successor source before asserting that every consumer releases the old week.
     report_clock = clock["now"]
-    clock["now"] = later.report.end_at
     evidence = on_time_weekly_recording[0].evidence
     records, proofs = evidence.records, evidence.attestations
     consumed = records.consume(
@@ -386,7 +440,7 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
             id=uuid4(),
             record_id=consumed.id,
             expected_record_fingerprint=records.exact(consumed.id).fingerprint,
-            source_cutoff=later.report.end_at,
+            source_cutoff=report_clock,
         ),
     )
     prefix = SourcePrefixService(
@@ -411,25 +465,17 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
     clock["now"] = report_clock
     if incoming.batch.before > original.report.end_at:
         # The later week's leading packet must itself reach its retention boundary.
-        clock["now"] = later.report.end_at + timedelta(days=7, minutes=6)
-        from aris.modules.vega import payload_retirement_service
-
-        class MaintenanceClock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                value = clock["now"]
-                return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
-
-        monkeypatch.setattr(payload_retirement_service, "datetime", MaintenanceClock)
+        clock["now"] = max(clock["now"], later.report.end_at + timedelta(days=7, minutes=6))
 
     from aris.apps.composition.weekly_retention_workflow import WeeklyRetentionWorkflow
     from aris.modules.lyra.day_detail_models import DayDetailRetirementRow
     from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 
+    plans = (definition, following_definition) if split_calendar else (definition,)
     work = WeekRetentionWorkService(
-        schedules.sessions, (definition.id,), enabled=True, clock=schedules.clock
+        schedules.sessions, tuple(plan.id for plan in plans), enabled=True, clock=schedules.clock
     )
-    workflow = WeeklyRetentionWorkflow(schedules, work, (definition,), day_details_enabled=True)
+    workflow = WeeklyRetentionWorkflow(schedules, work, plans, day_details_enabled=True)
     assert workflow.discover()[0] == 2
     retired_days = 0
     for _ in range(96):
@@ -471,7 +517,7 @@ def test_verified_week_exit_preserves_saved_report_and_replays_the_same_batch(
     with schedules.sessions() as db:
         assert len(db.scalars(select(DayDetailRetirementRow.snapshot_id)).all()) == 7
     assert schedules.verify_daily_week(CONTEXT, definition, incoming.week) == original
-    assert schedules.verify_daily_week(CONTEXT, definition, next_week) == later
+    assert schedules.verify_daily_week(CONTEXT, following_definition, next_week) == later
     # Another source preview must continue using the compact headers, not expired bodies.
     final = preview_week_retention(schedules, definition, incoming.week)
     assert final.observations.messages == 0 and not (

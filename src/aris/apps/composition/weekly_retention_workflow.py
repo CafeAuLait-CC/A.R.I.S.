@@ -234,6 +234,7 @@ class WeeklyRetentionWorkflow:
             payload_context,
             week=request.week,
             expected_report_fingerprint=request.report_fingerprint,
+            successor_definitions=tuple(self.plans.values()),
         )
         if result.receipt is not None:
             return RetentionStep(
@@ -379,6 +380,7 @@ class WeeklyRetentionWorkflow:
                 expected_report_fingerprint=request.report_fingerprint,
             ),
             transaction_timeout_ms=self.transaction_timeout_ms,
+            successor_definitions=tuple(self.plans.values()),
         )
         return RetentionStep(
             state="ready",

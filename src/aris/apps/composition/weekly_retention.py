@@ -143,7 +143,11 @@ def _health_checked_prefix(
 
 
 def preview_week_retention(
-    schedules: CoverageScheduleService, definition: CoverageScheduleDefinition, week: date
+    schedules: CoverageScheduleService,
+    definition: CoverageScheduleDefinition,
+    week: date,
+    *,
+    successor_definitions: tuple[CoverageScheduleDefinition, ...] = (),
 ) -> WeeklyRetentionPreview:
     try:
         with schedules.sessions() as db, db.no_autoflush:
@@ -152,7 +156,9 @@ def preview_week_retention(
             elif db.get_bind().dialect.name == "sqlite":
                 db.execute(text("BEGIN"))
             transaction_budget(db, 100, 1000, READ_SECONDS * 1000)
-            return week_retention_in_transaction(db, schedules, definition, week)
+            return week_retention_in_transaction(
+                db, schedules, definition, week, successor_definitions=successor_definitions
+            )
     except DBAPIError as error:
         raise DomainError(
             database_failure(error), "Retention preview is unavailable", 503
@@ -164,6 +170,8 @@ def week_retention_in_transaction(
     schedules: CoverageScheduleService,
     definition: CoverageScheduleDefinition,
     week: date,
+    *,
+    successor_definitions: tuple[CoverageScheduleDefinition, ...] = (),
 ) -> WeeklyRetentionPreview:
     """Capture the same dependencies while the maintenance owner holds the source lock."""
     definition = CoverageScheduleDefinition.model_validate(definition.model_dump(mode="json"))
@@ -202,14 +210,15 @@ def week_retention_in_transaction(
     following_week = week + timedelta(days=7)
     following_period = weekly_report_period(definition.calendar, following_week)
     if following_period.end_at <= now:
-        try:
-            following, following_report = schedules.evidence_review_in_transaction(
-                db, definition, following_week
-            )
-        except DomainError as error:
-            if error.code != "NOT_FOUND":
-                raise
-        else:
+        for candidate in _successor_candidates(definition, following_week, successor_definitions):
+            try:
+                following, following_report = schedules.evidence_review_in_transaction(
+                    db, candidate, following_week
+                )
+            except DomainError as error:
+                if error.code != "NOT_FOUND":
+                    raise
+                continue
             if (
                 not following.pending_days
                 and all(check.checked_at <= now for check in following.checked_days)
@@ -222,6 +231,7 @@ def week_retention_in_transaction(
                         seconds=SessionOccupancyRule().maximum_interruption_seconds
                     )
                 successor_fingerprint = following.report_fingerprint
+                break
     consumers = trace_retention_boundaries_in_transaction(db, config, replay_before)
     archive = VegaUsageArchive(schedules.sessions)
     scope = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
@@ -383,4 +393,33 @@ def week_retention_in_transaction(
             "payload_prefix": prefix,
             "blockers": tuple(blockers),
         }
+    )
+
+
+def _successor_candidates(
+    definition: CoverageScheduleDefinition,
+    week: date,
+    alternatives: tuple[CoverageScheduleDefinition, ...],
+) -> tuple[CoverageScheduleDefinition, ...]:
+    """Only explicit calendars with the exact same source and reporting semantics."""
+    if len(alternatives) > 8:
+        raise ValueError("Retention successor calendars exceed their explicit budget")
+    values = {definition.id: definition}
+    for candidate in alternatives:
+        candidate = CoverageScheduleDefinition.model_validate(candidate.model_dump(mode="json"))
+        previous = values.get(candidate.id)
+        if previous is not None and previous != candidate:
+            raise ValueError("Retention successor calendar ID has different content")
+        values[candidate.id] = candidate
+    if len(values) > 8:
+        raise ValueError("Retention successor calendars exceed their explicit budget")
+    calendar = definition.calendar.model_dump(exclude={"namespace", "first_week"})
+    return tuple(
+        candidate
+        for candidate in values.values()
+        if candidate.configuration == definition.configuration
+        and candidate.daily_rollups == definition.daily_rollups
+        and candidate.session_occupancy == definition.session_occupancy
+        and candidate.calendar.first_week <= week
+        and candidate.calendar.model_dump(exclude={"namespace", "first_week"}) == calendar
     )

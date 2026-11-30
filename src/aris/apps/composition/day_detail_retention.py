@@ -34,6 +34,7 @@ def retire_verified_day_detail(
     target: DayDetailTarget,
     *,
     transaction_timeout_ms: int,
+    successor_definitions: tuple[CoverageScheduleDefinition, ...] = (),
 ) -> DayDetailRetirementResult:
     if maintenance.sessions.kw.get("bind") is not schedules.sessions.kw.get("bind"):
         raise ValueError("Day detail retirement requires the reporting database")
@@ -48,7 +49,13 @@ def retire_verified_day_detail(
             transaction_budget(db, 1000, 3000, transaction_timeout_ms)
             lock_archive_retirement_in_transaction(db, source)
             lock_pending_recording_retirement_in_transaction(db)
-            captured = week_retention_in_transaction(db, schedules, definition, target.week)
+            captured = week_retention_in_transaction(
+                db,
+                schedules,
+                definition,
+                target.week,
+                successor_definitions=successor_definitions,
+            )
             _, original = schedules.evidence_review_in_transaction(db, definition, target.week)
             corrections = report_correction_maintenance_in_transaction(
                 db, definition, original, now=schedules.clock()
