@@ -1,8 +1,15 @@
 import re
-from typing import Literal
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, JsonValue, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from aris.core.access.schemas import AccessContract, ExternalSubject
 
@@ -21,6 +28,16 @@ class NoticeContent(AccessContract):
     title: str = Field(min_length=1, max_length=150)
     summary: str = Field(min_length=1, max_length=2000)
     fields: tuple[NoticeField, ...] = Field(default=(), max_length=10)
+    context: tuple[Annotated[str, Field(min_length=1, max_length=1000)], ...] = Field(
+        default=(), max_length=3
+    )
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_content(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        values = cast(dict[str, Any], handler(self))
+        if not self.context:
+            values.pop("context", None)
+        return values
 
     @model_validator(mode="after")
     def bounded_fallback(self) -> "NoticeContent":
@@ -30,7 +47,12 @@ class NoticeContent(AccessContract):
 
     def fallback(self) -> str:
         return "\n".join(
-            [self.title, self.summary, *(f"{item.label}: {item.value}" for item in self.fields)]
+            [
+                self.title,
+                self.summary,
+                *(f"{item.label}: {item.value}" for item in self.fields),
+                *self.context,
+            ]
         )
 
 

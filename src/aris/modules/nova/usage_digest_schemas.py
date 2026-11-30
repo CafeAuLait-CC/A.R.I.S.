@@ -3,13 +3,21 @@
 import hashlib
 import json
 from datetime import date, timedelta
-from typing import Literal
+from typing import Any, Literal, cast
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AwareDatetime, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from aris.core.access.schemas import AccessContract
+from aris.modules.lyra.sampling_coverage import NodeSamplingCoverage
 
 _NAMESPACE = UUID("a6b864fb-742f-4b3b-bda7-4cc25a52b68b")
 
@@ -48,6 +56,7 @@ class WeeklyDigestSelection(AccessContract):
 
 
 class WeeklyDigestSummary(AccessContract):
+    sampling_coverage: NodeSamplingCoverage | None = None
     selection: WeeklyDigestSelection
     saved_at: AwareDatetime
     coverage: Literal["complete", "partial", "unknown"]
@@ -56,8 +65,27 @@ class WeeklyDigestSummary(AccessContract):
     verified_gap_microseconds: int | None = Field(default=None, ge=0)
     verified_session_microseconds: int | None = Field(default=None, ge=0)
 
+    @model_serializer(mode="wrap")
+    def preserve_legacy_summary(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        values = cast(dict[str, Any], handler(self))
+        if self.sampling_coverage is None:
+            values.pop("sampling_coverage", None)
+        return values
+
     @model_validator(mode="after")
     def honest_totals(self) -> "WeeklyDigestSummary":
+        sampling = self.sampling_coverage
+        if sampling is not None:
+            missing = sampling.unverified_gpu_microseconds + sampling.uncovered_gpu_microseconds
+            if (
+                (self.coverage == "complete" and missing != 0)
+                or (
+                    self.coverage == "partial"
+                    and (missing == 0 or sampling.confirmed_gpu_microseconds == 0)
+                )
+                or (self.coverage == "unknown" and sampling.confirmed_gpu_microseconds != 0)
+            ):
+                raise ValueError("Sampling totals differ from saved coverage")
         if self.total_usage_microseconds != (
             self.verified_usage_microseconds if self.coverage == "complete" else None
         ) or self.verified_session_microseconds != (

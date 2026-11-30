@@ -32,6 +32,7 @@ from aris.modules.lyra.reporting_status import (
     DailyReportingProgress,
     reporting_day_progress,
 )
+from aris.modules.lyra.sampling_coverage import NodeSamplingCoverage, sampling_coverage
 from aris.modules.lyra.saved_daily_summary import SavedDailySummaryReader
 from aris.modules.lyra.usage_history import UsageHistoryQuery
 from aris.modules.lyra.weekly_from_daily import WeeklySourceDay
@@ -164,6 +165,7 @@ class WeeklyCoverageDate(AccessContract):
 
 
 class WeeklyCoverageReportView(AccessContract):
+    sampling_coverage: NodeSamplingCoverage | None = None
     plan_id: UUID | None = None
     original: ReportVersionReference | None = None
     version: ReportVersionRead | None = None
@@ -294,6 +296,7 @@ class CoverageScheduleReader:
         )
         self.require_report_in_transaction(session, actor, node_id, mode)
         return WeeklyCoverageReportView(
+            sampling_coverage=sampling_coverage(report.durations),
             plan_id=result.schedule_id,
             original=ReportVersionReference(id=result.id, fingerprint=result.fingerprint),
             version=selected.version,

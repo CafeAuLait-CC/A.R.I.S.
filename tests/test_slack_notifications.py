@@ -12,7 +12,7 @@ from aris.core.notifications.schemas import (
     PreparedNotification,
 )
 from aris.interfaces.slack.config import SlackSettings
-from aris.interfaces.slack.notifications import SlackNotificationTransport
+from aris.interfaces.slack.notifications import SlackNotificationTransport, message_body
 
 
 def prepared():
@@ -64,6 +64,23 @@ def test_slack_notification_uses_only_fixed_user_target_plain_text_and_real_rece
     receipt = SlackNotificationTransport(config(), transport=httpx.MockTransport(send)).send(notice)
     assert receipt.channel_ref == "DFIXTURE" and receipt.message_ref == "1731800000.000001"
     assert len(calls) == 1
+
+
+def test_context_keeps_old_notification_bytes_and_is_rendered_as_separate_literal_text():
+    from aris.core.notifications.service import fingerprint
+
+    legacy = {"title": "Existing notice", "summary": "Original summary", "fields": []}
+    loaded = NoticeContent.model_validate(legacy)
+    assert loaded.model_dump(mode="json") == legacy
+    assert fingerprint(loaded.model_dump(mode="json")) == fingerprint(legacy)
+    extended = loaded.model_copy(update={"context": ("Literal <!channel> and <@UOTHER>",)})
+    notice = prepared().model_copy(update={"content": extended})
+    body = message_body(notice)
+    assert body["blocks"][-1] == {
+        "type": "context",
+        "elements": [{"type": "plain_text", "text": extended.context[0], "emoji": False}],
+    }
+    assert extended.context[0] in body["text"] and not body["link_names"]
 
 
 @pytest.mark.parametrize(

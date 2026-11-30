@@ -33,6 +33,10 @@ def notice_blocks(content: NoticeContent) -> list[dict[str, Any]]:
                 ],
             }
         )
+    blocks.extend(
+        {"type": "context", "elements": [{"type": "plain_text", "text": line, "emoji": False}]}
+        for line in content.context
+    )
     return blocks
 
 

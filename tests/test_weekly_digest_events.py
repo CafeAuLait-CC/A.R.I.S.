@@ -58,7 +58,7 @@ def test_committed_week_event_delivers_once_and_finishes_without_polling(digest_
     assert result["published"] == result["processed"] == result["delivered"] == 1
     assert due is None and not result["needs_attention"]
     assert len(transport.sent) == 1 and transport.sent[0].content.title == "Your weekly GPU usage"
-    assert "0.000 GPU h" in transport.sent[0].content.summary
+    assert "0.000 GPU h" in transport.sent[0].content.fallback()
     with sessions() as db:
         assert db.scalar(select(func.count()).select_from(ConsumerInbox)) == 1
     assert service.enqueue(operator, reviewed(digest_state)).duplicate

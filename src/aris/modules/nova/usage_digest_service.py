@@ -16,11 +16,13 @@ from aris.core.db import commit_owned_transaction, transaction_savepoint
 from aris.core.events import DomainEvent
 from aris.core.notifications.schemas import (
     NoticeContent,
+    NoticeField,
     NotificationHandle,
     NotificationIntent,
     NotificationTemplateDefinition,
 )
 from aris.core.notifications.service import NotificationService, NotificationTemplate
+from aris.modules.lyra.sampling_coverage import NodeSamplingCoverage
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.usage_digest_repo import WeeklyDigestRepository
@@ -39,38 +41,93 @@ def _hours(value: int | None) -> str:
     return f"{whole}.{fraction:03d} GPU h"
 
 
+def _duration(value: int) -> str:
+    if value == 0:
+        return "0s"
+    if value < 1_000_000:
+        return "<1s"
+    seconds = (value + 999_999) // 1_000_000
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    return " ".join(f"{n}{unit}" for n, unit in ((hours, "h"), (minutes, "m"), (seconds, "s")) if n)
+
+
+def _coverage(value: NodeSamplingCoverage) -> str:
+    total = (
+        value.confirmed_gpu_microseconds
+        + value.unverified_gpu_microseconds
+        + value.uncovered_gpu_microseconds
+    )
+    if not total:
+        return "Not available"
+    units = (value.confirmed_gpu_microseconds * 100_000 + total // 2) // total
+    if value.unverified_gpu_microseconds or value.uncovered_gpu_microseconds:
+        units = min(units, 99_999)
+    return f"{units // 1000}.{units % 1000:03d}%"
+
+
 class WeeklyDigestTemplate(NotificationTemplate):
     definition = NotificationTemplateDefinition(
-        template_id="nova.usage.weekly_digest", revision="1"
+        template_id="nova.usage.weekly_digest", revision="2"
     )
 
     def render(self, parameters: dict[str, JsonValue]) -> NoticeContent:
         summary = WeeklyDigestSummary.model_validate(parameters)
         selected = summary.selection
-        lines = [
-            f"{selected.node_id} · {selected.week} to {selected.week + timedelta(days=6)}",
-            f"Verified GPU use: {_hours(summary.verified_usage_microseconds)}",
-            f"Total GPU use: {_hours(summary.total_usage_microseconds)}",
-            f"Coverage: {summary.coverage.capitalize()}",
+        fields = [
+            NoticeField(label="Recorded use", value=_hours(summary.verified_usage_microseconds))
         ]
-        if summary.coverage != "complete":
-            lines.append("Some periods are unrecorded; verified use is a known subtotal.")
         if summary.verified_gap_microseconds is not None:
-            lines.extend(
+            fields.extend(
                 (
-                    f"Verified short gaps: {_hours(summary.verified_gap_microseconds)}",
-                    f"Session occupancy: {_hours(summary.verified_session_microseconds)}",
+                    NoticeField(
+                        label="Session occupancy",
+                        value=_hours(summary.verified_session_microseconds),
+                    ),
+                    NoticeField(
+                        label="Verified short gaps", value=_hours(summary.verified_gap_microseconds)
+                    ),
                 )
             )
-        lines.extend(
-            (
-                f"Time zone: {selected.timezone}",
-                f"Saved: {summary.saved_at.astimezone(UTC):%Y-%m-%d %H:%M UTC}",
+        coverage = summary.sampling_coverage
+        fields.append(
+            NoticeField(
+                label="Node sampling coverage",
+                value=_coverage(coverage)
+                if coverage
+                else summary.coverage.capitalize() + " · breakdown unavailable",
             )
         )
+        if coverage is not None:
+            fields.extend(
+                (
+                    NoticeField(
+                        label="Unverified GPU time",
+                        value=_duration(coverage.unverified_gpu_microseconds),
+                    ),
+                    NoticeField(
+                        label="Uncovered GPU time",
+                        value=_duration(coverage.uncovered_gpu_microseconds),
+                    ),
+                )
+            )
+        notes = [
+            ("Your use only. " if selected.mode == "mine" else "Node total. ")
+            + "Sampling coverage includes busy and idle GPU time."
+        ]
+        if summary.verified_gap_microseconds is not None:
+            notes[0] += " Session occupancy includes recorded use and verified short gaps."
+        if summary.coverage != "complete":
+            notes.append(
+                "Some time remains unverified or uncovered; recorded use is a confirmed subtotal."
+            )
+        local = summary.saved_at.astimezone(ZoneInfo(selected.timezone))
+        notes.append(f"Saved {local:%Y-%m-%d %H:%M} · {selected.timezone}")
         return NoticeContent(
             title="Your weekly GPU usage" if selected.mode == "mine" else "Weekly GPU usage",
-            summary="\n".join(lines),
+            summary=f"{selected.node_id} · {selected.week} — {selected.week + timedelta(days=6)}",
+            fields=tuple(fields),
+            context=tuple(notes),
         )
 
 
@@ -175,6 +232,11 @@ class WeeklyDigestService:
                 raise DomainError("CONFLICT", "Snapshot is outside the selected week", 409)
             result = WeeklyDigestSummary(
                 selection=selection,
+                sampling_coverage=NodeSamplingCoverage(
+                    confirmed_gpu_microseconds=saved.covered_gpu_microseconds,
+                    unverified_gpu_microseconds=saved.unknown_gpu_microseconds,
+                    uncovered_gpu_microseconds=saved.uncovered_gpu_microseconds,
+                ),
                 saved_at=saved.created_at,
                 coverage=saved.coverage,
                 verified_usage_microseconds=saved.verified_usage_microseconds,
@@ -190,6 +252,7 @@ class WeeklyDigestService:
                 raise DomainError("CONFLICT", "Report is outside the selected week", 409)
             result = WeeklyDigestSummary(
                 selection=selection,
+                sampling_coverage=week.sampling_coverage,
                 saved_at=week.saved_at,
                 coverage=week.coverage,
                 verified_usage_microseconds=week.verified_usage_microseconds,
