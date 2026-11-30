@@ -65,46 +65,34 @@ def reply_body(
                 ],
             }
         )
-    mode = "Resource assistant" if binding.purpose == "resources" else "General conversation"
-    label = (model_label + " · " if model_label else "") + mode
-    blocks.append({"type": "context", "elements": [{"type": "plain_text", "text": label[:1000]}]})
-    blocks.append(
-        {
-            "type": "actions",
-            "elements": [
-                button("New conversation", control(binding, "new")),
-                button("Change model", control(binding, "models")),
-                button(
-                    "General conversation"
-                    if binding.purpose == "resources"
-                    else "Resource assistant",
-                    control(
-                        binding,
-                        "purpose",
-                        purpose="chat" if binding.purpose == "resources" else "resources",
-                    ),
-                ),
-                {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Open in Aris"},
-                    "action_id": "aris.direct.portal",
-                    "url": portal_url,
-                },
-            ],
-        }
-    )
-    if run is not None and run.purpose == "resources":
+    if run is None:
+        mode = "Resource assistant" if binding.purpose == "resources" else "General conversation"
+        label = (model_label + " · " if model_label else "") + mode
+        blocks.append(
+            {"type": "context", "elements": [{"type": "plain_text", "text": label[:1000]}]}
+        )
         blocks.append(
             {
-                "type": "context",
+                "type": "actions",
                 "elements": [
-                    {
-                        "type": "plain_text",
-                        "text": (
-                            "Sources and reservation suggestions are available in the portal. "
-                            "Reservation changes require your confirmation."
+                    button("New conversation", control(binding, "new")),
+                    button("Change model", control(binding, "models")),
+                    button(
+                        "General conversation"
+                        if binding.purpose == "resources"
+                        else "Resource assistant",
+                        control(
+                            binding,
+                            "purpose",
+                            purpose="chat" if binding.purpose == "resources" else "resources",
                         ),
-                    }
+                    ),
+                    {
+                        "type": "button",
+                        "text": {"type": "plain_text", "text": "Open in Aris"},
+                        "action_id": "aris.direct.portal",
+                        "url": portal_url,
+                    },
                 ],
             }
         )

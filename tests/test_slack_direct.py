@@ -158,11 +158,9 @@ def test_direct_conversation_replays_only_own_text_and_controls_start_new_contex
         assert s.calls[-1]["messages"][0]["role"] == "system"
         assert any(message.get("content") == "Root marker" for message in s.calls[-1]["messages"])
         assert s.posts[-1]["blocks"][0]["type"] == "markdown"
-        for block in s.posts[-1]["blocks"]:
-            if block["type"] == "actions":
-                ids = [element["action_id"] for element in block["elements"]]
-                assert len(ids) == len(set(ids))
-        assert "fixture-model" in json.dumps(s.posts[-1])
+        assert len(s.posts[-1]["blocks"]) == 1
+        assert "fixture-model" not in json.dumps(s.posts[-1])
+        assert "Sources and reservation suggestions" not in json.dumps(s.posts[-1])
         assert "| GPU |" in s.posts[-1]["blocks"][0]["text"]
         assert not s.posts[-1]["mrkdwn"] and not s.posts[-1]["unfurl_links"]
         assert receive(s, 2, "Follow up") is False
@@ -173,6 +171,7 @@ def test_direct_conversation_replays_only_own_text_and_controls_start_new_contex
         receive(s, 3, "General question")
         await drain(s)
         assert "general conversation mode" in json.dumps(s.calls[-1])
+        assert len(s.posts[-1]["blocks"]) == 1
         assert "tools" not in s.calls[-1] and binding(s).conversation_id != first
         assert not any(
             message.get("content") == "Root marker" for message in s.calls[-1]["messages"]
@@ -498,9 +497,10 @@ def test_signed_ingress_ack_is_fast_and_native_relay_preserves_original_signatur
                 )
             with m.manager.sessions() as db:
                 assert db.scalar(select(func.count()).select_from(DirectInput)) == 1
-            value = next(b for b in s.posts[0]["blocks"] if b["type"] == "actions")["elements"][2][
-                "value"
-            ]
+            row = binding(s)
+            value = DirectControl(
+                binding_id=UUID(row.id), version=row.version, action="purpose", purpose="chat"
+            ).model_dump_json(exclude_none=True, by_alias=True)
             raw = urlencode(
                 {
                     "payload": json.dumps(
