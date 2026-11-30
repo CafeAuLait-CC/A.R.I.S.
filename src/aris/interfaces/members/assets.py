@@ -14,6 +14,7 @@ def script_dependencies() -> str:
     maintenance = (Path(__file__).with_name("static") / "maintenance.js").read_text()
     reservation_admin = (Path(__file__).with_name("static") / "reservation-admin.js").read_text()
     chatgpt = (Path(__file__).with_name("static") / "chatgpt.js").read_text()
+    usage = (Path(__file__).with_name("static") / "model-usage.js").read_text()
     models = (Path(__file__).with_name("static") / "models.js").read_text()
     reminders = (Path(__file__).with_name("static") / "reminders.js").read_text()
     return (
@@ -34,6 +35,8 @@ def script_dependencies() -> str:
         + reservation_admin
         + "\n"
         + chatgpt
+        + "\n"
+        + usage
         + "\n"
         + models
         + "\n"

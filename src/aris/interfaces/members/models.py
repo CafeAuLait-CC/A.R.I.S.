@@ -17,6 +17,7 @@ from aris.intelligence.model_workspace_schemas import (
     AskModel,
     ModelConversationView,
     ModelRunView,
+    ModelUsageView,
     RenameModelConversation,
     SaveModelConnection,
     SavePersonalChatGPT,
@@ -25,6 +26,7 @@ from aris.intelligence.oidc import OAuthUnavailable
 from aris.interfaces.members.model_proposals import recheck_proposal
 from aris.interfaces.members.model_reminder_proposals import recheck_reminder
 from aris.interfaces.members.model_rendering import render_conversation, render_model_run
+from aris.interfaces.members.model_usage_export import usage_csv
 
 MODEL_MEDIA_TYPE = "application/vnd.aris.models+json"
 
@@ -39,7 +41,7 @@ class SaveConnection(ModelContract):
 
 
 class ReadModelUsage(ModelContract):
-    action: Literal["usage"]
+    action: Literal["usage", "usage_export"]
     scope: Literal["own", "workspace"] = "own"
     start_at: AwareDatetime | None = None
     end_at: AwareDatetime | None = None
@@ -259,6 +261,9 @@ class ModelPortal:
             except DomainError:
                 await asyncio.to_thread(self.service.cancel, actor, launch)
                 raise
+        if isinstance(query, ReadModelUsage) and query.action == "usage_export":
+            assert isinstance(result, ModelUsageView)
+            return usage_csv(result, self.service.clock())
         if isinstance(result, ModelConversationView):
             return render_conversation(result)
         return render_model_run(result) if isinstance(result, ModelRunView) else result

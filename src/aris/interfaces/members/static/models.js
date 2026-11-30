@@ -10,6 +10,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   let conversation = null, conversations = [], turns = [], olderTurn = null, moreChats = false, canContinue = true;
   const active = value => value && ['pending', 'running'].includes(value.state);
   const call = body => request(endpoint, body, 'POST', null, media);
+  const usage = window.ARISModelUsage({$,call,session});
   const chatgpt = window.ARISChatGPT({ $, call, session, reload: () => open() });
   const current = epoch => epoch === session().epoch && Boolean(session().session);
   const element = (tag, text, css) => {
@@ -41,6 +42,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function clearTimer() { clearTimeout(timer); timer = null; }
   function clear() {
+    usage.clear();
     version++; visible = false; busy = saving = false; run = null; connections = [];
     editId = null; proposed = null; pendingAsk = null; branchDraft = null; recent = []; clearTimer(); chatgpt.clear();
     conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
@@ -77,8 +79,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (!usable.length) $('models-connection').append(new Option('尚未配置可用的模型连接', ''));
     else if (usable.some(item => item.id === previous)) $('models-connection').value = previous;
     $('models-settings').hidden = !value.can_manage_shared;
-    $('models-usage-scope-label').hidden = !value.can_manage_shared;
-    if (!value.can_manage_shared) $('models-usage-scope').value = 'own';
+    usage.configure(value.can_manage_shared);
     const editable = connections.filter(item => item.editable && item.protocol !== 'chatgpt_responses');
     $('models-edit').replaceChildren(new Option('新增连接', ''), ...editable.map(item => new Option(item.label, item.id)));
     if (!editId || !connections.some(item => item.id === editId)) configureConnection();
@@ -311,36 +312,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       $('models-history-list').append(button);
     }
   }
-  function renderUsage(value) {
-    const totals = value.totals, format = number => Number(number).toLocaleString('zh-CN');
-    const rows = [['调用尝试', format(totals.attempts)], ['已知输入 Token', format(totals.known_input_tokens)],
-      ['已知输出 Token', format(totals.known_output_tokens)], ['成功', format(totals.completed)],
-      ['失败 / 中断', format(totals.failed) + ' / ' + format(totals.interrupted)],
-      ['累计费用', totals.missing_cost_reports ? '未知' : '$' + Number(totals.known_cost_usd).toFixed(6)]];
-    $('models-usage').replaceChildren(...rows.map(([label, value]) => {
-      const item = element('div'); item.append(element('dt', label), element('dd', value)); return item;
-    }));
-    const notes = [];
-    if (totals.missing_input_reports || totals.missing_output_reports) notes.push('输入用量缺报 ' + format(totals.missing_input_reports) + ' 次，输出用量缺报 ' + format(totals.missing_output_reports) + ' 次');
-    if (value.in_progress) notes.push(format(value.in_progress) + ' 次调用尚在进行');
-    if (totals.missing_cost_reports) notes.push('未返回用量或没有可靠定价的调用，费用保持未知');
-    $('models-usage-note').textContent = notes.join('。');
-    $('models-usage-breakdown').hidden = !value.by_model.length;
-    $('models-usage-rows').replaceChildren(...value.by_model.map(group => {
-      const tr = element('tr'), stats = group.totals;
-      const protocol = {chat_completions:'Chat Completions API',openai_responses:'Responses API',anthropic_messages:'Anthropic API',chatgpt_responses:'ChatGPT'}[group.protocol] || group.protocol;
-      const name = element('td'); name.append(element('strong',group.model),element('div',protocol,'muted small')); tr.append(name);
-      for (const text of [format(stats.attempts) + (group.in_progress ? '（进行中 ' + format(group.in_progress) + '）' : ''), format(stats.known_input_tokens), format(stats.known_output_tokens), '输入 ' + format(stats.missing_input_reports) + ' / 输出 ' + format(stats.missing_output_reports), stats.missing_cost_reports ? '未知' : '$' + Number(stats.known_cost_usd).toFixed(6)]) tr.append(element('td',text));
-      return tr;
-    }));
-    $('models-usage-more').textContent = value.groups_truncated ? '仅展开调用最多的 128 个模型；上方总量仍包含全部模型。' : '';
-
-  }
-  async function refreshUsage() {
-    const epoch = session().epoch;
-    const value = await call({ action: 'usage', scope: $('models-usage-scope').value });
-    if (current(epoch)) renderUsage(value);
-  }
+  async function refreshUsage() { await usage.refresh(); }
   async function open() {
     const epoch = session().epoch, token = ++version;
     busy = true; controls();
@@ -465,7 +437,6 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } catch(error) { if(current(epoch)) message(error.message, true); }
     finally { if(current(epoch)) { busy = false; controls(); } }
   });
-  $('models-usage-scope').addEventListener('change', () => refreshUsage().catch(error => message(error.message, true)));
   $('models-new').addEventListener('click', () => { $('models-edit').value = ''; configureConnection(); });
   $('models-edit').addEventListener('change', () => configureConnection(connections.find(item => item.id === $('models-edit').value)));
   $('models-protocol').addEventListener('change', () => {

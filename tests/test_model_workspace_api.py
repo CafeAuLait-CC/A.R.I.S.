@@ -1,6 +1,9 @@
 """The model surface uses the existing session, same-origin and per-owner transport."""
 
 import asyncio
+import csv
+import io
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 import httpx
@@ -137,10 +140,92 @@ def test_model_member_cannot_manage_keys_or_read_workspace_usage(model_app):
     assert response.status_code == 200 and not response.json()["can_manage_shared"]
     assert response.json()["connections"][0]["configuration"] is None
     assert save(client, headers).status_code == 403
-    response = client.post(
-        "/internal/members/general", headers=headers, json={"action": "usage", "scope": "workspace"}
+    for action in ("usage", "usage_export"):
+        response = client.post(
+            "/internal/members/general",
+            headers=headers,
+            json={"action": action, "scope": "workspace"},
+        )
+        assert response.status_code == 403
+
+
+def test_model_usage_csv_reuses_authorized_period_and_never_exports_credentials(model_app, members):
+    client, executor, sent = model_app
+    headers = login(client)
+    connection = save(client, headers).json()["id"]
+    headers = login(client, MEMBER_TOKEN)
+    asked = client.post(
+        "/internal/members/general",
+        headers=headers,
+        json={
+            "action": "ask",
+            "request": {
+                "connection_id": connection,
+                "client_request_id": str(uuid4()),
+                "prompt": "Synthetic usage export",
+            },
+        },
     )
-    assert response.status_code == 403
+    assert asked.status_code == 200
+
+    async def wait():
+        await asyncio.gather(*tuple(executor._tasks.values()))
+
+    client.portal.call(wait)
+    members[-1][0] += timedelta(seconds=1)
+    now = members[-1][0]
+    query = {
+        "scope": "own",
+        "start_at": (now - timedelta(minutes=1)).isoformat(),
+        "end_at": now.isoformat(),
+    }
+    exported = client.post(
+        "/internal/members/general", headers=headers, json={"action": "usage_export", **query}
+    )
+    assert exported.status_code == 200 and exported.headers["cache-control"] == "no-store", (
+        exported.text
+    )
+    value = exported.json()
+    assert value["filename"].startswith("aris-model-usage-own-") and value["content"].startswith(
+        "\ufeff"
+    )
+    rows = list(csv.DictReader(io.StringIO(value["content"].lstrip("\ufeff"))))
+    assert len(rows) == 2 and rows[0]["record_type"] == "total" and rows[1]["model"] == "fixture"
+    assert rows[0]["attempts"] == "1" and rows[0]["known_input_tokens"] == "10"
+    assert rows[0]["complete_cost_usd"] == "" and rows[0]["missing_cost_reports"] == "1"
+    assert all(row["scope"] == "own" and row["end_utc"] == now.isoformat() for row in rows)
+    assert (
+        "private-fixture-provider-key" not in exported.text
+        and "Synthetic usage export" not in exported.text
+    )
+    assert len(sent) == 1
+    empty = client.post(
+        "/internal/members/general",
+        headers=headers,
+        json={
+            "action": "usage_export",
+            **query,
+            "end_at": (now - timedelta(seconds=2)).isoformat(),
+        },
+    )
+    assert (
+        list(csv.DictReader(io.StringIO(empty.json()["content"].lstrip("\ufeff"))))[0]["attempts"]
+        == "0"
+    )
+    invalid = client.post(
+        "/internal/members/general",
+        headers=headers,
+        json={"action": "usage_export", **query, "owner_id": str(uuid4())},
+    )
+    assert invalid.status_code == 422
+    assert (
+        client.post(
+            "/internal/members/general",
+            headers={**headers, "X-CSRF-Token": "bad"},
+            json={"action": "usage_export"},
+        ).status_code
+        == 403
+    )
 
 
 def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
