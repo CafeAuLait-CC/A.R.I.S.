@@ -29,6 +29,7 @@ from aris.modules.lyra.ledger_schemas import (
     measurement_key,
     operation_request_adapter,
 )
+from aris.modules.lyra.ledger_segment_decode import snapshot_ledger_head
 from aris.modules.lyra.models import (
     UsageLedgerClaim,
     UsageLedgerEntryRow,
@@ -36,6 +37,8 @@ from aris.modules.lyra.models import (
     UsageLedgerState,
 )
 from aris.modules.lyra.recorded_usage import MAX_REPORT_BYTES, MAX_REPORT_ENTRIES
+
+MAX_OPERATION_HEAD_BYTES = 2 * 1024 * 1024
 
 
 def inconsistent() -> DomainError:
@@ -193,6 +196,9 @@ class UsageLedgerRepository:
         return entry
 
     def head(self, node_id: str) -> UsageLedgerHead:
+        return snapshot_ledger_head(self.session, node_id, lambda: self._head(node_id))
+
+    def _head(self, node_id: str) -> UsageLedgerHead:
         # One statement snapshot is essential under READ COMMITTED: a new
         # posting must not land between reading the mutable pointer and its tail.
         last = (
@@ -317,21 +323,33 @@ class UsageLedgerRepository:
         ordered = tuple(sorted(ids, key=str))
         for offset in range(0, len(ordered), 128):
             entries.update(self.entries(ordered[offset : offset + 128]))
-        points = {}
-        if revisions:
+        # Entries above already include most receipt heads. Reuse their full
+        # canonical validation while keeping the separate head binding checks.
+        points = {
+            (value.node_id, value.revision): value
+            for value in entries.values()
+            if (value.node_id, value.revision) in revisions
+        }
+        retained_size = sum(len(canonical_ledger(value)) for value in points.values())
+        if retained_size > MAX_OPERATION_HEAD_BYTES:
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Split ledger head dependencies", 503)
+        missing_points = revisions - points.keys()
+        if missing_points:
             row = UsageLedgerEntryRow
             scope = or_(
-                *(and_(row.node_id == node, row.revision == rev) for node, rev in revisions)
+                *(and_(row.node_id == node, row.revision == rev) for node, rev in missing_points)
             )
             lengths = self.session.execute(
                 select(row.id, func.length(row.canonical_entry)).where(scope)
             ).all()
-            if sum(length for _, length in lengths) > 2 * 1024 * 1024:
+            if retained_size + sum(length for _, length in lengths) > MAX_OPERATION_HEAD_BYTES:
                 raise DomainError("USAGE_SOURCE_TOO_LARGE", "Split ledger head dependencies", 503)
-            points = {
-                (value.node_id, value.revision): value
-                for value in self.entries(tuple(UUID(id) for id, _ in lengths)).values()
-            }
+            points.update(
+                {
+                    (value.node_id, value.revision): value
+                    for value in self.entries(tuple(UUID(id) for id, _ in lengths)).values()
+                }
+            )
         heads = {node: self.head(node) for node in {node for node, _ in revisions}}
         return {
             id: self._verified_operation(

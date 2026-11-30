@@ -2,15 +2,18 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 
 from aris.core.contracts import DomainError
+from aris.modules.lyra import ledger_segment_decode
 from aris.modules.lyra.ledger_plan import MeasuredWindow
+from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_schemas import (
     ReversedMeasurement,
     UsageLedgerHead,
     make_ledger_entry,
 )
+from aris.modules.lyra.ledger_segment_repo import LedgerSegmentRepository
 from aris.modules.lyra.ledger_segment_service import LedgerSegmentService
 from aris.modules.lyra.ledger_window_read import LedgerWindowQuery
 from aris.modules.lyra.ledger_window_service import LedgerWindowReader
@@ -150,6 +153,76 @@ def test_semantic_result_survives_index_growth_after_original_data_read_time(led
         later_reader.read(window(first, head=head), read_at=data_at).fingerprint
         == before.fingerprint
     )
+
+
+def test_verified_segments_reuse_only_the_same_read_only_database_snapshot(ledger, monkeypatch):
+    service, first, data_at = fixture(ledger)
+    engine = service.sessions.kw["bind"]
+    if engine.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL repeatable read-only snapshots")
+    head = UsageLedgerHead(node_id=first.node_id, revision=1, fingerprint=first.fingerprint)
+    service.capture(CONTEXT, request(service, head))
+    reads = reader(service, data_at + timedelta(hours=1))
+    statements = []
+
+    def executed(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    monkeypatch.setattr(ledger_segment_decode, "MAX_SNAPSHOT_QUERIES", 1)
+    event.listen(engine, "before_cursor_execute", executed)
+    try:
+        with service.sessions() as db:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            with ledger_segment_decode.segment_decoding_scope(db, reuse_queries=True):
+                repo = LedgerSegmentRepository(db)
+                original = repo.latest(first.node_id)
+                assert original is not None
+                before = len(statements)
+                assert repo.latest(first.node_id) is original
+                assert repo.get(original.request.id) is original
+                assert len(statements) == before
+                repo.covering(first.node_id, 1)
+                before = len(statements)
+                assert repo.covering(first.node_id, 1) is original
+                assert len(statements) > before  # Unretained query keys still reach SQL.
+                own = reads.read_in_transaction(db, window(first, head=head), read_at=data_at)
+                other = reads.read_in_transaction(
+                    db, window(first, head=head, owner_id=uuid4()), read_at=data_at
+                )
+                assert own.active and not other.entries and own.fingerprint != other.fingerprint
+                ledger_repo = UsageLedgerRepository(db)
+                before = len(statements)
+                assert ledger_repo.head(first.node_id) == head
+                assert len(statements) == before
+                with pytest.raises(DomainError, match="budget exceeded"):
+                    reads.read_in_transaction(db, window(first, head=head), deadline=0)
+                _, changed = reverse(service, first, head, data_at + timedelta(minutes=1))
+                assert repo.latest(first.node_id) is original
+                assert ledger_repo.head(first.node_id) == head
+                db.commit()
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                before = len(statements)
+                assert repo.latest(first.node_id) is not original
+                assert len(statements) > before
+                assert ledger_repo.head(first.node_id) == changed
+        current = reads.read(window(first, head=changed))
+        assert not current.active and len(current.reversals) == 1
+        with service.sessions() as db:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE"))
+            with pytest.raises(ValueError, match="read-only repeatable"):
+                with ledger_segment_decode.segment_decoding_scope(db, reuse_queries=True):
+                    pytest.fail("Read-write transaction reused SQL results")
+        monkeypatch.setattr(ledger_segment_decode, "MAX_LEDGER_WINDOW_SEGMENT_BYTES", 0)
+        with service.sessions() as db:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            with ledger_segment_decode.segment_decoding_scope(db, reuse_queries=True):
+                repo = LedgerSegmentRepository(db)
+                uncached = repo.latest(first.node_id)
+                before = len(statements)
+                assert repo.latest(first.node_id) is not uncached
+                assert len(statements) > before
+    finally:
+        event.remove(engine, "before_cursor_execute", executed)
 
 
 def test_late_reversal_selects_original_usage_window_and_preserves_old_head(ledger):

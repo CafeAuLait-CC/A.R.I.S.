@@ -106,6 +106,11 @@ def prepare(state, *, eligible=True):
         schedules.sessions,
         (definition.id,),
         enabled=True,
+        # The shared fixture may be created after this historical week expired.
+        # Keep the negative case inside an explicit retention period as time moves on.
+        keep_complete_weeks=1
+        if eligible
+        else max(1, (clock["now"].date() - incoming.week).days // 7),
         clock=schedules.clock,
     )
     return (
@@ -226,7 +231,13 @@ def test_day_detail_exit_rejects_early_wrong_source_and_stale_lease_without_chan
         assert DayDetailRepository(db).completed(target.snapshot_id) is None
     replacement = work.claim()
     assert replacement is not None and replacement.lease_token != claim.lease_token
-    workflow = WeeklyRetentionWorkflow(schedules, work, (definition,), day_details_enabled=True)
+    workflow = WeeklyRetentionWorkflow(
+        schedules,
+        work,
+        (definition,),
+        day_details_enabled=True,
+        keep_complete_detail_weeks=service.keep_complete_weeks,
+    )
     waiting = workflow(replacement.request)
     assert waiting.state == "waiting" and waiting.stage == "details"
     assert waiting.reason == "WAITING_DETAIL_RETENTION_PERIOD"

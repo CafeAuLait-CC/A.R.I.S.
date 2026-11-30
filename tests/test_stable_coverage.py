@@ -346,7 +346,22 @@ def test_batched_original_receipts_match_point_reads_and_keep_dependency_checks(
             event.remove(engine, "before_cursor_execute", queried)
         assert sum("FROM usage_stable_window_acceptances" in sql for sql in statements) == 2
         assert len(statements) <= 14
-        assert ledger.operations(ids) == operations
+        original = UsageLedgerRepository.entries
+        dependency_reads = []
+
+        def counted_entries(instance, selected):
+            dependency_reads.append(selected)
+            return original(instance, selected)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(UsageLedgerRepository, "entries", counted_entries)
+            assert ledger.operations(ids) == operations
+        assert len(dependency_reads) == 1  # Receipt heads reuse validated boundary entries.
+        with monkeypatch.context() as patch:
+            patch.setattr("aris.modules.lyra.ledger_repo.MAX_OPERATION_HEAD_BYTES", 0)
+            with pytest.raises(DomainError) as error:
+                ledger.operations(ids)
+            assert error.value.code == "USAGE_SOURCE_TOO_LARGE"
         assert repo.evidence_for_operations(db, ()) == {}
         assert repo.evidence_for_operations(db, (uuid4(),)) == {}
         assert ledger.operations((uuid4(),)) == {}

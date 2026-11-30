@@ -12,7 +12,11 @@ from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_schemas import UsageLedgerEntry, canonical_ledger
-from aris.modules.lyra.ledger_segment_decode import decode_segment_row
+from aris.modules.lyra.ledger_segment_decode import (
+    decode_segment_row,
+    reused_segment,
+    snapshot_segment_query,
+)
 from aris.modules.lyra.ledger_segment_schemas import (
     MAX_LEDGER_SEGMENT_BYTES,
     MAX_LEDGER_SEGMENT_SOURCE_BYTES,
@@ -30,6 +34,9 @@ class LedgerSegmentRepository:
         self.session = session
 
     def get(self, id: UUID) -> StoredLedgerSegment | None:
+        cached = reused_segment(self.session, id)
+        if cached is not None:
+            return cached
         row = (
             self.session.execute(
                 select(*LedgerSegmentRow.__table__.c).where(LedgerSegmentRow.id == str(id))
@@ -81,6 +88,11 @@ class LedgerSegmentRepository:
             raise segment_inconsistent() from None
 
     def latest(self, node_id: str) -> StoredLedgerSegment | None:
+        return snapshot_segment_query(
+            self.session, ("latest", node_id, 0), lambda: self._latest(node_id)
+        )
+
+    def _latest(self, node_id: str) -> StoredLedgerSegment | None:
         id = self.session.scalar(
             select(LedgerSegmentRow.id)
             .where(LedgerSegmentRow.node_id == node_id)
@@ -221,6 +233,11 @@ class LedgerSegmentRepository:
         return self.session.scalar(query) is not None
 
     def covering(self, node_id: str, revision: int) -> StoredLedgerSegment | None:
+        return snapshot_segment_query(
+            self.session, ("covering", node_id, revision), lambda: self._covering(node_id, revision)
+        )
+
+    def _covering(self, node_id: str, revision: int) -> StoredLedgerSegment | None:
         id = self.session.scalar(
             select(LedgerSegmentRow.id)
             .where(

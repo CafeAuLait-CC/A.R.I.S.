@@ -1,4 +1,4 @@
-"""Bounded parallel original-source reads in exactly one exported PostgreSQL snapshot."""
+"""Bounded source reads in one PostgreSQL snapshot, reusing the parent when needed."""
 
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -55,17 +55,7 @@ def parallel_window_manifests(
         )
     ).scalar_one()
     workers = min(SOURCE_WORKERS, max(0, capacity))
-    if workers < 2:
-        raise DomainError(
-            "RETRYABLE_DATABASE_ERROR", "Source verification is waiting for read capacity", 503
-        )
     UsageWindowRepository(parent).check_manifest_bytes(selections)
-    snapshot = parent.scalar(text("SELECT pg_export_snapshot()"))
-    if (
-        not isinstance(snapshot, str)
-        or re.fullmatch(r"[A-Fa-f0-9]+-[A-Fa-f0-9]+-[A-Fa-f0-9]+", snapshot) is None
-    ):
-        raise DomainError("DEPENDENCY_UNAVAILABLE", "Exported source snapshot is invalid", 503)
     stop = Event()
 
     def check() -> None:
@@ -74,6 +64,25 @@ def parallel_window_manifests(
                 "RETRYABLE_DATABASE_ERROR", "Parallel source verification budget exceeded", 503
             )
 
+    def verify(
+        db: Session, values: tuple[WindowManifestSelection, ...]
+    ) -> tuple[StoredProcessingCoverage, ...]:
+        result = []
+        with (
+            coverage.identities.snapshot_read_scope(db),
+            segment_decoding_scope(db, reuse_queries=True),
+        ):
+            for selection in values:
+                check()
+                value = coverage.reverify_in_transaction(db, selection.id)
+                if value.fingerprint != selection.fingerprint:
+                    raise DomainError(
+                        "CONFLICT", "Selected window manifest fingerprint differs", 409
+                    )
+                result.append(value)
+        check()
+        return tuple(result)
+
     def group(values: tuple[WindowManifestSelection, ...]) -> tuple[StoredProcessingCoverage, ...]:
         check()
         with sessions() as db:
@@ -81,33 +90,37 @@ def parallel_window_manifests(
             db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
             db.execute(text("SET TRANSACTION SNAPSHOT '" + snapshot + "'"))
             transaction_budget(db, 100, 1000, max(1, int((deadline - monotonic()) * 1000)))
-            result = []
-            with coverage.identities.snapshot_read_scope(db), segment_decoding_scope(db):
-                for selection in values:
-                    check()
-                    value = coverage.reverify_in_transaction(db, selection.id)
-                    if value.fingerprint != selection.fingerprint:
-                        raise DomainError(
-                            "CONFLICT", "Selected window manifest fingerprint differs", 409
-                        )
-                    result.append(value)
-            return tuple(result)
+            return verify(db, values)
 
     found = {}
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="lyra-source-check") as pool:
-        pending = [
-            pool.submit(group, selections[start : start + SOURCE_GROUP_SIZE])
-            for start in range(0, len(selections), SOURCE_GROUP_SIZE)
-        ]
-        try:
-            for future in as_completed(pending):
-                check()
-                for value in future.result():
-                    found[value.analysis.request.id] = value
-        finally:
-            stop.set()
-            for future in pending:
-                future.cancel()
+    if workers < 2:
+        # This transaction already has a connection and a stable snapshot.
+        # Keep the same source checks and deadline without borrowing new slots.
+        for value in verify(parent, selections):
+            found[value.analysis.request.id] = value
+    else:
+        snapshot = parent.scalar(text("SELECT pg_export_snapshot()"))
+        if (
+            not isinstance(snapshot, str)
+            or re.fullmatch(r"[A-Fa-f0-9]+-[A-Fa-f0-9]+-[A-Fa-f0-9]+", snapshot) is None
+        ):
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Exported source snapshot is invalid", 503)
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="lyra-source-check"
+        ) as pool:
+            pending = [
+                pool.submit(group, selections[start : start + SOURCE_GROUP_SIZE])
+                for start in range(0, len(selections), SOURCE_GROUP_SIZE)
+            ]
+            try:
+                for future in as_completed(pending):
+                    check()
+                    for value in future.result():
+                        found[value.analysis.request.id] = value
+            finally:
+                stop.set()
+                for future in pending:
+                    future.cancel()
     if set(found) != {selection.id for selection in selections} or len(found) != len(selections):
         raise DomainError("CONFLICT", "Parallel source verification omitted a selected input", 409)
     return tuple(found[selection.id] for selection in selections)

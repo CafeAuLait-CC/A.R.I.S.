@@ -191,6 +191,52 @@ def test_postgres_parallel_verification_uses_exporters_snapshot_and_closes_faile
             build.windows.reverify(snapshot.request.id)
     assert build.coverage.reverify_in_transaction == original
     assert build.windows.reverify(snapshot.request.id) == snapshot
+    # A parent connection already owns a consistent read snapshot. Scarce
+    # spare connections must not prevent it from verifying the same evidence.
+    for spare in (0, 1):
+        seen_connections = set()
+        source_changed = False
+
+        def in_parent(db, selection_id, *, seen_connections=seen_connections):
+            nonlocal source_changed
+            seen_connections.add(db.connection())
+            if not source_changed:
+                source_changed = True
+                with engine.begin() as other:
+                    other.execute(update(AgentMessage).values(fingerprint="f" * 64))
+            return original(db, selection_id)
+
+        def no_children(*args, **kwargs):
+            raise AssertionError("Sequential verification must not create child reads")
+
+        def no_export(conn, cursor, statement, *args):
+            assert statement != "SELECT pg_export_snapshot()"
+
+        event.listen(engine, "before_cursor_execute", no_export)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(window_source_verification, "SOURCE_WORKERS", spare)
+                patch.setattr(window_source_verification, "ThreadPoolExecutor", no_children)
+                patch.setattr(build.coverage, "reverify_in_transaction", in_parent)
+                assert build.windows.reverify(snapshot.request.id) == snapshot
+                assert source_changed and len(seen_connections) == 1
+                with pytest.raises(DomainError):
+                    build.windows.reverify(snapshot.request.id)
+        finally:
+            event.remove(engine, "before_cursor_execute", no_export)
+            with engine.begin() as db:
+                for message_id, fp in originals.items():
+                    db.execute(
+                        update(AgentMessage)
+                        .where(AgentMessage.message_id == message_id)
+                        .values(fingerprint=fp)
+                    )
+    with monkeypatch.context() as patch:
+        patch.setattr(window_source_verification, "SOURCE_WORKERS", 0)
+        patch.setattr(window_source_verification, "monotonic", lambda: float("inf"))
+        with pytest.raises(DomainError, match="budget exceeded") as expired:
+            build.windows.reverify(snapshot.request.id)
+        assert expired.value.code == "RETRYABLE_DATABASE_ERROR"
     # Independent verifications must leave capacity to online callers, rather than
     # racing two sets of children into the same finite database connection pool.
     from sqlalchemy import text
