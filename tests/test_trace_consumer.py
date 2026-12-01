@@ -29,6 +29,11 @@ from aris.modules.lyra.trace_consumer_schemas import (
     trace_fingerprint,
 )
 from aris.modules.lyra.trace_consumer_service import UsageTraceConsumerService
+from aris.modules.lyra.trace_provenance import (
+    TraceProvenance,
+    capture_trace_provenance,
+    trace_provenance_fingerprint,
+)
 from aris.modules.lyra.trace_state import UsageContinuityRule
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 from aris.modules.vega.usage_service import VegaUsageObservations
@@ -153,6 +158,17 @@ def test_original_prefix_receipt_cursor_event_and_replay_are_one_candidate_opera
     assert counts(state) == tuple(x + y for x, y in zip(before, (1, 1, 1, 1, 1, 0), strict=True))
     stored = state.service.exact(incoming.id)
     assert stored.position == result.position and stored.context == CONTEXT
+    header = capture_trace_provenance(stored)
+    assert header.receipt == result and header.position == stored.position
+    assert header.before == stored.before and header.request == incoming
+    assert header.runs[0].id == stored.after_residency.open_runs[0].id
+    assert header.runs[0].intervals == 2 and header.runs[0].state == "open"
+    assert not header.original_artifact_available and not header.deletion_enabled
+    assert not header.retirement_eligibility_assessed
+    assert "sources" not in header.model_dump() and "closed_runs" not in header.model_dump()
+    assert canonical_trace(
+        TraceProvenance.model_validate_json(canonical_trace(header))
+    ) == canonical_trace(header)
     assert "resources" not in stored.model_dump_json()
     assert all("fixture-user" not in item.model_dump_json() for item in stored.sources)
     assert stored.after_residency.open_runs[0].username == "fixture-user"
@@ -273,6 +289,9 @@ def test_heartbeat_only_progress_never_creates_a_compute_anchor_or_usage(consume
     assert (
         result.position.residency is None and result.open_run_count == result.closed_run_count == 0
     )
+    header = capture_trace_provenance(state.service.exact(result.id))
+    assert header.receipt == result and header.runs == ()
+    assert header.position.trace is None and header.position.residency is None
 
 
 def test_idle_transition_closes_one_persisted_run_without_using_the_page_boundary(consumer):
@@ -294,6 +313,13 @@ def test_idle_transition_closes_one_persisted_run_without_using_the_page_boundar
     assert candidate.run == original and candidate.state == "stable_candidate"
     assert candidate.boundary_reason == "USAGE_TRANSITION"
     assert candidate.run.last.seq == 5 and counts(state)[-1] == 0
+    header = capture_trace_provenance(saved)
+    assert header.receipt == final and len(header.runs) == 1
+    assert (header.runs[0].id, header.runs[0].intervals, header.runs[0].state) == (
+        original.id,
+        original.intervals,
+        "closed",
+    )
 
 
 def test_saved_record_cannot_drop_a_previously_open_run_even_with_a_new_content_hash(consumer):
@@ -546,6 +572,24 @@ def test_saved_candidate_record_rejects_scope_authority_and_fingerprint_tamperin
     ):
         with pytest.raises(ValidationError):
             StoredTraceConsumption.model_validate({**original.model_dump(), **change})
+    header = capture_trace_provenance(original)
+    for change in (
+        {"original_artifact_available": True},
+        {"deletion_enabled": True},
+        {"retirement_eligibility_assessed": True},
+        {"fingerprint": "f" * 64},
+        {"request": header.request.model_copy(update={"expected_revision": 4})},
+        {"runs": ()},
+        {"receipt": header.receipt.model_copy(update={"duplicate": True})},
+        {"last_source_at": header.position.recorded_at + timedelta(seconds=1)},
+    ):
+        altered = header.model_copy(update=change)
+        if "fingerprint" not in change:
+            altered = altered.model_copy(
+                update={"fingerprint": trace_provenance_fingerprint(altered)}
+            )
+        with pytest.raises(ValidationError):
+            TraceProvenance.model_validate(altered.model_dump())
 
 
 def postgres(state):
