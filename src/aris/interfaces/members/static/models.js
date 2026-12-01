@@ -43,6 +43,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-cancel').disabled = busy;
     document.querySelectorAll('#models-history-list button').forEach(node => node.disabled = busy || active(run));
     for (const id of ['models-save', 'models-new', 'models-edit']) $(id).disabled = saving;
+    $('models-pricing-enabled').disabled = saving; pricingControls();
     for (const id of ['models-confirm-save', 'models-confirm-cancel', 'models-confirm-close']) $(id).disabled = saving;
   }
   function clearTimer() { clearTimeout(timer); timer = null; }
@@ -56,6 +57,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-purpose').value = 'resources';
     renderConversationList(); renderThread();
     $('models-key').value = ''; $('models-question').value = '';
+    $('models-pricing-enabled').checked = false; pricingControls();
+    $('models-input-price').value = ''; $('models-output-price').value = '';
     $('models-fixed-links').hidden = true;
     $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     $('models-history-list').replaceChildren(); $('models-history').hidden = true;
@@ -74,6 +77,13 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-key').placeholder = value ? '留空保留原密钥' : '';
     $('models-shared').checked = value?.shared === true;
     $('models-enabled').checked = value?.enabled !== false;
+    $('models-pricing-enabled').checked = Boolean(value?.pricing);
+    $('models-input-price').value = value?.pricing?.input_usd_per_million ?? '';
+    $('models-output-price').value = value?.pricing?.output_usd_per_million ?? '';
+    pricingControls();
+  }
+  function pricingControls() {
+    for (const id of ['models-input-price','models-output-price']) $(id).disabled = !$('models-pricing-enabled').checked || saving;
   }
   function renderConnections(value) {
     connections = value.connections;
@@ -521,14 +531,25 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   $('models-protocol').addEventListener('change', () => {
     if (['', 'https://api.openai.com/v1', 'https://api.anthropic.com/v1'].includes($('models-url').value)) $('models-url').value = $('models-protocol').value === 'anthropic_messages' ? 'https://api.anthropic.com/v1' : 'https://api.openai.com/v1';
   });
+  $('models-pricing-enabled').addEventListener('change', pricingControls);
   $('models-config-form').addEventListener('submit', event => {
     event.preventDefault(); if (saving) return;
+    let pricing = null;
+    if ($('models-pricing-enabled').checked) {
+      const input = $('models-input-price').value, output = $('models-output-price').value;
+      if (![input,output].every(value => /^\d+(?:\.\d{1,6})?$/.test(value) && Number(value) <= 1000000)) { message('请填写输入和输出单价（0 至 1,000,000，最多 6 位小数）。',true); return; }
+      pricing = {input_usd_per_million:input,output_usd_per_million:output};
+    }
     proposed = { connection_id: editId, expected_version: editVersion, label: $('models-label').value.trim(),
       configuration: { ...(connections.find(item => item.id === editId)?.configuration || {}), protocol: $('models-protocol').value, base_url: $('models-url').value.trim(), model: $('models-model').value.trim(), chat_token_parameter: $('models-chat-limit').value, chat_instructions_role: $('models-chat-role').value, anthropic_version: $('models-anthropic-version').value },
       shared: $('models-shared').checked, enabled: $('models-enabled').checked };
     if ($('models-key').value) proposed.credential = $('models-key').value;
+    if (pricing) proposed.pricing = pricing;
+    else if (connections.find(item => item.id === editId)?.pricing) proposed.clear_pricing = true;
     const rows = [['连接名称', proposed.label], ['API Base URL', proposed.configuration.base_url], ['模型', proposed.configuration.model],
       ['共享给工作区', proposed.shared ? '是' : '否'], ['连接状态', proposed.enabled ? '启用' : '停用'], ['API key', proposed.credential ? '更新密钥' : '保留原密钥']];
+    if (pricing) rows.push(['未来费用估算 · USD / 百万 Token','输入 '+pricing.input_usd_per_million+' / 输出 '+pricing.output_usd_per_million]);
+    else if (proposed.clear_pricing) rows.push(['未来费用估算','移除费率；旧调用的估算保留']);
     $('models-confirm-content').replaceChildren(...rows.flatMap(([label, value]) => [element('dt', label), element('dd', value)]));
     $('models-confirm-status').textContent = ''; $('models-confirm').showModal();
   });

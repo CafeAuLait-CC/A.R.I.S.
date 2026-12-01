@@ -68,6 +68,16 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert.match($('models-conversation-note').textContent,/Vega/);$('models-question').value='A focused GPU question';
   await $('models-question-form').listeners.submit({preventDefault(){}});
   assert.equal(calls.findLast(call=>call.action==='ask').request.purpose,'vega');assert.equal($('models-purpose').value,'vega');assert($('models-purpose').disabled);
+  // Configuring estimates is an immediate local preview; cancelling never writes a price.
+  $('models-new').listeners.click();$('models-label').value='Priced API';$('models-model').value='fixture';
+  $('models-pricing-enabled').checked=true;$('models-pricing-enabled').listeners.change();
+  assert(!$('models-input-price').disabled);$('models-input-price').value='';$('models-output-price').value='1';
+  $('models-config-form').listeners.submit({preventDefault(){}});assert(!$('models-confirm').open);
+  $('models-input-price').value='0';$('models-output-price').value='1.25';
+  const beforePrice=calls.length;$('models-config-form').listeners.submit({preventDefault(){}});
+  assert($('models-confirm').open);assert.equal(calls.length,beforePrice);
+  assert(walk($('models-confirm-content')).some(node=>node.textContent==='输入 0 / 输出 1.25'));
+  $('models-confirm-cancel').listeners.click();assert.equal(calls.length,beforePrice);
   // A server-side expiry keeps the unsent question while refreshing only its boundary.
   summary={...summary,id:'expiring',ending:undefined};canContinue=true;run.conversation_id='expiring';expireOnAsk=true;await surface.open();
   $('models-question').value='Keep this unsent draft';await $('models-question-form').listeners.submit({preventDefault(){}});

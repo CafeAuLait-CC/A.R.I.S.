@@ -1,6 +1,7 @@
 """Usage totals remain useful with no spending ceiling and with partial provider reports."""
 
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import Field
 
@@ -26,6 +27,9 @@ class ModelUsageTotals(ModelContract):
     missing_output_reports: int = Field(default=0, ge=0)
     known_cost_usd: Decimal = Field(default=Decimal(0), ge=0)
     missing_cost_reports: int = Field(default=0, ge=0)
+    cost_basis: Literal["configured_estimate"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def full_cost_usd(self) -> Decimal | None:
@@ -54,6 +58,7 @@ class ModelUsageTotals(ModelContract):
             + int(usage is None or usage.output_tokens is None),
             known_cost_usd=self.known_cost_usd + (cost_usd or Decimal(0)),
             missing_cost_reports=self.missing_cost_reports + int(cost_usd is None),
+            cost_basis="configured_estimate" if cost_usd is not None else self.cost_basis,
         )
 
 

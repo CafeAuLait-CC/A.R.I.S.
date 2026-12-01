@@ -45,7 +45,7 @@ window.ARISModelUsage = ({$,call,session}) => {
     const rows = [['调用尝试', format(totals.attempts)], ['已知输入 Token', format(totals.known_input_tokens)],
       ['已知输出 Token', format(totals.known_output_tokens)], ['成功', format(totals.completed)],
       ['失败 / 中断', format(totals.failed) + ' / ' + format(totals.interrupted)],
-      ['累计费用', totals.missing_cost_reports ? '未知' : '$' + Number(totals.known_cost_usd).toFixed(6)]];
+      ['费用估算', totals.missing_cost_reports ? '未知' : '$' + Number(totals.known_cost_usd).toFixed(6)]];
     $('models-usage').replaceChildren(...rows.map(([label, value]) => {
       const item = element('div'); item.append(element('dt', label), element('dd', value)); return item;
     }));
@@ -53,6 +53,7 @@ window.ARISModelUsage = ({$,call,session}) => {
     if (totals.missing_input_reports || totals.missing_output_reports) notes.push('输入用量缺报 ' + format(totals.missing_input_reports) + ' 次，输出用量缺报 ' + format(totals.missing_output_reports) + ' 次');
     if (value.in_progress) notes.push(format(value.in_progress) + ' 次调用尚在进行');
     if (totals.missing_cost_reports) notes.push('未返回用量或没有可靠定价的调用，费用保持未知');
+    if (totals.cost_basis === 'configured_estimate') notes.push('按各次调用保存的统一 Token 费率估算，实际费用以提供方账单为准'+(totals.missing_cost_reports ? '；已知估算 $'+Number(totals.known_cost_usd).toFixed(6) : ''));
     $('models-usage-note').textContent = notes.join('。');
     $('models-usage-breakdown').hidden = !value.by_model.length;
     $('models-usage-rows').replaceChildren(...value.by_model.map(group => {

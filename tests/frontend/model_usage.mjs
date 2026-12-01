@@ -49,9 +49,12 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const dialogueValue=(id,count)=>({...value(count),conversation_id:id,accepted_questions:count,read_at:'2025-11-03T08:00:00Z'});
   dialogueCalls[1].resolve(dialogueValue('second',2));await settle();dialogueCalls[0].resolve(dialogueValue('first',1));await settle();
   assert.match(content($('models-conversation-usage-rows')),/已受理问题 2/,'Late previous dialogues must not overwrite current usage');
-  assert.match(content($('models-conversation-usage-rows')),/累计费用 未知/);
+  assert.match(content($('models-conversation-usage-rows')),/费用估算 未知/);
   $('models-conversation-usage-refresh').listeners.click();$('models-conversation-usage-refresh').listeners.click();assert.equal(dialogueCalls.length,3,'An in-progress read is not duplicated');
-  state={epoch:4,session:null};dialogue.clear();dialogueCalls[2].resolve(dialogueValue('second',3));await settle();
+  const priced=dialogueValue('second',3);priced.totals.cost_basis='configured_estimate';priced.totals.known_cost_usd='0.123456';
+  dialogueCalls[2].resolve(priced);await settle();assert.match($('models-conversation-usage-note').textContent,/已知估算 \$0.123456/);
+  $('models-conversation-usage-refresh').listeners.click();
+  state={epoch:4,session:null};dialogue.clear();dialogueCalls[3].resolve(dialogueValue('second',4));await settle();
   assert.equal($('models-conversation-usage-rows').children.length,0);assert($('models-conversation-usage').hidden);
 }
 console.log('Model usage: filter races, invalid dates, 25-hour day, exact export period, lazy dialogue reads, dialogue races and logout cancellation passed');

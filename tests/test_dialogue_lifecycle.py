@@ -109,7 +109,7 @@ def test_lifecycle_migration_keeps_nonempty_history_and_checks_paired_closure(mo
     run, _ = complete(m)
     cfg = Config("alembic.ini")
     command.downgrade(cfg, "0073")
-    command.upgrade(cfg, "0074")
+    command.upgrade(cfg, "head")
     command.check(cfg)
     view = m.service.read_conversation(m.member_actor, run.conversation_id)
     assert view.runs[0].answer == run.answer and view.conversation.limits is None

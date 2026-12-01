@@ -36,6 +36,7 @@ from aris.intelligence.model_evidence import (
     ModelReadEvidence,
     ModelRunDetails,
 )
+from aris.intelligence.model_pricing import saved_pricing
 from aris.intelligence.model_records import (
     ModelConnectionRow,
     ModelConversationRow,
@@ -143,6 +144,7 @@ class ModelWorkspaceService:
             owned=owned,
             editable=editable,
             configuration=configuration if editable else None,
+            pricing=saved_pricing(row.pricing) if editable else None,
         )
 
     def workspace(self, actor: ExternalCommandActor) -> ModelWorkspaceView:
@@ -300,6 +302,19 @@ class ModelWorkspaceService:
                 raise DomainError(
                     "CONFLICT", "Create a separate connection for another protocol", 409
                 )
+            if row is not None and row.pricing is not None:
+                previous = ModelConnection.model_validate_json(row.configuration)
+                target = request.configuration
+                if (
+                    (previous.base_url, previous.model) != (target.base_url, target.model)
+                    and request.pricing is None
+                    and not request.clear_pricing
+                ):
+                    raise DomainError(
+                        "MODEL_PRICING_REVIEW_REQUIRED",
+                        "Review token rates when changing the model or endpoint",
+                        409,
+                    )
             if row is None and len(repo.connections(owner, admin=True)) >= 32:
                 raise DomainError(
                     "MODEL_CONNECTION_LIMIT", "Remove an unused model connection first", 422
@@ -327,6 +342,10 @@ class ModelWorkspaceService:
                 )
                 db.add(row)
             row.label, row.configuration = request.label, request.configuration.model_dump_json()
+            if request.pricing is not None:
+                row.pricing = request.pricing.model_dump_json()
+            elif request.clear_pricing:
+                row.pricing = None
             row.credential_id, row.shared, row.enabled = (
                 str(credential_id),
                 request.shared,
@@ -346,6 +365,7 @@ class ModelWorkspaceService:
                         "protocol": request.configuration.protocol,
                         "shared": row.shared,
                         "enabled": row.enabled,
+                        "pricing_changed": request.pricing is not None or request.clear_pricing,
                     },
                 )
             )
@@ -878,6 +898,7 @@ class ModelWorkspaceService:
                 state="started",
                 started_at=self.clock(),
                 usage_report="{}",
+                pricing_snapshot=connection.pricing,
             )
             db.add(row)
             db.flush()
@@ -897,6 +918,8 @@ class ModelWorkspaceService:
             row.usage_report = json.dumps(
                 result.usage.reported or {}, ensure_ascii=False, allow_nan=False
             )
+            pricing = saved_pricing(row.pricing_snapshot)
+            row.cost_usd = pricing.estimate(result.usage) if pricing is not None else None
             row.provider_request_id, row.response_id = (
                 result.provider_request_id,
                 result.response_id,

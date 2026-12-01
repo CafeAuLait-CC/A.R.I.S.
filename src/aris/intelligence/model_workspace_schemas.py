@@ -13,6 +13,7 @@ from aris.intelligence.model_evidence import (
     ModelParentReference,
     ModelReadEvidence,
 )
+from aris.intelligence.model_pricing import ModelPricing
 from aris.intelligence.model_schemas import ModelConnection, ModelContract, Protocol
 from aris.intelligence.model_usage import ModelBudget, ModelUsageGroup, ModelUsageTotals
 
@@ -25,6 +26,14 @@ class SaveModelConnection(ModelContract):
     credential: SecretStr | None = Field(default=None, min_length=1, max_length=8192, repr=False)
     shared: bool = Field(default=False, strict=True)
     enabled: bool = Field(default=True, strict=True)
+    pricing: ModelPricing | None = Field(default=None, exclude_if=lambda value: value is None)
+    clear_pricing: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def pricing_choice(self) -> "SaveModelConnection":
+        if self.pricing is not None and self.clear_pricing:
+            raise ValueError("Choose new token rates or remove them")
+        return self
 
     @field_validator("label")
     @classmethod
@@ -45,6 +54,7 @@ class ModelConnectionView(ModelContract):
     owned: bool
     editable: bool
     configuration: ModelConnection | None = None
+    pricing: ModelPricing | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ModelWorkspaceView(ModelContract):

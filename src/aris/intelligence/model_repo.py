@@ -303,6 +303,9 @@ class ModelRepository:
             missing_output_reports=result.missing_output or 0,
             known_cost_usd=result.cost or Decimal(0),
             missing_cost_reports=result.missing_cost or 0,
+            cost_basis=(
+                "configured_estimate" if result.attempts > (result.missing_cost or 0) else None
+            ),
         ), result.in_progress or 0
 
     def usage(

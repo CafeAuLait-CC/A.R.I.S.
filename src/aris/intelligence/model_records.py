@@ -40,6 +40,14 @@ class ModelConnectionRow(Base):
     identity_namespace: Mapped[str] = mapped_column(String(128))
     label: Mapped[str] = mapped_column(String(96))
     configuration: Mapped[str] = mapped_column(Text)
+    pricing: Mapped[str | None] = mapped_column(
+        Text,
+        CheckConstraint(
+            "pricing IS NULL OR (length(pricing)>0 AND length(pricing)<=512)",
+            name="ck_model_connection_pricing",
+        ),
+        nullable=True,
+    )
     credential_id: Mapped[str] = mapped_column(String(36))
     shared: Mapped[bool] = mapped_column(Boolean)
     enabled: Mapped[bool] = mapped_column(Boolean)
@@ -195,6 +203,15 @@ class ModelInvocationRow(Base):
     input_tokens: Mapped[int | None] = mapped_column(BigInteger)
     output_tokens: Mapped[int | None] = mapped_column(BigInteger)
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(24, 9))
+    pricing_snapshot: Mapped[str | None] = mapped_column(
+        Text,
+        CheckConstraint(
+            "pricing_snapshot IS NULL OR "
+            "(length(pricing_snapshot)>0 AND length(pricing_snapshot)<=512)",
+            name="ck_model_invocation_pricing",
+        ),
+        nullable=True,
+    )
     usage_report: Mapped[str] = mapped_column(Text)
     provider_request_id: Mapped[str | None] = mapped_column(String(256))
     response_id: Mapped[str | None] = mapped_column(String(256))

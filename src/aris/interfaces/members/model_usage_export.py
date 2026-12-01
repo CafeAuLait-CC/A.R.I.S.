@@ -41,6 +41,7 @@ def usage_csv(value: ModelUsageView, exported_at: datetime) -> ModelUsageCSV:
             "known_cost_usd",
             "missing_cost_reports",
             "complete_cost_usd",
+            "cost_basis",
         )
     )
 
@@ -70,6 +71,7 @@ def usage_csv(value: ModelUsageView, exported_at: datetime) -> ModelUsageCSV:
                 str(totals.known_cost_usd),
                 totals.missing_cost_reports,
                 "" if totals.full_cost_usd is None else str(totals.full_cost_usd),
+                totals.cost_basis or "unknown",
             )
         )
 

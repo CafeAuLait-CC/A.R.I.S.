@@ -85,7 +85,7 @@ def login(client, credential=ADMIN_TOKEN):
     }
 
 
-def save(client, headers, *, shared=True):
+def save(client, headers, *, shared=True, pricing=None):
     return client.post(
         "/internal/members/general",
         headers=headers,
@@ -102,6 +102,7 @@ def save(client, headers, *, shared=True):
                     "model": "fixture",
                 },
                 "credential": "private-fixture-provider-key",
+                **({"pricing": pricing} if pricing is not None else {}),
             },
         },
     )
@@ -131,14 +132,18 @@ def test_model_transport_requires_cookie_same_origin_csrf_and_strict_input(model
 def test_model_member_cannot_manage_keys_or_read_workspace_usage(model_app):
     client, _, _ = model_app
     headers = login(client)
-    saved = save(client, headers)
+    saved = save(
+        client, headers, pricing={"input_usd_per_million": "2", "output_usd_per_million": "10"}
+    )
     assert saved.status_code == 200 and "private-fixture-provider-key" not in saved.text
+    assert saved.json()["pricing"]["input_usd_per_million"] == "2"
     headers = login(client, MEMBER_TOKEN)
     response = client.post(
         "/internal/members/general", headers=headers, json={"action": "connections"}
     )
     assert response.status_code == 200 and not response.json()["can_manage_shared"]
     assert response.json()["connections"][0]["configuration"] is None
+    assert "pricing" not in response.json()["connections"][0]
     assert save(client, headers).status_code == 403
     for action in ("usage", "usage_export"):
         response = client.post(

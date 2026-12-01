@@ -18,11 +18,12 @@ window.ARISConversationUsage = ({$,call,session}) => {
       if(!current(epoch,token,id))return;
       if(value.conversation_id!==id)throw Error('无法核对本对话用量，请重试。');
       const totals=value.totals,format=number=>Number(number).toLocaleString('zh-CN');
-      const metrics=[['已受理问题',format(value.accepted_questions)],['模型调用',format(totals.attempts)],['已知输入 Token',format(totals.known_input_tokens)],['已知输出 Token',format(totals.known_output_tokens)],['失败 / 中断',format(totals.failed)+' / '+format(totals.interrupted)],['累计费用',totals.missing_cost_reports?'未知':'$'+Number(totals.known_cost_usd).toFixed(6)]];
+      const metrics=[['已受理问题',format(value.accepted_questions)],['模型调用',format(totals.attempts)],['已知输入 Token',format(totals.known_input_tokens)],['已知输出 Token',format(totals.known_output_tokens)],['失败 / 中断',format(totals.failed)+' / '+format(totals.interrupted)],['费用估算',totals.missing_cost_reports?'未知':'$'+Number(totals.known_cost_usd).toFixed(6)]];
       rows.replaceChildren(...metrics.map(([label,value])=>{const row=element('div');row.append(element('dt',label),element('dd',value));return row;}));
       const notes=['成功 '+format(totals.completed)+' 次', '进行中 '+format(value.in_progress)+' 次'];
       if(totals.missing_input_reports || totals.missing_output_reports)notes.push('输入缺报 '+format(totals.missing_input_reports)+' 次，输出缺报 '+format(totals.missing_output_reports)+' 次；已知 Token 为已记录部分');
       if(totals.missing_cost_reports)notes.push('费用缺报 '+format(totals.missing_cost_reports)+' 次，总费用保持未知');
+      if(totals.cost_basis==='configured_estimate')notes.push('按调用时保存的统一 Token 费率估算，以提供方账单为准'+(totals.missing_cost_reports?'；已知估算 $'+Number(totals.known_cost_usd).toFixed(6):''));
       $('models-conversation-usage-note').textContent=notes.join('。')+'。';
       $('models-conversation-usage-time').textContent='读取于 '+new Date(value.read_at).toLocaleString('zh-CN',{timeZone:session().session.actor.timezone || 'UTC'});
       message('');
