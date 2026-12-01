@@ -34,6 +34,7 @@ from aris.modules.reminders.repo import ReminderRepository
 from aris.modules.reminders.schemas import (
     GLOBAL,
     KIND,
+    MAX_REMINDER_DAYS,
     PERMISSION,
     WAKE_CHANNEL,
     CancelReminder,
@@ -216,10 +217,14 @@ class ReminderService:
                 now = utc(self.clock())
                 if isinstance(query, PreviewReminderCreation):
                     query = PreviewReminderCreation.model_validate(query.model_dump(mode="json"))
-                    if not now + timedelta(minutes=1) <= query.due_at <= now + timedelta(days=30):
+                    if (
+                        not now + timedelta(minutes=1)
+                        <= query.due_at
+                        <= now + timedelta(days=MAX_REMINDER_DAYS)
+                    ):
                         raise DomainError(
                             "REMINDER_TIME_INVALID",
-                            "Choose a time between one minute and thirty days from now",
+                            "Choose a time between one minute and 366 days from now",
                             422,
                         )
                     encoded = json.dumps(
@@ -358,11 +363,11 @@ class ReminderService:
             return old, False
         now = utc(self.clock())
         if request.due_at <= now or not now + minimum_delay <= request.due_at <= now + timedelta(
-            days=30
+            days=MAX_REMINDER_DAYS
         ):
             raise DomainError(
                 "REMINDER_TIME_INVALID",
-                "Choose a time between one minute and thirty days from now",
+                "Choose a time between one minute and 366 days from now",
                 422,
             )
         if repo.scheduled_count(owner, self.namespace.namespace) >= 100:

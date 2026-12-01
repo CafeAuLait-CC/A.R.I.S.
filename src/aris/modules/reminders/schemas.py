@@ -12,6 +12,7 @@ from aris.modules.reminders.recurrence import RecurrenceRule, next_occurrence
 PERMISSION = "reminder.manage_own"
 KIND = "reminder.personal.once"
 WAKE_CHANNEL = "aris_personal_reminders"
+MAX_REMINDER_DAYS = 366
 GLOBAL = AccessScope(type="global", id="*")
 
 

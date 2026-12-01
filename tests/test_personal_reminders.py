@@ -238,7 +238,7 @@ def test_due_execution_is_atomic_cancelled_work_stops_and_late_work_expires(remi
             db, execution(s), CancelReminder(id=first.id, expected_version=1)
         )
     assert s.scheduler.next_due_at() is None
-    second = create(s)
+    second = create(s, due=s.clock[0] + timedelta(days=180))
     original = s.service.notifications.enqueue
 
     def failed(db, intent):
@@ -300,7 +300,7 @@ def test_reminder_schema_scope_limits_and_keyset_are_enforced(reminders):
     for text in (" ", "bad\x00text", "x" * 1001):
         with pytest.raises(ValidationError):
             CreateReminder(id=uuid4(), due_at=s.clock[0], text=text)
-    for delta in (timedelta(seconds=59), timedelta(days=31)):
+    for delta in (timedelta(seconds=59), timedelta(days=367)):
         with pytest.raises(DomainError) as invalid:
             create(s, due=s.clock[0] + delta)
         assert invalid.value.code == "REMINDER_TIME_INVALID"

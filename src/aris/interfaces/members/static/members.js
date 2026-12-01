@@ -911,7 +911,7 @@
   function policySuccess(intent) {return {'policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.revoke_source_approval':'本人批准已撤销。','policy.configure_enforcement':intent.parameters.enabled?'正式配额规则已生效。':'正式配额规则已停用。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
   function failedMessage(code,intent) {
     if(isWorkflow(intent?.command))return {PLUGIN_CHANGED:'扩展版本或状态已变化，请刷新列表后核对。',PERMISSION_DENIED:'当前账号没有扩展管理权限。',PLUGIN_PERMISSION_NOT_APPROVED:'当前宿主不支持此扩展需要的能力。',PLUGIN_LIMIT:'扩展数量已达上限。',VALIDATION_ERROR:'请核对清单内容、版本号和所需能力。'}[code] || '扩展未能保存，请稍后重试。';
-    if(isReminder(intent?.command))return {PLUGIN_CHANGED:'扩展已变化，请重新生成提醒建议。',PLUGIN_PROPOSAL_EXPIRED:'提醒建议已过期，请重新生成。',PLUGIN_PROPOSAL_INVALID:'请重新生成这条提醒建议。',CONFLICT:'提醒已变化或已开始投递，请刷新列表核对。',PERMISSION_DENIED:'当前账号暂不能使用个人提醒。',NOT_FOUND:'这条提醒已不可用。',REMINDER_TIME_INVALID:'请选择至少一分钟后、三十天以内的时间。',REMINDER_LIMIT:'待提醒数量已达上限，请先取消不需要的提醒。'}[code] || '提醒未能保存，请稍后重试。';
+    if(isReminder(intent?.command))return {PLUGIN_CHANGED:'扩展已变化，请重新生成提醒建议。',PLUGIN_PROPOSAL_EXPIRED:'提醒建议已过期，请重新生成。',PLUGIN_PROPOSAL_INVALID:'请重新生成这条提醒建议。',CONFLICT:'提醒已变化或已开始投递，请刷新列表核对。',PERMISSION_DENIED:'当前账号暂不能使用个人提醒。',NOT_FOUND:'这条提醒已不可用。',REMINDER_TIME_INVALID:'请选择至少一分钟后、366 天以内的时间。',REMINDER_LIMIT:'待提醒数量已达上限，请先取消不需要的提醒。'}[code] || '提醒未能保存，请稍后重试。';
     if(isAdminReservation(intent?.command))return {CONFLICT:'预约已变化，请重新打开列表核对。',PERMISSION_DENIED:'当前账号无权管理这笔预约。',NOT_FOUND:'这笔预约已不可用。'}[code] || '预约未能修改，请重新核对当前记录。';
     if(isMaintenance(intent?.command))return {CONFLICT:'日历或设备已变化，请重新打开维护日历核对。',PERMISSION_DENIED:'当前账号无权管理维护日历。',VALIDATION_ERROR:'请核对时间范围和维护时段。'}[code] || '维护日历未能保存，请稍后重试。';
     if(isNodeAccess(intent?.command))return {CONFLICT:'成员权限已变化，请重新打开节点权限核对。',PERMISSION_DENIED:'当前账号无权管理节点预约权限。',CONFIGURATION_ERROR:'现有预约角色需要核对，权限保持不变。',VALIDATION_ERROR:'请核对所选成员、账户状态和节点。'}[code] || '节点预约权限未能保存，请稍后重试。';
@@ -1293,17 +1293,20 @@
     const previous=Object.fromEntries(Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]')).map(input=>[input.dataset.workflowParameter,input.value]));
     const selected=selectedWorkflow();$('workspace-parameters').replaceChildren();
     $('workspace-description').textContent=selected?.manifest.description || '';
+    $('workspace-refresh').textContent=selected?.manifest.permissions.includes('nova.reminders.create_preview')?'生成提醒建议':'查询';
     for(const parameter of selected?.manifest.parameters || []) {
       const label=el('label',parameter.title), input=document.createElement(parameter.choices.length || parameter.name==='node_id'?'select':'input');
+      if(parameter.input_type==='datetime-local')label.classList.add('workflow-datetime');
       input.id='workflow-parameter-'+parameter.name;label.htmlFor=input.id;input.dataset.workflowParameter=parameter.name;
       input.required=parameter.default===null;
       if(input.tagName==='SELECT') {
         const choices=parameter.name==='node_id'?state.session.nodes:parameter.choices;
-        input.replaceChildren(...choices.map(value=>new Option(parameter.name==='period'?({today:'今天',week:'本周'}[value] || value):value,value)));
+        const explicit=parameter.default===null && parameter.name!=='node_id';
+        input.replaceChildren(...(explicit?[new Option('请选择','')]:[]),...choices.map(value=>new Option(parameter.choice_labels?.[value] || (parameter.name==='period'?({today:'今天',week:'本周'}[value] || value):value),value)));
         if(!choices.length)input.append(new Option('没有可用选项',''));
         const preferred=previous[parameter.name] || parameter.default;
         if(preferred && choices.includes(preferred))input.value=preferred;
-      } else {input.type='text';input.maxLength=parameter.max_length;input.value=previous[parameter.name] || parameter.default || '';}
+      } else {input.type=parameter.input_type || 'text';input.maxLength=parameter.max_length;input.value=previous[parameter.name] || parameter.default || '';}
       label.append(input);$('workspace-parameters').append(label);
     }
   }
@@ -1328,7 +1331,7 @@
     });
     return card;
   }
-  async function refreshPersonalWorkspace({refreshCatalog=false}={}) {
+  async function refreshPersonalWorkspace({refreshCatalog=false,generateReminder=false}={}) {
     if(refreshCatalog)workspaceCatalog=null;
     if(!state.session?.workspace_overview_available || $('workspace-detail').hidden)return;
     const epoch=state.epoch, version=++workspaceVersion;
@@ -1350,6 +1353,7 @@
       }
       const selected=selectedWorkflow();
       if(!selected){$('workspace-status').textContent='当前没有可用的快捷查询。';return;}
+      if(selected.manifest.permissions.includes('nova.reminders.create_preview') && !generateReminder){$('workspace-status').textContent='填写后点击“生成提醒建议”，再核对并保存。';return;}
       const inputs=Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]'));
       if(inputs.some(input=>input.required && !input.value)){$('workspace-status').textContent='请填写必填项并选择可用选项。';return;}
       const parameters=Object.fromEntries(inputs.filter(input=>input.value).map(input=>[input.dataset.workflowParameter,input.value]));
@@ -1361,6 +1365,7 @@
     } catch(error) {
       if(current()) {
         if(error.status===409){workspaceCatalog=null;$('workspace-status').textContent='快捷查询已更新，请再次查询以读取新版本。';}
+        else if(error.status===422)$('workspace-status').textContent=({PLUGIN_TIME_INVALID:'请核对截止日期、时区和提前天数。提醒应至少晚两分钟，且截止在一年内；夏令时跳变或重叠的时刻请调整后重试。',PLUGIN_INPUT_INVALID:'请核对必填项和选项。',REMINDER_TIME_INVALID:'提醒应至少晚一分钟，且在 366 天以内。'})[error.code] || '请核对填写的内容和时间。';
         else $('workspace-status').textContent=error.status===401?'登录已过期，请重新登录。':'暂时无法读取，请刷新重试。';
       }
     } finally {
@@ -1375,7 +1380,7 @@
     if(open)refreshPersonalWorkspace();
     else {workspaceVersion++;$('workspace-refresh').disabled=false;$('workspace-facts').setAttribute('aria-busy','false');}
   });
-  $('workspace-filters').addEventListener('submit',event=>{event.preventDefault();refreshPersonalWorkspace({refreshCatalog:true});});
+  $('workspace-filters').addEventListener('submit',event=>{event.preventDefault();refreshPersonalWorkspace({refreshCatalog:true,generateReminder:true});});
   $('workspace-workflow').addEventListener('change',()=>{workflowFields();refreshPersonalWorkspace();});
   $('workspace-parameters').addEventListener('change',refreshPersonalWorkspace);
   const shortDate=value=>value.slice(5).replace('-','/');

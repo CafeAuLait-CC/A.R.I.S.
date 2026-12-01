@@ -4,6 +4,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from aris.intelligence.functional import FunctionalReadRuntime, RoleId, ToolName
+from aris.plugins.conference_workflow import conference_deadline_manifest
 from aris.plugins.host import ReadWorkflowHost
 from aris.plugins.manifest import ReadWorkflowManifest
 
@@ -106,6 +107,7 @@ def built_in_manifests() -> tuple[ReadWorkflowManifest, ...]:
                 "max_calls": 1,
             }
         ),
+        conference_deadline_manifest(),
     )
 
 
@@ -119,7 +121,7 @@ def build_builtin_host(
     roles: tuple[RoleId, ...] = ("vega", "lyra", "nova")
     available = {tool.name for role in roles for tool in runtime.manifest(role).tools}
     for manifest in built_in_manifests():
-        if manifest.plugin_id == "plugin.aris.quick_reminder" and not include_reminders:
+        if "nova.reminders.create_preview" in manifest.permissions and not include_reminders:
             continue
         if set(manifest.permissions) <= available:
             host.install(manifest, approved_permissions=frozenset(manifest.permissions))

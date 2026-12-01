@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import re
+from string import Formatter
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, JsonValue, model_validator
@@ -37,6 +39,12 @@ class WorkflowParameter(AccessContract):
     max_length: int = Field(default=128, ge=1, le=128, strict=True)
     choices: tuple[str, ...] = Field(default=(), max_length=16)
     default: str | None = Field(default=None, max_length=128)
+    input_type: Literal["text", "datetime-local"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    choice_labels: dict[str, str] = Field(
+        default_factory=dict, max_length=16, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def bounded_values(self) -> "WorkflowParameter":
@@ -44,6 +52,12 @@ class WorkflowParameter(AccessContract):
             raise ValueError("Workflow parameters cannot supply identity or credentials")
         if any(not value or len(value) > self.max_length for value in self.choices):
             raise ValueError("Workflow choices exceed the parameter budget")
+        if set(self.choice_labels) - set(self.choices) or any(
+            not label or len(label) > 96 for label in self.choice_labels.values()
+        ):
+            raise ValueError("Workflow labels must describe its declared choices")
+        if self.input_type == "datetime-local" and self.choices:
+            raise ValueError("Local date inputs cannot declare enumerated choices")
         if self.default is not None and (
             not self.default
             or len(self.default) > self.max_length
@@ -68,9 +82,51 @@ class AfterMinutesArgument(AccessContract):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
 
 
+class BeforeDeadlineArgument(AccessContract):
+    source: Literal["before_deadline"]
+    deadline: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    timezone: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    days_before: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+
+
+class TextTemplateArgument(AccessContract):
+    source: Literal["text_template"]
+    template: str = Field(min_length=1, max_length=512, repr=False)
+
+    @property
+    def parameter_names(self) -> frozenset[str]:
+        return frozenset(
+            name for _, name, _, _ in Formatter().parse(self.template) if name is not None
+        )
+
+    @model_validator(mode="after")
+    def plain_parameters_only(self) -> "TextTemplateArgument":
+        for _, name, specification, conversion in Formatter().parse(self.template):
+            if name is not None and (
+                not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name) or specification or conversion
+            ):
+                raise ValueError("Templates may only substitute plain declared parameters")
+        return self
+
+
 Argument = Annotated[
-    ConstantArgument | ParameterArgument | AfterMinutesArgument, Field(discriminator="source")
+    ConstantArgument
+    | ParameterArgument
+    | AfterMinutesArgument
+    | BeforeDeadlineArgument
+    | TextTemplateArgument,
+    Field(discriminator="source"),
 ]
+
+
+def argument_parameters(value: Argument) -> frozenset[str]:
+    if isinstance(value, ConstantArgument):
+        return frozenset()
+    if isinstance(value, TextTemplateArgument):
+        return value.parameter_names
+    if isinstance(value, BeforeDeadlineArgument):
+        return frozenset((value.deadline, value.timezone, value.days_before))
+    return frozenset((value.name,))
 
 
 class WorkflowStep(AccessContract):
@@ -84,11 +140,17 @@ class WorkflowStep(AccessContract):
         if any(key in RESERVED for key in self.arguments):
             raise ValueError("Workflow arguments cannot override the gateway identity")
         if any(
-            isinstance(value, AfterMinutesArgument)
+            isinstance(value, AfterMinutesArgument | BeforeDeadlineArgument)
             and (self.capability != "nova.reminders.create_preview" or key != "due_at")
             for key, value in self.arguments.items()
         ):
             raise ValueError("Relative time is only available for a reminder creation preview")
+        if any(
+            isinstance(value, TextTemplateArgument)
+            and (self.capability != "nova.reminders.create_preview" or key != "text")
+            for key, value in self.arguments.items()
+        ):
+            raise ValueError("Text templates are only available for reminder creation previews")
         return self
 
 
@@ -125,7 +187,7 @@ class ReadWorkflowManifest(AccessContract):
         }:
             raise ValueError("Workflow entry and permissions must match its declared steps")
         if any(
-            isinstance(value, ParameterArgument | AfterMinutesArgument) and value.name not in names
+            argument_parameters(value) - names
             for step in self.steps
             for value in step.arguments.values()
         ):
@@ -167,6 +229,10 @@ class ReadWorkflowManifest(AccessContract):
                 value["enum"] = list(item.choices)
             if item.default is not None:
                 value["default"] = item.default
+            if item.input_type is not None:
+                value["x-aris-input"] = item.input_type
+            if item.choice_labels:
+                value["x-aris-choice-labels"] = dict(item.choice_labels)
             properties[item.name] = value
         return {
             "type": "object",

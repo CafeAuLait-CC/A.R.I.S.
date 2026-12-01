@@ -1,10 +1,12 @@
 import json
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
 from aris.core.contracts import DomainError
+from aris.interfaces.members.workflows import workflow_read
 from aris.plugins.host import ReadWorkflowHost, RunReadWorkflow
 from aris.plugins.manifest import ReadWorkflowManifest, parse_manifest
 from tests.test_read_task_plan import ACTOR, Output, runtime
@@ -138,6 +140,29 @@ def test_registration_requires_explicit_permissions_and_precise_replacement_and_
     with pytest.raises(DomainError) as removed:
         host.execute(ACTOR, request)
     assert removed.value.code == "NOT_FOUND"
+    builtins = tuple(
+        definition(
+            plugin_id=f"plugin.fixture.builtin{index}",
+            provided_tools=[f"plugin.fixture.builtin{index}.run"],
+        )
+        for index in range(4)
+    )
+    for manifest in builtins:
+        host.install(manifest, approved_permissions=frozenset(manifest.permissions))
+    custom = tuple(
+        definition(
+            plugin_id=f"plugin.fixture.custom{index}",
+            provided_tools=[f"plugin.fixture.custom{index}.run"],
+        )
+        for index in range(30)
+    )
+    registry = SimpleNamespace(
+        active=lambda actor: tuple(SimpleNamespace(manifest=item) for item in custom)
+    )
+    combined = workflow_read(host, ACTOR, {"intent": "read_workflow_catalog"}, registry=registry)
+    assert {item.manifest.plugin_id for item in combined.workflows} == {
+        item.plugin_id for item in (*builtins, *custom)
+    }
 
 
 def test_workflows_use_current_actor_and_recheck_authority_for_each_run():

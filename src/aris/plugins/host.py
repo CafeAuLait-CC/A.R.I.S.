@@ -1,8 +1,7 @@
 """Explicitly approved read workflows borrow only authenticated role capabilities."""
 
-import re
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from threading import Event, RLock
 from time import monotonic
 from typing import Literal, cast
@@ -14,11 +13,9 @@ from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.intelligence.functional import TOOL_ROLES, FunctionalReadRuntime, ReadToolCall, ToolName
 from aris.intelligence.read_plan import ReadPlan, ReadTask, ReadTaskResult, execute_read_plan
+from aris.plugins.argument_resolution import resolve_argument
 from aris.plugins.handoff_schemas import WorkflowReminderProposal
 from aris.plugins.manifest import (
-    AfterMinutesArgument,
-    Argument,
-    ConstantArgument,
     ReadWorkflowManifest,
     canonical,
 )
@@ -31,7 +28,7 @@ class WorkflowDescription(AccessContract):
 
 
 class WorkflowCatalog(AccessContract):
-    workflows: tuple[WorkflowDescription, ...] = Field(max_length=32)
+    workflows: tuple[WorkflowDescription, ...] = Field(max_length=64)
 
 
 class RunReadWorkflow(AccessContract):
@@ -171,21 +168,15 @@ class ReadWorkflowHost:
             values[item.name] = value
         prepared_at = self.clock()
 
-        def resolve(argument: Argument) -> JsonValue:
-            if isinstance(argument, ConstantArgument):
-                return argument.value
-            value = values[argument.name]
-            if not isinstance(argument, AfterMinutesArgument):
-                return value
-            if not re.fullmatch(r"[1-9][0-9]{0,4}", value) or not 2 <= int(value) <= 10080:
-                raise DomainError(
-                    "PLUGIN_INPUT_INVALID",
-                    "Choose a reminder delay of two minutes to seven days",
-                    422,
-                )
-            if prepared_at.utcoffset() is None:
-                raise ValueError("Workflow relative time requires an aware host clock")
-            return (prepared_at.astimezone(UTC) + timedelta(minutes=int(value))).isoformat()
+        display = {
+            p.name: p.choice_labels.get(
+                values[p.name],
+                values[p.name].replace("T", " ")
+                if p.input_type == "datetime-local"
+                else values[p.name],
+            )
+            for p in manifest.parameters
+        }
 
         plan = ReadPlan(
             tasks=tuple(
@@ -194,7 +185,10 @@ class ReadWorkflowHost:
                     role_id=TOOL_ROLES[cast(ToolName, step.capability)],
                     call=ReadToolCall(
                         name=step.capability,
-                        arguments={key: resolve(value) for key, value in step.arguments.items()},
+                        arguments={
+                            key: resolve_argument(value, values, display, prepared_at)
+                            for key, value in step.arguments.items()
+                        },
                     ),
                     depends_on=step.depends_on,
                 )

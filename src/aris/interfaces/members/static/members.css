@@ -436,6 +436,7 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 @media (max-width: 625px) {
   .workspace-filters { flex-wrap: wrap; }
   .workspace-filters label { flex: 1; min-width: 110px; }
+  .workflow-parameters label.workflow-datetime { flex-basis: 100%; }
   .login-panel { grid-template-columns: minmax(0, 1fr); }
   .auth-art { display: none; }
   .auth-main { padding-block: 22px; }
