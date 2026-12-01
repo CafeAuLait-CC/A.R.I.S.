@@ -98,7 +98,7 @@
       </div>
     </section>
     <section id="extensions-panel" aria-labelledby="extensions-title" hidden>
-      <header class="workbench-page-heading members-heading"><div><h1 id="extensions-title">扩展</h1><p>管理团队可用的只读快捷查询。</p></div><button id="extensions-refresh" type="button" class="quiet">刷新</button></header>
+      <header class="workbench-page-heading members-heading"><div><h1 id="extensions-title">扩展</h1><p>管理团队可用的快捷查询、提醒与预约建议。</p></div><button id="extensions-refresh" type="button" class="quiet">刷新</button></header>
       <p id="extensions-message" class="notice" role="status" aria-live="polite" hidden></p>
       <div class="extensions-grid">
         <aside class="panel"><div class="policy-section-heading"><h2>已安装的扩展</h2><button id="extensions-new" type="button" class="quiet">添加扩展</button></div><label class="check"><input id="extensions-removed" type="checkbox">显示已移除</label><div id="extensions-list"></div></aside>
@@ -106,22 +106,24 @@
           <section id="extensions-editor" class="panel" hidden>
             <h2 id="extensions-editor-title">添加扩展</h2><p id="extensions-current" class="muted small"></p>
             <form id="extensions-form" autocomplete="off">
-              <label for="extensions-mode">配置方式<select id="extensions-mode"><option value="form">常用查询表单</option><option value="json">高级 JSON</option></select></label>
+              <label for="extensions-mode">配置方式<select id="extensions-mode"><option value="form">常用表单</option><option value="json">高级 JSON</option></select></label>
               <div id="extensions-builder" class="extension-builder">
+                <label for="extensions-kind">模板类型<select id="extensions-kind"><option value="query">查询</option><option value="reminder">快速提醒</option><option value="conference">会议截稿提醒</option><option value="booking">预约 GPU</option></select></label>
                 <div class="extension-fields"><label for="extensions-name">名称<input id="extensions-name" maxlength="96" required></label><label for="extensions-id">扩展标识<input id="extensions-id" maxlength="87" placeholder="plugin.custom.overview" pattern="plugin\.[a-z][a-z0-9_.-]{0,79}" required></label><label for="extensions-version">版本<input id="extensions-version" maxlength="14" placeholder="1.0.0" pattern="(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})" required></label></div>
                 <label for="extensions-description">说明<textarea id="extensions-description" rows="2" maxlength="1024" required></textarea></label>
-                <fieldset class="extension-queries"><legend>包含的查询</legend><label class="check"><input id="extensions-query-hardware" type="checkbox" checked>GPU 状态</label><label class="check"><input id="extensions-query-usage" type="checkbox">本人用量</label><label class="check"><input id="extensions-query-reservations" type="checkbox">本人预约</label></fieldset>
-                <p class="muted small">查询参数由成员使用时填写，仅查看本人有权读取的信息。</p>
+                <fieldset id="extensions-query-fields" class="extension-queries"><legend>包含的查询</legend><label class="check"><input id="extensions-query-hardware" type="checkbox" checked>GPU 状态</label><label class="check"><input id="extensions-query-usage" type="checkbox">本人用量</label><label class="check"><input id="extensions-query-reservations" type="checkbox">本人预约</label></fieldset>
+                <div id="extensions-defaults" class="extension-fields" hidden></div>
+                <p id="extensions-kind-note" class="muted small">参数由成员使用时填写，仅使用本人有权读取的信息。</p>
               </div>
               <label id="extensions-json-field" for="extensions-json" hidden>JSON 清单<textarea id="extensions-json" class="extensions-json" rows="16" maxlength="16384" spellcheck="false" disabled></textarea></label>
               <p class="muted small">最多 16 KB。更新清单内容时，请提高版本号。</p>
               <label class="check"><input id="extensions-enabled" type="checkbox" checked>启用此扩展</label>
-              <div class="dialog-actions"><button id="extensions-template" type="button" class="quiet">使用 GPU 状态模板</button><button type="submit">保存更改</button></div>
+              <div class="dialog-actions"><button id="extensions-template" type="button" class="quiet">填入示例</button><button type="submit">保存更改</button></div>
             </form>
             <div id="extensions-state" class="dialog-actions" hidden><button id="extensions-enable" type="button" class="quiet" hidden>启用</button><button id="extensions-disable" type="button" class="quiet" hidden>停用</button><button id="extensions-remove" type="button" class="quiet danger" hidden>移除</button></div>
             <details id="extensions-history" hidden><summary>变更记录</summary><div id="extensions-history-content"></div><button id="extensions-history-more" type="button" class="quiet" hidden>更早记录</button></details>
           </section>
-          <details class="panel"><summary>内置快捷查询</summary><div id="extensions-builtins"></div></details>
+          <details class="panel"><summary>内置模板</summary><div id="extensions-builtins"></div></details>
         </div>
       </div>
     </section>
