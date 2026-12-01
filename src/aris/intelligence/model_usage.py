@@ -9,11 +9,15 @@ from aris.intelligence.model_schemas import ModelContract, ModelResult
 
 
 class ModelBudget(ModelContract):
-    daily_limit_usd: Decimal = Field(default=Decimal(0), ge=0, max_digits=12, decimal_places=6)
+    daily_limit_usd: Decimal = Field(default=Decimal(0), ge=0, max_digits=13, decimal_places=6)
+    daily_limit_tokens: int = Field(
+        default=0, ge=0, le=1_000_000_000_000, strict=True, exclude_if=lambda value: value == 0
+    )
+    timezone: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def unlimited(self) -> bool:
-        return self.daily_limit_usd == 0
+        return self.daily_limit_usd == self.daily_limit_tokens == 0
 
 
 class ModelUsageTotals(ModelContract):

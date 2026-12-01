@@ -358,6 +358,11 @@ class ModelRepository:
             )
         return totals, in_progress, tuple(groups), len(results) > 128
 
+    def workspace_period_usage(
+        self, start: datetime, end: datetime
+    ) -> tuple[ModelUsageTotals, int]:
+        return self._usage_totals(self.session.execute(self._usage_query(None, start, end)).one())
+
     def interrupt_previous_runs(self, host_id: str, now: datetime) -> int:
         host_runs = select(ModelRunRow.id).where(
             *self._namespace(ModelRunRow),

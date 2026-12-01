@@ -22,6 +22,23 @@ from sqlalchemy.orm import Mapped, mapped_column
 from aris.core.db import Base
 
 
+class ModelWorkspaceBudgetRow(Base):
+    __tablename__ = "model_workspace_budgets"
+    __table_args__ = (
+        CheckConstraint("version>0", name="ck_model_workspace_budget_version"),
+        CheckConstraint(
+            "length(settings)>0 AND length(settings)<=1024",
+            name="ck_model_workspace_budget_settings",
+        ),
+    )
+    identity_provider: Mapped[str] = mapped_column(String(64), primary_key=True)
+    identity_namespace: Mapped[str] = mapped_column(String(128), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    settings: Mapped[str] = mapped_column(Text)
+    updated_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ModelConnectionRow(Base):
     __tablename__ = "model_connections"
     __table_args__ = (
@@ -186,6 +203,7 @@ class ModelInvocationRow(Base):
             name="ck_model_invocation_report",
         ),
         Index("ix_model_invocations_owner_time", "owner_id", "started_at"),
+        Index("ix_model_invocations_time", "started_at", "run_id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("model_runs.id"))

@@ -61,6 +61,16 @@ from aris.intelligence.model_workspace_schemas import (
     SavePersonalChatGPT,
 )
 from aris.intelligence.oidc import OAuthUnavailable
+from aris.intelligence.workspace_budget import (
+    daily_budget_summary,
+    daily_budget_view,
+    require_daily_budget,
+)
+from aris.intelligence.workspace_budget_repo import WorkspaceBudgetRepository
+from aris.intelligence.workspace_budget_schemas import (
+    SaveWorkspaceDailyBudget,
+    WorkspaceDailyBudgetView,
+)
 
 
 def fingerprint(value: str) -> str:
@@ -159,6 +169,7 @@ class ModelWorkspaceService:
             view = ModelWorkspaceView(
                 connections=tuple(self.connection_view(row, owner, admin) for row in rows),
                 can_manage_shared=admin,
+                budget=daily_budget_summary(db, self.namespace),
                 active_run=self.run_view(active) if active is not None else None,
                 recent_runs=tuple(
                     ModelRunSummary(
@@ -184,6 +195,45 @@ class ModelWorkspaceService:
         with self.sessions() as db:
             transaction_budget(db, 100, 1500, 6000)
             return self.actor(db, actor)
+
+    def daily_budget(self, actor: ExternalCommandActor) -> WorkspaceDailyBudgetView:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            self.actor(db, actor)
+            return daily_budget_view(db, self.namespace, self.clock(), admin=self._admin(db, actor))
+
+    def save_daily_budget(
+        self, actor: ExternalCommandActor, request: SaveWorkspaceDailyBudget
+    ) -> WorkspaceDailyBudgetView:
+        request = SaveWorkspaceDailyBudget.model_validate(request.model_dump())
+        try:
+            with self.sessions.begin() as db:
+                transaction_budget(db, 100, 1500, 6000)
+                owner = self.actor(db, actor, admin=True)
+                repo = WorkspaceBudgetRepository(db, self.namespace)
+                repo.lock()
+                now = self.clock()
+                repo.save(request, owner, now)
+                if self.actor(db, actor, admin=True) != owner:
+                    raise DomainError("PERMISSION_DENIED", "Model administrator changed", 403)
+                db.add(
+                    AuditEntry(
+                        id=str(uuid4()),
+                        actor=str(owner),
+                        action="model.daily_budget_saved",
+                        target=self.namespace.model_dump_json(),
+                        request_id=actor.request_id,
+                        recorded_at=now,
+                        changes={
+                            "version": request.expected_version + 1,
+                            "settings": request.settings.model_dump(mode="json"),
+                        },
+                    )
+                )
+                db.flush()
+                return daily_budget_view(db, self.namespace, now, admin=True)
+        except IntegrityError:
+            raise DomainError("CONFLICT", "Daily model budget changed; reload it", 409) from None
 
     def personal_chatgpt_id(self, owner: UUID) -> UUID:
         return uuid5(
@@ -671,6 +721,7 @@ class ModelWorkspaceService:
                         "MODEL_CONNECTION_CHANGED", "The selected model connection changed", 409
                     )
                 now = self.clock()
+                require_daily_budget(db, self.namespace, now)
                 if request.conversation_id is None:
                     limits = request.dialogue_limits
                     if (
@@ -821,6 +872,7 @@ class ModelWorkspaceService:
                 scope="workspace" if workspace else "own",
                 totals=totals,
                 in_progress=in_progress,
+                budget=daily_budget_summary(db, self.namespace),
             )
 
     def claim(self, actor: ExternalCommandActor, run_id: UUID) -> ModelExecution:
@@ -890,6 +942,8 @@ class ModelWorkspaceService:
             if connection.version != run.connection_version:
                 raise DomainError("CONFLICT", "Model connection changed during the request", 409)
             config = ModelConnection.model_validate_json(connection.configuration)
+            if ordinal == 1:
+                require_daily_budget(db, self.namespace, self.clock())
             row = ModelInvocationRow(
                 id=str(uuid4()),
                 run_id=run.id,

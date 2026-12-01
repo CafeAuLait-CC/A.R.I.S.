@@ -26,6 +26,10 @@ from aris.intelligence.functional import FunctionalReadRuntime
 from aris.intelligence.model_executor import ModelExecutor
 from aris.intelligence.model_records import ModelRunRow
 from aris.intelligence.model_transport import ModelTransport
+from aris.intelligence.workspace_budget_schemas import (
+    SaveWorkspaceDailyBudget,
+    WorkspaceDailyBudget,
+)
 from aris.interfaces.members.models import ModelPortal
 from aris.interfaces.slack.assistant import SlackAssistant
 from aris.interfaces.slack.assistant_contracts import BRIDGE_PREFIX
@@ -183,6 +187,17 @@ def test_direct_conversation_replays_only_own_text_and_controls_start_new_contex
         assert binding(s, "42.000001").conversation_id != binding(s).conversation_id
         with s.m.manager.sessions() as db:
             assert db.scalar(select(func.count()).select_from(ModelRunRow)) == 4
+        s.m.service.save_daily_budget(
+            s.m.actor,
+            SaveWorkspaceDailyBudget(
+                expected_version=0, settings=WorkspaceDailyBudget(daily_limit_tokens=1)
+            ),
+        )
+        assert receive(s, 5, "A question after the daily threshold")
+        await drain(s)
+        assert len(s.calls) == 4 and len(s.posts[-1]["blocks"]) == 1
+        assert "今日 Token 已达到阈值" in s.posts[-1]["text"]
+        assert "actions" not in json.dumps(s.posts[-1])
 
     asyncio.run(exercise(models, run))
 

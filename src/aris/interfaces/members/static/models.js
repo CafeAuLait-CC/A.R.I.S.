@@ -11,9 +11,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   const active = value => value && ['pending', 'running'].includes(value.state);
   const call = body => request(endpoint, body, 'POST', null, media);
   const usage = window.ARISModelUsage({$,call,session});
+  const dailyBudget = window.ARISDailyModelBudget({$,call,session,held});
   const conversationUsage = window.ARISConversationUsage({$,call,session});
   const chatgpt = window.ARISChatGPT({ $, call, session, reload: () => open() });
   const current = epoch => epoch === session().epoch && Boolean(session().session);
+  const dailyErrors={MODEL_DAILY_TOKEN_LIMIT:'工作区今日 Token 已达到阈值，请下一自然日再试或联系管理员。',MODEL_DAILY_COST_LIMIT:'工作区今日估算费用已达到阈值，请下一自然日再试或联系管理员。',MODEL_DAILY_USAGE_UNVERIFIED:'今日部分 Token 用量缺报，暂时无法核对预算，请联系管理员。',MODEL_DAILY_COST_UNVERIFIED:'今日部分费用未知，暂时无法核对预算，请联系管理员。'};
   const element = (tag, text, css) => {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -33,6 +35,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     return Boolean($('models-model-change-confirm').checked && target && saved && target.enabled && (target.owned || target.shared) && saved.id === target.id && saved.version === target.version);
   }
   function controls() {
+    dailyBudget.controls();
     $('models-send').disabled = busy || active(run) || !canContinue || !connections.some(item => item.enabled) || !modelChangeConfirmed();
     $('models-connection').disabled = busy || active(run) || Boolean(conversation) || Boolean(branchDraft && !branchDraft.changeModel) || Boolean(branchDraft?.changeModel && pendingAsk);
     $('models-model-change-confirm').disabled = busy || active(run) || Boolean(pendingAsk);
@@ -57,6 +60,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function clearTimer() { clearTimeout(timer); timer = null; }
   function clear() {
     usage.clear();
+    dailyBudget.clear();
     conversationUsage.clear();
     version++; visible = false; busy = saving = false; run = null; connections = [];
     editId = null; proposed = null; pendingAsk = null; branchDraft = null; recent = []; clearTimer(); chatgpt.clear();
@@ -109,6 +113,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     renderModelChoices();
     $('models-settings').hidden = !value.can_manage_shared;
     usage.configure(value.can_manage_shared);
+    dailyBudget.configure(value.can_manage_shared);
     const editable = connections.filter(item => item.editable && item.protocol !== 'chatgpt_responses');
     $('models-edit').replaceChildren(new Option('新增连接', ''), ...editable.map(item => new Option(item.label, item.id)));
     if (!editId || !connections.some(item => item.id === editId)) configureConnection();
@@ -257,7 +262,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       const answer = element('div', undefined, 'model-answer-text');
       if (item.answer_html !== undefined) answer.innerHTML = item.answer_html;
       else answer.textContent = item.answer;
-      if (!item.answer) answer.textContent = active(item) ? '正在思考…' : item.state === 'cancelled' ? '已停止回答。' : '这次回答未完成。可继续提问。';
+      if (!item.answer) answer.textContent = active(item) ? '正在思考…' : dailyErrors[item.error_code] || (item.state === 'cancelled' ? '已停止回答。' : '这次回答未完成。可继续提问。');
       node.append(answer);
       appendSources(node, item);
       appendSuggestions(node, item);
@@ -435,6 +440,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       else if (!run && !branchDraft && recent.length) await readHistory(recent[0].id, true);
       else renderThread();
       await refreshUsage();
+      await dailyBudget.refreshVisible();
       if (current(epoch) && token === version) message(active(run) ? '正在思考…' : '', false, active(run));
     } finally { if (current(epoch) && token === version) { busy = false; controls(); } }
   }
@@ -445,6 +451,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       invalid_request: '提供方不支持当前模型名称或协议参数，请检查模型连接。',
       timeout: '回答超时，已停止等待。', process_restarted: '服务重启中断了这次回答，可以重新提问。',
       output_limit: '回答超过大小限制，请缩小问题范围。', cancelled: '已停止回答。' };
+    Object.assign(errors,dailyErrors);
     $('models-answer').hidden = Boolean(run.conversation_id) || active(run) || !run.answer;
     if (run.conversation_id) acceptTurn(run);
     if (run.answer_html !== undefined) $('models-answer-text').innerHTML = run.answer_html;
@@ -469,7 +476,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       run = value; renderRun();
       if (active(run)) schedule(); else {
         if (!run.conversation_id) recent = [{ id: run.id, prompt_excerpt: run.prompt.slice(0,160), state:run.state }, ...recent.filter(item => item.id !== run.id)].slice(0,20);
-        renderHistory(); await refreshDialogue(); await refreshUsage();
+        renderHistory(); await refreshDialogue(); await refreshUsage(); await dailyBudget.refreshVisible();
       }
     } catch (error) { if (current(epoch)) message('暂时无法读取回答状态；刷新连接与用量后可继续查看。', true); }
   }
@@ -633,5 +640,5 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } catch (error) { if (current(epoch)) { $('models-confirm').close(); message(error.name === 'AbortError' ? '保存结果尚未确认，请刷新连接后查看。' : error.message, true); } }
     finally { delete body.credential; if (current(epoch)) { saving = false; controls(); } }
   });
-  return { clear, open, controls, present() { visible = true; schedule(); chatgpt.present(); }, leave() { visible = false; clearTimer(); conversationUsage.pause(); chatgpt.leave(); } };
+  return { clear, open, controls, present() { visible = true; schedule(); chatgpt.present(); }, leave() { visible = false; clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
 };

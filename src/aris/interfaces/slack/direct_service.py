@@ -18,6 +18,7 @@ from aris.core.notifications.schemas import NotificationDeliveryError, Transport
 from aris.core.time import utc
 from aris.intelligence.model_service import ModelWorkspaceService
 from aris.intelligence.model_workspace_schemas import AskModel, ModelConnectionView, ModelRunView
+from aris.intelligence.workspace_budget import daily_budget_error_text
 from aris.interfaces.slack.direct_contracts import DirectControl, DirectMessage
 from aris.interfaces.slack.direct_models import DirectConversation, DirectInput, DirectOutput
 from aris.interfaces.slack.direct_repo import DirectRepository
@@ -286,9 +287,18 @@ class DirectService:
         choices: tuple[ModelConnectionView, ...] = (),
         run: ModelRunView | None = None,
         label: str = "",
+        answer_only: bool = False,
     ) -> None:
         body = encode(
-            reply_body(binding, text, self.portal_url, choices=choices, run=run, model_label=label)
+            reply_body(
+                binding,
+                text,
+                self.portal_url,
+                choices=choices,
+                run=run,
+                model_label=label,
+                answer_only=answer_only,
+            )
         )
         # A stable input/kind identity is committed before any outbound request.
         repo.add(
@@ -525,7 +535,8 @@ class DirectService:
             text = (
                 run.answer
                 if run.state == "completed"
-                else {
+                else daily_budget_error_text(run.error_code)
+                or {
                     "cancelled": "This answer was stopped. You can send another question.",
                     "interrupted": (
                         "This answer was interrupted by a service restart. "
@@ -562,7 +573,10 @@ class DirectService:
                     "Another answer is running. Wait for it to finish or stop it "
                     "in the portal, then send this question again."
                 )
-            self._reply(repo, item, binding, message)
+            budget_message = daily_budget_error_text(error.code)
+            self._reply(
+                repo, item, binding, budget_message or message, answer_only=bool(budget_message)
+            )
 
     def claim_delivery(self) -> DirectDelivery | None:
         with self.transaction() as repo:

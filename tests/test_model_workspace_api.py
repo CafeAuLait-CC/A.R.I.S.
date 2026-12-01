@@ -137,6 +137,13 @@ def test_model_member_cannot_manage_keys_or_read_workspace_usage(model_app):
     )
     assert saved.status_code == 200 and "private-fixture-provider-key" not in saved.text
     assert saved.json()["pricing"]["input_usd_per_million"] == "2"
+    budget = client.post(
+        "/internal/members/general",
+        headers=headers,
+        json={"action": "save_daily_budget", "request": {"expected_version": 0, "settings": {}}},
+    )
+    assert budget.status_code == 200 and budget.json()["version"] == 1
+    assert "totals" in budget.json()
     headers = login(client, MEMBER_TOKEN)
     response = client.post(
         "/internal/members/general", headers=headers, json={"action": "connections"}
@@ -145,6 +152,22 @@ def test_model_member_cannot_manage_keys_or_read_workspace_usage(model_app):
     assert response.json()["connections"][0]["configuration"] is None
     assert "pricing" not in response.json()["connections"][0]
     assert save(client, headers).status_code == 403
+    budget = client.post(
+        "/internal/members/general", headers=headers, json={"action": "daily_budget"}
+    )
+    assert budget.status_code == 200 and not budget.json()["can_manage"]
+    assert "totals" not in budget.json() and "in_progress" not in budget.json()
+    assert (
+        client.post(
+            "/internal/members/general",
+            headers=headers,
+            json={
+                "action": "save_daily_budget",
+                "request": {"expected_version": 1, "settings": {}},
+            },
+        ).status_code
+        == 403
+    )
     for action in ("usage", "usage_export"):
         response = client.post(
             "/internal/members/general",

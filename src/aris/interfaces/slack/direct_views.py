@@ -32,6 +32,7 @@ def reply_body(
     model_label: str = "",
     choices: tuple[ModelConnectionView, ...] = (),
     run: ModelRunView | None = None,
+    answer_only: bool = False,
 ) -> dict[str, Any]:
     origin = urlsplit(portal_url)
     if origin.scheme not in {"http", "https"} or not origin.netloc:
@@ -65,7 +66,7 @@ def reply_body(
                 ],
             }
         )
-    if run is None:
+    if run is None and not answer_only:
         mode = "Resource assistant" if binding.purpose == "resources" else "General conversation"
         label = (model_label + " · " if model_label else "") + mode
         blocks.append(

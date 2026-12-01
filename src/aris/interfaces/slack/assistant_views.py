@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from aris.intelligence.conversation_purpose import PURPOSE_LABELS
 from aris.intelligence.model_evidence import ConversationPurpose
 from aris.intelligence.model_workspace_schemas import ModelConnectionView, ModelRunView
+from aris.intelligence.workspace_budget import daily_budget_error_text
 from aris.interfaces.slack.assistant_contracts import (
     FORM_CALLBACK,
     RESULT_CALLBACK,
@@ -143,7 +144,8 @@ def result_view(run: ModelRunView, portal_url: str, *, can_continue: bool) -> di
     answer = (
         run.answer
         if run.state == "completed"
-        else {
+        else daily_budget_error_text(run.error_code)
+        or {
             "cancelled": "The answer was stopped. You can ask again when ready.",
             "interrupted": "The answer was interrupted. It was not automatically sent again.",
             "failed": "This answer could not be completed. Check your connection or try again.",

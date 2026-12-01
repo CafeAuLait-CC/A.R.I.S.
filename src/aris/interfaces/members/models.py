@@ -24,6 +24,7 @@ from aris.intelligence.model_workspace_schemas import (
     SavePersonalChatGPT,
 )
 from aris.intelligence.oidc import OAuthUnavailable
+from aris.intelligence.workspace_budget_schemas import SaveWorkspaceDailyBudget
 from aris.interfaces.members.model_proposals import recheck_proposal
 from aris.interfaces.members.model_reminder_proposals import recheck_reminder
 from aris.interfaces.members.model_rendering import render_conversation, render_model_run
@@ -39,6 +40,15 @@ class ReadConnections(ModelContract):
 class SaveConnection(ModelContract):
     action: Literal["save_connection"]
     request: SaveModelConnection
+
+
+class ReadDailyBudget(ModelContract):
+    action: Literal["daily_budget"]
+
+
+class SaveDailyBudget(ModelContract):
+    action: Literal["save_daily_budget"]
+    request: SaveWorkspaceDailyBudget
 
 
 class ReadModelUsage(ModelContract):
@@ -120,6 +130,8 @@ class ChatGPTSelect(ModelContract):
 type ModelInput = Annotated[
     ReadConnections
     | SaveConnection
+    | ReadDailyBudget
+    | SaveDailyBudget
     | ReadModelUsage
     | Ask
     | ReadRun
@@ -174,6 +186,10 @@ class ModelPortal:
             result = await asyncio.to_thread(self.service.workspace, actor)
         elif isinstance(query, SaveConnection):
             result = await asyncio.to_thread(self.service.save_connection, actor, query.request)
+        elif isinstance(query, ReadDailyBudget):
+            result = await asyncio.to_thread(self.service.daily_budget, actor)
+        elif isinstance(query, SaveDailyBudget):
+            result = await asyncio.to_thread(self.service.save_daily_budget, actor, query.request)
         elif isinstance(query, ReadModelUsage):
             result = await asyncio.to_thread(
                 self.service.usage,
