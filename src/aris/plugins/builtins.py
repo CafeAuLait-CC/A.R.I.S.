@@ -17,6 +17,8 @@ WORKFLOW_CAPABILITIES: frozenset[ToolName] = frozenset(
         "nova.reminders.create_preview",
         "nova.reservations.choices",
         "nova.reservations.create_preview",
+        "nova.quota.mine",
+        "nova.reminders.mine",
     }
 )
 
@@ -112,6 +114,49 @@ def built_in_manifests() -> tuple[ReadWorkflowManifest, ...]:
         ),
         conference_deadline_manifest(),
         booking_manifest(),
+        ReadWorkflowManifest.model_validate(
+            {
+                "plugin_id": "plugin.aris.own_quota",
+                "name": "本人当前周额度",
+                "description": (
+                    "查看所选节点的本人当前周额度和已核实占用；"
+                    "未知用量及剩余上界保持，不代表预约许可。"
+                ),
+                "version": "1.0.0",
+                "permissions": ["nova.quota.mine"],
+                "provided_tools": ["plugin.aris.own_quota.run"],
+                "parameters": [node],
+                "steps": [
+                    {
+                        "id": "quota",
+                        "capability": "nova.quota.mine",
+                        "arguments": {"node_id": {"source": "parameter", "name": "node_id"}},
+                    }
+                ],
+                "max_calls": 1,
+            }
+        ),
+        ReadWorkflowManifest.model_validate(
+            {
+                "plugin_id": "plugin.aris.own_reminders",
+                "name": "本人待办提醒",
+                "description": "查看本人尚未结束的提醒，最多20条；不创建、取消或发送提醒。",
+                "version": "1.0.0",
+                "permissions": ["nova.reminders.mine"],
+                "provided_tools": ["plugin.aris.own_reminders.run"],
+                "steps": [
+                    {
+                        "id": "reminders",
+                        "capability": "nova.reminders.mine",
+                        "arguments": {
+                            "state": {"source": "constant", "value": "upcoming"},
+                            "limit": {"source": "constant", "value": 20},
+                        },
+                    }
+                ],
+                "max_calls": 1,
+            }
+        ),
     )
 
 

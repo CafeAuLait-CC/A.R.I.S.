@@ -35,6 +35,9 @@ for(const layout of layouts){
   assert.match(output,/当前周额度 168 GPU 小时/);
   assert.match(output,/完整剩余额度 尚未评估/);
   assert.doesNotMatch(output,/不限额/,'Finite policies keep their own balance semantics');
+  const shared=new Element();assert(panel.renderInto(shared,value));assert.match(content(shared),/完整剩余额度 尚未评估/);
+  const foreign=new Element();assert(!panel.renderInto(foreign,{...value,owner_id:'other'}));assert.equal(foreign.children.length,0);assert(!panel.renderInto(foreign,{...value,node_id:'node-other'}));
   panel.clear();assert.equal($('own-quota-result').children.length,0);
+  assert(!panel.renderInto(foreign,value),'a cleared scope cannot render a stale workflow quota');
 }
 console.log('Own quota: explicit unlimited ceiling, independent unknown usage and unchanged finite balance passed');

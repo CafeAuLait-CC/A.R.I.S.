@@ -64,7 +64,7 @@ async function page(layout,options={}) {
   }
   const context=vm.createContext({document,window,URL,fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,Intl,Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
   vm.runInContext(layout.workbench,context);
-  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate,navigate,load,applySavedChanges,workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,"UTC")};\n})();'),context);
+  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceQuota,workspaceReminders,workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,"UTC")};\n})();'),context);
   await settle();const hooks=context.testHooks,$=id=>elements.get(id);
   const begin=()=>hooks.begin('identity.edit_own_profile',{expected_revision:2,profile:{display_name:'Updated',timezone:'UTC',email:'draft@example.test'}},new Set());
   const beginMember=()=>{
@@ -76,6 +76,17 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
+  {
+    const p=await page(layout),content=node=>[node.textContent,...node.children.map(content)].join(' ');
+    p.hooks.ownQuota.configure(['node-a']);
+    const quota={owner_id:'operator',node_id:'node-a',state:'not_selected'};
+    assert.match(content(p.hooks.workspaceQuota({facts:quota})),/我的当前周额度.*尚未选择可用策略/);
+    assert.doesNotMatch(content(p.hooks.workspaceQuota({facts:{...quota,owner_id:'other',state:'unlimited'}})),/不限额/);
+    const reminder=p.hooks.workspaceReminders({facts:{reminders:[{text:'<script>private reminder</script>',due_at:'2026-12-03T00:00:00Z',state:'scheduled'}],next_cursor:'more'}});
+    assert.match(content(reminder),/等待提醒/);assert.match(content(reminder),/前 20 条/);assert(reminder.children.some(node=>node.textContent==='<script>private reminder</script>'),'reminder content is plain text');
+    assert.match(content(p.hooks.workspaceReminders({facts:{reminders:[],next_cursor:null}})),/当前没有待办提醒/);
+    assert.match(content(p.hooks.workspaceReminders({reason:'access_denied'})),/没有此项查看权限/);assert.equal(p.control.submitted,0);checks+=2;
+  }
   for(const action of ['cancel','save','changed','scope']){
     const p=await page(layout,{changeRestoration:action==='changed',...(action==='scope'?{scope:{type:'node',id:'node-a'}}:{})});let saved=false;
     p.hooks.begin('plugin.restore_read_workflow',{plugin_id:'plugin.fixture.status',expected_revision:2,source_revision:1,source_fingerprint:'a'.repeat(64),version:'2.0.1',approved_permissions:['vega.hardware.general'],enabled:false},[],null,{title:'恢复扩展历史版本',lines:['从修订1恢复为新版本2.0.1'],onSaved:()=>{saved=true;}});

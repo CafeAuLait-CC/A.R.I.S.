@@ -2,10 +2,10 @@
 window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   const media='application/vnd.aris.workspace+json';
   const labels={enabled:'已启用',disabled:'已停用',removed:'已移除'};
-  const capabilities={'vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约','nova.reminders.create_preview':'提醒建议','nova.reservations.choices':'可预约设备','nova.reservations.create_preview':'预约建议'};
+  const capabilities={'vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约','nova.reminders.create_preview':'提醒建议','nova.reservations.choices':'可预约设备','nova.reservations.create_preview':'预约建议','nova.quota.mine':'本人额度','nova.reminders.mine':'本人提醒'};
   const queries=['hardware','usage','reservations'];
   const queryLabels={hardware:'GPU 状态',usage:'本人用量',reservations:'本人预约'};
-  const templates={reminder:'plugin.aris.quick_reminder',conference:'plugin.aris.conference_deadline',booking:'plugin.aris.quick_booking'};
+  const templates={quota:'plugin.aris.own_quota',reminders:'plugin.aris.own_reminders',reminder:'plugin.aris.quick_reminder',conference:'plugin.aris.conference_deadline',booking:'plugin.aris.quick_booking'};
   const fields=['name','id','version','description'];
   const defaults=new Map();
   const defaultRows=new Map();
@@ -140,7 +140,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     $('extensions-query-fields').hidden=!query;$('extensions-query-options').hidden=!query;$('extensions-defaults').hidden=![...defaults.keys()].some(name=>needed.has(name));
     for(const id of queries){$('extensions-deps-'+id).hidden=!chosen.includes(id);for(const other of queries.filter(other=>other!==id))$('extensions-dep-'+id+'-'+other).disabled=blocked || advanced || !query || !chosen.includes(id) || !chosen.includes(other);}
     for(const id of ['max-calls','timeout','max-fact-bytes'])$('extensions-'+id).disabled=blocked || advanced || !query;
-    $('extensions-kind-note').textContent=query?'默认值可在使用时修改，仅查看本人有权读取的信息。':'默认值可在使用时修改。此扩展只准备建议，成员核对确认后才会保存；不会自动执行。';
+    $('extensions-kind-note').textContent=query || ['quota','reminders'].includes($('extensions-kind').value)?'默认值可在使用时修改，仅查看本人有权读取的信息。':'默认值可在使用时修改。此扩展只准备建议，成员核对确认后才会保存；不会自动执行。';
     $('extensions-json').disabled=blocked || !advanced;$('extensions-json').required=advanced;
     $('extensions-refresh').disabled=busy || held() || !permitted();
     $('extensions-new').disabled=busy || held() || !permitted() || !data;

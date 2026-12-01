@@ -18,7 +18,7 @@ for(const layout of layouts){
   const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null,querySelectorAll:()=>[...elements.entries()].filter(([id])=>id.startsWith('extensions-')).map(([,item])=>item)};
   vm.runInNewContext(layout.workbench,{window,document,TextEncoder,structuredClone});
   const session={epoch:1,session:{workflow_management_available:false,actor:{role:'member'}}};
-  let response={workflows:[],builtins:layout.workflow_manifests,approved_capabilities:['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.reminders.create_preview','nova.reservations.choices','nova.reservations.create_preview']},historyResponse={entries:[],next_before_revision:null},defer=null;
+  let response={workflows:[],builtins:layout.workflow_manifests,approved_capabilities:['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.reminders.create_preview','nova.reservations.choices','nova.reservations.create_preview','nova.quota.mine','nova.reminders.mine']},historyResponse={entries:[],next_before_revision:null},defer=null;
   const calls=[],intents=[];let checkResult=null,checkDefer=null;
   const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);if(args[1].intent==='read_workflow_validation')return checkDefer?new Promise(resolve=>{checkDefer=resolve;}):copy(checkResult);return defer?new Promise(resolve=>{defer=resolve;}):copy(args[1].intent==='read_workflow_history'?historyResponse:response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
   surface.open();await settle();assert.equal(calls.length,0,'members do not load administrator configuration');
@@ -67,16 +67,16 @@ for(const layout of layouts){
   assert.equal(onlyReservations.version,'1.1.0');assert.equal(onlyReservations.max_calls,1);assert.deepEqual(onlyReservations.parameters,[]);
   $('extensions-query-reservations').checked=false;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,3,'empty query selections are rejected locally');
   response.workflows=[{manifest:advanced,revision:5,state:'enabled'}];surface.open();await settle();$('extensions-list').children[0].listeners.click();assert.equal($('extensions-mode').value,'form');$('extensions-mode').value='json';$('extensions-mode').listeners.change();assert.deepEqual(JSON.parse($('extensions-json').value),advanced);
-  for(const [kind,changes] of [['reminder',{text:'Check experiment',minutes:'30'}],['conference',{conference:'Lab workshop',deadline_timezone:'Asia/Shanghai',days_before:'3'}],['booking',{purpose:'Lab training',timezone:'UTC'}]]){
+  for(const [kind,changes] of [['quota',{node_id:'node-a'}],['reminders',{}],['reminder',{text:'Check experiment',minutes:'30'}],['conference',{conference:'Lab workshop',deadline_timezone:'Asia/Shanghai',days_before:'3'}],['booking',{purpose:'Lab training',timezone:'UTC'}]]){
     $('extensions-new').listeners.click();$('extensions-kind').value=kind;$('extensions-kind').listeners.change();
-    assert($('extensions-query-fields').hidden);assert(!$('extensions-defaults').hidden);
+    assert($('extensions-query-fields').hidden);assert.equal($('extensions-defaults').hidden,kind==='reminders');
     $('extensions-name').value='Fixture '+kind;$('extensions-id').value='plugin.fixture.'+kind;$('extensions-version').value='1.0.0';$('extensions-description').value='Member confirms the original preview';
     for(const [name,value] of Object.entries(changes)){assert(defaultInput(name),name+' has an editable default');defaultInput(name).value=value;}
     assert(!defaultInput('gpu_uuid'));assert(!defaultInput('start'));assert(!defaultInput('end'));assert(!defaultInput('deadline'),'concrete devices and dates are never preset');
     const before=intents.length;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,before+1);assert.equal(intents.at(-1)[1].expected_revision,0);
     const action=JSON.parse(intents.at(-1)[1].manifest_json);
     for(const [name,value] of Object.entries(changes))assert.equal(action.parameters.find(param=>param.name===name).default,value);
-    assert(intents.at(-1)[4].lines.some(line=>line.includes('另行核对确认')));
+    assert(intents.at(-1)[4].lines.some(line=>line.includes(['quota','reminders'].includes(kind)?'只执行声明的只读查询':'另行核对确认')));
     $('extensions-mode').value='json';$('extensions-mode').listeners.change();assert.deepEqual(JSON.parse($('extensions-json').value),action);
     $('extensions-mode').value='form';$('extensions-mode').listeners.change();assert.equal($('extensions-kind').value,kind);assert.equal($('extensions-mode').value,'form');
     const strict=copy(action);strict.timeout_seconds=2;

@@ -1099,6 +1099,26 @@
     const link=el('a','查看个人用量');link.href='/internal/usage/ui';card.append(link);
     return card;
   }
+  function workspaceQuota(section) {
+    const card=workspaceCard('我的当前周额度'),body=el('div');
+    if(!section?.facts || !ownQuota.renderInto(body,section.facts))return workspaceUnavailable(card,section);
+    card.append(body);
+    return card;
+  }
+  function workspaceReminders(section) {
+    const card=workspaceCard('我的待办提醒');
+    if(!section?.facts)return workspaceUnavailable(card,section);
+    const facts=section.facts;
+    for(const row of facts.reminders){
+      const time=new Date(row.due_at).toLocaleString('zh-CN',{timeZone:state.session.actor.timezone});
+      const statuses={scheduled:'等待提醒',cancelled:'已取消',expired:'已过期',dispatching:({delivered:'已送达',failed:'未送达',uncertain:'投递待核对'}[row.delivery] || '发送中')};
+      card.append(el('p',row.text,'reminder-body'),el('p',time+' · '+(statuses[row.state] || '状态待核对'),'muted small'));
+      if(row.repeat)card.append(el('p',window.ARISReminderRuleText(row.repeat),'muted small'));
+    }
+    if(!facts.reminders.length)card.append(el('p','当前没有待办提醒。','muted small'));
+    if(facts.next_cursor)card.append(el('p','仅显示前 20 条，完整列表可在“我的提醒”查看。','muted small'));
+    return card;
+  }
   function workspaceReservations(section) {
     const card=workspaceCard('我的最近预约（全部节点）');
     if(!section?.facts)return workspaceUnavailable(card,section);
@@ -1406,7 +1426,7 @@
         const catalog=await request('/internal/members/general',{intent:'read_workflow_catalog'},'POST',null,'application/vnd.aris.workspace+json');
         if(!current())return;
         const preferred=$('workspace-workflow').value;
-        workspaceCatalog=catalog.workflows.filter(item=>(state.session.reminders_available || !item.manifest.permissions.includes('nova.reminders.create_preview')) && (state.session.reservation_booking?.create_nodes?.length || !item.manifest.permissions.includes('nova.reservations.create_preview')));
+        workspaceCatalog=catalog.workflows.filter(item=>(state.session.reminders_available || !item.manifest.permissions.some(name=>['nova.reminders.create_preview','nova.reminders.mine'].includes(name))) && (state.session.reservation_booking?.create_nodes?.length || !item.manifest.permissions.includes('nova.reservations.create_preview')) && (state.session.own_quota_nodes?.length || !item.manifest.permissions.includes('nova.quota.mine')));
         $('workspace-workflow').replaceChildren(...workspaceCatalog.map(item=>new Option(item.manifest.name,item.manifest.plugin_id)));
         if(workspaceCatalog.some(item=>item.manifest.plugin_id===preferred))$('workspace-workflow').value=preferred;
         else if(workspaceCatalog.some(item=>item.manifest.plugin_id==='plugin.aris.personal_overview'))$('workspace-workflow').value='plugin.aris.personal_overview';
@@ -1420,7 +1440,7 @@
       const parameters=Object.fromEntries(inputs.filter(input=>input.value).map(input=>[input.dataset.workflowParameter,input.value]));
       const data=await request('/internal/members/general',{intent:'read_workflow',request:{plugin_id:selected.manifest.plugin_id,version:selected.manifest.version,fingerprint:selected.fingerprint,parameters}},'POST',null,'application/vnd.aris.workspace+json');
       if(!current())return;
-      const renderers={'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'nova.reservations.mine':workspaceReservations};
+      const renderers={'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'nova.reservations.mine':workspaceReservations,'nova.quota.mine':workspaceQuota,'nova.reminders.mine':workspaceReminders};
       const cards=data.tasks.filter(task=>renderers[task.tool] || ['nova.reminders.create_preview','nova.reservations.create_preview'].includes(task.tool)).map(task=>{
         const section=task.fact || {tool:task.tool,reason:task.state};
         if(task.tool==='nova.reminders.create_preview')return workspaceReminder(section,(data.proposals || []).find(p=>p.preview.parameters.id===task.fact?.facts?.parameters?.id),epoch,version);

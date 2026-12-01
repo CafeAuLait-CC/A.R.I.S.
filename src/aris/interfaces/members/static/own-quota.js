@@ -9,8 +9,8 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
   function clear(){version++;nodes=[];busy=false;$('own-quota-panel').hidden=true;$('overview-quota').hidden=true;$('own-quota-detail').hidden=true;$('own-quota-toggle').setAttribute('aria-expanded','false');$('own-quota-hint').textContent='展开查看';$('own-quota-node').replaceChildren();$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');status('');controls();}
   function configure(values){clear();nodes=[...new Set(values)];$('own-quota-panel').hidden=!nodes.length;$('overview-quota').hidden=!nodes.length;$('own-quota-node').replaceChildren(...nodes.map(value=>new Option(value,value)));}
   function valid(token,epoch){return token===version && epoch===session().epoch && Boolean(session().session);}
-  function render(value){
-    const target=$('own-quota-result');target.replaceChildren();
+  function render(value,target=$('own-quota-result')){
+    target.replaceChildren();
     if(value.state==='not_selected'){target.append(text('p','尚未选择可用策略。','muted'));return;}
     const enforced=value.mode==='enforced';
     const card=text('section','','policy-sample-node');card.append(text('h3',value.node_id+' · '+(enforced?'正式版本 ':'试运行版本 ')+value.source_version));
@@ -48,5 +48,9 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
   $('overview-quota').addEventListener('click',()=>{open();$('own-quota-panel').scrollIntoView({behavior:'smooth',block:'start'});});
   $('own-quota-filters').addEventListener('submit',event=>{event.preventDefault();load();});
   $('own-quota-node').addEventListener('change',load);
-  return {clear,configure,controls};
+  function renderInto(target,value){
+    if(!session().session || value.owner_id!==session().session.actor.user_id || !nodes.includes(value.node_id))return false;
+    render(value,target);return true;
+  }
+  return {clear,configure,controls,renderInto};
 };
