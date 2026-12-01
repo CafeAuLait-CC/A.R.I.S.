@@ -7,10 +7,18 @@ from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
 from aris.intelligence.conversation_purpose import ConversationPurpose as ConversationPurpose
 from aris.intelligence.conversation_purpose import allows_tool
-from aris.intelligence.functional import ROLE_NAMES, TOOL_ROLES, RoleId, ToolName
+from aris.intelligence.functional import ROLE_NAMES, TOOL_ROLES, ReadToolCall, RoleId, ToolName
 from aris.intelligence.model_schemas import ModelContract
+from aris.intelligence.read_plan import ReadPlan, ReadTask, TaskState
 
 MAX_DETAIL_BYTES = 196608
+
+
+class ModelReadTask(ModelContract):
+    plan_id: UUID
+    task_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_-]*$")
+    depends_on: tuple[str, ...] = Field(default=(), max_length=8)
+    state: TaskState
 
 
 class ModelReadEvidence(ModelContract):
@@ -20,6 +28,7 @@ class ModelReadEvidence(ModelContract):
     read_at: AwareDatetime
     facts: dict[str, JsonValue] | None = Field(default=None, repr=False)
     error_code: str | None = Field(default=None, min_length=1, max_length=128)
+    task: ModelReadTask | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def bounded_fact(self) -> "ModelReadEvidence":
@@ -27,6 +36,8 @@ class ModelReadEvidence(ModelContract):
             raise ValueError("Read evidence role differs from its tool")
         if (self.facts is None) == (self.error_code is None):
             raise ValueError("Read evidence requires either facts or an unavailable outcome")
+        if self.task is not None and (self.task.state == "available") != (self.facts is not None):
+            raise ValueError("Task status differs from its saved read result")
         if (
             self.facts is not None
             and len(json.dumps(self.facts, allow_nan=False, ensure_ascii=False).encode()) > 65536
@@ -58,6 +69,40 @@ class ModelRunDetails(ModelContract):
             raise ValueError("Captured evidence differs from this conversation's fixed role")
         if len({item.id for item in self.evidence}) != len(self.evidence):
             raise ValueError("Captured read identifiers must be unique")
+        plans: dict[UUID, list[ReadTask]] = {}
+        for item in self.evidence:
+            if item.task is None:
+                continue
+            if self.purpose != "resources":
+                raise ValueError("Read plans require a resource-assistant conversation")
+            plans.setdefault(item.task.plan_id, []).append(
+                ReadTask(
+                    task_id=item.task.task_id,
+                    role_id=item.role_id,
+                    call=ReadToolCall(name=item.tool, arguments={}),
+                    depends_on=item.task.depends_on,
+                )
+            )
+        for tasks in plans.values():
+            ReadPlan(tasks=tuple(tasks))
+        for item in self.evidence:
+            if item.task is None:
+                continue
+            parents = [
+                parent
+                for parent in self.evidence
+                if parent.task is not None
+                and parent.task.plan_id == item.task.plan_id
+                and parent.task.task_id in item.task.depends_on
+            ]
+            if item.task.state == "available" and any(
+                parent.task is not None and parent.task.state != "available" for parent in parents
+            ):
+                raise ValueError("An available read task requires successful dependencies")
+            if item.task.state == "dependency" and not any(
+                parent.task is not None and parent.task.state != "available" for parent in parents
+            ):
+                raise ValueError("A skipped read task requires a failed dependency")
         if len(self.model_dump_json().encode()) > MAX_DETAIL_BYTES:
             raise ValueError("Model result details exceed their byte budget")
         return self

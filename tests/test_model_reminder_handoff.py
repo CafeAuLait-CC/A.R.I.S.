@@ -60,14 +60,27 @@ def setup(model_app, portal):
     return client, graph, manager, owner, headers, connection, parameters
 
 
-def captured(app, headers, connection, parameters, operation="create", *, purpose=None):
+def captured(app, headers, connection, parameters, operation="create", *, purpose=None, plan=False):
+    name = "nova.reminders." + operation + "_preview"
+    tool = name.replace(".", "_")
+    if plan:
+        tool = "aris_read_plan"
+        parameters = {
+            "tasks": [
+                {
+                    "task_id": "reminder",
+                    "role_id": "nova",
+                    "call": {"name": name, "arguments": parameters},
+                }
+            ]
+        }
     result, calls = capture(
         app,
         headers,
         connection,
         None,
         operation,
-        tool="nova_reminders_" + operation + "_preview",
+        tool=tool,
         arguments=parameters,
         purpose=purpose,
     )
@@ -105,9 +118,19 @@ def test_assistant_reminder_reads_and_confirmation_round_trip(
     if recurring:
         parameters["repeat"] = {"frequency": "daily", "timezone": "UTC"}
     before = work(manager)
-    result = captured(model_app, headers, connection, parameters, purpose=conversation_purpose)
+    result = captured(
+        model_app,
+        headers,
+        connection,
+        parameters,
+        purpose=conversation_purpose,
+        plan=recurring and conversation_purpose == "resources",
+    )
     assert result["purpose"] == conversation_purpose
     assert len(result["reminder_suggestions"]) == 1 and not result["reservation_suggestions"]
+    assert bool(result["evidence"][0].get("task")) == (
+        recurring and conversation_purpose == "resources"
+    )
     assert work(manager) == before
     reviewed = suggestion(client, headers, result)
     assert reviewed.status_code == 200, reviewed.text

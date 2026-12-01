@@ -996,7 +996,19 @@ class ModelWorkspaceService:
         *,
         expected_owner: UUID,
     ) -> None:
-        evidence = ModelReadEvidence.model_validate(evidence.model_dump())
+        self.record_evidence_batch(actor, run_id, (evidence,), expected_owner=expected_owner)
+
+    def record_evidence_batch(
+        self,
+        actor: ExternalCommandActor,
+        run_id: UUID,
+        evidence: tuple[ModelReadEvidence, ...],
+        *,
+        expected_owner: UUID,
+    ) -> None:
+        if not 1 <= len(evidence) <= 8:
+            raise ValueError("Read evidence requires one bounded batch")
+        batch = tuple(ModelReadEvidence.model_validate(item.model_dump()) for item in evidence)
         with self.sessions.begin() as db:
             transaction_budget(db, 100, 1500, 6000)
             owner = self.actor(db, actor)
@@ -1006,14 +1018,14 @@ class ModelWorkspaceService:
             if row is None or row.state != "running":
                 raise DomainError("CONFLICT", "This model question has stopped", 409)
             details = ModelRunDetails.model_validate_json(row.result_details)
-            if not allows_tool(details.purpose, evidence.tool):
+            if any(not allows_tool(details.purpose, item.tool) for item in batch):
                 raise DomainError(
                     "TOOL_NOT_ALLOWED", "This conversation cannot use that role's tools", 403
                 )
             updated = ModelRunDetails(
                 purpose=details.purpose,
                 parent=details.parent,
-                evidence=(*details.evidence, evidence),
+                evidence=(*details.evidence, *batch),
             )
             row.result_details = updated.model_dump_json(exclude_defaults=True)
 

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from contextlib import AbstractContextManager
+from threading import Event
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -23,6 +24,13 @@ from aris.intelligence.functional import (
     ToolName,
 )
 from aris.intelligence.model_evidence import ModelReadEvidence
+from aris.intelligence.model_read_plan import (
+    PLAN_INSTRUCTIONS,
+    PLAN_NAME,
+    parse_model_plan,
+    plan_tool,
+    run_model_plan,
+)
 from aris.intelligence.model_schemas import (
     ModelMessage,
     ModelRequest,
@@ -164,6 +172,8 @@ class ModelExecutor:
                         parameters=definition.input_schema,
                     )
                 )
+        if purpose == "resources" and aliases:
+            definitions.append(plan_tool(frozenset(name for _, name in aliases.values())))
         return tuple(definitions), aliases
 
     async def _execute(self, actor: ExternalCommandActor, owner_id: UUID, run_id: UUID) -> None:
@@ -174,6 +184,7 @@ class ModelExecutor:
                 if execution.owner_id != owner_id:
                     raise DomainError("PERMISSION_DENIED", "Model request owner differs", 403)
                 definitions, aliases = self._manifest(actor, execution.run.purpose)
+                registered = frozenset(name for _, name in aliases.values())
                 messages = [
                     *execution.history,
                     ModelMessage(role="user", text=execution.run.prompt),
@@ -184,6 +195,11 @@ class ModelExecutor:
                     instructions = (
                         INSTRUCTIONS
                         + PURPOSE_FOCUS[execution.run.purpose]
+                        + (
+                            PLAN_INSTRUCTIONS
+                            if any(tool.name == PLAN_NAME for tool in definitions)
+                            else ""
+                        )
                         + "\nCurrent server time: "
                         + now.isoformat()
                         + "\nCurrent user timezone: "
@@ -231,6 +247,60 @@ class ModelExecutor:
                             raise DomainError(
                                 "TOOL_BUDGET_EXHAUSTED", "Model read-tool budget was reached", 429
                             )
+                        if call.name == PLAN_NAME:
+                            try:
+                                plan = parse_model_plan(
+                                    call.arguments, registered, remaining_calls, 131072 - fact_bytes
+                                )
+                            except DomainError as error:
+                                remaining_calls -= 1
+                                content = json.dumps(
+                                    {"tool": PLAN_NAME, "error_code": error.code, "facts": None}
+                                )
+                            else:
+                                remaining_calls -= len(plan.tasks)
+                                cancelled = Event()
+
+                                def current_owner() -> None:
+                                    if self.service.current_owner(actor) != owner_id:
+                                        raise DomainError(
+                                            "PERMISSION_DENIED", "Read plan owner changed", 403
+                                        )
+
+                                try:
+                                    content, batch = await asyncio.to_thread(
+                                        run_model_plan,
+                                        self.tools,
+                                        actor,
+                                        plan,
+                                        clock=self.service.clock,
+                                        cancelled=cancelled,
+                                        before_task=current_owner,
+                                    )
+                                finally:
+                                    cancelled.set()
+                                if len(content.encode()) > 131072 - fact_bytes:
+                                    raise DomainError(
+                                        "TOOL_OUTPUT_TOO_LARGE",
+                                        "Read plan exceeded the byte budget",
+                                        503,
+                                    )
+                                await asyncio.to_thread(
+                                    self.service.record_evidence_batch,
+                                    actor,
+                                    run_id,
+                                    batch,
+                                    expected_owner=owner_id,
+                                )
+                            fact_bytes += len(content.encode())
+                            if fact_bytes > 131072:
+                                raise DomainError(
+                                    "TOOL_OUTPUT_TOO_LARGE",
+                                    "Model facts exceeded the byte budget",
+                                    503,
+                                )
+                            outputs.append(ModelToolResult(call_id=call.id, content=content))
+                            continue
                         remaining_calls -= 1
                         session, name = aliases[call.name]
                         try:

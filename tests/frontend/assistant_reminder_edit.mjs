@@ -25,6 +25,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const proposal={operation:'replace',command:'reminder.replace_own',write_executed:false,reminder:original,parameters:{previous:{id:original.id,expected_version:1,expected_series_version:1},replacement:{id:'new-reminder',text:'Updated body',due_at:due,repeat:original.repeat.rule}}};
   const conversation={id:'dialogue',title:'Edit reminder',connection_id:'model',version:1,updated_at:now};
   const run={id:'answer',conversation_id:conversation.id,connection_id:'model',turn_index:1,prompt:'Change reminder',answer:'Prepared a preview.',state:'completed',purpose:'nova',created_at:now,evidence:[{id:'source',tool:'nova.reminders.replace_preview',read_at:now,facts:proposal}],reminder_suggestions:[{operation:'replace',evidence_id:'source',expires_at:new Date(Date.now()+300000).toISOString()}]};
+  run.purpose='resources';run.evidence[0].task={plan_id:'read-plan',task_id:'preview',depends_on:[],state:'available'};
   let blocked=false,changed=false,delayed=null;
   const request=async(path,body)=>{
     calls.push(body);
@@ -41,6 +42,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   await surface.open();
   const texts=walk($('models-messages')).map(node=>node.textContent);
   assert(texts.includes('Nova · 修改提醒预览'));
+  assert(texts.includes('组合查询 · 1 步'));assert(texts.some(text=>text.includes('Nova · 修改提醒预览 · 已完成')));
   assert(texts.some(text=>text.startsWith('原提醒：') && text.includes('Original body')));
   assert(texts.some(text=>text.startsWith('更新为：') && text.includes('Updated body')));
   const button=walk($('models-messages')).find(node=>node.textContent==='核对修改提醒');assert(button);
