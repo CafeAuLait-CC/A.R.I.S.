@@ -172,6 +172,25 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     definition = CoverageScheduleDefinition.model_validate(
         {**legacy.model_dump(mode="json"), "daily_rollups": True}
     )
+    if options.get("legacy_window", False):
+        from aris.apps.composition.lyra_coverage import build_lyra_coverage_components
+        from tests.test_weekly_coverage_schedule import drain, finite
+
+        drain(schedules, config)
+        for _ in range(options.get("legacy_windows", 1) - 1):
+            template = finite(schedules, legacy, legacy.calendar.first_week).configuration
+            additional = build_lyra_coverage_components(
+                schedules.sessions,
+                template.model_copy(
+                    update={"target": template.target.model_copy(update={"id": uuid4()})}
+                ),
+                clock=schedules.clock,
+            )
+            for _ in range(16):
+                if additional.run_once()["state"] == "finished":
+                    break
+            else:
+                pytest.fail("Additional legacy window did not finish")
     config = config.model_copy(update={"plans": (definition,)})
     for _ in range(64):
         result = run_tick(config, schedules, clock=schedules.clock)
@@ -227,6 +246,28 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
                 timezone="UTC",
             ),
         )
+    if options.get("legacy_window", False):
+        for id, fingerprint in snapshots:
+            with schedules.sessions() as db:
+                plan = CoverageBuildRepository(db).get(id)
+            if plan.request.query.end_at - plan.request.query.start_at < timedelta(days=6):
+                continue
+            request = SealCompletedBuild(
+                plan_id=id,
+                expected_snapshot_fingerprint=fingerprint,
+                before=period.end_at,
+                timezone="UTC",
+            )
+            for _ in range(8):
+                status = maintenance.inspect(request)
+                if status.next_batch is None:
+                    break
+                maintenance.retire(
+                    BuildProofMaintenanceContext(request_id="fixture-legacy-window-proof-exit"),
+                    status.next_batch,
+                )
+            else:
+                pytest.fail("Legacy window fixture did not finish its original proof exit")
     source = UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a")
     archive = VegaUsageArchive(schedules.sessions, clock=schedules.clock)
     actor = ActorContext(

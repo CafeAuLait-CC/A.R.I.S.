@@ -27,6 +27,7 @@ from aris.modules.lyra import (
     trace_retirement_models,  # noqa: F401
     week_retention_work_models,  # noqa: F401
     weekly_report_models,  # noqa: F401
+    window_retirement_models,  # noqa: F401
 )
 from aris.modules.lyra import models as lyra_models  # noqa: F401
 from aris.modules.nova import (

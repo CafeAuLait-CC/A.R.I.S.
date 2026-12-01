@@ -27,6 +27,7 @@ from aris.modules.lyra.session_occupancy import SessionOccupancyRule
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConfiguration, UsageTracePosition
+from aris.modules.lyra.window_provenance import WindowSnapshotProvenance
 from aris.modules.lyra.window_schemas import UsageWindowQuery
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
@@ -138,7 +139,9 @@ def retained_day_archive_boundary_in_transaction(
 
 
 def daily_archive_freeze(
-    snapshot: StoredUsageWindow | DaySnapshotProvenance, *, include_session_context: bool
+    snapshot: StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance,
+    *,
+    include_session_context: bool,
 ) -> UsageArchiveFreeze:
     window = snapshot.window if isinstance(snapshot, StoredUsageWindow) else snapshot
     source = window.source

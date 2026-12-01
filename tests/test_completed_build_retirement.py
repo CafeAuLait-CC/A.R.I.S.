@@ -109,7 +109,7 @@ def setup(stable):
         hour=0, minute=0, second=0, microsecond=0
     )
     maintenance = CompletedBuildMaintenance(
-        build.sessions, clock=lambda: cutoff + timedelta(days=8)
+        build.sessions, clock=lambda: max(cutoff + timedelta(days=8), build.clock())
     )
     return build, plan, maintenance, cutoff
 

@@ -21,6 +21,10 @@ from aris.modules.lyra.models import (
     CoverageBuildStepRow,
     UsageCoverageManifestRow,
 )
+from aris.modules.lyra.window_provenance import (
+    WindowSnapshotProvenance,
+    selected_window_manifests_fingerprint,
+)
 from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow, WindowManifestSelection
 
 
@@ -164,7 +168,9 @@ class BuildSealRepository:
 
 
 def checked_build_seal(
-    session: Session, plan: StoredCoverageBuild, saved: StoredUsageWindow | DaySnapshotProvenance
+    session: Session,
+    plan: StoredCoverageBuild,
+    saved: StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance,
 ) -> CompletedBuildSeal | None:
     seal = BuildSealRepository(session).get(plan.request.id)
     fingerprint = (
@@ -177,15 +183,14 @@ def checked_build_seal(
                 (manifest.id, manifest.fingerprint) for manifest in saved.request.manifests
             }
         else:
-            manifests_match = (
-                saved.selected_manifests_fingerprint
-                == selected_manifests_fingerprint(
-                    tuple(
-                        WindowManifestSelection(
-                            id=p.manifest_id, fingerprint=p.manifest_fingerprint
-                        )
-                        for p in seal.proofs
-                    )
+            manifests_match = saved.selected_manifests_fingerprint == (
+                selected_window_manifests_fingerprint
+                if isinstance(saved, WindowSnapshotProvenance)
+                else selected_manifests_fingerprint
+            )(
+                tuple(
+                    WindowManifestSelection(id=p.manifest_id, fingerprint=p.manifest_fingerprint)
+                    for p in seal.proofs
                 )
             )
     if seal is not None and (

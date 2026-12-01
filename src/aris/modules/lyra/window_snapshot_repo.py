@@ -20,7 +20,10 @@ from aris.modules.lyra.quota_evidence_schemas import (
     QuotaEvidenceWindow,
 )
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
+from aris.modules.lyra.window_provenance import WindowSnapshotProvenance
 from aris.modules.lyra.window_reader_schemas import SavedWindowSummary, WindowListQuery
+from aris.modules.lyra.window_retirement_models import WindowDetailRetirementRow
+from aris.modules.lyra.window_retirement_repo import WindowDetailRetirementRepository
 from aris.modules.lyra.window_schemas import MAX_WINDOW_SOURCE_BYTES
 from aris.modules.lyra.window_snapshot_schemas import (
     MAX_WINDOW_SNAPSHOT_BYTES,
@@ -38,6 +41,10 @@ class UsageWindowRepository:
         return ~exists(
             select(DayDetailRetirementRow.id).where(
                 DayDetailRetirementRow.snapshot_id == UsageWindowSnapshotRow.id
+            )
+        ) & ~exists(
+            select(WindowDetailRetirementRow.id).where(
+                WindowDetailRetirementRow.snapshot_id == UsageWindowSnapshotRow.id
             )
         )
 
@@ -255,6 +262,14 @@ class UsageWindowRepository:
             raw = row["canonical_snapshot"]
             if len(raw.encode()) > MAX_WINDOW_SNAPSHOT_BYTES:
                 raise ValueError("oversized window snapshot")
+            if raw.startswith('{"assessment_scope":"retired_legacy_window_detail",'):
+                if WindowDetailRetirementRepository(self.session).get(id) is None:
+                    raise ValueError("Expired historical window has no exact receipt")
+                raise DomainError(
+                    "USAGE_DETAIL_EXPIRED",
+                    "Historical interval detail is past its retention period",
+                    410,
+                )
             if raw.startswith('{"assessment_scope":"retired_day_detail",'):
                 if DayDetailRepository(self.session).completed(id) is None:
                     raise ValueError("Retired detail has no exact completion receipt")
@@ -291,7 +306,9 @@ class UsageWindowRepository:
                 "DEPENDENCY_UNAVAILABLE", "Stored window snapshot is inconsistent", 503
             ) from None
 
-    def retained(self, id: UUID) -> StoredUsageWindow | DaySnapshotProvenance | None:
+    def retained(
+        self, id: UUID
+    ) -> StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance | None:
         try:
             return self.get(id)
         except DomainError as error:
@@ -299,8 +316,11 @@ class UsageWindowRepository:
                 raise
             value = DayDetailRepository(self.session).provenance(id)
             if value is None:
+                legacy = WindowDetailRetirementRepository(self.session).get(id)
+                if legacy is not None:
+                    return legacy.provenance
                 raise DomainError(
-                    "DEPENDENCY_UNAVAILABLE", "Retained day header is missing", 503
+                    "DEPENDENCY_UNAVAILABLE", "Retained window header is missing", 503
                 ) from None
             return value
 

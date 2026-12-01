@@ -19,6 +19,7 @@ from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.models import UsageWindowSnapshotRow
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeRequest
 from aris.modules.lyra.window_coverage import sampled_usage_window
+from aris.modules.lyra.window_provenance import capture_window_provenance
 from aris.modules.lyra.window_snapshot_schemas import CaptureUsageWindow, WindowManifestSelection
 from aris.modules.lyra.window_snapshot_service import UsageWindowSnapshotService
 from aris.modules.vega.models import AgentMessage
@@ -113,6 +114,17 @@ def test_captured_result_is_atomic_idempotent_and_reproducible_without_becoming_
     assert not first.duplicate and first.snapshot.window.total_usage_microseconds == 30_000_000
     assert counts(service) == tuple(value + 1 for value in before)
     assert service.exact(request.id) == service.reverify(request.id) == first.snapshot
+    header = capture_window_provenance(first.snapshot)
+    assert (
+        header.snapshot_id == request.id
+        and header.snapshot_fingerprint == first.snapshot.fingerprint
+    )
+    assert header.verified_usage_microseconds == 30_000_000
+    assert header.source == first.snapshot.window.source and header.ledger == request.ledger
+    assert not header.interval_details_available and not header.retirement_eligibility_assessed
+    assert not header.deletion_enabled and '"cells"' not in header.model_dump_json()
+    with pytest.raises(ValueError):
+        capture_window_provenance(first.snapshot.model_copy(update={"fingerprint": "0" * 64}))
     assert service.capture(CONTEXT, request).duplicate
     assert counts(service) == tuple(value + 1 for value in before)
     with service.sessions() as session:

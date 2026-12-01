@@ -25,6 +25,7 @@ from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+from aris.modules.lyra.window_retirement_service import WindowDetailMaintenance
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
@@ -51,6 +52,7 @@ class WeeklyRetentionWorkflow:
         acceptance_artifacts_enabled: bool = False,
         trace_artifacts_enabled: bool = False,
         segment_artifacts_enabled: bool = False,
+        legacy_window_details_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -126,6 +128,9 @@ class WeeklyRetentionWorkflow:
         )
         self.segment_artifacts = SegmentSetArtifactMaintenance(
             work.sessions, self.trace_artifacts, enabled=segment_artifacts_enabled
+        )
+        self.legacy_window_details = WindowDetailMaintenance(
+            work.sessions, self.segment_artifacts, enabled=legacy_window_details_enabled
         )
 
     def discover(self) -> tuple[int, bool]:

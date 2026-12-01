@@ -41,6 +41,7 @@ class WeeklyRetentionConfig(AccessContract):
     acceptance_artifacts_enabled: bool = Field(default=False, strict=True)
     trace_artifacts_enabled: bool = Field(default=False, strict=True)
     segment_artifacts_enabled: bool = Field(default=False, strict=True)
+    legacy_window_details_enabled: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def explicit_maintenance_scope(self) -> "WeeklyRetentionConfig":
@@ -59,6 +60,7 @@ class WeeklyRetentionConfig(AccessContract):
             or (self.acceptance_artifacts_enabled and not self.derivation_artifacts_enabled)
             or (self.trace_artifacts_enabled and not self.acceptance_artifacts_enabled)
             or (self.segment_artifacts_enabled and not self.trace_artifacts_enabled)
+            or (self.legacy_window_details_enabled and not self.segment_artifacts_enabled)
         ):
             raise ValueError("Weekly retention requires bounded explicit published-day plans")
         return self
@@ -190,6 +192,26 @@ class WeeklyRetentionRunner:
             more = True
         more |= segment_discovered == 8
         segment_failed = max(segment_failed, segments.failed_count())
+        legacy_windows = self.workflow.legacy_window_details
+        legacy_window_discovered = legacy_windows.discover()
+        legacy_window_retired = legacy_window_removed = legacy_window_failed = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            current = legacy_windows.run_once()
+            if current["state"] == "idle":
+                break
+            value = current.get("retired", 0)
+            legacy_window_retired += value if type(value) is int else 0
+            value = current.get("removed_bytes", 0)
+            legacy_window_removed += value if type(value) is int else 0
+            legacy_window_failed += current["state"] in {"failed", "lost_claim"}
+            if current["state"] == "waiting" and isinstance(current.get("reason"), str):
+                waiting.add(str(current["reason"]))
+        else:
+            more = True
+        more |= legacy_window_discovered == 8
+        legacy_window_failed = max(legacy_window_failed, legacy_windows.failed_count())
         deadlines = [
             value
             for value in (
@@ -198,6 +220,7 @@ class WeeklyRetentionRunner:
                 acceptances.next_due_at(),
                 traces.next_due_at(),
                 segments.next_due_at(),
+                legacy_windows.next_due_at(),
             )
             if value is not None
         ]
@@ -232,8 +255,17 @@ class WeeklyRetentionRunner:
             "retired_segment_artifacts": segment_retired,
             "removed_segment_bytes": segment_removed,
             "failed_segment_weeks": segment_failed,
+            "discovered_legacy_window_weeks": legacy_window_discovered,
+            "retired_legacy_window_details": legacy_window_retired,
+            "removed_legacy_window_bytes": legacy_window_removed,
+            "failed_legacy_window_weeks": legacy_window_failed,
             "needs_attention": bool(
-                failed or journal_failed or acceptance_failed or trace_failed or segment_failed
+                failed
+                or journal_failed
+                or acceptance_failed
+                or trace_failed
+                or segment_failed
+                or legacy_window_failed
             ),
             "next_due_at": due.isoformat() if due is not None else None,
         }, due
@@ -305,6 +337,8 @@ class WeeklyRetentionRunner:
                 or result.get("discovered_trace_weeks")
                 or result.get("retired_segment_artifacts")
                 or result.get("discovered_segment_weeks")
+                or result.get("retired_legacy_window_details")
+                or result.get("discovered_legacy_window_weeks")
             ):
                 emit(result)
                 signature = current
@@ -341,6 +375,7 @@ def automatic_retention_runner(
         acceptance_artifacts_enabled=config.acceptance_artifacts_enabled,
         trace_artifacts_enabled=config.trace_artifacts_enabled,
         segment_artifacts_enabled=config.segment_artifacts_enabled,
+        legacy_window_details_enabled=config.legacy_window_details_enabled,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
     if sessions.kw["bind"].dialect.name == "postgresql":
@@ -365,6 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     operation.add_argument("--retry-acceptance-work", type=UUID)
     operation.add_argument("--retry-trace-work", type=UUID)
     operation.add_argument("--retry-segment-work", type=UUID)
+    operation.add_argument("--retry-window-detail-work", type=UUID)
     parser.add_argument("--expected-updated-at", type=datetime.fromisoformat)
     args = parser.parse_args(argv)
     if bool(
@@ -372,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.retry_acceptance_work
         or args.retry_trace_work
         or args.retry_segment_work
+        or args.retry_window_detail_work
     ) != bool(args.expected_updated_at):
         parser.error("Artifact retry requires its exact --expected-updated-at timestamp")
     engine = None
@@ -415,6 +452,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps({"state": "ready", "work_id": str(args.retry_segment_work)}))
             return 0
+        if args.retry_window_detail_work:
+            runner.workflow.legacy_window_details.retry(
+                args.retry_window_detail_work, args.expected_updated_at
+            )
+            print(json.dumps({"state": "ready", "work_id": str(args.retry_window_detail_work)}))
+            return 0
         if args.status:
             deadlines = [
                 value
@@ -424,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.acceptance_artifacts.next_due_at(),
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),
+                    runner.workflow.legacy_window_details.next_due_at(),
                 )
                 if value is not None
             ]
@@ -437,6 +481,7 @@ def main(argv: list[str] | None = None) -> int:
                         "acceptance_artifacts": runner.workflow.acceptance_artifacts.recent(),
                         "trace_artifacts": runner.workflow.trace_artifacts.recent(),
                         "segment_artifacts": runner.workflow.segment_artifacts.recent(),
+                        "legacy_window_details": runner.workflow.legacy_window_details.recent(),
                         "registered_through": {
                             str(plan.id): (
                                 week.isoformat()

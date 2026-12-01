@@ -17,6 +17,7 @@ from aris.modules.lyra.day_provenance import DaySnapshotProvenance, capture_day_
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.retention_service import daily_archive_freeze
 from aris.modules.lyra.usage_intervals import IntervalContract
+from aris.modules.lyra.window_provenance import WindowSnapshotProvenance
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
 from aris.modules.vega.usage_archive_schemas import UsageArchiveFreeze
@@ -82,6 +83,10 @@ class SavedDaySourcesService:
         saved = UsageWindowRepository(db).retained(query.snapshot_id)
         if saved is None:
             raise DomainError("NOT_FOUND", "Saved reporting day was not found", 404)
+        if isinstance(saved, WindowSnapshotProvenance):
+            raise DomainError(
+                "USAGE_DETAIL_EXPIRED", "Use this historical window's saved summary", 410
+            )
         retained = isinstance(saved, StoredUsageWindow)
         header = capture_day_provenance(saved) if isinstance(saved, StoredUsageWindow) else saved
         if (
