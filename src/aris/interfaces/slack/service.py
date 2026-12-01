@@ -167,8 +167,40 @@ class SlackService:
         elif command.text.strip().lower() in {"", "status", "list"}:
             text = resource_text(self.vega.status())
         else:
-            text = "当前支持 /gpu status。预约、释放等写入功能尚未上线。"
+            text = self.command_guide()
+            if command.text.strip().lower() not in {"help", "帮助", "?"}:
+                text = "未识别这条指令，可使用以下入口：\n\n" + text
         return SlackReply({"response_type": "ephemeral", "text": text})
+
+    def command_guide(self) -> str:
+        lines = ["*ARIS 指令*", "`/gpu status` · 查看节点及 GPU 观测"]
+        if self.reservation_queries is not None:
+            lines.append("`/gpu mine` · 查看本人预约，并核对延长、取消或释放")
+        if self.reservation_drafts is not None:
+            lines.append("`/gpu reserve` · 打开预约表单，核对后保存")
+        if self.usage_queries is not None:
+            lines.append("`/gpu usage <node> [today|week]` · 查看本人已记录用量")
+        if self.assistant is not None or self.assistant_relay is not None:
+            lines.extend(
+                (
+                    "`/gpu ask 问题` · 打开资源助手表单",
+                    "`/gpu chat 问题` · 打开通用对话表单",
+                )
+            )
+        if self.assistant_relay is not None or (
+            self.assistant is not None and self.assistant.direct is not None
+        ):
+            lines.extend(
+                (
+                    "",
+                    "*Bot 主私聊* · 已开放账号可直接发消息连续对话",
+                    "`/gpu new` · 新开对话，保留当前模型及用途",
+                    "`/gpu settings` · 修改模型及对话用途",
+                    "`/gpu stop` · 停止当前回答及等待问题，不停止 GPU 程序",
+                )
+            )
+        lines.extend(("", "`/gpu help` · 查看此说明", "各项操作仍按当前账号权限核对。"))
+        return "\n".join(lines)
 
     def event(
         self,
