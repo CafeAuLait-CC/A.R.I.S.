@@ -6,12 +6,13 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import JSON, and_, case, cast, func, or_, select, type_coerce, update
 from sqlalchemy.orm import Session, load_only
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 
 from aris.core.access.admin_schemas import IdentityNamespace
+from aris.intelligence.conversation_purpose import ConversationPurpose
 from aris.intelligence.model_records import (
     ModelConnectionRow,
     ModelConversationRow,
@@ -107,9 +108,26 @@ class ModelRepository:
         before_id: UUID | None = None,
         *,
         search: str = "",
+        purpose: ConversationPurpose | None = None,
     ) -> tuple[ModelConversationRow, ...]:
         row = ModelConversationRow
         query = select(row).where(row.owner_id == str(owner), *self._namespace(row))
+        if purpose is not None:
+            first = ModelRunRow
+            details = (
+                cast(first.result_details, JSON)
+                if self.session.get_bind().dialect.name == "postgresql"
+                else type_coerce(first.result_details, JSON)
+            )
+            query = query.join(
+                first,
+                and_(
+                    first.conversation_id == row.id,
+                    first.turn_index == 1,
+                    first.owner_id == str(owner),
+                    *self._namespace(first),
+                ),
+            ).where(func.coalesce(details["purpose"].as_string(), "resources") == purpose)
         if search:
             query = query.where(func.lower(row.title).contains(search.lower(), autoescape=True))
         if before is not None and before_id is not None:

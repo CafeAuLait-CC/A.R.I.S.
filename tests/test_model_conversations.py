@@ -10,7 +10,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from aris.core.contracts import DomainError
 from aris.intelligence.dialogue_lifecycle import DialogueLimits
@@ -36,6 +36,82 @@ def complete(m, *, previous=None, prompt="First question", answer="Remembered an
     execution = m.service.claim(m.member_actor, run.id)
     m.service.finish_run(m.member_actor, run.id, expected_owner=m.member, answer=answer)
     return m.service.read_run(m.member_actor, run.id), execution
+
+
+def test_purpose_filter_uses_first_turn_preserves_literal_search_and_owner_pagination(models):
+    m = models
+    selected = []
+    for index in range(23):
+        purpose = "chat" if index < 21 else "resources"
+        run, _ = m.service.submit(
+            m.member_actor,
+            AskModel(
+                connection_id=m.connection.id,
+                client_request_id=uuid4(),
+                prompt=f"Shared_% title {index}",
+                purpose=purpose,
+            ),
+        )
+        m.service.claim(m.member_actor, run.id)
+        m.service.finish_run(
+            m.member_actor, run.id, expected_owner=m.member, answer="Retained answer"
+        )
+        if purpose == "chat":
+            selected.append(run.conversation_id)
+    # An administrator's matching private dialogue must not enter the member page.
+    run, _ = m.service.submit(
+        m.actor,
+        AskModel(
+            connection_id=m.connection.id,
+            client_request_id=uuid4(),
+            prompt="Shared_% other",
+            purpose="chat",
+        ),
+    )
+    m.service.claim(m.actor, run.id)
+    m.service.finish_run(m.actor, run.id, expected_owner=m.admin, answer="Private")
+    first = m.service.conversations(m.member_actor, purpose="chat", search="_%")
+    assert (
+        len(first.items) == 20 and first.before and all(item.id in selected for item in first.items)
+    )
+    second = m.service.conversations(
+        m.member_actor, purpose="chat", search="_%", before=first.before, before_id=first.before_id
+    )
+    assert len(second.items) == 1 and second.before is None
+    assert {item.id for item in (*first.items, *second.items)} == set(selected)
+    assert len(m.service.conversations(m.member_actor, purpose="resources").items) == 2
+    assert not m.service.conversations(m.member_actor, purpose="nova").items
+    for purpose in ("vega", "lyra", "nova"):
+        focused, _ = m.service.submit(
+            m.member_actor,
+            AskModel(
+                connection_id=m.connection.id,
+                client_request_id=uuid4(),
+                prompt=purpose,
+                purpose=purpose,
+            ),
+        )
+        m.service.claim(m.member_actor, focused.id)
+        m.service.finish_run(m.member_actor, focused.id, expected_owner=m.member, answer="Own fact")
+        assert [
+            item.id for item in m.service.conversations(m.member_actor, purpose=purpose).items
+        ] == [focused.conversation_id]
+    # An older first-turn result without an explicit purpose has the original resources default.
+    with m.manager.sessions.begin() as db:
+        legacy = db.scalar(select(ModelRunRow).where(ModelRunRow.id == str(run.id)))
+        details = json.loads(legacy.result_details)
+        details.pop("purpose", None)
+        db.execute(
+            update(ModelRunRow)
+            .where(ModelRunRow.id == legacy.id)
+            .values(result_details=json.dumps(details))
+        )
+    assert not m.service.conversations(m.actor, purpose="chat").items
+    assert len(m.service.conversations(m.actor, purpose="resources").items) == 1
+    assert not m.service.conversations(m.member_actor, purpose="chat", search="no-match").items
+    with pytest.raises(DomainError) as invalid:
+        m.service.conversations(m.member_actor, purpose="any")
+    assert invalid.value.status == 422
 
 
 def test_title_changes_and_literal_search_keep_ownership_turns_parent_history_and_cost(models):

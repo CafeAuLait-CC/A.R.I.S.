@@ -10,6 +10,7 @@ from pydantic import AwareDatetime, Field, JsonValue, TypeAdapter, ValidationErr
 from aris.core.access.sessions import LoginSessionService
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
+from aris.intelligence.conversation_purpose import ConversationPurpose
 from aris.intelligence.dialogue_lifecycle import CloseModelConversation
 from aris.intelligence.model_executor import ModelExecutor
 from aris.intelligence.model_schemas import ModelContract
@@ -73,6 +74,9 @@ class ReadConversations(ModelContract):
     before: AwareDatetime | None = None
     before_id: UUID | None = None
     search: str = Field(default="", max_length=80, repr=False)
+    purpose: ConversationPurpose | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class RenameConversation(ModelContract):
@@ -244,6 +248,7 @@ class ModelPortal:
                 before=query.before,
                 before_id=query.before_id,
                 search=query.search,
+                purpose=query.purpose,
             )
         elif isinstance(query, RenameConversation):
             result = await asyncio.to_thread(self.service.rename_conversation, actor, query.request)

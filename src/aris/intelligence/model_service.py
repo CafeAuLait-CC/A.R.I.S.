@@ -22,7 +22,7 @@ from aris.core.time import utc
 from aris.intelligence.chatgpt_local import ChatGPTLocal
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.conversation_context import context_history
-from aris.intelligence.conversation_purpose import allows_tool, primary_role
+from aris.intelligence.conversation_purpose import PURPOSE_ROLES, allows_tool, primary_role
 from aris.intelligence.credential_vault import PrivateModelVault
 from aris.intelligence.dialogue_lifecycle import (
     CloseModelConversation,
@@ -485,16 +485,19 @@ class ModelWorkspaceService:
         before: datetime | None = None,
         before_id: UUID | None = None,
         search: str = "",
+        purpose: ConversationPurpose | None = None,
     ) -> ModelConversationPage:
         if (before is None) != (before_id is None):
             raise DomainError("VALIDATION_ERROR", "Use both conversation cursor fields", 422)
         if not isinstance(search, str) or len(search) > 80:
             raise DomainError("VALIDATION_ERROR", "Search titles with at most 80 characters", 422)
+        if purpose is not None and (not isinstance(purpose, str) or purpose not in PURPOSE_ROLES):
+            raise DomainError("VALIDATION_ERROR", "Choose a known dialogue purpose", 422)
         with self.sessions() as db:
             transaction_budget(db, 100, 1500, 6000)
             repo = ModelRepository(db, self.namespace)
             rows = repo.conversations(
-                self.actor(db, actor), before, before_id, search=search.strip()
+                self.actor(db, actor), before, before_id, search=search.strip(), purpose=purpose
             )
             items = tuple(self.conversation_view(row, repo) for row in rows[:20])
             return ModelConversationPage(

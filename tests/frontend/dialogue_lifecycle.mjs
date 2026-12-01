@@ -25,9 +25,10 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   let summary={id:'conversation',title:'Saved dialogue',connection_id:'model',version:1,updated_at:new Date().toISOString()},canContinue=true;
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',state:'completed',purpose:'chat',created_at:summary.updated_at};
   const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
-  let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0;
+  let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null;
   const request=async(path,body)=>{
     calls.push(body);
+    if(body.action==='conversations')return delaySearch?new Promise(resolve=>{delaySearch=resolve;}):{items:body.purpose==='lyra'?[]:[{...structuredClone(summary),id:'filtered-chat'}],before:body.purpose==='vega'&&!body.before?'2026-12-01T00:00:00Z':null,before_id:body.purpose==='vega'&&!body.before?'cursor-id':null};
     if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:null,can_manage_shared:false};
     if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:run.purpose};
     if(body.action==='close_conversation'){
@@ -150,6 +151,15 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   summary={...summary,id:'expiring',ending:undefined};canContinue=true;run.conversation_id='expiring';expireOnAsk=true;await surface.open();
   $('models-question').value='Keep this unsent draft';await $('models-question-form').listeners.submit({preventDefault(){}});
   assert.equal($('models-question').value,'Keep this unsent draft');assert.match($('models-conversation-note').textContent,/截止时间/);
+  $('models-question').value='Keep while filtering';const beforeFilterAsks=calls.filter(item=>item.action==='ask').length;
+  $('models-history-purpose').value='vega';$('models-search').value='_%';$('models-search-form').listeners.submit({preventDefault(){}});await settle();
+  assert.equal(calls.at(-1).purpose,'vega');assert.equal(calls.at(-1).search,'_%');assert.equal($('models-question').value,'Keep while filtering');assert.equal(calls.filter(item=>item.action==='ask').length,beforeFilterAsks);
+  assert($('models-conversation').children.some(item=>item.textContent==='当前对话 · '+summary.title));assert.match($('models-search-note').textContent,/Vega/);
+  await $('models-more-chats').listeners.click();assert.equal(calls.at(-1).purpose,'vega');assert.equal(calls.at(-1).before_id,'cursor-id');
+  await surface.open();assert.match($('models-search-note').textContent,/Vega/,'workspace refresh preserves the selected purpose');$('models-question').value='Keep while filtering';
+  $('models-history-purpose').value='lyra';$('models-search-form').listeners.submit({preventDefault(){}});await settle();assert.match($('models-search-note').textContent,/Lyra.*：0/);assert.equal($('models-conversation').value,summary.id);
+  $('models-search-clear').listeners.click();await settle();assert(!('purpose' in calls.at(-1)));assert.equal($('models-history-purpose').value,'');assert.equal($('models-question').value,'Keep while filtering');
+  delaySearch=true;$('models-history-purpose').value='chat';$('models-search-form').listeners.submit({preventDefault(){}});await settle();session.epoch++;surface.clear();delaySearch({items:[summary],before:null,before_id:null});delaySearch=null;await settle();assert.equal($('models-history-purpose').value,'');assert.equal($('models-conversation').children.length,1);assert.equal($('models-conversation').children[0].textContent,'新对话');
   // A close response arriving after sign-out cannot restore private history or success notices.
   summary={...summary,ending:undefined};canContinue=true;expireOnAsk=false;await surface.open();
   $('models-end').listeners.click();delayedClose=true;const pending=$('models-end-confirm').listeners.click();await settle();
