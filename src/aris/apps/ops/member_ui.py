@@ -173,7 +173,15 @@ def main(argv: list[str] | None = None) -> int:
                                 else []
                             ),
                             *(
-                                ["reservation.create", "reservation.extend"]
+                                [
+                                    "reservation.create",
+                                    "reservation.extend",
+                                    *(
+                                        ["plugin.create_reservation"]
+                                        if config.members.workspace_overview
+                                        else []
+                                    ),
+                                ]
                                 if config.members.booking is not None
                                 else []
                             ),

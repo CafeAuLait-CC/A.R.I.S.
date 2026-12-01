@@ -43,6 +43,9 @@ __all__ = ["members", "portal"]
 
 
 def test_launcher_validation_lists_optional_workflow_commands_without_database(monkeypatch, capsys):
+    from aris.apps.composition.reservation_booking import PortalBookingConfig
+    from tests.test_member_booking import BOOKING
+
     config = member_ui.LocalMemberConfig(
         environment="test",
         database_url=SecretStr("sqlite+pysqlite:///unavailable-fixture.sqlite3"),
@@ -63,9 +66,18 @@ def test_launcher_validation_lists_optional_workflow_commands_without_database(m
     )
     monkeypatch.setattr(member_ui, "read_private", lambda *_: config)
     monkeypatch.setattr(member_ui, "build_engine", lambda *_a, **_k: pytest.fail("DB accessed"))
-    for enabled in (False, True):
+    for enabled, booking in ((False, False), (True, False), (False, True), (True, True)):
         config = config.model_copy(
-            update={"members": config.members.model_copy(update={"workspace_overview": enabled})}
+            update={
+                "members": config.members.model_copy(
+                    update={
+                        "workspace_overview": enabled,
+                        "booking": PortalBookingConfig.model_validate(BOOKING["booking"])
+                        if booking
+                        else None,
+                    }
+                )
+            }
         )
         assert member_ui.main(["--config", "unused-fixture.json", "--validate"]) == 0
         value = json.loads(capsys.readouterr().out)
@@ -78,6 +90,8 @@ def test_launcher_validation_lists_optional_workflow_commands_without_database(m
                 if enabled
                 else []
             ),
+            *(["reservation.create", "reservation.extend"] if booking else []),
+            *(["plugin.create_reservation"] if enabled and booking else []),
         ]
 
 

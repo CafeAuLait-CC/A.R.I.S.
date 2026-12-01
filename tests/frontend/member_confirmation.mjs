@@ -62,7 +62,7 @@ async function page(layout,options={}) {
   }
   const context=vm.createContext({document,window,URL,fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,Intl,Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
   vm.runInContext(layout.workbench,context);
-  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate,navigate,load,applySavedChanges,workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion)};\n})();'),context);
+  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate,navigate,load,applySavedChanges,workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,"UTC")};\n})();'),context);
   await settle();const hooks=context.testHooks,$=id=>elements.get(id);
   const begin=()=>hooks.begin('identity.edit_own_profile',{expected_revision:2,profile:{display_name:'Updated',timezone:'UTC',email:'draft@example.test'}},new Set());
   const beginMember=()=>{
@@ -74,6 +74,30 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
+  for(const action of ['cancel','save','changed','scope','expired','stale']){
+    const p=await page(layout,{changeHandoff:action==='changed',scope:action==='scope'?{type:'global',id:'*'}:{type:'node',id:'node-a'}});
+    p.$('workspace-detail').hidden=false;
+    const start=new Date(Date.now()+1200000).toISOString(),end=new Date(Date.now()+1800000).toISOString();
+    const proposal={command:'plugin.create_reservation',token:'original-booking-draft',expires_at:new Date(Date.now()+(action==='expired'?-1000:300000)).toISOString(),preview:{resource_label:{node_id:'node-a',index:0,model:'Fixture A6000'},proposal:{parameters:{start_at:start,end_at:end,purpose:'My booking draft'},assessment:{code:'AVAILABLE'}}}};
+    const card=p.hooks.workflowBooking(proposal),button=card.children.find(value=>value.tagName==='button');
+    if(action==='stale')p.hooks.state.epoch++;
+    button.listeners.click[0]();assert.equal(p.control.submitted,0);
+    if(['expired','stale'].includes(action))assert(!p.$('review-dialog').open);
+    else{
+      assert(p.$('review-dialog').open);assert.equal(p.$('review-title').textContent,'确认预约变更');
+      assert(p.$('review-content').children.some(value=>value.textContent==='用途：My booking draft'));
+      assert(!p.$('review-content').children.some(value=>value.textContent.includes(proposal.token)));
+      p.hooks.operate(action==='cancel'?'withdraw':'confirm');await settle();
+      if(action==='cancel')assert.equal(p.control.submitted,0);
+      else if(['changed','scope'].includes(action)){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);}
+      else{
+        assert.equal(p.control.confirmed,1);assert.deepEqual(p.control.parameters,{token:proposal.token});p.control.phase='succeeded';await p.tick();
+        assert.equal(p.$('review-status').textContent,'预约已创建。');assert(button.hidden);
+        button.listeners.click[0]();assert.equal(p.control.submitted,1);
+      }
+    }
+    checks++;
+  }
   for(const action of ['cancel','save','changed','expired','stale']){
     const p=await page(layout,{changeHandoff:action==='changed'});
     p.$('workspace-detail').hidden=false;

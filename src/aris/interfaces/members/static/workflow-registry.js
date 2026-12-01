@@ -2,7 +2,7 @@
 window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   const media='application/vnd.aris.workspace+json';
   const labels={enabled:'已启用',disabled:'已停用',removed:'已移除'};
-  const capabilities={'vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约'};
+  const capabilities={'vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约','nova.reminders.create_preview':'提醒建议','nova.reservations.choices':'可预约设备','nova.reservations.create_preview':'预约建议'};
   const queries=['hardware','usage','reservations'];
   const fields=['name','id','version','description'];
   let generation=0,busy=false,data=null,selected=null,historyVersion=0,historyNext=null;

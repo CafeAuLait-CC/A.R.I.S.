@@ -160,6 +160,10 @@ class ReadWorkflowRegistry:
         self,
         db: Session,
         source: WorkflowHandoffSource,
+        *,
+        capability: Literal[
+            "nova.reminders.create_preview", "nova.reservations.create_preview"
+        ] = "nova.reminders.create_preview",
     ) -> ReadWorkflowManifest:
         """Hold a custom declaration's row until its host command commits."""
         builtin = next((m for m in self.builtins if m.plugin_id == source.plugin_id), None)
@@ -182,9 +186,9 @@ class ReadWorkflowRegistry:
                 "PLUGIN_CHANGED", "Workflow changed; prepare its suggestion again", 409
             )
         step = next((s for s in manifest.steps if s.id == source.task_id), None)
-        if step is None or step.capability != "nova.reminders.create_preview":
+        if step is None or step.capability != capability:
             raise DomainError(
-                "PLUGIN_PROPOSAL_INVALID", "This workflow cannot prepare a reminder", 422
+                "PLUGIN_PROPOSAL_INVALID", "This workflow cannot prepare this suggestion", 422
             )
         return manifest
 

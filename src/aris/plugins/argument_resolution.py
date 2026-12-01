@@ -13,6 +13,7 @@ from aris.plugins.manifest import (
     Argument,
     BeforeDeadlineArgument,
     ConstantArgument,
+    LocalTimeArgument,
     TextTemplateArgument,
 )
 
@@ -72,6 +73,20 @@ def resolve_argument(
         if len(result) > 1000:
             raise DomainError("PLUGIN_INPUT_INVALID", "Reminder text exceeds its length limit", 422)
         return result
+    if isinstance(argument, LocalTimeArgument):
+        try:
+            raw = values[argument.name]
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?", raw):
+                raise ValueError("Choose a complete local booking date and time")
+            return _local_instant(
+                datetime.fromisoformat(raw), ZoneInfo(values[argument.timezone])
+            ).isoformat()
+        except (ValueError, OverflowError, ZoneInfoNotFoundError):
+            raise DomainError(
+                "PLUGIN_BOOKING_TIME_INVALID",
+                "Check the booking date and IANA timezone; choose an unambiguous local time",
+                422,
+            ) from None
     if isinstance(argument, AfterMinutesArgument | BeforeDeadlineArgument):
         if prepared_at.utcoffset() is None:
             raise ValueError("Workflow reminder times require an aware host clock")

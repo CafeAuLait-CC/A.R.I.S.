@@ -7,6 +7,7 @@ from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 from aris.core.access.schemas import AccessContract
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
+from aris.plugins.booking_handoffs import WorkflowBookingHandoffs
 from aris.plugins.host import ReadWorkflowHost, ReadWorkflowResult, RunReadWorkflow, WorkflowCatalog
 from aris.plugins.registry_schemas import (
     ReadWorkflowHistory,
@@ -55,6 +56,7 @@ def workflow_read(
     *,
     registry: ReadWorkflowRegistry | None = None,
     handoffs: WorkflowReminderHandoffs | None = None,
+    booking_handoffs: WorkflowBookingHandoffs | None = None,
 ) -> WorkflowCatalog | ReadWorkflowResult | ReadWorkflowManagement | ReadWorkflowHistory:
     try:
         query = _INPUT.validate_python(payload)
@@ -71,6 +73,14 @@ def workflow_read(
             else registry.history(actor, query.request)
         )
     builtins = host.catalog()
+
+    def attach(request: RunReadWorkflow, result: ReadWorkflowResult) -> ReadWorkflowResult:
+        if handoffs is not None:
+            result = handoffs.attach(actor, request, result)
+        if booking_handoffs is not None:
+            result = booking_handoffs.attach(actor, request, result)
+        return result
+
     if isinstance(query, ReadWorkflowCatalog):
         if registry is None:
             return builtins
@@ -84,7 +94,7 @@ def workflow_read(
         item.manifest.plugin_id == query.request.plugin_id for item in builtins.workflows
     ):
         result = host.execute(actor, query.request)
-        return handoffs.attach(actor, query.request, result) if handoffs is not None else result
+        return attach(query.request, result)
     captured = registry.current(actor, query.request.plugin_id)
     selected = ReadWorkflowHost(host.runtime, approved_capabilities=host.approved, clock=host.clock)
     selected.install(
@@ -93,4 +103,4 @@ def workflow_read(
     result = selected.execute(
         actor, query.request, current_guard=lambda: registry.guard_current(actor, captured)
     )
-    return handoffs.attach(actor, query.request, result) if handoffs is not None else result
+    return attach(query.request, result)

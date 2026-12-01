@@ -14,6 +14,7 @@ from aris.core.contracts import DomainError
 from aris.intelligence.functional import TOOL_ROLES, FunctionalReadRuntime, ReadToolCall, ToolName
 from aris.intelligence.read_plan import ReadPlan, ReadTask, ReadTaskResult, execute_read_plan
 from aris.plugins.argument_resolution import resolve_argument
+from aris.plugins.booking_handoff_schemas import WorkflowBookingProposal
 from aris.plugins.handoff_schemas import WorkflowReminderProposal
 from aris.plugins.manifest import (
     ReadWorkflowManifest,
@@ -49,6 +50,9 @@ class ReadWorkflowResult(AccessContract):
     attempted_calls: int = Field(ge=0, le=8)
     returned_fact_bytes: int = Field(ge=0, le=131072)
     proposals: tuple[WorkflowReminderProposal, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
+    reservation_proposals: tuple[WorkflowBookingProposal, ...] = Field(
         default=(), max_length=8, exclude_if=lambda value: not value
     )
 

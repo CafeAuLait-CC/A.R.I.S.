@@ -39,7 +39,7 @@ class WorkflowParameter(AccessContract):
     max_length: int = Field(default=128, ge=1, le=128, strict=True)
     choices: tuple[str, ...] = Field(default=(), max_length=16)
     default: str | None = Field(default=None, max_length=128)
-    input_type: Literal["text", "datetime-local"] | None = Field(
+    input_type: Literal["text", "datetime-local", "reservation-device"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     choice_labels: dict[str, str] = Field(
@@ -58,6 +58,8 @@ class WorkflowParameter(AccessContract):
             raise ValueError("Workflow labels must describe its declared choices")
         if self.input_type == "datetime-local" and self.choices:
             raise ValueError("Local date inputs cannot declare enumerated choices")
+        if self.input_type == "reservation-device" and (self.choices or self.default is not None):
+            raise ValueError("Reservation devices must come from the current authorized catalog")
         if self.default is not None and (
             not self.default
             or len(self.default) > self.max_length
@@ -89,6 +91,12 @@ class BeforeDeadlineArgument(AccessContract):
     days_before: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
 
 
+class LocalTimeArgument(AccessContract):
+    source: Literal["local_time"]
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    timezone: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+
+
 class TextTemplateArgument(AccessContract):
     source: Literal["text_template"]
     template: str = Field(min_length=1, max_length=512, repr=False)
@@ -114,6 +122,7 @@ Argument = Annotated[
     | ParameterArgument
     | AfterMinutesArgument
     | BeforeDeadlineArgument
+    | LocalTimeArgument
     | TextTemplateArgument,
     Field(discriminator="source"),
 ]
@@ -126,6 +135,8 @@ def argument_parameters(value: Argument) -> frozenset[str]:
         return value.parameter_names
     if isinstance(value, BeforeDeadlineArgument):
         return frozenset((value.deadline, value.timezone, value.days_before))
+    if isinstance(value, LocalTimeArgument):
+        return frozenset((value.name, value.timezone))
     return frozenset((value.name,))
 
 
@@ -151,6 +162,15 @@ class WorkflowStep(AccessContract):
             for key, value in self.arguments.items()
         ):
             raise ValueError("Text templates are only available for reminder creation previews")
+        if any(
+            isinstance(value, LocalTimeArgument)
+            and (
+                self.capability != "nova.reservations.create_preview"
+                or key not in {"start_at", "end_at"}
+            )
+            for key, value in self.arguments.items()
+        ):
+            raise ValueError("Local booking times are only available for reservation previews")
         return self
 
 
@@ -182,6 +202,11 @@ class ReadWorkflowManifest(AccessContract):
             or len(set(self.permissions)) != len(self.permissions)
         ):
             raise ValueError("Workflow declarations require distinct identities")
+        if any(p.input_type == "reservation-device" for p in self.parameters) and not {
+            "nova.reservations.choices",
+            "nova.reservations.create_preview",
+        } <= set(self.permissions):
+            raise ValueError("Device selectors require declared reservation read capabilities")
         if self.provided_tools != (self.plugin_id + ".run",) or set(self.permissions) != {
             step.capability for step in self.steps
         }:

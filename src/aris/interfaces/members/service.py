@@ -31,6 +31,7 @@ from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundari
 from aris.modules.nova.availability import ReservationRulesReader
 from aris.modules.nova.availability_schemas import BasicReservationRules
 from aris.modules.vega.service import VegaService
+from aris.plugins.booking_handoffs import WorkflowBookingHandoffs
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
 
 
@@ -91,6 +92,7 @@ class MemberPortalSurface:
         reservation_administration: AdministrativeReservationPortal | None = None,
         reminders: ReminderPortal | None = None,
         workflow_handoffs: WorkflowReminderHandoffs | None = None,
+        workflow_booking_handoffs: WorkflowBookingHandoffs | None = None,
     ) -> None:
         self.members, self.authenticator, self.commands = members, authenticator, commands
         self.accounts = accounts
@@ -122,6 +124,7 @@ class MemberPortalSurface:
             raise ValueError("Reminder login differs from the portal")
         self.reminders = reminders
         self.workflow_handoffs = workflow_handoffs
+        self.workflow_booking_handoffs = workflow_booking_handoffs
 
     def booking_access(self, user_id: UUID) -> MemberBookingAccess | None:
         """Current UI hints, with no grant and no promise a requested window is available."""

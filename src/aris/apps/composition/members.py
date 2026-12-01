@@ -118,6 +118,8 @@ from aris.modules.vega.service import VegaService
 from aris.modules.vega.target_service import VegaTargetService
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 from aris.modules.vega.usage_span import VegaUsageSpans
+from aris.plugins.booking_handoff_commands import CreateWorkflowBookingCommand
+from aris.plugins.booking_handoffs import WorkflowBookingHandoffs
 from aris.plugins.handoff_commands import CreateWorkflowReminderCommand
 from aris.plugins.registry_commands import ChangeReadWorkflowStateCommand, SaveReadWorkflowCommand
 from aris.plugins.registry_service import ReadWorkflowRegistry
@@ -462,6 +464,7 @@ def build_member_components(
         else None
     )
     workflow_handoffs = None
+    workflow_booking_handoffs = None
     if reminders is not None:
         definitions.extend(
             (
@@ -502,6 +505,11 @@ def build_member_components(
                 ),
             )
         )
+        if workflows is not None:
+            workflow_booking_handoffs = WorkflowBookingHandoffs(
+                workflows, reservations, config.confirmation_key, clock=clock
+            )
+            definitions.append(CreateWorkflowBookingCommand(workflow_booking_handoffs))
     reservation_administration = None
     if config.reservation_administration:
         boundary = ReservationAdministrationBoundary(
@@ -670,6 +678,7 @@ def build_member_components(
         reservation_administration=reservation_administration,
         reminders=ReminderPortal(login, reminders) if reminders is not None else None,
         workflow_handoffs=workflow_handoffs,
+        workflow_booking_handoffs=workflow_booking_handoffs,
         accounts=PasswordAccountService(
             sessions,
             login,

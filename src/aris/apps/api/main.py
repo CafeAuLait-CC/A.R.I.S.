@@ -311,7 +311,10 @@ def create_app(
                 member_portal,
                 member_paths,
                 workspace_reader=build_functional_read_reader(
-                    functional_reads, member_portal.login, handoffs=member_portal.workflow_handoffs
+                    functional_reads,
+                    member_portal.login,
+                    handoffs=member_portal.workflow_handoffs,
+                    booking_handoffs=member_portal.workflow_booking_handoffs,
                 )
                 if functional_reads is not None
                 else None,
