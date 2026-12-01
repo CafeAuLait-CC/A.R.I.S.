@@ -16,6 +16,7 @@ from aris.modules.lyra.models import (
     UsageResidencySegmentSetRow,
     UsageTraceAttestationRow,
 )
+from aris.modules.lyra.segment_retirement_repo import SegmentSetRetirementRepository
 from aris.modules.lyra.segment_store_schemas import (
     MAX_SEGMENT_LOOKUP_CHARACTERS,
     MAX_SEGMENT_SET_BYTES,
@@ -78,6 +79,19 @@ class ResidencySegmentRepository:
         except (ValueError, TypeError, KeyError, RecursionError):
             raise inconsistent_segments() from None
 
+    def _require_body(self, row: Mapping[str, Any]) -> None:
+        raw = row["canonical_record"]
+        if isinstance(raw, str) and raw.startswith(
+            '{"assessment_scope":"retired_residency_segment_set"'
+        ):
+            if SegmentSetRetirementRepository(self.session).get(UUID(row["id"])) is None:
+                raise inconsistent_segments()
+            raise DomainError(
+                "USAGE_EVIDENCE_EXPIRED",
+                "Original residency segment analysis expired under its retention policy",
+                410,
+            )
+
     def _sets(self, ids: tuple[str, ...]) -> dict[str, StoredResidencySegmentSet]:
         if not ids:
             return {}
@@ -98,6 +112,8 @@ class ResidencySegmentRepository:
         )
         if len(rows) != len(ids):
             raise inconsistent_segments()
+        for row in rows:
+            self._require_body(dict(row))
         return {row["id"]: self._decode(dict(row)) for row in rows}
 
     def get(self, id: UUID, *, by_attestation: bool = False) -> StoredResidencySegmentSet | None:
@@ -121,7 +137,10 @@ class ResidencySegmentRepository:
             .mappings()
             .one_or_none()
         )
-        return self._decode(dict(row)) if row is not None else None
+        if row is not None:
+            self._require_body(dict(row))
+            return self._decode(dict(row))
+        return None
 
     @staticmethod
     def _index_fields(value: StoredResidencySegmentSet, index: int) -> dict[str, Any]:

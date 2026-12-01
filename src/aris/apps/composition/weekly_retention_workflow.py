@@ -20,6 +20,7 @@ from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, Da
 from aris.modules.lyra.day_detail_service import DayDetailMaintenance
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
 from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMaintenance
+from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaintenance
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
@@ -49,6 +50,7 @@ class WeeklyRetentionWorkflow:
         derivation_artifacts_enabled: bool = False,
         acceptance_artifacts_enabled: bool = False,
         trace_artifacts_enabled: bool = False,
+        segment_artifacts_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -121,6 +123,9 @@ class WeeklyRetentionWorkflow:
             enabled=trace_artifacts_enabled,
             clock=schedules.clock,
             wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
+        )
+        self.segment_artifacts = SegmentSetArtifactMaintenance(
+            work.sessions, self.trace_artifacts, enabled=segment_artifacts_enabled
         )
 
     def discover(self) -> tuple[int, bool]:
