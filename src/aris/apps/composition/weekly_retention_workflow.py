@@ -6,15 +6,19 @@ from zoneinfo import ZoneInfo
 
 from aris.apps.composition.daily_coverage import verify_daily_coverage
 from aris.apps.composition.day_detail_retention import retire_verified_day_detail
+from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
 from aris.apps.composition.verified_week_retention import (
     PREFIX_LIMITS,
     retire_next_verified_week_batch,
 )
 from aris.core.contracts import DomainError
+from aris.core.db_wakeup import notify_database_work
 from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext, SealCompletedBuild
 from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
 from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, DayDetailTarget
 from aris.modules.lyra.day_detail_service import DayDetailMaintenance
+from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
+from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMaintenance
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
@@ -39,6 +43,7 @@ class WeeklyRetentionWorkflow:
         transaction_timeout_ms: int = 30000,
         day_details_enabled: bool = False,
         keep_complete_detail_weeks: int = 1,
+        derivation_artifacts_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -64,6 +69,27 @@ class WeeklyRetentionWorkflow:
             enabled=day_details_enabled,
             keep_complete_weeks=keep_complete_detail_weeks,
             clock=schedules.clock,
+        )
+        if derivation_artifacts_enabled and not day_details_enabled:
+            raise ValueError("Derivation retirement requires verified day detail retirement")
+        self.derivation_artifacts = DerivationArtifactMaintenance(
+            work.sessions,
+            tuple(
+                DerivationRetentionPlan(
+                    plan_id=plan.id,
+                    definition_fingerprint=plan.fingerprint,
+                    source={
+                        "agent_id": plan.configuration.trace.agent_id,
+                        "node_id": plan.configuration.trace.node_id,
+                    },
+                    timezone=plan.calendar.timezone,
+                    keep_complete_weeks=keep_complete_detail_weeks,
+                )
+                for plan in plans
+            ),
+            enabled=derivation_artifacts_enabled,
+            clock=schedules.clock,
+            wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
         )
 
     def discover(self) -> tuple[int, bool]:

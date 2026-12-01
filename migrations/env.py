@@ -19,6 +19,7 @@ from aris.modules.lyra import (
     coverage_stream_models,  # noqa: F401
     daily_rollup_models,  # noqa: F401
     day_detail_models,  # noqa: F401
+    derivation_retirement_models,  # noqa: F401
     reporting_gap_history_models,  # noqa: F401
     sampling_history_models,  # noqa: F401
     week_retention_work_models,  # noqa: F401

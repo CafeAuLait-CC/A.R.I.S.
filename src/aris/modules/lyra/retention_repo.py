@@ -9,6 +9,7 @@ from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.modules.lyra.coverage_stream_models import CoverageStreamRow, CoverageStreamStepRow
 from aris.modules.lyra.derivation_repo import UsageDerivationRepository
+from aris.modules.lyra.derivation_retirement_models import DerivationRetirementRow
 from aris.modules.lyra.derivation_schemas import (
     MAX_DERIVATION_INPUT_BYTES,
     UsageDerivationRequest,
@@ -186,7 +187,13 @@ class RetentionRepository:
         """Verify bounded original requests; source age never substitutes for references."""
         row = UsageDerivation
         original = UsageDerivationRepository(self.session).request_expression()
-        selected = (row.agent_id == agent_id, row.node_id == node_id)
+        selected = (
+            row.agent_id == agent_id,
+            row.node_id == node_id,
+            ~select(DerivationRetirementRow.derivation_id)
+            .where(DerivationRetirementRow.derivation_id == row.id)
+            .exists(),
+        )
         count, characters = self.session.execute(
             select(func.count(), func.coalesce(func.sum(func.length(original)), 0)).where(*selected)
         ).one()

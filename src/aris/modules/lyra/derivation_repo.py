@@ -9,6 +9,7 @@ from sqlalchemy.sql import ColumnElement
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.derivation_retirement_repo import DerivationRetirementRepository
 from aris.modules.lyra.derivation_schemas import (
     MAX_DERIVATION_INPUT_BYTES,
     MAX_DERIVATION_RESULT_BYTES,
@@ -104,7 +105,32 @@ class UsageDerivationRepository:
             .mappings()
             .one_or_none()
         )
-        return self._stored(dict(row), duplicate=duplicate) if row is not None else None
+        if row is None:
+            return None
+        self._require_artifact(record_id, row["canonical_result"])
+        return self._stored(dict(row), duplicate=duplicate)
+
+    def _require_artifact(self, id: UUID, raw: str) -> None:
+        if raw.startswith('{"assessment_scope":"retired_derivation_artifact",'):
+            if DerivationRetirementRepository(self.session).get(id) is None:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Derivation retirement receipt is missing", 503
+                )
+            raise DomainError("USAGE_DETAIL_EXPIRED", "Original derivation detail has expired", 410)
+
+    def existing_receipt(self, id: UUID) -> UsageDerivationReceipt | None:
+        try:
+            original = self.get(id)
+            return original.receipt if original else None
+        except DomainError as error:
+            if error.code != "USAGE_DETAIL_EXPIRED":
+                raise
+            retired = DerivationRetirementRepository(self.session).get(id)
+            if retired is None:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Retired receipt is missing", 503
+                ) from None
+            return retired.provenance.receipt.model_copy(update={"duplicate": True})
 
     def get_many(self, record_ids: tuple[UUID, ...]) -> dict[UUID, StoredUsageDerivation]:
         """Bound original bodies before loading a small evidence set, never scan history."""
@@ -129,7 +155,12 @@ class UsageDerivationRepository:
                 UsageDerivation.id.in_(tuple(r[0] for r in sizes))
             )
         ).mappings()
-        return {UUID(r["id"]): self._stored(dict(r), duplicate=True) for r in rows}
+        result = {}
+        for row in rows:
+            id = UUID(row["id"])
+            self._require_artifact(id, row["canonical_result"])
+            result[id] = self._stored(dict(row), duplicate=True)
+        return result
 
     def append(self, row: UsageDerivation) -> None:
         self.session.add(row)

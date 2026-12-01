@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.modules.lyra.derivation_repo import UsageDerivationRepository
-from aris.modules.lyra.derivation_schemas import StoredUsageDerivation, UsageDerivationRequest
+from aris.modules.lyra.derivation_retirement_repo import DerivationRetirementRepository
+from aris.modules.lyra.derivation_retirement_schemas import DerivationRetirement
+from aris.modules.lyra.derivation_schemas import (
+    StoredUsageDerivation,
+    UsageDerivationRequest,
+    canonical_derivation,
+    derivation_fingerprint,
+)
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_schemas import StoredUsageOperation, UsagePostingRequest
 from aris.modules.lyra.models import (
@@ -222,9 +229,17 @@ class StableWindowRecordingRepository:
             for row in links
             if row["window_key"] in acceptances
         }
-        derivations = UsageDerivationRepository(session).get_many(
-            tuple(request.derivation_id for request in requests.values())
-        )
+        ids = tuple(request.derivation_id for request in requests.values())
+        retired: dict[UUID, DerivationRetirement] = {}
+        try:
+            derivations = UsageDerivationRepository(session).get_many(ids)
+        except DomainError as error:
+            if error.code != "USAGE_DETAIL_EXPIRED":
+                raise
+            retired = DerivationRetirementRepository(session).get_many(ids)
+            derivations = UsageDerivationRepository(session).get_many(
+                tuple(id for id in ids if id not in retired)
+            )
         result = {}
         for row in links:
             id = UUID(row["operation_id"])
@@ -240,8 +255,13 @@ class StableWindowRecordingRepository:
                 raise DomainError(
                     "DEPENDENCY_UNAVAILABLE", "Stable recording dependencies differ", 503
                 )
-            expected = self._posting(accepted, request, derivations.get(request.derivation_id))
-            receipt = self._receipt(accepted, request, operation, expected, duplicate=False)
+            if request.derivation_id in retired:
+                receipt = self._retained_receipt(
+                    retired[request.derivation_id], accepted, request, operation, duplicate=False
+                )
+            else:
+                expected = self._posting(accepted, request, derivations.get(request.derivation_id))
+                receipt = self._receipt(accepted, request, operation, expected, duplicate=False)
             if str(receipt.ledger.entries[0]) != row["entry_id"]:
                 raise DomainError("DEPENDENCY_UNAVAILABLE", "Stable recording link differs", 503)
             result[id] = StableWindowRecordingEvidence(acceptance=accepted, recording=receipt)
@@ -313,13 +333,55 @@ class StableWindowRecordingRepository:
         *,
         duplicate: bool,
     ) -> StableWindowRecordingReceipt:
+        try:
+            expected = self.posting(session, accepted, request)
+        except DomainError as error:
+            if error.code != "USAGE_DETAIL_EXPIRED":
+                raise
+            retired = DerivationRetirementRepository(session).get(request.derivation_id)
+            if retired is None:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Retired success is missing", 503
+                ) from None
+            return self._retained_receipt(
+                retired, accepted, request, operation, duplicate=duplicate
+            )
         return self._receipt(
             accepted,
             request,
             operation,
-            self.posting(session, accepted, request),
+            expected,
             duplicate=duplicate,
         )
+
+    @staticmethod
+    def _retained_receipt(
+        retired: DerivationRetirement,
+        accepted: StoredAcceptedStableWindow,
+        request: RecordAcceptedStableWindow,
+        operation: StoredUsageOperation,
+        *,
+        duplicate: bool,
+    ) -> StableWindowRecordingReceipt:
+        saved = retired.recording
+        raw_request = StableWindowRecordingRepository.derivation_request(accepted, request)
+        if (
+            saved.request != request
+            or saved.acceptance != accepted.receipt(duplicate=False)
+            or saved.ledger != operation.receipt.model_copy(update={"duplicate": False})
+            or retired.provenance.receipt.request_fingerprint
+            != derivation_fingerprint(canonical_derivation(raw_request), result=False)
+            or operation.request
+            != UsagePostingRequest(
+                id=request.operation_id,
+                derivation_id=request.derivation_id,
+                session_index=saved.session_index,
+                expected_result_fingerprint=saved.derivation_result_fingerprint,
+                expected_configuration_fingerprint=accepted.configuration.fingerprint,
+            )
+        ):
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Retired stable success differs", 503)
+        return saved.model_copy(update={"duplicate": duplicate})
 
     @staticmethod
     def _receipt(

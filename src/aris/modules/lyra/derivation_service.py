@@ -163,14 +163,14 @@ class UsageDerivationService:
             with transaction_savepoint(session), session.no_autoflush:
                 repo = UsageDerivationRepository(session)
                 repo.lock(request.id)
-                existing = repo.get(request.id)
+                existing = repo.existing_receipt(request.id)
                 input_hash = derivation_fingerprint(raw_input, result=False)
                 if existing is not None:
-                    if existing.receipt.request_fingerprint != input_hash:
+                    if existing.request_fingerprint != input_hash:
                         raise DomainError(
                             "CONFLICT", "Usage derivation ID has different input", 409
                         )
-                    return existing.receipt
+                    return existing
                 if request.as_of > self._now():
                     raise DomainError(
                         "VALIDATION_ERROR", "Usage derivation cutoff is in the future", 422

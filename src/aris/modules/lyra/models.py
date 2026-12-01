@@ -115,6 +115,7 @@ class StableDispatchStateRow(Base):
 class StableWindowAcceptanceRow(Base):
     __tablename__ = "usage_stable_window_acceptances"
     __table_args__ = (
+        Index("ix_stable_acceptance_run", "node_id", "run_id"),
         CheckConstraint("length(key) = 64", name="ck_stable_acceptance_key"),
         CheckConstraint("length(layout_key) = 64", name="ck_stable_acceptance_layout"),
         CheckConstraint("length(run_id) = 64", name="ck_stable_acceptance_run"),
