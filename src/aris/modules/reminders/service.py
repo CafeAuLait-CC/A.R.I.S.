@@ -45,6 +45,8 @@ from aris.modules.reminders.schemas import (
     ReminderPreview,
     ReminderQuery,
     ReminderView,
+    ReplacedReminder,
+    ReplaceReminder,
     event_id,
     fingerprint,
 )
@@ -400,7 +402,12 @@ class ReminderService:
         return row, True
 
     def cancel_in_transaction(
-        self, db: Session, execution: CommandExecution, request: CancelReminder
+        self,
+        db: Session,
+        execution: CommandExecution,
+        request: CancelReminder,
+        *,
+        allow_replay: bool = True,
     ) -> ReminderView:
         self.owner(db, execution.actor_id)
         if execution.scope != GLOBAL or self.scheduler is None:
@@ -421,6 +428,10 @@ class ReminderService:
             or row.namespace != self.namespace.namespace
         ):
             raise DomainError("NOT_FOUND", "Reminder was not found", 404)
+        if not allow_replay and (
+            row.state != "scheduled" or row.version != request.expected_version
+        ):
+            raise DomainError("CONFLICT", "Reminder has changed or delivery has started", 409)
         series = self.series.prepare_stop(db, row, request)
         if row.state == "cancelled" and row.version == request.expected_version + 1:
             return self.describe(db, row)
@@ -433,6 +444,32 @@ class ReminderService:
         self.audit(db, execution, row, "reminder.cancelled", row.updated_at)
         notify_database_work(db, WAKE_CHANNEL, "changed")
         return self.describe(db, row)
+
+    def replace_in_transaction(
+        self, db: Session, execution: CommandExecution, request: ReplaceReminder
+    ) -> ReplacedReminder:
+        request = ReplaceReminder.model_validate(request.model_dump(mode="json"))
+        previous = self.cancel_in_transaction(db, execution, request.previous, allow_replay=False)
+        # The owner lock remains held. A replacement may never adopt an existing reminder.
+        if ReminderRepository(db).get(request.replacement.id) is not None:
+            raise DomainError("CONFLICT", "The replacement reminder already exists", 409)
+        replacement = self.create_in_transaction(db, execution, request.replacement)
+        db.add(
+            AuditEntry(
+                id=str(uuid4()),
+                actor=str(execution.actor_id),
+                action="reminder.replaced",
+                target=str(previous.id),
+                request_id=execution.request_id,
+                recorded_at=utc(self.clock()),
+                changes={
+                    "previous_version": previous.version,
+                    "replacement_id": str(replacement.id),
+                    "replacement_version": replacement.version,
+                },
+            )
+        )
+        return ReplacedReminder(previous=previous, reminder=replacement)
 
     def delivery_guard(self, db: Session, owner: UUID, event: UUID) -> None:
         self.owner(db, owner)

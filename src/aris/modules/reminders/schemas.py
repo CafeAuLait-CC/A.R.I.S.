@@ -66,6 +66,17 @@ class CancelReminder(AccessContract):
     )
 
 
+class ReplaceReminder(AccessContract):
+    previous: CancelReminder
+    replacement: CreateReminder
+
+    @model_validator(mode="after")
+    def new_identity(self) -> "ReplaceReminder":
+        if self.previous.id == self.replacement.id:
+            raise ValueError("A replacement must preserve the original reminder record")
+        return self
+
+
 class ReminderQuery(AccessContract):
     state: Literal["upcoming", "history"] = "upcoming"
     after: UUID | None = None
@@ -97,6 +108,11 @@ class ReminderPage(AccessContract):
     reminders: tuple[ReminderView, ...]
     next_cursor: UUID | None
     read_at: AwareDatetime
+
+
+class ReplacedReminder(AccessContract):
+    previous: ReminderView
+    reminder: ReminderView
 
 
 class ReminderPreview(AccessContract):

@@ -142,7 +142,11 @@ def main(argv: list[str] | None = None) -> int:
                         "port": args.port,
                         "commands": [
                             *(
-                                ["reminder.create_own", "reminder.cancel_own"]
+                                [
+                                    "reminder.create_own",
+                                    "reminder.cancel_own",
+                                    "reminder.replace_own",
+                                ]
                                 if config.members.reminder_user_ids
                                 else []
                             ),

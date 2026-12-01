@@ -106,7 +106,11 @@ from aris.modules.nova.reservation_admin_queries import (
 from aris.modules.nova.reservation_admin_schemas import ADMIN_RESERVATION_PERMISSIONS
 from aris.modules.nova.reservation_service import ReservationService
 from aris.modules.nova.weekly_plan_reader import WeeklyPlanReader
-from aris.modules.reminders.commands import CancelReminderCommand, CreateReminderCommand
+from aris.modules.reminders.commands import (
+    CancelReminderCommand,
+    CreateReminderCommand,
+    ReplaceReminderCommand,
+)
 from aris.modules.reminders.schemas import PERMISSION as REMINDER_PERMISSION
 from aris.modules.vega.gpu_hardware_service import VegaGpuHardwareObservations
 from aris.modules.vega.scope_service import VegaNodeScopes
@@ -455,7 +459,13 @@ def build_member_components(
         else None
     )
     if reminders is not None:
-        definitions.extend((CreateReminderCommand(reminders), CancelReminderCommand(reminders)))
+        definitions.extend(
+            (
+                CreateReminderCommand(reminders),
+                CancelReminderCommand(reminders),
+                ReplaceReminderCommand(reminders),
+            )
+        )
     if config.retention_retries:
         definitions.append(
             RetryRetentionCommand(

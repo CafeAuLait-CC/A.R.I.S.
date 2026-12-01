@@ -39,7 +39,7 @@
   const isReportChange=command=>['usage.publish_report_correction','usage.cancel_report_correction'].includes(command);
   const isWorkflow=command=>['plugin.save_read_workflow','plugin.change_read_workflow_state'].includes(command);
   const workflowSuccess=intent=>intent.command==='plugin.save_read_workflow'?'扩展已保存。':({enabled:'扩展已启用。',disabled:'扩展已停用。',removed:'扩展已移除。'}[intent.parameters.state] || '扩展已保存。');
-  const reminderSuccess=intent=>intent.command==='reminder.create_own'?(intent.parameters.repeat?'重复提醒已创建。':'提醒已创建。'):(intent.parameters.expected_series_version?'已停止重复提醒。':'提醒已取消。');
+  const reminderSuccess=intent=>intent.command==='reminder.replace_own'?'提醒已更新。':intent.command==='reminder.create_own'?(intent.parameters.repeat?'重复提醒已创建。':'提醒已创建。'):(intent.parameters.expected_series_version?'已停止重复提醒。':'提醒已取消。');
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
   function reviewNotice(value,error=false,working=false) {if($('review-status').textContent!==value)$('review-status').textContent=value;$('review-status').classList.toggle('error',error);$('review-status').classList.toggle('working',working);$('review-dialog').setAttribute('aria-busy',String(working));}

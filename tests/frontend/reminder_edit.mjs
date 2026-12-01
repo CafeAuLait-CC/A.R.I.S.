@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
+class Element {
+  constructor(tag='div'){this.tagName=tag;this.children=[];this.listeners={};this.hidden=false;this.disabled=false;this.value='';this.classList={toggle(){}};}
+  append(...v){this.children.push(...v);}
+  replaceChildren(...v){this.children=v;}
+  setAttribute(){}
+  addEventListener(name,callback){this.listeners[name]=callback;}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.listeners.close?.();}
+  focus(){}
+  reset(){}
+}
+const settle=async()=>{for(let i=0;i<5;i++)await new Promise(setImmediate);};
+const localDateInput=value=>{const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);};
+const walk=(item,label)=>item.children.flatMap(child=>child instanceof Element?[child,...walk(child,label)]:[]).filter(child=>child.tagName==='button' && child.textContent===label);
+for(const layout of layouts){
+  const elements=new Map([...layout.html.matchAll(/\bid="([^"]+)"/g)].map(v=>[v[1],new Element()]));
+  const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null,querySelectorAll:()=>[]};
+  vm.runInNewContext(layout.workbench,{window,document,Date,Intl,structuredClone,crypto:{randomUUID:()=> '00000000-0000-4000-8000-000000000002'}});
+  $('reminder-form').reset=()=>{for(const id of ['reminder-due','reminder-repeat','reminder-until','reminder-text'])$(id).value='';};
+  const session={epoch:1,session:{reminders_available:true}};
+  const original={id:'00000000-0000-4000-8000-000000000001',version:7,text:'Original text',due_at:new Date(Date.now()+600000).toISOString(),state:'scheduled',repeat:{series_version:11,rule:{frequency:'weekly',timezone:'Pacific/Auckland',until:null},skipped:0}};
+  const response=()=>({page:{reminders:[structuredClone(original)],next_cursor:null,read_at:new Date().toISOString()},delivery_state:'running'});
+  const calls=[],intents=[];let delayed=null;
+  const surface=window.ARISPersonalReminders({$,request:async(...args)=>{calls.push(args);return delayed?new Promise(resolve=>{delayed=resolve;}):response();},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,localDateInput});
+  surface.configure(true);$('open-reminders').listeners.click();await settle();
+  assert.equal(calls.length,1);
+  walk($('reminder-list'),'修改')[0].listeners.click();
+  assert.equal($('reminder-text').value,'Original text');
+  assert($('reminder-timezone').textContent.includes('Pacific/Auckland'));
+  $('cancel-reminder-edit').listeners.click();assert.equal(calls.length,1);assert.equal(intents.length,0);assert($('cancel-reminder-edit').hidden);
+  walk($('reminder-list'),'修改')[0].listeners.click();
+  $('reminder-text').value='Updated text';$('reminder-form').listeners.submit({preventDefault(){}});
+  assert.equal(calls.length,1,'review is local and does not submit a command');
+  const [command,parameters,,,preview]=intents.at(-1);
+  assert.equal(command,'reminder.replace_own');
+  assert.deepEqual(JSON.parse(JSON.stringify(parameters.previous)),{id:original.id,expected_version:7,expected_series_version:11});
+  assert.notEqual(parameters.replacement.id,original.id);
+  assert.equal(parameters.replacement.repeat.timezone,'Pacific/Auckland','editing preserves the original calendar zone');
+  assert.equal(parameters.replacement.text,'Updated text');
+  assert(preview.lines.some(line=>line.includes('本组之后')),'the full recurring scope must be visible before confirmation');
+  await preview.onSaved();assert($('cancel-reminder-edit').hidden);assert.equal($('reminder-text').value,'');
+  walk($('reminder-list'),'修改')[0].listeners.click();
+  walk($('reminder-list'),'停止重复')[0].listeners.click();
+  assert.equal(intents.at(-1)[0],'reminder.cancel_own');await intents.at(-1)[4].onSaved();
+  assert($('cancel-reminder-edit').hidden,'stopping the currently edited reminder clears its stale draft');
+  delayed=true;$('refresh-reminders').listeners.click();await settle();surface.clear();session.epoch++;delayed(response());await settle();
+  assert(!$('reminders-dialog').open);assert.equal($('reminder-list').children.length,0);assert.equal($('reminder-text').value,'');
+}
+console.log('Reminder editing: immediate local review, cancellation, exact old versions, retained calendar zone, saved reset and stale-login cleanup passed');
