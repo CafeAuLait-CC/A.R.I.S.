@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import uuid4
@@ -38,9 +39,16 @@ from aris.modules.vega.storage_schemas import ObservationStorage
 
 
 class VegaService:
-    def __init__(self, sessions: sessionmaker[Session], settings: Settings) -> None:
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        settings: Settings,
+        *,
+        observed: Callable[[Session, str], None] | None = None,
+    ) -> None:
         self.sessions = sessions
         self.settings = settings
+        self.observed = observed
 
     def storage(self, cutoff: datetime | None = None) -> ObservationStorage:
         if cutoff is not None and (cutoff.tzinfo is None or cutoff.utcoffset() is None):
@@ -129,6 +137,13 @@ class VegaService:
             # The archived fact and its original acknowledgment are the durable
             # transport record. Successful polling is not a business event:
             # Lyra consumes the archive, and no relay subscribes to packet ACKs.
+            if (
+                self.observed is not None
+                and isinstance(batch, ResourceTelemetryBatch)
+                and applied
+                and node.telemetry_seq == batch.seq
+            ):
+                self.observed(session, node.id)
         return IngestResult(
             message_id=batch.message_id, duplicate=False, applied_to_current=applied
         )

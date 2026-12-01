@@ -26,6 +26,8 @@ class DatabaseWorkListener:
         channel: str,
         payloads: frozenset[str],
         wake: Callable[[], None],
+        *,
+        notice: Callable[[str], None] | None = None,
     ) -> None:
         url = make_url(database_url)
         if (
@@ -38,6 +40,7 @@ class DatabaseWorkListener:
             raise ValueError("Database listener requires a bounded PostgreSQL work scope")
         self._url = url.set(drivername="postgresql").render_as_string(hide_password=False)
         self.channel, self.payloads, self.wake = channel, payloads, wake
+        self.notice = notice
 
     def run(
         self,
@@ -75,7 +78,10 @@ class DatabaseWorkListener:
                     while not stopping():
                         for notice in conn.notifies(timeout=0.5, stop_after=1):
                             if notice.channel == self.channel and notice.payload in self.payloads:
-                                self.wake()
+                                if self.notice is not None:
+                                    self.notice(notice.payload)
+                                else:
+                                    self.wake()
             except psycopg.Error as error:
                 failures += 1
                 if failures == 1:

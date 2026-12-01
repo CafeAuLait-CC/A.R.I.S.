@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.types import ASGIApp
 
 from aris.apps.api.main import create_app
+from aris.apps.composition.gpu_watches import build_gpu_watch_runtime
 from aris.apps.composition.members import (
     MemberRuntimeConfig,
     build_member_components,
@@ -156,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
                                 else []
                             ),
                             "identity.manage_members",
+                            *(
+                                ["gpu_watch.create_own", "gpu_watch.cancel_own"]
+                                if config.members.gpu_watch_user_ids
+                                else []
+                            ),
                             "identity.edit_own_profile",
                             *(
                                 ["plugin.save_read_workflow", "plugin.change_read_workflow_state"]
@@ -305,6 +311,9 @@ def main(argv: list[str] | None = None) -> int:
             slack_assistant=slack_assistant,
             personal_reminders=build_reminder_runtime(
                 components.portal.reminders, slack, settings.database_url
+            ),
+            gpu_watches=build_gpu_watch_runtime(
+                components.portal.gpu_watches, slack, settings.database_url
             ),
         )
         if public:

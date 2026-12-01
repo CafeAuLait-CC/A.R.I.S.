@@ -13,6 +13,7 @@ from aris.core.scheduler import models as scheduler_models  # noqa: F401
 from aris.intelligence import model_records  # noqa: F401
 from aris.interfaces.slack import direct_models  # noqa: F401
 from aris.interfaces.slack import models as slack_models  # noqa: F401
+from aris.modules.gpu_watches import models as gpu_watch_models  # noqa: F401
 from aris.modules.lyra import (
     acceptance_retirement_models,  # noqa: F401
     build_lifecycle_models,  # noqa: F401

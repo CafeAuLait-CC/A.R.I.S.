@@ -42,6 +42,7 @@ from aris.interfaces.commands.service import UserCommandSurface
 from aris.interfaces.identity.service import IdentityAdminSurface, IdentityQueryLimits
 from aris.interfaces.identity.slack_directory import SlackDirectoryClient, SlackDirectoryProvider
 from aris.interfaces.members.general_hardware import GeneralHardwareQueries
+from aris.interfaces.members.gpu_watches import GpuWatchPortal
 from aris.interfaces.members.live import dashboard_origin
 from aris.interfaces.members.maintenance import MaintenanceCalendarPortal
 from aris.interfaces.members.node_access import NodeReservationAccessPortal
@@ -60,6 +61,8 @@ from aris.interfaces.slack.invitations import SlackInvitationSender
 from aris.interfaces.usage.activity_service import ActivityPreviewAccess, ActivityPreviewConfig
 from aris.interfaces.usage.personal import PersonalUsageQueries
 from aris.interfaces.usage.service import UsageHistorySurface
+from aris.modules.gpu_watches.commands import CancelGpuWatchCommand, CreateGpuWatchCommand
+from aris.modules.gpu_watches.service import GpuWatchService
 from aris.modules.lyra.activity_preview_service import ActivityPreviewService
 from aris.modules.lyra.general_usage import GeneralUsageService
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
@@ -112,6 +115,7 @@ from aris.modules.reminders.commands import (
     ReplaceReminderCommand,
 )
 from aris.modules.reminders.schemas import PERMISSION as REMINDER_PERMISSION
+from aris.modules.vega.activity_service import VegaNodeActivity
 from aris.modules.vega.gpu_hardware_service import VegaGpuHardwareObservations
 from aris.modules.vega.scope_service import VegaNodeScopes
 from aris.modules.vega.service import VegaService
@@ -156,6 +160,9 @@ class MemberRuntimeConfig(AccessContract):
     namespace: IdentityNamespace
     node_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=8)
     reminder_user_ids: tuple[Identifier, ...] = Field(default=(), max_length=64)
+    gpu_watch_user_ids: tuple[Identifier, ...] = Field(
+        default=(), max_length=64, exclude_if=lambda value: not value
+    )
     origin: str = "http://127.0.0.1:53387"
     user_tokens: tuple[UserTokenBinding, ...] = Field(min_length=1, max_length=128, repr=False)
     confirmation_key: SecretStr = Field(min_length=32, max_length=512, repr=False)
@@ -207,6 +214,12 @@ class MemberRuntimeConfig(AccessContract):
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
+        if len(set(self.gpu_watch_user_ids)) != len(self.gpu_watch_user_ids) or not set(
+            self.gpu_watch_user_ids
+        ) <= set(self.reminder_user_ids):
+            raise ValueError(
+                "GPU watches require distinct members within the personal reminder scope"
+            )
         if self.reminder_user_ids and (
             self.namespace.provider != "slack"
             or len(set(self.reminder_user_ids)) != len(self.reminder_user_ids)
@@ -465,6 +478,20 @@ def build_member_components(
     )
     workflow_handoffs = None
     workflow_booking_handoffs = None
+    gpu_watches = (
+        GpuWatchService(
+            sessions,
+            config.namespace,
+            config.gpu_watch_user_ids,
+            config.node_ids,
+            VegaNodeActivity(settings, **({"clock": clock} if clock is not None else {})),
+            **({"clock": clock} if clock is not None else {}),
+        )
+        if config.gpu_watch_user_ids
+        else None
+    )
+    if gpu_watches is not None:
+        definitions.extend((CreateGpuWatchCommand(gpu_watches), CancelGpuWatchCommand(gpu_watches)))
     if reminders is not None:
         definitions.extend(
             (
@@ -677,6 +704,7 @@ def build_member_components(
         maintenance=maintenance,
         reservation_administration=reservation_administration,
         reminders=ReminderPortal(login, reminders) if reminders is not None else None,
+        gpu_watches=GpuWatchPortal(login, gpu_watches) if gpu_watches is not None else None,
         workflow_handoffs=workflow_handoffs,
         workflow_booking_handoffs=workflow_booking_handoffs,
         accounts=PasswordAccountService(

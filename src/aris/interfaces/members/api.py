@@ -24,6 +24,7 @@ from aris.core.contracts import DomainError, ErrorDetail, ErrorResponse
 from aris.interfaces.commands.api import authorization, bounded_input
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.assets import script_dependencies
+from aris.interfaces.members.gpu_watches import GPU_WATCH_MEDIA_TYPE
 from aris.interfaces.members.live import PREVIEW_MEDIA_TYPE, PreviewQuery, preview_stream
 from aris.interfaces.members.maintenance import MAINTENANCE_MEDIA_TYPE
 from aris.interfaces.members.models import MODEL_MEDIA_TYPE, ModelPortal
@@ -324,6 +325,11 @@ def build_router(
             if surface.reminders is not None
             else False
         )
+        gpu_watch_nodes = (
+            await run_in_threadpool(surface.gpu_watches.nodes, raw)
+            if surface.gpu_watches is not None
+            else ()
+        )
         current = await run_in_threadpool(surface.login.current, raw)
         if current.subject != view.subject or current.principal.user_id != identity.user_id:
             raise authentication_required()
@@ -342,6 +348,7 @@ def build_router(
                 "workflow_management_available": workspace_reader is not None
                 and identity.role == "admin",
                 "reminders_available": reminders_available,
+                **({"gpu_watch_nodes": list(gpu_watch_nodes)} if gpu_watch_nodes else {}),
                 "model_workspace_available": model_workspace is not None,
                 "own_quota_nodes": list(quota_nodes),
                 "policy_workspace_available": policy_available,
@@ -398,6 +405,21 @@ def build_router(
 
     @router.post(paths.account + "/general")
     async def general(request: Request) -> Response:
+        if request.headers.getlist("accept") == [GPU_WATCH_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if surface.gpu_watches is None:
+                raise DomainError("NOT_FOUND", "GPU watches are not enabled", 404)
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected GPU watch query parameters", 422)
+            payload = await bounded_input(request, RootModel[dict[str, JsonValue]])
+            gpu_watch_result = await run_in_threadpool(surface.gpu_watches.read, raw, payload.root)
+            return JSONResponse(
+                gpu_watch_result,
+                media_type=GPU_WATCH_MEDIA_TYPE,
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+            )
         if request.headers.getlist("accept") == [REMINDER_MEDIA_TYPE]:
             raw = cookie(request)
             if raw is None:

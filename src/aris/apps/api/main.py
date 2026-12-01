@@ -22,10 +22,12 @@ from aris.apps.composition.m2 import (
     load_m2_config,
     validate_m2_configuration,
 )
+from aris.apps.worker.gpu_watches import GpuWatchRuntime
 from aris.apps.worker.reminders import ReminderRuntime
 from aris.core.config import Settings
 from aris.core.contracts import DomainError, ErrorDetail, ErrorResponse
 from aris.core.db import SCHEMA_REVISION, build_engine, check_database, session_factory
+from aris.core.db_wakeup import notify_database_work
 from aris.intelligence.functional import FunctionalReadRuntime
 from aris.interfaces.commands.api import build_router as build_command_router
 from aris.interfaces.commands.service import UserCommandSurface
@@ -100,9 +102,16 @@ def create_app(
     model_workspace: ModelPortal | None = None,
     slack_assistant: SlackAssistant | None = None,
     personal_reminders: ReminderRuntime | None = None,
+    gpu_watches: GpuWatchRuntime | None = None,
 ) -> FastAPI:
     config = settings or Settings()
     slack_config = slack_settings or SlackSettings()
+    if gpu_watches is not None and (
+        member_portal is None
+        or member_portal.gpu_watches is None
+        or gpu_watches.service is not member_portal.gpu_watches.service
+    ):
+        raise ValueError("GPU watches require their matching authenticated portal")
     if personal_reminders is not None and (
         member_portal is None
         or member_portal.reminders is None
@@ -224,10 +233,14 @@ def create_app(
         try:
             if personal_reminders is not None:
                 await personal_reminders.start()
+            if gpu_watches is not None:
+                await gpu_watches.start()
             if slack_assistant is not None and slack_assistant.direct is not None:
                 await slack_assistant.direct.start()
             yield
         finally:
+            if gpu_watches is not None:
+                await gpu_watches.close()
             if personal_reminders is not None:
                 await personal_reminders.close()
             if slack_assistant is not None and slack_assistant.direct is not None:
@@ -256,7 +269,11 @@ def create_app(
         notification_admin = components.notification_admin
         slack_usage = components.slack_usage
     app.state.m2 = components
-    vega = VegaService(sessions, config)
+    vega = VegaService(
+        sessions,
+        config,
+        observed=lambda db, node: notify_database_work(db, "aris_gpu_watches", "observed"),
+    )
     app.include_router(build_router(vega, config))
     app.state.live_hub = LiveHub()
     app.include_router(build_live_router(app.state.live_hub, config))

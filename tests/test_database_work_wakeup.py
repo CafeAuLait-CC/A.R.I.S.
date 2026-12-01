@@ -14,7 +14,7 @@ def test_postgresql_work_hints_commit_only_and_idle_listener_does_not_query(clie
         pytest.skip("requires PostgreSQL LISTEN/NOTIFY")
     channel = "aris_fixture_" + uuid4().hex
     stop, ready, wake = Event(), Event(), Event()
-    statements, connections, emitted = [], [], []
+    statements, connections, emitted, received = [], [], [], []
     connect = psycopg.connect
 
     class ObservedConnection:
@@ -45,11 +45,17 @@ def test_postgresql_work_hints_commit_only_and_idle_listener_does_not_query(clie
         return value
 
     monkeypatch.setattr(psycopg, "connect", observed)
+
+    def notice(payload):
+        received.append(payload)
+        wake.set()
+
     listener = DatabaseWorkListener(
         engine.url.render_as_string(hide_password=False),
         channel,
         frozenset({"matching-plan"}),
         wake.set,
+        notice=notice,
     )
 
     def emit(value):
@@ -79,6 +85,7 @@ def test_postgresql_work_hints_commit_only_and_idle_listener_does_not_query(clie
             with Session(bind=db) as session:
                 notify_database_work(session, channel, "matching-plan")
         assert wake.wait(3)
+        assert received == ["matching-plan"]
         wake.clear()
         assert not wake.wait(1.1)
         assert len(statements) == 1 and "LISTEN" in statements[0]
@@ -88,6 +95,9 @@ def test_postgresql_work_hints_commit_only_and_idle_listener_does_not_query(clie
         connections[-1].close()
         assert ready.wait(8) and wake.wait(1)
         assert len(statements) == 2
+        assert received == ["matching-plan"], (
+            "reconnection always rescans without inventing a notice"
+        )
         assert any(v["state"] == "database_work_listener_recovered" for v in emitted)
     finally:
         stop.set()

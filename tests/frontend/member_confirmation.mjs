@@ -46,6 +46,7 @@ async function page(layout,options={}) {
       if(control.changeMaintenance)parameters.coverage.end_at='2026-11-30T00:00:00Z';
       if(control.changeAdminOwner)parameters.expected_owner_id='different-member';
       if(control.changeHandoff)parameters.token='different-signed-draft';
+      if(control.changeWatch)parameters.expires_at='2099-01-01T00:00:00Z';
       return response({command_id:'fixture-command',request:{command:control.wrongCommand?'other.command':control.command,scope:control.scope || {type:'global',id:'*'},parameters},outcome:{command_id:'fixture-command',state:control.phase,proof:'f'.repeat(64)}});
     }
     if(path.endsWith('/confirm')){control.confirmed++;assert.equal(JSON.parse(request.body).proof,'f'.repeat(64));control.phase='queued';return response({outcome:{state:'queued'}});}
@@ -74,6 +75,17 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
+  for(const action of ['cancel','save','changed','scope']){
+    const p=await page(layout,{changeWatch:action==='changed',...(action==='scope'?{scope:{type:'node',id:'node-a'}}:{})});
+    let saved=false;
+    p.hooks.begin('gpu_watch.create_own',{id:'11111111-1111-4111-8111-111111111111',node_id:'node-a',expires_at:'2026-12-01T23:00:00Z'},[],null,{title:'确认开启 GPU 空闲提醒',scope:{type:'global',id:'*'},lines:['node-a','仅提醒本人一次'],onSaved:()=>{saved=true;}});
+    assert.equal(p.control.submitted,0);assert.equal(p.$('review-title').textContent,'确认提醒');
+    p.hooks.operate(action==='cancel'?'withdraw':'confirm');await settle();
+    if(action==='cancel')assert.equal(p.control.submitted,0);
+    else if(['changed','scope'].includes(action)){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);}
+    else{assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert(saved);assert.equal(p.$('review-status').textContent,'GPU 空闲提醒已开启。');}
+    checks++;
+  }
   for(const action of ['cancel','save','changed','scope','expired','stale']){
     const p=await page(layout,{changeHandoff:action==='changed',scope:action==='scope'?{type:'global',id:'*'}:{type:'node',id:'node-a'}});
     p.$('workspace-detail').hidden=false;

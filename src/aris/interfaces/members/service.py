@@ -19,6 +19,7 @@ from aris.interfaces.commands.service import UserCommandSurface
 from aris.interfaces.identity.service import IdentityAdminSurface, IdentityRosterPage
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
 from aris.interfaces.members.general_hardware import GeneralNode, general_node
+from aris.interfaces.members.gpu_watches import GpuWatchPortal
 from aris.interfaces.members.maintenance import MaintenanceCalendarPortal
 from aris.interfaces.members.node_access import NodeReservationAccessPortal
 from aris.interfaces.members.reminders import ReminderPortal
@@ -91,6 +92,7 @@ class MemberPortalSurface:
         maintenance: MaintenanceCalendarPortal | None = None,
         reservation_administration: AdministrativeReservationPortal | None = None,
         reminders: ReminderPortal | None = None,
+        gpu_watches: GpuWatchPortal | None = None,
         workflow_handoffs: WorkflowReminderHandoffs | None = None,
         workflow_booking_handoffs: WorkflowBookingHandoffs | None = None,
     ) -> None:
@@ -102,6 +104,7 @@ class MemberPortalSurface:
         self.node_ids, self.origin, self.roster_source = node_ids, origin, roster
         self.live_preview_origin = live_preview_origin
         self.retention_status = retention_status
+        self.gpu_watches = gpu_watches
         self.own_reservation_changes = own_reservation_changes
         self.booking_rules = booking_rules
         self.booking_rules_reader = booking_rules_reader

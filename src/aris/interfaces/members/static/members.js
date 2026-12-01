@@ -33,6 +33,7 @@
   const isMaintenance=command=>command==='maintenance.publish_calendar';
   const reservationAdmin=window.ARISReservationAdministration({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const reminders=window.ARISPersonalReminders({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),localDateInput});
+  const gpuWatches=window.ARISPersonalGpuWatches?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const isAdminReservation=command=>['reservation.admin_cancel','reservation.admin_release'].includes(command);
   const adminReservationSuccess=intent=>intent.command==='reservation.admin_cancel'?'已取消这笔预约，原记录与历史保留。':'已释放剩余预约时段；不会停止 GPU 程序。';
   const maintenanceSuccess=intent=>'维护日历已保存。'+(Number.isInteger(intent.outcome?.result?.affected_reservations) && intent.outcome.result.affected_reservations>0?' 有 '+intent.outcome.result.affected_reservations+' 笔已有预约与维护时段相交，预约保持不变。':'');
@@ -41,8 +42,8 @@
   const isWorkflow=command=>['plugin.save_read_workflow','plugin.change_read_workflow_state'].includes(command);
   const isWorkflowBooking=command=>command==='plugin.create_reservation';
   const workflowSuccess=intent=>intent.command==='plugin.save_read_workflow'?'扩展已保存。':({enabled:'扩展已启用。',disabled:'扩展已停用。',removed:'扩展已移除。'}[intent.parameters.state] || '扩展已保存。');
-  const isReminder=command=>Boolean(command && (command.startsWith('reminder.') || command==='plugin.create_reminder'));
-  const reminderSuccess=intent=>intent.command==='reminder.replace_own'?'提醒已更新。':['reminder.create_own','plugin.create_reminder'].includes(intent.command)?(intent.parameters.repeat?'重复提醒已创建。':'提醒已创建。'):(intent.parameters.expected_series_version?'已停止重复提醒。':'提醒已取消。');
+  const isReminder=command=>Boolean(command && (command.startsWith('reminder.') || command==='plugin.create_reminder' || ['gpu_watch.create_own','gpu_watch.cancel_own'].includes(command)));
+  const reminderSuccess=intent=>intent.command==='gpu_watch.create_own'?'GPU 空闲提醒已开启。':intent.command==='gpu_watch.cancel_own'?'GPU 空闲提醒已取消。':intent.command==='reminder.replace_own'?'提醒已更新。':['reminder.create_own','plugin.create_reminder'].includes(intent.command)?(intent.parameters.repeat?'重复提醒已创建。':'提醒已创建。'):(intent.parameters.expected_series_version?'已停止重复提醒。':'提醒已取消。');
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
   function reviewNotice(value,error=false,working=false) {if($('review-status').textContent!==value)$('review-status').textContent=value;$('review-status').classList.toggle('error',error);$('review-status').classList.toggle('working',working);$('review-dialog').setAttribute('aria-busy',String(working));}
@@ -59,7 +60,7 @@
     $('bulk-controls').hidden=!state.selected.size;
     policyWorkspace.controls();ownQuota.controls();window.arisReportCorrections.controls();nodeAccess.controls();maintenance.controls();reservationAdmin.controls();
     models?.controls?.();
-    reminders.controls();extensions?.controls();
+    reminders.controls();gpuWatches?.controls();extensions?.controls();
     $('selection-count').textContent='已选 '+state.selected.size+' 人';
     const selected=[...state.selected].map(id=>state.rows.get(id));
     $('bulk-member').disabled=disabled || !selected.some(row=>row?.user);
@@ -90,7 +91,7 @@
     workbench.pending(false);
     resetPersonalWorkspace();
     resetRetentionStatus();
-    policyWorkspace.clear();ownQuota.clear();nodeAccess.clear();maintenance.clear();reservationAdmin.clear();models?.clear();reminders.clear();extensions?.clear();
+    policyWorkspace.clear();ownQuota.clear();nodeAccess.clear();maintenance.clear();reservationAdmin.clear();models?.clear();reminders.clear();gpuWatches?.clear();extensions?.clear();
     stopLivePreview(false);
     overviewSnapshot=[];renderedHardware='';openGpu=null;
     clearTimeout(reviewTimer);reviewTimer=null;
@@ -187,6 +188,7 @@
     accountFields();
     ownQuota.configure(session.own_quota_nodes || []);
     reminders.configure(session.reminders_available);
+    gpuWatches?.configure(session.gpu_watch_nodes || []);
     usage?.configure(session,tab=>navigate(usageUrl(tab),{push:true}),expireSession);
     $('overview-live-toggle').hidden=!session.live_preview_available;
     $('overview-reservations').hidden=!session.reservation_history_available;
@@ -914,6 +916,7 @@
   }
   function policySuccess(intent) {return {'policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.revoke_source_approval':'本人批准已撤销。','policy.configure_enforcement':intent.parameters.enabled?'正式配额规则已生效。':'正式配额规则已停用。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
   function failedMessage(code,intent) {
+    if(intent?.command?.startsWith('gpu_watch.'))return {GPU_WATCH_EXISTS:'你已在等待这个节点的空闲提醒，可在列表中查看或取消。',GPU_WATCH_LIMIT:'空闲提醒数量已达上限，请稍后再试。',GPU_WATCH_TIME_INVALID:'请选择 24 小时以内的有效等待期限。',GPU_WATCH_UNAVAILABLE:'空闲提醒服务暂不可用，请稍后重试。',PERMISSION_DENIED:'当前账号无权订阅这个节点的空闲提醒。',NOT_FOUND:'这条空闲提醒已不可用。',CONFLICT:'这条空闲提醒已变化，请重新查看列表。'}[code] || '空闲提醒未能保存，请稍后重试。';
     if(isWorkflow(intent?.command))return {PLUGIN_CHANGED:'扩展版本或状态已变化，请刷新列表后核对。',PERMISSION_DENIED:'当前账号没有扩展管理权限。',PLUGIN_PERMISSION_NOT_APPROVED:'当前宿主不支持此扩展需要的能力。',PLUGIN_LIMIT:'扩展数量已达上限。',VALIDATION_ERROR:'请核对清单内容、版本号和所需能力。'}[code] || '扩展未能保存，请稍后重试。';
     if(isReminder(intent?.command))return {PLUGIN_CHANGED:'扩展已变化，请重新生成提醒建议。',PLUGIN_PROPOSAL_EXPIRED:'提醒建议已过期，请重新生成。',PLUGIN_PROPOSAL_INVALID:'请重新生成这条提醒建议。',CONFLICT:'提醒已变化或已开始投递，请刷新列表核对。',PERMISSION_DENIED:'当前账号暂不能使用个人提醒。',NOT_FOUND:'这条提醒已不可用。',REMINDER_TIME_INVALID:'请选择至少一分钟后、366 天以内的时间。',REMINDER_LIMIT:'待提醒数量已达上限，请先取消不需要的提醒。'}[code] || '提醒未能保存，请稍后重试。';
     if(isAdminReservation(intent?.command))return {CONFLICT:'预约已变化，请重新打开列表核对。',PERMISSION_DENIED:'当前账号无权管理这笔预约。',NOT_FOUND:'这笔预约已不可用。'}[code] || '预约未能修改，请重新核对当前记录。';

@@ -1,0 +1,61 @@
+"use strict";
+window.ARISPersonalGpuWatches=({$,request,begin,session,held})=>{
+  const dialog=$('gpu-watches-dialog'),media='application/vnd.aris.gpu-watches+json';
+  let version=0,busy=false,cursor=null,next=null,back=[],buttons=[];
+  const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
+  const allowed=()=>session().session?.gpu_watch_nodes || [];
+  const stamp=value=>new Date(value).toLocaleString('zh-CN',{timeZone:session().session?.actor.timezone || 'UTC'});
+  const message=(value,error=false)=>{$('gpu-watch-status').textContent=value;$('gpu-watch-status').classList.toggle('error',error);};
+  function controls(){
+    for(const id of ['gpu-watch-node','gpu-watch-hours','save-gpu-watch','gpu-watch-filter','refresh-gpu-watches'])$(id).disabled=busy || held() || !allowed().length;
+    $('previous-gpu-watches').disabled=busy || held() || !back.length;$('next-gpu-watches').disabled=busy || held() || !next;
+    for(const button of buttons)button.disabled=busy || held();
+  }
+  function clear(){version++;busy=false;cursor=next=null;back=[];buttons=[];dialog.close();$('open-gpu-watches').hidden=true;$('gpu-watch-node').replaceChildren();$('gpu-watch-list').replaceChildren();$('gpu-watch-list').setAttribute('aria-busy','false');message('');}
+  function configure(nodes){clear();$('open-gpu-watches').hidden=!nodes?.length;for(const value of nodes || []){const option=node('option',value);option.value=value;$('gpu-watch-node').append(option);}controls();}
+  function state(row){
+    if(row.state==='waiting')return '等待 GPU 空闲';
+    if(row.state==='cancelled')return '已取消';
+    if(row.state==='expired')return '等待已到期';
+    if(row.state==='stopped')return '访问权限已变化，已停止等待';
+    return {queued:'已发现空闲，正在发送提醒',running:'已发现空闲，正在发送提醒',delivered:'已发现空闲，提醒已发送',failed:'已发现空闲，提醒未能送达',uncertain:'已发现空闲，发送结果待核实'}[row.delivery_state] || '已发现空闲，投递状态暂不可用';
+  }
+  function review(command,parameters,lines){
+    begin(command,parameters,[],null,{title:command==='gpu_watch.create_own'?'确认开启 GPU 空闲提醒':'确认取消 GPU 空闲提醒',scope:{type:'global',id:'*'},lines,onSaved:async()=>{cursor=next=null;back=[];await load(true);}});
+  }
+  async function load(force=false){
+    if(!dialog.open || !allowed().length || busy || (held() && !force))return;
+    const token=++version,epoch=session().epoch,current=()=>token===version && epoch===session().epoch && dialog.open;
+    busy=true;controls();$('gpu-watch-list').setAttribute('aria-busy','true');message('正在读取空闲提醒…');
+    try{
+      const data=await request('/internal/members/general',{state:$('gpu-watch-filter').value || 'all',limit:20,...(cursor?{before_id:cursor}:{})},'POST',null,media);
+      if(!current())return;
+      if(!Array.isArray(data.page?.items) || data.page.items.length>20)throw Error('空闲提醒列表暂不可用。');
+      next=data.page.next_before_id;buttons=[];
+      const cards=data.page.items.map(row=>{
+        const card=node('article',undefined,'reminder-card');card.append(node('h3',row.node_id),node('p',state(row)),node('p','等待至 '+stamp(row.expires_at),'muted small'));
+        if(row.fired_gpu)card.append(node('p','GPU '+row.fired_gpu.index+' · '+row.fired_gpu.model+' · 采样于 '+stamp(row.fired_gpu.observed_at),'muted small'));
+        if(row.state==='waiting'){
+          const cancel=node('button','取消提醒','quiet');cancel.type='button';cancel.addEventListener('click',()=>{if(!busy && !held() && current())review('gpu_watch.cancel_own',{id:row.id,expected_version:row.version},[row.node_id,'等待至 '+stamp(row.expires_at),'停止这次等待，不会影响 GPU 上的程序。']);});buttons.push(cancel);card.append(cancel);
+        }
+        return card;
+      });
+      $('gpu-watch-list').replaceChildren(...(cards.length?cards:[node('p','当前列表没有空闲提醒。','muted')]));
+      message(['running','manual'].includes(data.delivery_state)?'列表已更新。':['starting','reconnecting','retrying'].includes(data.delivery_state)?'提醒服务正在恢复连接。':'提醒服务暂不可用，请稍后重试。');
+    }catch(error){if(current()){$('gpu-watch-list').replaceChildren();message(error.status===401?'请重新登录。':error.status===403?'当前账号暂不能使用空闲提醒。':'暂时无法读取空闲提醒，请重试。',true);}}
+    finally{if(current()){busy=false;$('gpu-watch-list').setAttribute('aria-busy','false');controls();}}
+  }
+  $('open-gpu-watches').addEventListener('click',()=>{if(held() || !allowed().length)return;cursor=next=null;back=[];$('gpu-watch-filter').value='all';dialog.showModal();load();});
+  $('close-gpu-watches').addEventListener('click',()=>dialog.close());dialog.addEventListener('close',()=>{version++;busy=false;controls();});
+  $('gpu-watch-form').addEventListener('submit',event=>{
+    event.preventDefault();if(busy || held())return;
+    const nodeId=$('gpu-watch-node').value,hours=Number($('gpu-watch-hours').value);
+    if(!allowed().includes(nodeId) || ![1,4,12,24].includes(hours)){message('请选择有效的节点和等待期限。',true);return;}
+    const parameters={id:crypto.randomUUID(),node_id:nodeId,expires_at:new Date(Date.now()+hours*3600000).toISOString().replace(/\.\d{3}Z$/,'Z')};
+    review('gpu_watch.create_own',parameters,[nodeId,'等待至 '+stamp(parameters.expires_at),'同一 GPU 连续新鲜采样观测为空闲至少 30 秒后，由 Slack bot 私信本人一次。','不会自动预约或停止 GPU 上的程序。']);
+  });
+  $('refresh-gpu-watches').addEventListener('click',()=>load());$('gpu-watch-filter').addEventListener('change',()=>{cursor=next=null;back=[];load();});
+  $('next-gpu-watches').addEventListener('click',()=>{if(!busy && !held() && next){back.push(cursor);cursor=next;load();}});
+  $('previous-gpu-watches').addEventListener('click',()=>{if(!busy && !held() && back.length){cursor=back.pop();load();}});
+  return {clear,configure,controls,refresh:()=>load(true)};
+};

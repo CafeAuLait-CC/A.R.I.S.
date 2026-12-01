@@ -186,6 +186,7 @@
         <div class="overview-actions">
           <button id="overview-quota" class="quiet" type="button" aria-controls="own-quota-detail" hidden>我的额度</button>
           <button id="open-reminders" class="quiet" type="button" aria-controls="reminders-dialog" hidden>我的提醒</button>
+          <button id="open-gpu-watches" class="quiet" type="button" aria-controls="gpu-watches-dialog" hidden>GPU 空闲提醒</button>
           <button id="overview-reservations" class="quiet" type="button" aria-controls="reservation-dialog" hidden>我的预约</button>
           <button id="open-maintenance" class="quiet" type="button" aria-controls="maintenance-dialog" hidden>维护日历</button>
           <button id="open-reservation-admin" class="quiet" type="button" aria-controls="reservation-admin-dialog" hidden>管理预约</button>
@@ -385,6 +386,18 @@
   <p id="reminder-status" class="muted small" role="status" aria-live="polite"></p>
   <div id="reminder-list" aria-busy="false"></div>
   <div class="dialog-actions"><button id="previous-reminders" type="button" class="quiet">上一页</button><button id="next-reminders" type="button" class="quiet">下一页</button></div>
+</dialog>
+<dialog id="gpu-watches-dialog" aria-labelledby="gpu-watches-title" class="reservation-dialog">
+  <div class="dialog-header"><h2 id="gpu-watches-title">GPU 空闲提醒</h2><button id="close-gpu-watches" type="button" class="quiet">关闭</button></div>
+  <p class="muted small">所选节点有 GPU 连续采样观测为空闲至少 30 秒后，Slack bot 会私信提醒你一次。可随时取消；到期后停止等待。硬件空闲不代表预约可用。</p>
+  <form id="gpu-watch-form" autocomplete="off">
+    <div class="profile-fields"><label for="gpu-watch-node">节点<select id="gpu-watch-node" required></select></label><label for="gpu-watch-hours">等待期限<select id="gpu-watch-hours"><option value="1">1 小时</option><option value="4" selected>4 小时</option><option value="12">12 小时</option><option value="24">24 小时</option></select></label></div>
+    <button id="save-gpu-watch" type="submit">开启空闲提醒</button>
+  </form>
+  <div class="dialog-actions"><label for="gpu-watch-filter">列表<select id="gpu-watch-filter"><option value="all">全部记录</option><option value="waiting">正在等待</option><option value="history">历史记录</option></select></label><button id="refresh-gpu-watches" type="button" class="quiet">刷新</button></div>
+  <p id="gpu-watch-status" class="muted small" role="status" aria-live="polite"></p>
+  <div id="gpu-watch-list" aria-busy="false"></div>
+  <div class="dialog-actions"><button id="previous-gpu-watches" type="button" class="quiet">上一页</button><button id="next-gpu-watches" type="button" class="quiet">下一页</button></div>
 </dialog>
 </body>
 </html>
