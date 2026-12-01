@@ -43,11 +43,21 @@ for(const layout of layouts){
   $('extensions-mode').value='form';$('extensions-mode').listeners.change();assert.equal($('extensions-mode').value,'form');assert.equal($('extensions-id').value,created.plugin_id);
   const advanced=copy(created);advanced.steps[1].depends_on=['hardware'];advanced.timeout_seconds=3;
   $('extensions-mode').value='json';$('extensions-mode').listeners.change();$('extensions-json').value=JSON.stringify(advanced,null,2);
-  const exact=$('extensions-json').value;
   $('extensions-mode').value='form';$('extensions-mode').listeners.change();
-  assert.equal($('extensions-mode').value,'json');assert.equal($('extensions-json').value,exact,'unsupported settings are never dropped');
-  assert($('extensions-message').textContent.includes('高级设置'));
-  $('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents[1][1].manifest_json,exact);
+  assert.equal($('extensions-mode').value,'form');assert($('extensions-dep-usage-hardware').checked);assert.equal($('extensions-timeout').value,'3');
+  $('extensions-form').listeners.submit({preventDefault(){}});assert.deepEqual(JSON.parse(intents[1][1].manifest_json),advanced);
+  assert(intents[1][4].lines.some(line=>line.includes('本人用量 等待 GPU 状态')));assert(intents[1][4].lines.some(line=>line.includes('3 秒')));
+  const defaultInput=name=>$('extensions-defaults').children.flatMap(label=>label.children).find(input=>input.id==='extensions-default-'+name);
+  $('extensions-max-calls').value='6';$('extensions-max-fact-bytes').value='4096';defaultInput('node_id').value='node-a';defaultInput('period').value='week';
+  $('extensions-mode').value='json';$('extensions-mode').listeners.change();const composed=JSON.parse($('extensions-json').value);
+  assert.equal(composed.max_calls,6);assert.equal(composed.max_fact_bytes,4096);assert.equal(composed.parameters[0].default,'node-a');assert.equal(composed.parameters[1].default,'week');
+  $('extensions-mode').value='form';$('extensions-mode').listeners.change();assert.equal($('extensions-mode').value,'form');assert.equal(defaultInput('period').value,'week');
+  const beforeInvalid=intents.length;
+  $('extensions-dep-hardware-usage').checked=true;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,beforeInvalid);assert($('extensions-message').textContent.includes('循环'));$('extensions-dep-hardware-usage').checked=false;
+  for(const [name,input] of [['max-calls','2'],['timeout','9'],['max-fact-bytes','1.5']]){const prior=$('extensions-'+name).value;$('extensions-'+name).value=input;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,beforeInvalid);$('extensions-'+name).value=prior;}
+  const unsupported=copy(composed);unsupported.steps[0].arguments.extra={source:'constant',value:'preserve me'};
+  $('extensions-mode').value='json';$('extensions-mode').listeners.change();$('extensions-json').value=JSON.stringify(unsupported,null,2);const exact=$('extensions-json').value;
+  $('extensions-mode').value='form';$('extensions-mode').listeners.change();assert.equal($('extensions-mode').value,'json');assert.equal($('extensions-json').value,exact,'unsupported settings are never dropped');assert($('extensions-message').textContent.includes('高级设置'));
   response.workflows=[{manifest:created,revision:4,state:'enabled'}];surface.open();await settle();
   $('extensions-list').children[0].listeners.click();assert.equal($('extensions-mode').value,'form');
   $('extensions-version').value='1.1.0';$('extensions-query-hardware').checked=false;$('extensions-query-usage').checked=false;
@@ -56,8 +66,7 @@ for(const layout of layouts){
   const onlyReservations=JSON.parse(intents[2][1].manifest_json);
   assert.equal(onlyReservations.version,'1.1.0');assert.equal(onlyReservations.max_calls,1);assert.deepEqual(onlyReservations.parameters,[]);
   $('extensions-query-reservations').checked=false;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,3,'empty query selections are rejected locally');
-  response.workflows=[{manifest:advanced,revision:5,state:'enabled'}];surface.open();await settle();$('extensions-list').children[0].listeners.click();assert.equal($('extensions-mode').value,'json');assert.deepEqual(JSON.parse($('extensions-json').value),advanced);
-  const defaultInput=name=>$('extensions-defaults').children.flatMap(label=>label.children).find(input=>input.id==='extensions-default-'+name);
+  response.workflows=[{manifest:advanced,revision:5,state:'enabled'}];surface.open();await settle();$('extensions-list').children[0].listeners.click();assert.equal($('extensions-mode').value,'form');$('extensions-mode').value='json';$('extensions-mode').listeners.change();assert.deepEqual(JSON.parse($('extensions-json').value),advanced);
   for(const [kind,changes] of [['reminder',{text:'Check experiment',minutes:'30'}],['conference',{conference:'Lab workshop',deadline_timezone:'Asia/Shanghai',days_before:'3'}],['booking',{purpose:'Lab training',timezone:'UTC'}]]){
     $('extensions-new').listeners.click();$('extensions-kind').value=kind;$('extensions-kind').listeners.change();
     assert($('extensions-query-fields').hidden);assert(!$('extensions-defaults').hidden);

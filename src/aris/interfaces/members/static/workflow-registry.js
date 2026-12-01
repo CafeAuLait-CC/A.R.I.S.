@@ -4,9 +4,11 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   const labels={enabled:'已启用',disabled:'已停用',removed:'已移除'};
   const capabilities={'vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约','nova.reminders.create_preview':'提醒建议','nova.reservations.choices':'可预约设备','nova.reservations.create_preview':'预约建议'};
   const queries=['hardware','usage','reservations'];
+  const queryLabels={hardware:'GPU 状态',usage:'本人用量',reservations:'本人预约'};
   const templates={reminder:'plugin.aris.quick_reminder',conference:'plugin.aris.conference_deadline',booking:'plugin.aris.quick_booking'};
   const fields=['name','id','version','description'];
   const defaults=new Map();
+  const defaultRows=new Map();
   let generation=0,busy=false,data=null,selected=null,historyVersion=0,historyNext=null,checkVersion=0,checking=false;
   const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
   const message=(text,error=false)=>{const item=$('extensions-message');item.textContent=text;item.hidden=!text;item.classList.toggle('error',error);};
@@ -28,10 +30,10 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     return value;
   }
   function renderDefaults(value=null){
-    defaults.clear();$('extensions-defaults').replaceChildren();
+    defaults.clear();defaultRows.clear();$('extensions-defaults').replaceChildren();
     const kind=$('extensions-kind').value;
-    if(kind==='query')return;
-    const original=value || originalTemplate(kind);
+    const original=kind==='query'?data?.builtins.find(item=>item.plugin_id==='plugin.aris.personal_overview'):(value || originalTemplate(kind));
+    if(!original)return;
     for(const param of editableDefaults(original)){
       const label=node('label','默认'+param.title+'（可选）'),input=node(param.choices?.length?'select':'input');
       input.id='extensions-default-'+param.name;label.setAttribute('for',input.id);
@@ -39,10 +41,29 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
         const blank=node('option','使用时填写');blank.value='';input.append(blank);
         for(const choice of param.choices){const option=node('option',param.choice_labels?.[choice] || choice);option.value=choice;input.append(option);}
       }else{input.maxLength=param.max_length;input.type='text';}
-      input.value=param.default || '';label.append(input);$('extensions-defaults').append(label);defaults.set(param.name,input);
+      input.value=(value?.parameters.find(item=>item.name===param.name)?.default ?? (value?null:param.default)) || '';label.append(input);$('extensions-defaults').append(label);defaults.set(param.name,input);defaultRows.set(param.name,label);
     }
   }
-  function compose(header,chosen,kind='query',values={}){
+  function queryOptions(value=null){
+    const chosen=value?.steps.map(step=>step.id) || queries.filter(id=>$('extensions-query-'+id).checked);
+    const dependencies=Object.fromEntries(chosen.map(id=>[id,value?value.steps.find(step=>step.id===id).depends_on:chosen.filter(other=>other!==id && $('extensions-dep-'+id+'-'+other).checked)]));
+    const number=(id,fallback,min,max)=>{
+      const raw=$('extensions-'+id).value.trim(),result=raw?Number(raw):fallback;
+      if(!Number.isSafeInteger(result) || result<min || result>max)throw Error('请核对查询次数、执行时间和结果大小上限。');
+      return result;
+    };
+    const options=value?{max_calls:value.max_calls,timeout_seconds:value.timeout_seconds,max_fact_bytes:value.max_fact_bytes}:{max_calls:number('max-calls',chosen.length,Math.max(1,chosen.length),8),timeout_seconds:number('timeout',8,1,8),max_fact_bytes:number('max-fact-bytes',131072,1,131072)};
+    const done=new Set();
+    while(done.size<chosen.length){const ready=chosen.filter(id=>!done.has(id) && dependencies[id].every(other=>done.has(other)));if(!ready.length)throw Error('查询依赖形成循环，请取消其中一项依赖。');for(const id of ready)done.add(id);}
+    return {...options,dependencies};
+  }
+  function fillQueryOptions(value=null){
+    const chosen=value?.steps.map(step=>step.id) || [];
+    for(const id of queries)for(const other of queries.filter(other=>other!==id))$('extensions-dep-'+id+'-'+other).checked=Boolean(value?.steps.find(step=>step.id===id)?.depends_on.includes(other));
+    $('extensions-max-calls').value=value && value.max_calls!==chosen.length?String(value.max_calls):'';
+    $('extensions-timeout').value=String(value?.timeout_seconds ?? 8);$('extensions-max-fact-bytes').value=String(value?.max_fact_bytes ?? 131072);$('extensions-query-options').open=false;
+  }
+  function compose(header,chosen,kind='query',values={},options=null){
     const original=kind==='query'?data?.builtins.find(item=>item.plugin_id==='plugin.aris.personal_overview'):originalTemplate(kind);
     if(!original || (kind==='query' && (!chosen.length || chosen.some(id=>!queries.includes(id)))))throw Error('请选择至少一种查询。');
     const value=structuredClone(original);
@@ -57,22 +78,34 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     value.permissions=value.steps.map(step=>step.capability);value.provided_tools=[value.plugin_id+'.run'];value.max_calls=value.steps.length;
     const names=new Set(value.steps.flatMap(step=>Object.values(step.arguments).filter(arg=>arg.source==='parameter').map(arg=>arg.name)));
     value.parameters=value.parameters.filter(param=>names.has(param.name));
+    for(const param of value.parameters)if(Object.hasOwn(values,param.name)){
+      const input=values[param.name] || null;
+      if(input!==null && (typeof input!=='string' || input.length>param.max_length || (param.choices.length && !param.choices.includes(input))))throw Error('请核对查询参数默认值。');
+      param.default=input;
+    }
+    if(options){
+      if(![options.max_calls,options.timeout_seconds,options.max_fact_bytes].every(Number.isSafeInteger) || options.max_calls<chosen.length || options.max_calls>8 || options.timeout_seconds<1 || options.timeout_seconds>8 || options.max_fact_bytes<1 || options.max_fact_bytes>131072)throw Error('此查询预算需要使用高级 JSON 编辑。');
+      value.max_calls=options.max_calls;value.timeout_seconds=options.timeout_seconds;value.max_fact_bytes=options.max_fact_bytes;
+      for(const step of value.steps)step.depends_on=queries.filter(other=>(options.dependencies[step.id] || []).includes(other));
+    }
     return value;
   }
   function builderValue(){
-    return compose({plugin_id:$('extensions-id').value.trim(),name:$('extensions-name').value.trim(),description:$('extensions-description').value.trim(),version:$('extensions-version').value.trim()},queries.filter(id=>$('extensions-query-'+id).checked),$('extensions-kind').value,Object.fromEntries([...defaults].map(([name,input])=>[name,input.value.trim()])));
+    const kind=$('extensions-kind').value;
+    return compose({plugin_id:$('extensions-id').value.trim(),name:$('extensions-name').value.trim(),description:$('extensions-description').value.trim(),version:$('extensions-version').value.trim()},queries.filter(id=>$('extensions-query-'+id).checked),kind,Object.fromEntries([...defaults].map(([name,input])=>[name,input.value.trim()])),kind==='query'?queryOptions():null);
   }
   function fillBuilder(value){
     const chosen=(value.steps || []).map(step=>step.id);
     let kind=null;
     const values=Object.fromEntries(editableDefaults(value).map(param=>[param.name,param.default]));
     for(const candidate of ['query',...Object.keys(templates)]){
-      try{if(stable(compose(value,chosen,candidate,values))===stable(value)){kind=candidate;break;}}catch{}
+      try{if(stable(compose(value,chosen,candidate,values,candidate==='query'?queryOptions(value):null))===stable(value)){kind=candidate;break;}}catch{}
     }
     if(!kind)throw Error('此清单包含高级设置，请继续使用 JSON 编辑，以保留原有内容。');
     $('extensions-id').value=value.plugin_id;$('extensions-name').value=value.name;$('extensions-version').value=value.version;$('extensions-description').value=value.description;
     $('extensions-kind').value=kind;renderDefaults(value);
     for(const id of queries)$('extensions-query-'+id).checked=chosen.includes(id);
+    fillQueryOptions(kind==='query'?value:null);
   }
   function editor(value=null){
     $('extensions-json').value=value?JSON.stringify(value,null,2):'';
@@ -82,6 +115,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     }else{
       $('extensions-mode').value='form';$('extensions-kind').value='query';renderDefaults();$('extensions-id').value='';$('extensions-name').value='';$('extensions-version').value='1.0.0';$('extensions-description').value='';
       for(const id of queries)$('extensions-query-'+id).checked=id==='hardware';
+      fillQueryOptions();
     }
   }
   function changeMode(){
@@ -100,10 +134,13 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     const advanced=$('extensions-mode').value==='json';
     $('extensions-builder').hidden=advanced;$('extensions-json-field').hidden=!advanced;
     for(const id of [...fields,'kind',...queries.map(id=>'query-'+id)])$('extensions-'+id).disabled=blocked || advanced;
-    for(const input of defaults.values())input.disabled=blocked || advanced;
     const query=$('extensions-kind').value==='query';
-    $('extensions-query-fields').hidden=!query;$('extensions-defaults').hidden=query;
-    $('extensions-kind-note').textContent=query?'参数由成员使用时填写，仅查看本人有权读取的信息。':'默认值可在使用时修改。此扩展只准备建议，成员核对确认后才会保存；不会自动执行。';
+    const chosen=queries.filter(id=>$('extensions-query-'+id).checked),needed=new Set(query?[$('extensions-query-hardware').checked || $('extensions-query-usage').checked?'node_id':null,$('extensions-query-usage').checked?'period':null]:defaults.keys());
+    for(const [name,input] of defaults){input.disabled=blocked || advanced || !needed.has(name);defaultRows.get(name).hidden=!needed.has(name);}
+    $('extensions-query-fields').hidden=!query;$('extensions-query-options').hidden=!query;$('extensions-defaults').hidden=![...defaults.keys()].some(name=>needed.has(name));
+    for(const id of queries){$('extensions-deps-'+id).hidden=!chosen.includes(id);for(const other of queries.filter(other=>other!==id))$('extensions-dep-'+id+'-'+other).disabled=blocked || advanced || !query || !chosen.includes(id) || !chosen.includes(other);}
+    for(const id of ['max-calls','timeout','max-fact-bytes'])$('extensions-'+id).disabled=blocked || advanced || !query;
+    $('extensions-kind-note').textContent=query?'默认值可在使用时修改，仅查看本人有权读取的信息。':'默认值可在使用时修改。此扩展只准备建议，成员核对确认后才会保存；不会自动执行。';
     $('extensions-json').disabled=blocked || !advanced;$('extensions-json').required=advanced;
     $('extensions-refresh').disabled=busy || held() || !permitted();
     $('extensions-new').disabled=busy || held() || !permitted() || !data;
@@ -208,7 +245,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
       const enabled=$('extensions-enabled').checked;
       begin('plugin.save_read_workflow',{manifest_json:raw,expected_revision:selected?.revision || 0,approved_permissions:value.permissions,enabled},new Set(),null,{
         title:selected?.state==='removed'?'重新安装扩展':selected?'更新扩展':'安装扩展',
-        lines:[value.name+' · '+value.version,value.plugin_id,'所需能力：'+permissionText(value),enabled?'保存后启用，已登录成员可按本人权限使用。':'保存后停用。',value.permissions.some(item=>item.endsWith('_preview'))?'只准备建议；成员另行核对确认后才会保存提醒或预约，不自动执行。':'只执行声明的只读查询，不加载脚本或修改预约。'],onSaved:()=>saved(value.plugin_id),
+        lines:[value.name+' · '+value.version,value.plugin_id,'所需能力：'+permissionText(value),...(value.steps?.every(step=>queries.includes(step.id))?['依赖：'+value.steps.map(step=>queryLabels[step.id]+(step.depends_on.length?' 等待 '+step.depends_on.map(id=>queryLabels[id] || id).join('、'):' 独立查询')).join('；'),'预算：最多 '+value.max_calls+' 次查询 / '+value.timeout_seconds+' 秒 / '+value.max_fact_bytes+' 字节。','默认值：'+(value.parameters.filter(param=>param.default!==null && param.default!==undefined).map(param=>param.title+'：'+param.default).join('；') || '使用时填写')]:[]),enabled?'保存后启用，已登录成员可按本人权限使用。':'保存后停用。',value.permissions.some(item=>item.endsWith('_preview'))?'只准备建议；成员另行核对确认后才会保存提醒或预约，不自动执行。':'只执行声明的只读查询，不加载脚本或修改预约。'],onSaved:()=>saved(value.plugin_id),
       });
     }catch(error){message(error instanceof SyntaxError?'JSON 格式有误，请检查清单。':error.message,true);}
   }
