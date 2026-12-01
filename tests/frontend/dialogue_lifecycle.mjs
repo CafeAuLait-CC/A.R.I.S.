@@ -35,7 +35,8 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     }
     if(body.action==='ask'){
       if(expireOnAsk){canContinue=false;summary={...summary,ending:{reason:'expired',at:new Date().toISOString()}};throw Object.assign(Error('ended'),{code:'MODEL_CONVERSATION_ENDED',status:409});}
-      summary={...summary,id:'limited',limits:body.request.dialogue_limits,ending:{reason:'turn_limit'}};canContinue=false;
+      const limits=body.request.dialogue_limits,reason=limits?.max_tokens?'token_limit':limits?.max_turns===1?'turn_limit':null;
+      summary={...summary,id:'limited',limits,ending:reason?{reason}:undefined};canContinue=!reason;
       Object.assign(run,{id:'limited-answer',conversation_id:'limited',prompt:body.request.prompt});return structuredClone(run);
     }
     throw Error('Unexpected action '+body.action);
@@ -55,6 +56,14 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const sent=calls.findLast(call=>call.action==='ask');assert.equal(sent.request.dialogue_limits.max_turns,1);
   assert(!('conversation_id' in sent.request));assert.match($('models-conversation-note').textContent,/问题上限/);assert($('models-send').disabled);
   $('models-new-chat').listeners.click();assert.equal($('models-max-turns').value,'');assert.equal($('models-accept-until').value,'');
+  $('models-connection').value='model';$('models-question').value='Token threshold question';$('models-max-tokens').value='-1';
+  const beforeInvalid=calls.length;await $('models-question-form').listeners.submit({preventDefault(){}});assert.equal(calls.length,beforeInvalid);
+  $('models-max-tokens').value='1';await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert.equal(calls.findLast(call=>call.action==='ask').request.dialogue_limits.max_tokens,1);
+  assert.match($('models-conversation-note').textContent,/累计 Token 阈值/);assert($('models-send').disabled);
+  $('models-new-chat').listeners.click();assert.equal($('models-max-tokens').value,'');$('models-connection').value='model';$('models-question').value='Unlimited question';$('models-max-tokens').value='0';
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert(!('dialogue_limits' in calls.findLast(call=>call.action==='ask').request),'An explicit zero preserves the original unlimited request contract');
   // A server-side expiry keeps the unsent question while refreshing only its boundary.
   summary={...summary,id:'expiring',ending:undefined};canContinue=true;run.conversation_id='expiring';expireOnAsk=true;await surface.open();
   $('models-question').value='Keep this unsent draft';await $('models-question-form').listeners.submit({preventDefault(){}});
@@ -65,4 +74,4 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   session.epoch++;session.session=null;surface.clear();delayedClose({...summary,ending:{reason:'owner_ended'}});await pending;
   assert.equal($('models-messages').children.length,0);assert(!$('models-end-dialog').open);assert.equal($('models-message').textContent,'');
 }
-console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question limits, expiry draft preservation and stale-login cleanup passed');
+console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question/token limits, zero unlimited, expiry draft preservation and stale-login cleanup passed');

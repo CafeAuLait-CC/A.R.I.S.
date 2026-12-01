@@ -9,10 +9,14 @@ from pydantic import AwareDatetime, Field, field_validator, model_validator
 from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.intelligence.model_schemas import ModelContract
+from aris.intelligence.model_usage import ModelUsageTotals
 
 
 class DialogueLimits(ModelContract):
     max_turns: int = Field(default=2000, ge=1, le=2000, strict=True)
+    max_tokens: int = Field(
+        default=0, ge=0, le=1_000_000_000_000, strict=True, exclude_if=lambda value: value == 0
+    )
     accept_until: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("accept_until")
@@ -22,12 +26,12 @@ class DialogueLimits(ModelContract):
 
 
 class DialogueEnding(ModelContract):
-    reason: Literal["owner_ended", "turn_limit", "expired"]
+    reason: Literal["owner_ended", "turn_limit", "expired", "token_limit", "usage_unverified"]
     at: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def exact_time(self) -> "DialogueEnding":
-        if (self.reason == "turn_limit") != (self.at is None):
+        if (self.reason in {"owner_ended", "expired"}) != (self.at is not None):
             raise ValueError("Only an observed or configured deadline has an exact end time")
         return self
 
@@ -71,4 +75,16 @@ def ending(
         return DialogueEnding(reason="turn_limit")
     if limits is not None and limits.accept_until is not None and now >= limits.accept_until:
         return DialogueEnding(reason="expired", at=limits.accept_until)
+    return None
+
+
+def usage_ending(
+    limits: DialogueLimits, totals: ModelUsageTotals, in_progress: int
+) -> DialogueEnding | None:
+    if not limits.max_tokens:
+        return None
+    if totals.known_input_tokens + totals.known_output_tokens >= limits.max_tokens:
+        return DialogueEnding(reason="token_limit")
+    if totals.missing_input_reports > in_progress or totals.missing_output_reports > in_progress:
+        return DialogueEnding(reason="usage_unverified")
     return None

@@ -27,6 +27,7 @@ from aris.intelligence.dialogue_lifecycle import (
     CloseModelConversation,
     ending,
     saved_limits,
+    usage_ending,
 )
 from aris.intelligence.model_evidence import (
     ConversationPurpose,
@@ -147,10 +148,11 @@ class ModelWorkspaceService:
         with self.sessions() as db:
             transaction_budget(db, 100, 1500, 6000)
             owner, admin = self.actor(db, actor), self._admin(db, actor)
-            rows = ModelRepository(db, self.namespace).connections(owner, admin=admin)
-            active = ModelRepository(db, self.namespace).active_run(owner)
-            legacy = ModelRepository(db, self.namespace).history(owner, legacy_only=True)
-            conversations = ModelRepository(db, self.namespace).conversations(owner)
+            repo = ModelRepository(db, self.namespace)
+            rows = repo.connections(owner, admin=admin)
+            active = repo.active_run(owner)
+            legacy = repo.history(owner, legacy_only=True)
+            conversations = repo.conversations(owner)
             view = ModelWorkspaceView(
                 connections=tuple(self.connection_view(row, owner, admin) for row in rows),
                 can_manage_shared=admin,
@@ -164,7 +166,9 @@ class ModelWorkspaceService:
                     )
                     for row in legacy
                 ),
-                conversations=tuple(self.conversation_view(row) for row in conversations[:20]),
+                conversations=tuple(
+                    self.conversation_view(row, repo) for row in conversations[:20]
+                ),
                 conversations_more=len(conversations) > 20,
             )
         if self.chatgpt is not None:
@@ -370,8 +374,14 @@ class ModelWorkspaceService:
             }
         )
 
-    def conversation_view(self, row: ModelConversationRow) -> ModelConversationSummary:
+    def conversation_view(
+        self, row: ModelConversationRow, repo: ModelRepository
+    ) -> ModelConversationSummary:
         limits = saved_limits(row.dialogue_limits)
+        conclusion = ending(limits, row.version, row.closed_at, row.closed_reason, self.clock())
+        if conclusion is None and limits is not None and limits.max_tokens:
+            _, totals, in_progress = repo.conversation_usage(UUID(row.owner_id), UUID(row.id))
+            conclusion = usage_ending(limits, totals, in_progress)
         return ModelConversationSummary(
             id=row.id,
             connection_id=row.connection_id,
@@ -379,7 +389,7 @@ class ModelWorkspaceService:
             version=row.version,
             updated_at=utc(row.updated_at),
             limits=limits,
-            ending=ending(limits, row.version, row.closed_at, row.closed_reason, self.clock()),
+            ending=conclusion,
         )
 
     @staticmethod
@@ -410,10 +420,11 @@ class ModelWorkspaceService:
             raise DomainError("VALIDATION_ERROR", "Search titles with at most 80 characters", 422)
         with self.sessions() as db:
             transaction_budget(db, 100, 1500, 6000)
-            rows = ModelRepository(db, self.namespace).conversations(
+            repo = ModelRepository(db, self.namespace)
+            rows = repo.conversations(
                 self.actor(db, actor), before, before_id, search=search.strip()
             )
-            items = tuple(self.conversation_view(row) for row in rows[:20])
+            items = tuple(self.conversation_view(row, repo) for row in rows[:20])
             return ModelConversationPage(
                 items=items,
                 before=items[-1].updated_at if len(rows) > 20 else None,
@@ -427,13 +438,12 @@ class ModelWorkspaceService:
         with self.sessions.begin() as db:
             transaction_budget(db, 100, 1500, 6000)
             owner = self.actor(db, actor)
-            row = ModelRepository(db, self.namespace).conversation(
-                owner, request.conversation_id, lock=True
-            )
+            repo = ModelRepository(db, self.namespace)
+            row = repo.conversation(owner, request.conversation_id, lock=True)
             if row is None:
                 raise DomainError("NOT_FOUND", "Conversation was not found", 404)
             if row.title == request.title:
-                return self.conversation_view(row)
+                return self.conversation_view(row, repo)
             if row.version != request.expected_version or row.title != request.expected_title:
                 raise DomainError(
                     "MODEL_CONVERSATION_CHANGED", "Reload this conversation before renaming it", 409
@@ -451,7 +461,7 @@ class ModelWorkspaceService:
                     changes={"version": row.version},
                 )
             )
-            return self.conversation_view(row)
+            return self.conversation_view(row, repo)
 
     def read_conversation(
         self, actor: ExternalCommandActor, identifier: UUID, *, before_turn: int | None = None
@@ -465,7 +475,7 @@ class ModelWorkspaceService:
                 raise DomainError("NOT_FOUND", "Conversation was not found", 404)
             rows = repo.conversation_runs(owner, identifier, before_turn)
             connection = repo.connection(UUID(row.connection_id))
-            summary = self.conversation_view(row)
+            summary = self.conversation_view(row, repo)
             same_connection = False
             try:
                 current = self.usable(connection, owner)
@@ -518,7 +528,7 @@ class ModelWorkspaceService:
             current = repo.active_run(owner)
             if current is not None and current.conversation_id == row.id:
                 raise DomainError("MODEL_BUSY", "Stop the current answer before ending it", 409)
-            view = self.conversation_view(row)
+            view = self.conversation_view(row, repo)
             if view.ending is not None:
                 return view
             now = utc(self.clock())
@@ -537,7 +547,7 @@ class ModelWorkspaceService:
                 )
             )
             db.flush()
-            return self.conversation_view(row)
+            return self.conversation_view(row, repo)
 
     @staticmethod
     def conversation_purpose(
@@ -672,7 +682,7 @@ class ModelWorkspaceService:
                     if existing is None:
                         raise DomainError("NOT_FOUND", "Conversation was not found", 404)
                     conversation = existing
-                    if self.conversation_view(conversation).ending is not None:
+                    if self.conversation_view(conversation, repo).ending is not None:
                         raise DomainError(
                             "MODEL_CONVERSATION_ENDED",
                             "This dialogue has ended; start another",

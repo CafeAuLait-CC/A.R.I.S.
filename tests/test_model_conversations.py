@@ -13,6 +13,7 @@ from pydantic import SecretStr, ValidationError
 from sqlalchemy import select, text
 
 from aris.core.contracts import DomainError
+from aris.intelligence.dialogue_lifecycle import DialogueLimits
 from aris.intelligence.model_records import ModelConversationRow, ModelRunRow
 from aris.intelligence.model_workspace_schemas import AskModel, RenameModelConversation
 from tests.test_member_portal_core import members as members
@@ -331,13 +332,21 @@ def test_conversation_list_cursor_covers_ties_and_legacy_runs_remain_separate(mo
     assert str(m.service.workspace(m.member_actor).recent_runs[0].id) == legacy_id
 
 
+@pytest.mark.parametrize("token_threshold", (0, 1000))
 def test_concurrent_same_version_accepts_one_turn_and_duplicate_request_has_one_identity(
-    models, settings
+    models, settings, token_threshold
 ):
     if not settings.database_url.startswith("postgresql"):
         pytest.skip("PostgreSQL conversation locking")
     m = models
-    first, _ = complete(m)
+    first, _ = m.service.submit(
+        m.member_actor,
+        request(m).model_copy(
+            update={"dialogue_limits": DialogueLimits(max_tokens=token_threshold)}
+        ),
+    )
+    m.service.claim(m.member_actor, first.id)
+    m.service.finish_run(m.member_actor, first.id, expected_owner=m.member, answer="First answer")
     queries = [request(m, "Concurrent A", first), request(m, "Concurrent B", first)]
 
     def submit(query):

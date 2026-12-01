@@ -18,6 +18,7 @@ from aris.intelligence.dialogue_lifecycle import (
     saved_limits,
 )
 from aris.intelligence.model_records import ModelConversationRow, ModelRunRow
+from aris.intelligence.model_schemas import ModelMessage, ModelRequest, ModelResult
 from aris.intelligence.model_workspace_schemas import AskModel
 from tests.test_model_conversations import complete, members, models, request
 
@@ -156,6 +157,108 @@ def test_deadline_validation_and_canonical_limits_fail_without_creating_a_questi
     assert accepted
     m.clock[0] += timedelta(minutes=2)
     assert m.service.submit(m.member_actor, ask)[0].id == run.id
+
+
+def test_token_threshold_sums_real_attempts_across_questions_and_preserves_replay(models):
+    m = models
+    payload = ModelRequest(
+        instructions="Synthetic", messages=(ModelMessage(role="user", text="Q"),)
+    )
+    first_ask = request(m).model_copy(update={"dialogue_limits": DialogueLimits(max_tokens=100)})
+    first, _ = m.service.submit(m.member_actor, first_ask)
+    m.service.claim(m.member_actor, first.id)
+    invocation = m.service.begin_invocation(m.member_actor, first.id, 1, payload)
+    m.service.finish_invocation(
+        invocation,
+        ModelResult(
+            outcome="failed", error_code="timeout", usage={"input_tokens": 40, "output_tokens": 20}
+        ),
+    )
+    m.service.finish_run(m.member_actor, first.id, expected_owner=m.member, error_code="timeout")
+    assert m.service.read_conversation(m.member_actor, first.conversation_id).can_continue
+    assert (
+        m.service.conversation_usage(
+            m.member_actor, first.conversation_id
+        ).totals.missing_cost_reports
+        == 1
+    )
+    second_ask = request(m, previous=first)
+    second, _ = m.service.submit(m.member_actor, second_ask)
+    m.service.claim(m.member_actor, second.id)
+    invocation = m.service.begin_invocation(m.member_actor, second.id, 1, payload)
+    m.service.finish_invocation(
+        invocation,
+        ModelResult(
+            outcome="completed",
+            text="Current answer",
+            usage={"input_tokens": 40, "output_tokens": 0},
+        ),
+    )
+    reached = m.service.read_conversation(m.member_actor, first.conversation_id)
+    assert (
+        reached.conversation.ending.reason == "token_limit"
+        and reached.conversation.ending.at is None
+    )
+    assert not reached.can_continue
+    m.service.finish_run(
+        m.member_actor, second.id, expected_owner=m.member, answer="Current answer"
+    )
+    duplicate, created = m.service.submit(m.member_actor, second_ask)
+    assert not created and duplicate.answer == "Current answer"
+    assert m.service.submit(m.member_actor, first_ask)[0].id == first.id
+    with pytest.raises(DomainError) as stopped:
+        m.service.submit(m.member_actor, request(m, previous=second))
+    assert stopped.value.code == "MODEL_CONVERSATION_ENDED"
+    branch, _ = m.service.submit(
+        m.member_actor,
+        AskModel(
+            connection_id=m.connection.id,
+            client_request_id=uuid4(),
+            prompt="Fresh branch",
+            parent_conversation_id=first.conversation_id,
+            parent_turn=2,
+        ),
+    )
+    assert (
+        m.service.read_conversation(m.member_actor, branch.conversation_id).conversation.limits
+        is None
+    )
+
+
+@pytest.mark.parametrize("threshold", (0, 100))
+def test_token_missing_reports_only_block_configured_threshold_after_attempt_finishes(
+    models, threshold
+):
+    m = models
+    assert DialogueLimits().model_dump_json() == '{"max_turns":2000}'
+    assert saved_limits('{"max_turns":2000}').max_tokens == 0
+    for value in (True, -1, 1.5, 1_000_000_000_001):
+        with pytest.raises(ValidationError):
+            DialogueLimits(max_tokens=value)
+    ask = request(m).model_copy(update={"dialogue_limits": DialogueLimits(max_tokens=threshold)})
+    run, _ = m.service.submit(m.member_actor, ask)
+    m.service.claim(m.member_actor, run.id)
+    payload = ModelRequest(
+        instructions="Synthetic", messages=(ModelMessage(role="user", text="Q"),)
+    )
+    invocation = m.service.begin_invocation(m.member_actor, run.id, 1, payload)
+    assert (
+        m.service.read_conversation(m.member_actor, run.conversation_id).conversation.ending is None
+    )
+    m.service.finish_invocation(
+        invocation, ModelResult(outcome="completed", text="Kept", usage={"input_tokens": 7})
+    )
+    m.service.finish_run(m.member_actor, run.id, expected_owner=m.member, answer="Kept")
+    view = m.service.read_conversation(m.member_actor, run.conversation_id)
+    if threshold:
+        assert not view.can_continue and view.conversation.ending.reason == "usage_unverified"
+        with pytest.raises(DomainError) as stopped:
+            m.service.submit(m.member_actor, request(m, previous=run))
+        assert stopped.value.code == "MODEL_CONVERSATION_ENDED"
+    else:
+        assert view.can_continue and view.conversation.ending is None
+        assert m.service.submit(m.member_actor, request(m, previous=run))[1]
+    assert m.service.submit(m.member_actor, ask)[0].answer == "Kept"
 
 
 def test_postgres_close_and_continue_have_one_owner_visible_winner(models):
