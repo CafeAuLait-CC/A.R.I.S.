@@ -112,20 +112,29 @@ class DerivationRetirementRepository:
         return result
 
     def append(self, value: DerivationRetirement) -> None:
-        self.db.add(
-            DerivationRetirementRow(
-                derivation_id=str(value.provenance.id),
-                id=str(value.id),
-                work_id=str(value.work_id),
-                operation_id=str(value.recording.id),
-                node_id=value.provenance.node_id,
-                provenance_fingerprint=value.provenance.fingerprint,
-                fingerprint=value.fingerprint,
-                canonical_receipt=canonical_trace(value),
-                canonical_tombstone=derivation_tombstone(value),
-                retired_at=value.retired_at,
-            )
+        self.append_many((value,))
+
+    def append_many(self, values: tuple[DerivationRetirement, ...]) -> None:
+        ids = tuple(value.provenance.id for value in values)
+        if not 1 <= len(values) <= 16 or len(set(ids)) != len(ids):
+            raise ValueError("Retirement writes require at most 16 unique original artifacts")
+        self.db.add_all(
+            [
+                DerivationRetirementRow(
+                    derivation_id=str(value.provenance.id),
+                    id=str(value.id),
+                    work_id=str(value.work_id),
+                    operation_id=str(value.recording.id),
+                    node_id=value.provenance.node_id,
+                    provenance_fingerprint=value.provenance.fingerprint,
+                    fingerprint=value.fingerprint,
+                    canonical_receipt=canonical_trace(value),
+                    canonical_tombstone=derivation_tombstone(value),
+                    retired_at=value.retired_at,
+                )
+                for value in values
+            ]
         )
         self.db.flush()
-        if self.get(value.provenance.id) != value:
+        if self.get_many(ids) != {value.provenance.id: value for value in values}:
             raise inconsistent_retired_derivation()

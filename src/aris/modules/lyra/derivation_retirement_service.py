@@ -27,9 +27,6 @@ from aris.modules.lyra.derivation_retirement_schemas import (
 from aris.modules.lyra.derivation_retirement_work_repo import DerivationRetirementWorkRepository
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_schemas import PostedMeasurement
-from aris.modules.lyra.retention_capture_service import (
-    lock_pending_recording_retirement_in_transaction,
-)
 from aris.modules.lyra.stable_window_recording_repo import StableWindowRecordingRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.usage_history import calendar_boundaries
@@ -238,7 +235,8 @@ class DerivationArtifactMaintenance:
                 start, end = self._checked_days(db, work, plan)
                 # Keep the full preceding/following short-gap context at the week boundary.
                 before = end - timedelta(seconds=60)
-                lock_pending_recording_retirement_in_transaction(db)
+                # Raw packets already exited under the completed parent work. Only immutable
+                # artifacts expire here; the progress row and original operation locks suffice.
                 count = removed = consumed = 0
                 candidates = repo.candidates(
                     plan.source.node_id,
@@ -248,23 +246,70 @@ class DerivationArtifactMaintenance:
                     row.after_id,
                     created_before=work.updated_at,
                 )
-                for derivation, operation, length in candidates:
+                batch = []
+                for candidate in candidates:
+                    length = candidate[2]
                     if consumed + length > 8 * 1024 * 1024:
                         break
                     consumed += length
-                    ledger = UsageLedgerRepository(db)
+                    batch.append(candidate)
+                ledger = UsageLedgerRepository(db)
+                derivations = UsageDerivationRepository(db)
+                for derivation, operation, _ in batch:
                     ledger.lock("operation", operation)
-                    UsageDerivationRepository(db).lock(UUID(derivation))
-                    stored = UsageDerivationRepository(db).get(UUID(derivation))
-                    evidence = StableWindowRecordingRepository().evidence_for_operation(
-                        db, UUID(operation)
+                    derivations.lock(UUID(derivation))
+                bulk = bool(batch) and consumed <= 1536 * 1024
+                stored_batch = (
+                    derivations.get_many(tuple(UUID(item[0]) for item in batch)) if bulk else {}
+                )
+                evidence_batch = {}
+                if bulk:
+                    try:
+                        evidence_batch = StableWindowRecordingRepository().evidence_for_operations(
+                            db, tuple(UUID(item[1]) for item in batch)
+                        )
+                    except DomainError as error:
+                        if error.code != "USAGE_SOURCE_TOO_LARGE":
+                            raise
+                        bulk = False
+                entries = (
+                    ledger.entries(
+                        tuple(
+                            dict.fromkeys(
+                                evidence.recording.ledger.entries[0]
+                                for evidence in evidence_batch.values()
+                            )
+                        )
+                    )
+                    if bulk
+                    else {}
+                )
+                retiring = []
+                for derivation, operation, length in batch:
+                    stored = (
+                        stored_batch.get(UUID(derivation))
+                        if bulk
+                        else derivations.get(UUID(derivation))
+                    )
+                    evidence = (
+                        evidence_batch.get(UUID(operation))
+                        if bulk
+                        else (
+                            StableWindowRecordingRepository().evidence_for_operation(
+                                db, UUID(operation)
+                            )
+                        )
                     )
                     if stored is None or evidence is None:
                         raise DomainError(
                             "DEPENDENCY_UNAVAILABLE", "Original stable evidence is missing", 503
                         )
                     p = capture_derivation_provenance(stored)
-                    entry = ledger.entry(evidence.recording.ledger.entries[0])
+                    entry = (
+                        entries.get(evidence.recording.ledger.entries[0])
+                        if bulk
+                        else ledger.entry(evidence.recording.ledger.entries[0])
+                    )
                     measurement = (
                         entry.details.measurement
                         if entry is not None and isinstance(entry.details, PostedMeasurement)
@@ -309,9 +354,11 @@ class DerivationArtifactMaintenance:
                     if saving <= 0:
                         row.skipped_count += 1
                         continue
-                    DerivationRetirementRepository(db).append(value)
+                    retiring.append(value)
                     count += 1
                     removed += saving
+                if retiring:
+                    DerivationRetirementRepository(db).append_many(tuple(retiring))
                 row.retired_count += count
                 row.removed_bytes += removed
                 row.failures, row.reason, row.updated_at = 0, None, now

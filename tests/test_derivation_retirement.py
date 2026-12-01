@@ -24,6 +24,7 @@ from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMa
 from aris.modules.lyra.derivation_schemas import UsageDerivationContext
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.models import StableRecordingLinkRow, UsageDerivation, UsageLedgerEntryRow
+from aris.modules.lyra.retention_capture_service import protect_pending_recording_in_transaction
 from aris.modules.lyra.stable_window_recording_repo import StableWindowRecordingRepository
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
@@ -300,16 +301,24 @@ def test_postgresql_second_maintainer_skips_locked_work_and_replay_keeps_first_s
             statement.lower().startswith("insert into usage_derivation_retirements")
             and not entered.is_set()
         ):
-            selected.append(parameters["operation_id"])
+            bindings = parameters[0] if isinstance(parameters, (tuple, list)) else parameters
+            selected.append(
+                next(
+                    value
+                    for key, value in bindings.items()
+                    if key == "operation_id" or key.startswith("operation_id__")
+                )
+            )
             entered.set()
             assert release.wait(5)
 
     event.listen(engine, "before_cursor_execute", pause)
     try:
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with schedules.sessions.begin() as registering, ThreadPoolExecutor(max_workers=3) as pool:
+            protect_pending_recording_in_transaction(registering)
             first = pool.submit(service.run_once)
             try:
-                assert entered.wait(5)
+                assert entered.wait(5), first.result(timeout=1)
                 second = pool.submit(service.run_once)
                 assert second.result(timeout=3)["state"] == "idle"
                 receipt = receipts[UUID(selected[0])].recording
