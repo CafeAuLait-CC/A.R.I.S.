@@ -400,7 +400,7 @@ class ModelWorkspaceService:
     ) -> ModelConversationSummary:
         limits = saved_limits(row.dialogue_limits)
         conclusion = ending(limits, row.version, row.closed_at, row.closed_reason, self.clock())
-        if conclusion is None and limits is not None and limits.max_tokens:
+        if conclusion is None and limits is not None and (limits.max_tokens or limits.max_cost_usd):
             _, totals, in_progress = repo.conversation_usage(UUID(row.owner_id), UUID(row.id))
             conclusion = usage_ending(limits, totals, in_progress)
         return ModelConversationSummary(

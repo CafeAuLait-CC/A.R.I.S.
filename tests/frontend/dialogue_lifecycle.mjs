@@ -35,7 +35,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     }
     if(body.action==='ask'){
       if(expireOnAsk){canContinue=false;summary={...summary,ending:{reason:'expired',at:new Date().toISOString()}};throw Object.assign(Error('ended'),{code:'MODEL_CONVERSATION_ENDED',status:409});}
-      const limits=body.request.dialogue_limits,reason=limits?.max_tokens?'token_limit':limits?.max_turns===1?'turn_limit':null;
+      const limits=body.request.dialogue_limits,reason=limits?.max_tokens?'token_limit':Number(limits?.max_cost_usd || 0)?'cost_limit':limits?.max_turns===1?'turn_limit':null;
       summary={...summary,id:'limited',limits,ending:reason?{reason}:undefined};canContinue=!reason;
       Object.assign(run,{id:'limited-answer',conversation_id:'limited',prompt:body.request.prompt,purpose:body.request.purpose});return structuredClone(run);
     }
@@ -61,7 +61,12 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-max-tokens').value='1';await $('models-question-form').listeners.submit({preventDefault(){}});
   assert.equal(calls.findLast(call=>call.action==='ask').request.dialogue_limits.max_tokens,1);
   assert.match($('models-conversation-note').textContent,/累计 Token 阈值/);assert($('models-send').disabled);
-  $('models-new-chat').listeners.click();assert.equal($('models-max-tokens').value,'');$('models-connection').value='model';$('models-question').value='Unlimited question';$('models-max-tokens').value='0';
+  $('models-new-chat').listeners.click();assert.equal($('models-max-cost').value,'');$('models-connection').value='model';$('models-question').value='Cost threshold question';$('models-max-cost').value='0.0000001';
+  const beforeCost=calls.length;await $('models-question-form').listeners.submit({preventDefault(){}});assert.equal(calls.length,beforeCost);
+  $('models-max-cost').value='0.000001';await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert.equal(calls.findLast(call=>call.action==='ask').request.dialogue_limits.max_cost_usd,'0.000001');
+  assert.match($('models-conversation-note').textContent,/已记录费用阈值/);assert($('models-send').disabled);
+  $('models-new-chat').listeners.click();assert.equal($('models-max-cost').value,'');assert.equal($('models-max-tokens').value,'');$('models-connection').value='model';$('models-question').value='Unlimited question';$('models-max-tokens').value='0';$('models-max-cost').value='0';
   await $('models-question-form').listeners.submit({preventDefault(){}});
   assert(!('dialogue_limits' in calls.findLast(call=>call.action==='ask').request),'An explicit zero preserves the original unlimited request contract');
   $('models-new-chat').listeners.click();$('models-connection').value='model';$('models-purpose').value='vega';$('models-purpose').listeners.change();
@@ -88,4 +93,4 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   session.epoch++;session.session=null;surface.clear();delayedClose({...summary,ending:{reason:'owner_ended'}});await pending;
   assert.equal($('models-messages').children.length,0);assert(!$('models-end-dialog').open);assert.equal($('models-message').textContent,'');
 }
-console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question/token limits, zero unlimited, expiry draft preservation and stale-login cleanup passed');
+console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question/token/cost limits, zero unlimited, expiry draft preservation and stale-login cleanup passed');

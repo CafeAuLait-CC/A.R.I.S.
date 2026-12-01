@@ -37,7 +37,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-end').hidden = !conversation || Boolean(conversation.ending);
     $('models-end').disabled = busy || active(run) || held();
     $('models-dialogue-settings').hidden = Boolean(conversation);
-    for (const id of ['models-max-turns', 'models-max-tokens', 'models-accept-until', 'models-end-confirm', 'models-end-cancel']) $(id).disabled = busy || active(run);
+    for (const id of ['models-max-turns', 'models-max-tokens', 'models-max-cost', 'models-accept-until', 'models-end-confirm', 'models-end-cancel']) $(id).disabled = busy || active(run);
     document.querySelectorAll('[data-model-proposal], [data-model-fork]').forEach(node => node.disabled = busy || active(run) || held());
     $('models-cancel').hidden = !active(run);
     $('models-cancel').disabled = busy;
@@ -124,16 +124,19 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     endingDraft = null; $('models-end-dialog').close(); $('models-end-status').textContent = '';
   }
   function resetLimits() {
-    $('models-max-turns').value = ''; $('models-max-tokens').value = ''; $('models-accept-until').value = ''; $('models-dialogue-settings').open = false;
+    $('models-max-turns').value = ''; $('models-max-tokens').value = ''; $('models-max-cost').value = ''; $('models-accept-until').value = ''; $('models-dialogue-settings').open = false;
   }
   function requestedLimits() {
     const count = $('models-max-turns').value, until = $('models-accept-until').value, tokens = Number($('models-max-tokens').value || 0);
     if (!Number.isInteger(tokens) || tokens < 0 || tokens > 1000000000000) throw Error('累计 Token 阈值须为 0 至 1,000,000,000,000 的整数；0 表示不限。');
-    if (!count && !until && !tokens) return null;
+    const cost = $('models-max-cost').value.trim() || '0';
+    if (!/^\d{1,7}(?:\.\d{1,6})?$/.test(cost) || Number(cost) > 1000000) throw Error('费用阈值须为 0 至 1,000,000 USD，最多六位小数；0 表示不限。');
+    if (!count && !until && !tokens && !Number(cost)) return null;
     const max = count ? Number(count) : 2000;
     if (!Number.isInteger(max) || max < 1 || max > 2000) throw Error('问题上限须为 1 至 2000 的整数。');
     const value = {max_turns:max};
     if (tokens) value.max_tokens = tokens;
+    if (Number(cost)) value.max_cost_usd = cost;
     if (until) {
       const deadline = new Date(until).getTime(), distance = deadline - Date.now();
       if (!Number.isFinite(deadline) || distance < 60000 || distance > 30*86400000) throw Error('截止时间须在 1 分钟至 30 天后。');
@@ -204,11 +207,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
     const general = $('models-purpose').value === 'chat';
     const focused = {vega:'GPU 状态（Vega）· 仅查询硬件状态，不查询用量或预约。',lyra:'本人用量（Lyra）· 仅查询本人已记录用量。',nova:'预约与提醒（Nova）· 查询本人记录并准备操作建议，保存仍需你确认。'}[$('models-purpose').value];
-    const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。',token_limit:'已达到本对话的累计 Token 阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',usage_unverified:'此前调用未返回完整 Token 用量，无法按所选阈值继续本对话。已知用量与历史保留，可以新建对话。'}[conversation?.ending?.reason];
+    const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。',token_limit:'已达到本对话的累计 Token 阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',usage_unverified:'此前调用未返回完整 Token 用量，无法按所选阈值继续本对话。已知用量与历史保留，可以新建对话。',cost_limit:'已达到本对话的已记录费用阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',cost_unverified:'此前调用的费用未知，无法按所选费用阈值继续本对话。已知用量与历史保留，可以新建对话。'}[conversation?.ending?.reason];
     $('models-conversation-note').textContent = endText || (branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，保留原模型和用途。' : !canContinue ? '此对话无法继续，请开始新对话。' : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
     const limits = conversation?.limits;
     $('models-dialogue-note').hidden = !limits;
-    $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(limits.accept_until ? ' · 提问截止 '+sourceTime(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
+    $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(Number(limits.max_cost_usd || 0) ? ' · 已记录费用阈值 '+limits.max_cost_usd+' USD' : '')+(limits.accept_until ? ' · 提问截止 '+sourceTime(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
     $('models-messages').replaceChildren(...turns.map(item => {
       const node = element('article', undefined, 'model-turn');
       node.append(element('h3', '你'), element('div', item.prompt, 'model-prompt'));

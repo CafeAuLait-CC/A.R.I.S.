@@ -1,6 +1,7 @@
 """Owner dialogue boundaries do not change per-turn execution or spending budgets."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -17,6 +18,14 @@ class DialogueLimits(ModelContract):
     max_tokens: int = Field(
         default=0, ge=0, le=1_000_000_000_000, strict=True, exclude_if=lambda value: value == 0
     )
+    max_cost_usd: Decimal = Field(
+        default=Decimal(0),
+        ge=0,
+        le=1_000_000,
+        max_digits=13,
+        decimal_places=6,
+        exclude_if=lambda value: value == 0,
+    )
     accept_until: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("accept_until")
@@ -26,7 +35,15 @@ class DialogueLimits(ModelContract):
 
 
 class DialogueEnding(ModelContract):
-    reason: Literal["owner_ended", "turn_limit", "expired", "token_limit", "usage_unverified"]
+    reason: Literal[
+        "owner_ended",
+        "turn_limit",
+        "expired",
+        "token_limit",
+        "usage_unverified",
+        "cost_limit",
+        "cost_unverified",
+    ]
     at: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -81,10 +98,19 @@ def ending(
 def usage_ending(
     limits: DialogueLimits, totals: ModelUsageTotals, in_progress: int
 ) -> DialogueEnding | None:
-    if not limits.max_tokens:
+    if not limits.max_tokens and not limits.max_cost_usd:
         return None
-    if totals.known_input_tokens + totals.known_output_tokens >= limits.max_tokens:
+    if (
+        limits.max_tokens
+        and totals.known_input_tokens + totals.known_output_tokens >= limits.max_tokens
+    ):
         return DialogueEnding(reason="token_limit")
-    if totals.missing_input_reports > in_progress or totals.missing_output_reports > in_progress:
+    if limits.max_cost_usd and totals.known_cost_usd >= limits.max_cost_usd:
+        return DialogueEnding(reason="cost_limit")
+    if limits.max_tokens and (
+        totals.missing_input_reports > in_progress or totals.missing_output_reports > in_progress
+    ):
         return DialogueEnding(reason="usage_unverified")
+    if limits.max_cost_usd and totals.missing_cost_reports > in_progress:
+        return DialogueEnding(reason="cost_unverified")
     return None

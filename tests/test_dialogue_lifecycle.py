@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from decimal import Decimal
 from threading import Barrier
 from uuid import uuid4
 
@@ -136,6 +137,11 @@ def test_deadline_validation_and_canonical_limits_fail_without_creating_a_questi
     for value in (True, 0, 2001, 1.2):
         with pytest.raises(ValidationError):
             DialogueLimits(max_turns=value)
+    for value in (True, "-1", "NaN", "Infinity", "0.0000001", "1000000.000001"):
+        with pytest.raises(ValidationError):
+            DialogueLimits(max_cost_usd=value)
+    assert DialogueLimits(max_cost_usd="0").model_dump_json() == '{"max_turns":2000}'
+    assert saved_limits('{"max_turns":2000}').max_cost_usd == 0
     for raw in ("{}", '{"max_turns":true}', '{"max_turns":1,"accept_until":null}'):
         with pytest.raises(DomainError) as corrupt:
             saved_limits(raw)
@@ -297,3 +303,118 @@ def test_postgres_close_and_continue_have_one_owner_visible_winner(models):
     with m.manager.sessions() as db:
         row = db.get(ModelConversationRow, str(run.conversation_id))
         assert (row.closed_reason, row.version) in {(None, 2), ("owner_ended", 1)}
+
+
+def test_cost_threshold_uses_original_attempt_rates_and_counts_failures_without_reposting(models):
+    from tests.test_model_pricing import price, save
+
+    m = models
+    save(m, pricing=price("1000", "0"))
+    first_ask = request(m).model_copy(
+        update={"dialogue_limits": DialogueLimits(max_cost_usd="0.1")}
+    )
+    first, _ = m.service.submit(m.member_actor, first_ask)
+    m.service.claim(m.member_actor, first.id)
+    payload = ModelRequest(instructions="Fixture", messages=(ModelMessage(role="user", text="Q"),))
+    one = m.service.begin_invocation(m.member_actor, first.id, 1, payload)
+    m.service.finish_invocation(
+        one,
+        ModelResult(
+            outcome="failed", error_code="timeout", usage={"input_tokens": 60, "output_tokens": 0}
+        ),
+    )
+    m.service.finish_run(m.member_actor, first.id, expected_owner=m.member, error_code="timeout")
+    assert m.service.read_conversation(m.member_actor, first.conversation_id).can_continue
+    save(m, pricing=price("2000", "0"))
+    second_ask = request(m, previous=first)
+    second, _ = m.service.submit(m.member_actor, second_ask)
+    m.service.claim(m.member_actor, second.id)
+    two = m.service.begin_invocation(m.member_actor, second.id, 1, payload)
+    save(m, pricing=price("3000", "0"))  # An in-flight attempt keeps its old price.
+    m.service.finish_invocation(
+        two,
+        ModelResult(
+            outcome="completed",
+            text="Current answer",
+            usage={"input_tokens": 20, "output_tokens": 0},
+        ),
+    )
+    view = m.service.read_conversation(m.member_actor, first.conversation_id)
+    assert not view.can_continue and view.conversation.ending.reason == "cost_limit"
+    assert view.conversation.ending.at is None
+    totals = m.service.conversation_usage(m.member_actor, first.conversation_id).totals
+    assert (
+        totals.full_cost_usd == Decimal("0.100000000")
+        and totals.attempts == 2
+        and totals.failed == 1
+    )
+    m.service.finish_run(
+        m.member_actor, second.id, expected_owner=m.member, answer="Current answer"
+    )
+    assert m.service.submit(m.member_actor, second_ask)[0].answer == "Current answer"
+    assert m.service.submit(m.member_actor, first_ask)[0].id == first.id
+    with pytest.raises(DomainError) as stopped:
+        m.service.submit(m.member_actor, request(m, previous=second))
+    assert stopped.value.code == "MODEL_CONVERSATION_ENDED"
+    with pytest.raises(DomainError) as other:
+        m.service.read_conversation(m.actor, first.conversation_id)
+    assert other.value.status == 404
+    branch, _ = m.service.submit(
+        m.member_actor,
+        AskModel(
+            connection_id=m.connection.id,
+            client_request_id=uuid4(),
+            prompt="New branch",
+            parent_conversation_id=first.conversation_id,
+            parent_turn=2,
+            dialogue_limits=DialogueLimits(max_cost_usd="0.1"),
+        ),
+    )
+    assert (
+        m.service.conversation_usage(m.member_actor, branch.conversation_id).totals.full_cost_usd
+        == 0
+    )
+    assert (
+        m.service.read_conversation(m.member_actor, branch.conversation_id).conversation.ending
+        is None
+    )
+
+
+@pytest.mark.parametrize("threshold", ("0", "0.1"))
+def test_unknown_cost_only_stops_an_explicit_cost_threshold_after_the_attempt_finishes(
+    models, threshold
+):
+    m = models
+    ask = request(m).model_copy(update={"dialogue_limits": DialogueLimits(max_cost_usd=threshold)})
+    run, _ = m.service.submit(m.member_actor, ask)
+    m.service.claim(m.member_actor, run.id)
+    one = m.service.begin_invocation(
+        m.member_actor,
+        run.id,
+        1,
+        ModelRequest(instructions="Fixture", messages=(ModelMessage(role="user", text="Q"),)),
+    )
+    assert (
+        m.service.read_conversation(m.member_actor, run.conversation_id).conversation.ending is None
+    )
+    m.service.finish_invocation(
+        one,
+        ModelResult(
+            outcome="completed", text="Answer", usage={"input_tokens": 7, "output_tokens": 1}
+        ),
+    )
+    m.service.finish_run(m.member_actor, run.id, expected_owner=m.member, answer="Answer")
+    view = m.service.read_conversation(m.member_actor, run.conversation_id)
+    assert (
+        m.service.conversation_usage(m.member_actor, run.conversation_id).totals.full_cost_usd
+        is None
+    )
+    if Decimal(threshold):
+        assert not view.can_continue and view.conversation.ending.reason == "cost_unverified"
+        with pytest.raises(DomainError) as stopped:
+            m.service.submit(m.member_actor, request(m, previous=run))
+        assert stopped.value.code == "MODEL_CONVERSATION_ENDED"
+    else:
+        assert view.can_continue and view.conversation.ending is None
+        assert m.service.submit(m.member_actor, request(m, previous=run))[1]
+    assert m.service.submit(m.member_actor, ask)[0].answer == "Answer"
