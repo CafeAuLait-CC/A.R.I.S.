@@ -14,6 +14,7 @@ from aris.intelligence import model_records  # noqa: F401
 from aris.interfaces.slack import direct_models  # noqa: F401
 from aris.interfaces.slack import models as slack_models  # noqa: F401
 from aris.modules.lyra import (
+    acceptance_retirement_models,  # noqa: F401
     build_lifecycle_models,  # noqa: F401
     coverage_fragment_models,  # noqa: F401
     coverage_stream_models,  # noqa: F401

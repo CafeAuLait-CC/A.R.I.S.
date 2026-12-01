@@ -777,12 +777,28 @@ def test_automatic_week_retention_verifies_seals_and_resumes_from_domain_commits
 def test_week_retention_nested_config_is_validated_without_accessing_database(
     verified_week, settings, tmp_path, monkeypatch, capsys
 ):
+    from pydantic import ValidationError
+
     from aris.apps.ops.weekly_retention import WeeklyRetentionConfig
 
     _, definition, *_ = verified_week
     maintenance = WeeklyRetentionConfig(
         enabled=True, database_url=settings.database_url, plans=(definition,)
     )
+    assert not maintenance.acceptance_artifacts_enabled
+    with pytest.raises(ValidationError):
+        WeeklyRetentionConfig.model_validate(
+            {**maintenance.model_dump(), "acceptance_artifacts_enabled": True}
+        )
+    enabled = WeeklyRetentionConfig.model_validate(
+        {
+            **maintenance.model_dump(),
+            "day_details_enabled": True,
+            "derivation_artifacts_enabled": True,
+            "acceptance_artifacts_enabled": True,
+        }
+    )
+    assert enabled.acceptance_artifacts_enabled
     path = tmp_path / "maintenance.json"
     runtime = tmp_path / "weekly.json"
     reporting = WeeklyCoverageConfig(

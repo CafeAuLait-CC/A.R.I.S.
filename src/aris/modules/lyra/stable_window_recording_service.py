@@ -110,18 +110,21 @@ class StableWindowRecordingService:
         deadline = monotonic() + self.timeout_ms / 1000
         try:
             with transaction_savepoint(session), session.no_autoflush, trace_replay_scope(session):
-                accepted = self.acceptances.exact_in_transaction(session, request.key)
-                if accepted.fingerprint != request.expected_acceptance_fingerprint:
-                    raise DomainError("CONFLICT", "First stable acceptance differs", 409)
                 repo = UsageLedgerRepository(session)
                 repo.lock("operation", str(request.operation_id))
                 prior = repo.operation(request.operation_id)
                 if prior is not None:
                     # Historical success remains historical after pause, source retention
                     # or a reversal. This path never creates or resurrects a measurement.
-                    return StableWindowRecordingRepository().receipt(
-                        session, accepted, request, prior, duplicate=True
-                    )
+                    saved = StableWindowRecordingRepository().get(session, request)
+                    if saved is None:
+                        raise DomainError(
+                            "DEPENDENCY_UNAVAILABLE", "Stable receipt is missing", 503
+                        )
+                    return saved
+                accepted = self.acceptances.exact_in_transaction(session, request.key)
+                if accepted.fingerprint != request.expected_acceptance_fingerprint:
+                    raise DomainError("CONFLICT", "First stable acceptance differs", 409)
                 self._configuration(accepted)
                 self.acceptances.verified_in_transaction(session, request.key)
                 self.derivations.record_in_transaction(

@@ -7,6 +7,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
+from aris.modules.lyra.acceptance_retirement_repo import AcceptanceRetirementRepository
 from aris.modules.lyra.derivation_repo import UsageDerivationRepository
 from aris.modules.lyra.derivation_retirement_repo import DerivationRetirementRepository
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetirement
@@ -408,7 +409,12 @@ class StableWindowRecordingRepository:
     def get(
         self, session: Session, request: RecordAcceptedStableWindow
     ) -> StableWindowRecordingReceipt | None:
-        accepted = StableWindowAcceptanceRepository(session).get(request.key)
+        try:
+            accepted = StableWindowAcceptanceRepository(session).get(request.key)
+        except DomainError as error:
+            if error.code != "USAGE_DETAIL_EXPIRED":
+                raise
+            return self.retained(session, request)
         if accepted is None:
             raise DomainError("NOT_FOUND", "Accepted stable window not found", 404)
         if accepted.fingerprint != request.expected_acceptance_fingerprint:
@@ -419,3 +425,38 @@ class StableWindowRecordingRepository:
             if operation
             else None
         )
+
+    @staticmethod
+    def retained(
+        session: Session, request: RecordAcceptedStableWindow
+    ) -> StableWindowRecordingReceipt:
+        pair = AcceptanceRetirementRepository(session).get(request.key)
+        if pair is None:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Retired acceptance is missing", 503)
+        saved = pair[1].recording
+        if saved.request != request:
+            raise DomainError("CONFLICT", "First accepted stable window differs", 409)
+        operation = UsageLedgerRepository(session).operation(request.operation_id)
+        link = session.execute(
+            select(StableRecordingLinkRow.window_key, StableRecordingLinkRow.entry_id).where(
+                StableRecordingLinkRow.operation_id == str(request.operation_id)
+            )
+        ).one_or_none()
+        if (
+            operation is None
+            or operation.receipt.model_copy(update={"duplicate": False}) != saved.ledger
+            or operation.request
+            != UsagePostingRequest(
+                id=request.operation_id,
+                derivation_id=request.derivation_id,
+                session_index=saved.session_index,
+                expected_result_fingerprint=saved.derivation_result_fingerprint,
+                expected_configuration_fingerprint=(
+                    saved.acceptance.first_request.expected_recording_configuration_fingerprint
+                ),
+            )
+            or link is None
+            or tuple(link) != (request.key, str(saved.ledger.entries[0]))
+        ):
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Retired stable success differs", 503)
+        return saved.model_copy(update={"duplicate": True})

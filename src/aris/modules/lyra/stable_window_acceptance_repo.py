@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.acceptance_retirement_repo import AcceptanceRetirementRepository
 from aris.modules.lyra.models import StableWindowAcceptanceRow
 from aris.modules.lyra.stable_window_acceptance_schemas import (
     MAX_ACCEPTED_WINDOW_BYTES,
@@ -74,11 +75,18 @@ class StableWindowAcceptanceRepository:
         ).mappings()
         return {row["key"]: self._decode(dict(row)) for row in rows}
 
-    @staticmethod
-    def _decode(row: dict[str, Any]) -> StoredAcceptedStableWindow:
+    def _decode(self, row: dict[str, Any]) -> StoredAcceptedStableWindow:
         try:
             raw = row["canonical_record"]
-            value = StoredAcceptedStableWindow.model_validate(json.loads(raw))
+            parsed = json.loads(raw)
+            if (
+                isinstance(parsed, dict)
+                and parsed.get("assessment_scope") == "retired_stable_acceptance"
+            ):
+                if AcceptanceRetirementRepository(self.session).get(row["key"]) is None:
+                    raise ValueError("retired acceptance has no bound original success")
+                raise DomainError("USAGE_DETAIL_EXPIRED", "Stable acceptance body has expired", 410)
+            value = StoredAcceptedStableWindow.model_validate(parsed)
             if canonical_trace(value) != raw or (
                 value.proof.window.key,
                 value.proof.layout_key,

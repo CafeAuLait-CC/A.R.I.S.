@@ -13,6 +13,7 @@ from aris.apps.composition.verified_week_retention import (
 )
 from aris.core.contracts import DomainError
 from aris.core.db_wakeup import notify_database_work
+from aris.modules.lyra.acceptance_retirement_service import AcceptanceArtifactMaintenance
 from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext, SealCompletedBuild
 from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
 from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, DayDetailTarget
@@ -44,6 +45,7 @@ class WeeklyRetentionWorkflow:
         day_details_enabled: bool = False,
         keep_complete_detail_weeks: int = 1,
         derivation_artifacts_enabled: bool = False,
+        acceptance_artifacts_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -88,6 +90,15 @@ class WeeklyRetentionWorkflow:
                 for plan in plans
             ),
             enabled=derivation_artifacts_enabled,
+            clock=schedules.clock,
+            wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
+        )
+        if acceptance_artifacts_enabled and not derivation_artifacts_enabled:
+            raise ValueError("Acceptance retirement requires completed derivation retirement")
+        self.acceptance_artifacts = AcceptanceArtifactMaintenance(
+            work.sessions,
+            tuple(self.derivation_artifacts.plans.values()),
+            enabled=acceptance_artifacts_enabled,
             clock=schedules.clock,
             wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
         )

@@ -38,6 +38,7 @@ class WeeklyRetentionConfig(AccessContract):
     day_details_enabled: bool = Field(default=False, strict=True)
     keep_complete_detail_weeks: int = Field(default=1, ge=1, le=52, strict=True)
     derivation_artifacts_enabled: bool = Field(default=False, strict=True)
+    acceptance_artifacts_enabled: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def explicit_maintenance_scope(self) -> "WeeklyRetentionConfig":
@@ -53,6 +54,7 @@ class WeeklyRetentionConfig(AccessContract):
             or any(not plan.daily_rollups for plan in self.plans)
             or self.lease_seconds * 1000 <= self.transaction_timeout_ms + 45000
             or (self.derivation_artifacts_enabled and not self.day_details_enabled)
+            or (self.acceptance_artifacts_enabled and not self.derivation_artifacts_enabled)
         ):
             raise ValueError("Weekly retention requires bounded explicit published-day plans")
         return self
@@ -124,8 +126,30 @@ class WeeklyRetentionRunner:
             more = True
         more |= journal_discovered == 8
         journal_failed = max(journal_failed, journal.failed_count())
+        acceptances = self.workflow.acceptance_artifacts
+        acceptance_discovered = acceptances.discover()
+        acceptance_retired = acceptance_removed = acceptance_failed = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            current = acceptances.run_once()
+            if current["state"] == "idle":
+                break
+            value = current.get("retired", 0)
+            acceptance_retired += value if type(value) is int else 0
+            value = current.get("removed_bytes", 0)
+            acceptance_removed += value if type(value) is int else 0
+            acceptance_failed += current["state"] in {"failed", "lost_claim"}
+            if current["state"] == "waiting" and isinstance(current.get("reason"), str):
+                waiting.add(str(current["reason"]))
+        else:
+            more = True
+        more |= acceptance_discovered == 8
+        acceptance_failed = max(acceptance_failed, acceptances.failed_count())
         deadlines = [
-            value for value in (self.work.next_due_at(), journal.next_due_at()) if value is not None
+            value
+            for value in (self.work.next_due_at(), journal.next_due_at(), acceptances.next_due_at())
+            if value is not None
         ]
         due = min(deadlines) if deadlines else None
         if more and (due is None or due > self.clock()):
@@ -145,8 +169,12 @@ class WeeklyRetentionRunner:
             "retired_derivation_artifacts": journal_retired,
             "removed_derivation_bytes": journal_removed,
             "failed_derivation_weeks": journal_failed,
+            "discovered_acceptance_weeks": acceptance_discovered,
+            "retired_acceptance_artifacts": acceptance_retired,
+            "removed_acceptance_bytes": acceptance_removed,
+            "failed_acceptance_weeks": acceptance_failed,
             "waiting_reasons": [str(reason) for reason in sorted(waiting)],
-            "needs_attention": bool(failed or journal_failed),
+            "needs_attention": bool(failed or journal_failed or acceptance_failed),
             "next_due_at": due.isoformat() if due is not None else None,
         }, due
 
@@ -211,6 +239,8 @@ class WeeklyRetentionRunner:
                 or result.get("discovered")
                 or result.get("retired_derivation_artifacts")
                 or result.get("discovered_derivation_weeks")
+                or result.get("retired_acceptance_artifacts")
+                or result.get("discovered_acceptance_weeks")
             ):
                 emit(result)
                 signature = current
@@ -244,6 +274,7 @@ def automatic_retention_runner(
         day_details_enabled=config.day_details_enabled,
         keep_complete_detail_weeks=config.keep_complete_detail_weeks,
         derivation_artifacts_enabled=config.derivation_artifacts_enabled,
+        acceptance_artifacts_enabled=config.acceptance_artifacts_enabled,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
     if sessions.kw["bind"].dialect.name == "postgresql":
@@ -265,10 +296,13 @@ def main(argv: list[str] | None = None) -> int:
     for flag in ("validate", "status", "once", "run"):
         operation.add_argument("--" + flag, action="store_true")
     operation.add_argument("--retry-derivation-work", type=UUID)
+    operation.add_argument("--retry-acceptance-work", type=UUID)
     parser.add_argument("--expected-updated-at", type=datetime.fromisoformat)
     args = parser.parse_args(argv)
-    if bool(args.retry_derivation_work) != bool(args.expected_updated_at):
-        parser.error("Derivation retry requires its exact --expected-updated-at timestamp")
+    if bool(args.retry_derivation_work or args.retry_acceptance_work) != bool(
+        args.expected_updated_at
+    ):
+        parser.error("Artifact retry requires its exact --expected-updated-at timestamp")
     engine = None
     stopping = False
 
@@ -294,12 +328,19 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps({"state": "ready", "work_id": str(args.retry_derivation_work)}))
             return 0
+        if args.retry_acceptance_work:
+            runner.workflow.acceptance_artifacts.retry(
+                args.retry_acceptance_work, args.expected_updated_at
+            )
+            print(json.dumps({"state": "ready", "work_id": str(args.retry_acceptance_work)}))
+            return 0
         if args.status:
             deadlines = [
                 value
                 for value in (
                     runner.work.next_due_at(),
                     runner.workflow.derivation_artifacts.next_due_at(),
+                    runner.workflow.acceptance_artifacts.next_due_at(),
                 )
                 if value is not None
             ]
@@ -310,6 +351,7 @@ def main(argv: list[str] | None = None) -> int:
                         "state": "status",
                         "next_due_at": due.isoformat() if due else None,
                         "derivation_artifacts": runner.workflow.derivation_artifacts.recent(),
+                        "acceptance_artifacts": runner.workflow.acceptance_artifacts.recent(),
                         "registered_through": {
                             str(plan.id): (
                                 week.isoformat()
