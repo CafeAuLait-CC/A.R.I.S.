@@ -24,7 +24,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const session={epoch:1,session:{actor:{user_id:'owner',timezone:'UTC'}}},calls=[];
   let summary={id:'conversation',title:'Saved dialogue',connection_id:'model',version:1,updated_at:new Date().toISOString()},canContinue=true;
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',state:'completed',purpose:'chat',created_at:summary.updated_at};
-  let delayedClose=null,expireOnAsk=false;
+  let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0;
   const request=async(path,body)=>{
     calls.push(body);
     if(body.action==='connections')return {connections:[{id:'model',label:'Fixture',model:'test',enabled:true,owned:true,editable:false}],conversations:[summary],conversations_more:false,recent_runs:[],active_run:null,can_manage_shared:false};
@@ -34,10 +34,11 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
       canContinue=false;summary={...summary,ending:{reason:'owner_ended',at:new Date().toISOString()}};return structuredClone(summary);
     }
     if(body.action==='ask'){
+      if(unknownAsk)throw Object.assign(Error('Fixture connection interrupted'),{status:503});
       if(expireOnAsk){canContinue=false;summary={...summary,ending:{reason:'expired',at:new Date().toISOString()}};throw Object.assign(Error('ended'),{code:'MODEL_CONVERSATION_ENDED',status:409});}
       const limits=body.request.dialogue_limits,reason=limits?.max_tokens?'token_limit':Number(limits?.max_cost_usd || 0)?'cost_limit':limits?.max_turns===1?'turn_limit':null;
-      summary={...summary,id:'limited',limits,ending:reason?{reason}:undefined};canContinue=!reason;
-      Object.assign(run,{id:'limited-answer',conversation_id:'limited',prompt:body.request.prompt,purpose:body.request.purpose});return structuredClone(run);
+      summary={...summary,id:'limited',version:body.request.expected_version ? body.request.expected_version+1 : 1,limits,ending:reason?{reason}:undefined};canContinue=!reason;
+      Object.assign(run,{id:'limited-answer-'+(++askCount),conversation_id:'limited',turn_index:summary.version,prompt:body.request.prompt,purpose:body.request.purpose,state:failOnAsk?'failed':'completed',answer:failOnAsk?'':'Kept answer',error_code:failOnAsk?'timeout':null});return structuredClone(run);
     }
     throw Error('Unexpected action '+body.action);
   };
@@ -69,6 +70,25 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-new-chat').listeners.click();assert.equal($('models-max-cost').value,'');assert.equal($('models-max-tokens').value,'');$('models-connection').value='model';$('models-question').value='Unlimited question';$('models-max-tokens').value='0';$('models-max-cost').value='0';
   await $('models-question-form').listeners.submit({preventDefault(){}});
   assert(!('dialogue_limits' in calls.findLast(call=>call.action==='ask').request),'An explicit zero preserves the original unlimited request contract');
+  $('models-new-chat').listeners.click();$('models-connection').value='model';$('models-question').value='Retry this exact question';failOnAsk=true;
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  const failedRequest=calls.findLast(call=>call.action==='ask').request;
+  const retry=walk($('models-messages')).find(node=>node.textContent==='重新提问');assert(retry);
+  $('models-question').value='Keep another unsent question';let beforeRetry=calls.length;retry.listeners.click();
+  assert.equal(calls.length,beforeRetry);assert.equal($('models-question').value,'Keep another unsent question');
+  $('models-new-chat').listeners.click();beforeRetry=calls.length;retry.listeners.click();
+  assert.equal(calls.length,beforeRetry);assert.equal($('models-question').value,'','A removed retry button cannot fill another conversation');
+  await surface.open();const currentRetry=walk($('models-messages')).find(node=>node.textContent==='重新提问');
+  beforeRetry=calls.length;currentRetry.listeners.click();assert.equal(calls.length,beforeRetry);assert.equal($('models-question').value,'Retry this exact question');
+  assert.match($('models-message').textContent,/新的费用/);unknownAsk=true;
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  const unknownRequest=calls.findLast(call=>call.action==='ask').request;beforeRetry=calls.length;currentRetry.listeners.click();
+  assert.equal(calls.length,beforeRetry);assert.match($('models-message').textContent,/尚未确认/);assert.equal($('models-question').value,'Retry this exact question');
+  unknownAsk=false;failOnAsk=false;await $('models-question-form').listeners.submit({preventDefault(){}});
+  const retriedRequest=calls.findLast(call=>call.action==='ask').request;
+  assert.notEqual(retriedRequest.client_request_id,failedRequest.client_request_id);assert.equal(retriedRequest.client_request_id,unknownRequest.client_request_id,'An uncertain send keeps its original deduplication identity');assert.equal(retriedRequest.expected_version,1);
+  assert.equal(retriedRequest.conversation_id,'limited');assert.equal(retriedRequest.prompt,failedRequest.prompt);
+  assert(!walk($('models-messages')).some(node=>node.textContent==='重新提问'));
   $('models-new-chat').listeners.click();$('models-connection').value='model';$('models-purpose').value='vega';$('models-purpose').listeners.change();
   assert.match($('models-conversation-note').textContent,/Vega/);$('models-question').value='A focused GPU question';
   await $('models-question-form').listeners.submit({preventDefault(){}});
@@ -93,4 +113,4 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   session.epoch++;session.session=null;surface.clear();delayedClose({...summary,ending:{reason:'owner_ended'}});await pending;
   assert.equal($('models-messages').children.length,0);assert(!$('models-end-dialog').open);assert.equal($('models-message').textContent,'');
 }
-console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question/token/cost limits, zero unlimited, expiry draft preservation and stale-login cleanup passed');
+console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question/token/cost limits, zero unlimited, confirmed-failure draft retry, expiry draft preservation and stale-login cleanup passed');

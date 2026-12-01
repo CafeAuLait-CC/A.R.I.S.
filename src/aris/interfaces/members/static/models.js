@@ -39,6 +39,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-dialogue-settings').hidden = Boolean(conversation);
     for (const id of ['models-max-turns', 'models-max-tokens', 'models-max-cost', 'models-accept-until', 'models-end-confirm', 'models-end-cancel']) $(id).disabled = busy || active(run);
     document.querySelectorAll('[data-model-proposal], [data-model-fork]').forEach(node => node.disabled = busy || active(run) || held());
+    document.querySelectorAll('[data-model-retry]').forEach(node => node.disabled = busy || active(run) || held() || !canContinue || Boolean(pendingAsk));
     $('models-cancel').hidden = !active(run);
     $('models-cancel').disabled = busy;
     document.querySelectorAll('#models-history-list button').forEach(node => node.disabled = busy || active(run));
@@ -192,6 +193,22 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     renderThread(); controls(); $('models-question').focus();
     message('已选定分支位置。填写新问题并发送后才会保存；点击“新对话”可取消。');
   }
+  function retryQuestion(item, epoch) {
+    if (!current(epoch) || busy || active(run) || held() || !canContinue || !conversation || conversation.id !== item.conversation_id || conversation.version !== item.turn_index || run?.id !== item.id) return;
+    if (pendingAsk) {
+      message('上次发送的结果尚未确认，请先刷新查看；输入框中的问题已保留。', true); return;
+    }
+    if (!connections.some(value => value.id === item.connection_id && value.enabled && (value.owned || value.shared))) {
+      message('原模型连接当前不可用；请检查连接，或新建对话并选择模型。', true); return;
+    }
+    const draft = $('models-question').value.trim();
+    if (draft && draft !== item.prompt) {
+      message('输入框中已有未发送的问题，请先发送或清空，再重新提问。', true); return;
+    }
+    pendingAsk = null;
+    $('models-question').value = item.prompt; $('models-question').focus();
+    message('问题已放回输入框。点击“发送”会重新调用模型，可能产生新的费用。');
+  }
   function renderThread() {
     conversationUsage.select(conversation?.id || null);
     $('models-thread').hidden = !conversation;
@@ -223,6 +240,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       node.append(answer);
       appendSources(node, item);
       appendSuggestions(node, item);
+      if (canContinue && conversation?.id === item.conversation_id && conversation?.version === item.turn_index && run?.id === item.id && !item.answer && ['failed','interrupted'].includes(item.state)) {
+        const retry = element('button','重新提问','quiet'), epoch = session().epoch;
+        retry.type = 'button'; retry.dataset.modelRetry = item.id;
+        retry.addEventListener('click', () => retryQuestion(item, epoch)); node.append(retry);
+      }
       if (item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
         const fork = element('button','从这里新建对话','quiet'); fork.type = 'button'; fork.dataset.modelFork = item.id;
         fork.addEventListener('click', () => forkFrom(item)); node.append(fork);
