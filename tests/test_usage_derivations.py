@@ -13,6 +13,11 @@ from sqlalchemy.exc import DBAPIError
 from aris.core.audit import AuditEntry
 from aris.core.contracts import DomainError
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.derivation_provenance import (
+    MAX_DERIVATION_PROVENANCE_BYTES,
+    DerivationProvenance,
+    capture_derivation_provenance,
+)
 from aris.modules.lyra.derivation_repo import UsageDerivationRepository
 from aris.modules.lyra.derivation_schemas import (
     UsageDerivationArtifact,
@@ -109,6 +114,29 @@ def test_original_vega_sources_and_history_are_recomputed_and_saved_atomically(d
         == 30000000
     )
     assert tuple(source.query for source in stored.artifact.sources) == request.sources
+    compact = capture_derivation_provenance(stored)
+    raw = compact.model_dump_json()
+    assert len(raw.encode()) <= MAX_DERIVATION_PROVENANCE_BYTES
+    assert "linux-user" not in raw and "analysis" not in raw and "sources" not in raw
+    assert compact.receipt == receipt and compact.id == request.id
+    assert (compact.first_seq, compact.last_seq) == (
+        request.sources[0].expected_seq,
+        request.sources[-1].expected_seq,
+    )
+    assert not compact.deletion_enabled and not compact.retirement_eligibility_assessed
+    assert DerivationProvenance.model_validate_json(raw) == compact
+    with pytest.raises(ValidationError):
+        DerivationProvenance.model_validate(
+            {**compact.model_dump(), "last_seq": compact.last_seq + 1}
+        )
+    with pytest.raises(ValidationError):
+        capture_derivation_provenance(
+            stored.model_copy(
+                update={
+                    "receipt": stored.receipt.model_copy(update={"result_fingerprint": "f" * 64})
+                }
+            )
+        )
 
 
 def test_exact_replay_canonical_reordering_and_duplicates_preserve_original_receipt(derivations):
