@@ -1,11 +1,19 @@
 """Reviewed built-in manifests; this is not a discovery path for executable code."""
 
+from collections.abc import Callable
+from datetime import datetime
+
 from aris.intelligence.functional import FunctionalReadRuntime, RoleId, ToolName
 from aris.plugins.host import ReadWorkflowHost
 from aris.plugins.manifest import ReadWorkflowManifest
 
 WORKFLOW_CAPABILITIES: frozenset[ToolName] = frozenset(
-    {"vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine"}
+    {
+        "vega.hardware.general",
+        "lyra.usage.mine",
+        "nova.reservations.mine",
+        "nova.reminders.create_preview",
+    }
 )
 
 
@@ -66,14 +74,53 @@ def built_in_manifests() -> tuple[ReadWorkflowManifest, ...]:
                 "max_calls": 3,
             }
         ),
+        ReadWorkflowManifest.model_validate(
+            {
+                "plugin_id": "plugin.aris.quick_reminder",
+                "name": "快速提醒",
+                "description": (
+                    "填写内容和多久后提醒，核对后才会保存；仅由 Slack bot 私信本人，不调用模型。"
+                ),
+                "version": "1.0.0",
+                "permissions": ["nova.reminders.create_preview"],
+                "provided_tools": ["plugin.aris.quick_reminder.run"],
+                "parameters": [
+                    {"name": "text", "title": "提醒内容"},
+                    {
+                        "name": "minutes",
+                        "title": "多久后提醒（分钟）",
+                        "choices": ["5", "15", "30", "60"],
+                        "default": "15",
+                    },
+                ],
+                "steps": [
+                    {
+                        "id": "reminder",
+                        "capability": "nova.reminders.create_preview",
+                        "arguments": {
+                            "text": {"source": "parameter", "name": "text"},
+                            "due_at": {"source": "after_minutes", "name": "minutes"},
+                        },
+                    }
+                ],
+                "max_calls": 1,
+            }
+        ),
     )
 
 
-def build_builtin_host(runtime: FunctionalReadRuntime) -> ReadWorkflowHost:
-    host = ReadWorkflowHost(runtime, approved_capabilities=WORKFLOW_CAPABILITIES)
+def build_builtin_host(
+    runtime: FunctionalReadRuntime,
+    *,
+    include_reminders: bool = False,
+    clock: Callable[[], datetime] | None = None,
+) -> ReadWorkflowHost:
+    host = ReadWorkflowHost(runtime, approved_capabilities=WORKFLOW_CAPABILITIES, clock=clock)
     roles: tuple[RoleId, ...] = ("vega", "lyra", "nova")
     available = {tool.name for role in roles for tool in runtime.manifest(role).tools}
     for manifest in built_in_manifests():
+        if manifest.plugin_id == "plugin.aris.quick_reminder" and not include_reminders:
+            continue
         if set(manifest.permissions) <= available:
             host.install(manifest, approved_permissions=frozenset(manifest.permissions))
     return host

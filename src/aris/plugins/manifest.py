@@ -63,7 +63,14 @@ class ParameterArgument(AccessContract):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
 
 
-Argument = Annotated[ConstantArgument | ParameterArgument, Field(discriminator="source")]
+class AfterMinutesArgument(AccessContract):
+    source: Literal["after_minutes"]
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+
+
+Argument = Annotated[
+    ConstantArgument | ParameterArgument | AfterMinutesArgument, Field(discriminator="source")
+]
 
 
 class WorkflowStep(AccessContract):
@@ -76,6 +83,12 @@ class WorkflowStep(AccessContract):
     def no_identity_override(self) -> "WorkflowStep":
         if any(key in RESERVED for key in self.arguments):
             raise ValueError("Workflow arguments cannot override the gateway identity")
+        if any(
+            isinstance(value, AfterMinutesArgument)
+            and (self.capability != "nova.reminders.create_preview" or key != "due_at")
+            for key, value in self.arguments.items()
+        ):
+            raise ValueError("Relative time is only available for a reminder creation preview")
         return self
 
 
@@ -112,7 +125,7 @@ class ReadWorkflowManifest(AccessContract):
         }:
             raise ValueError("Workflow entry and permissions must match its declared steps")
         if any(
-            isinstance(value, ParameterArgument) and value.name not in names
+            isinstance(value, ParameterArgument | AfterMinutesArgument) and value.name not in names
             for step in self.steps
             for value in step.arguments.values()
         ):

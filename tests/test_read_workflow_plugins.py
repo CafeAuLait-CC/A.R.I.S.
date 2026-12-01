@@ -65,6 +65,24 @@ def test_manifest_is_data_only_bounded_and_rejects_ambiguous_or_identity_inputs(
             "steps": [
                 {
                     **original["steps"][0],
+                    "arguments": {"due_at": {"source": "after_minutes", "name": "node_id"}},
+                }
+            ]
+        },
+        {
+            "permissions": ["nova.reminders.create_preview"],
+            "steps": [
+                {
+                    "id": "reminder",
+                    "capability": "nova.reminders.create_preview",
+                    "arguments": {"due_at": {"source": "after_minutes", "name": "missing"}},
+                }
+            ],
+        },
+        {
+            "steps": [
+                {
+                    **original["steps"][0],
                     "arguments": {"token": {"source": "constant", "value": "x"}},
                 }
             ]

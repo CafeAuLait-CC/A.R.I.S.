@@ -310,7 +310,9 @@ def create_app(
             build_member_router(
                 member_portal,
                 member_paths,
-                workspace_reader=build_functional_read_reader(functional_reads, member_portal.login)
+                workspace_reader=build_functional_read_reader(
+                    functional_reads, member_portal.login, handoffs=member_portal.workflow_handoffs
+                )
                 if functional_reads is not None
                 else None,
                 policy_workspace=policy_workspace,

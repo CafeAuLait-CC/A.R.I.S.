@@ -12,11 +12,25 @@ from aris.plugins.builtins import build_builtin_host
 from aris.plugins.host import ReadWorkflowResult, WorkflowCatalog
 from aris.plugins.registry_schemas import ReadWorkflowHistory, ReadWorkflowManagement
 from aris.plugins.registry_service import ReadWorkflowRegistry
+from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
 
 
-def build_reader(runtime: FunctionalReadRuntime, login: LoginSessionService) -> WorkspaceReader:
-    workflows = build_builtin_host(runtime)
-    registry = ReadWorkflowRegistry(login.sessions, login.namespace)
+def build_reader(
+    runtime: FunctionalReadRuntime,
+    login: LoginSessionService,
+    *,
+    handoffs: WorkflowReminderHandoffs | None = None,
+) -> WorkspaceReader:
+    workflows = build_builtin_host(
+        runtime,
+        include_reminders=handoffs is not None,
+        clock=handoffs.clock if handoffs is not None else None,
+    )
+    registry = (
+        handoffs.registry
+        if handoffs is not None
+        else ReadWorkflowRegistry(login.sessions, login.namespace)
+    )
 
     def read(
         token: str, request_id: str, payload: dict[str, JsonValue]
@@ -31,7 +45,7 @@ def build_reader(runtime: FunctionalReadRuntime, login: LoginSessionService) -> 
         session = login.current(token)
         actor = ExternalCommandActor(subject=session.subject, request_id=request_id)
         result = (
-            workflow_read(workflows, actor, payload, registry=registry)
+            workflow_read(workflows, actor, payload, registry=registry, handoffs=handoffs)
             if payload.get("intent")
             in {
                 "read_workflow_catalog",

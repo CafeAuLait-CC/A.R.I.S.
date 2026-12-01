@@ -45,6 +45,7 @@ async function page(layout,options={}) {
       if(control.changeNode)parameters.changes[0].node_ids=[];
       if(control.changeMaintenance)parameters.coverage.end_at='2026-11-30T00:00:00Z';
       if(control.changeAdminOwner)parameters.expected_owner_id='different-member';
+      if(control.changeHandoff)parameters.token='different-signed-draft';
       return response({command_id:'fixture-command',request:{command:control.wrongCommand?'other.command':control.command,scope:control.scope || {type:'global',id:'*'},parameters},outcome:{command_id:'fixture-command',state:control.phase,proof:'f'.repeat(64)}});
     }
     if(path.endsWith('/confirm')){control.confirmed++;assert.equal(JSON.parse(request.body).proof,'f'.repeat(64));control.phase='queued';return response({outcome:{state:'queued'}});}
@@ -61,7 +62,7 @@ async function page(layout,options={}) {
   }
   const context=vm.createContext({document,window,URL,fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,Intl,Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
   vm.runInContext(layout.workbench,context);
-  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate,navigate,load,applySavedChanges};\n})();'),context);
+  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate,navigate,load,applySavedChanges,workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion)};\n})();'),context);
   await settle();const hooks=context.testHooks,$=id=>elements.get(id);
   const begin=()=>hooks.begin('identity.edit_own_profile',{expected_revision:2,profile:{display_name:'Updated',timezone:'UTC',email:'draft@example.test'}},new Set());
   const beginMember=()=>{
@@ -73,6 +74,34 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
+  for(const action of ['cancel','save','changed','expired','stale']){
+    const p=await page(layout,{changeHandoff:action==='changed'});
+    p.$('workspace-detail').hidden=false;
+    const proposal={command:'plugin.create_reminder',token:'original-signed-draft',expires_at:new Date(Date.now()+(action==='expired'?-1000:300000)).toISOString(),preview:{operation:'create',parameters:{text:'My reminder draft',due_at:new Date(Date.now()+900000).toISOString()}}};
+    const card=p.hooks.workflowProposal(proposal),button=card.children.find(v=>v.tagName==='button');
+    if(action==='stale')p.hooks.state.epoch++;
+    button.listeners.click[0]();
+    assert.equal(p.control.submitted,0,'a preview never saves before confirmation');
+    if(['expired','stale'].includes(action)){
+      assert(!p.$('review-dialog').open);
+      if(action==='expired')assert(p.$('workspace-status').textContent.includes('已过期'));
+    } else {
+      assert(p.$('review-dialog').open);assert.equal(p.$('review-title').textContent,'确认提醒');
+      assert(p.$('review-content').children.some(v=>v.textContent==='My reminder draft'));
+      assert(!p.$('review-content').children.some(v=>v.textContent.includes(proposal.token)));
+      p.hooks.operate(action==='cancel'?'withdraw':'confirm');await settle();
+      if(action==='cancel')assert.equal(p.control.submitted,0);
+      else if(action==='changed'){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);}
+      else {
+        assert.deepEqual(p.control.parameters,{token:proposal.token});assert.equal(p.control.confirmed,1);
+        p.control.phase='succeeded';await p.tick();
+        assert.equal(p.$('review-status').textContent,'提醒已创建。');assert(button.hidden);
+        assert(card.children.some(v=>v.textContent==='提醒已创建。'));
+        button.listeners.click[0]();assert.equal(p.control.submitted,1,'saved drafts cannot be submitted again');
+      }
+    }
+    checks++;
+  }
   for(const command of ['reservation.admin_cancel','reservation.admin_release']){
     let refreshed=0;const p=await page(layout);
     p.hooks.begin(command,{reservation_id:'fixture-reservation',expected_owner_id:'member-a',expected_version:3,reason:'Administrator test'},[],null,{title:'确认管理员预约操作',lines:['Member A','不会停止 GPU 程序'],scope:{type:'global',id:'*'},onSaved:async()=>{refreshed++;}});

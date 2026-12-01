@@ -19,6 +19,7 @@ from aris.core.commands.schemas import CommandExecution
 from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.plugins.builtins import WORKFLOW_CAPABILITIES, built_in_manifests
+from aris.plugins.handoff_schemas import WorkflowHandoffSource
 from aris.plugins.manifest import ReadWorkflowManifest
 from aris.plugins.registry_models import ReadWorkflowHistoryRow, ReadWorkflowRow
 from aris.plugins.registry_repo import ReadWorkflowRepository
@@ -154,6 +155,38 @@ class ReadWorkflowRegistry:
     def guard_current(self, actor: ExternalCommandActor, captured: RegisteredReadWorkflow) -> None:
         if self.current(actor, captured.manifest.plugin_id) != captured:
             raise DomainError("PLUGIN_CHANGED", "Workflow changed; reload before running it", 409)
+
+    def require_handoff_manifest(
+        self,
+        db: Session,
+        source: WorkflowHandoffSource,
+    ) -> ReadWorkflowManifest:
+        """Hold a custom declaration's row until its host command commits."""
+        builtin = next((m for m in self.builtins if m.plugin_id == source.plugin_id), None)
+        if builtin is not None:
+            manifest, revision = builtin, 0
+        else:
+            row = ReadWorkflowRepository(db, self.namespace.namespace).get(
+                source.plugin_id, lock=True
+            )
+            if row is None or row.state != "enabled":
+                raise DomainError("PLUGIN_CHANGED", "Workflow is no longer enabled", 409)
+            current = self.view(row)
+            manifest, revision = current.manifest, current.revision
+        if (manifest.version, manifest.fingerprint, revision) != (
+            source.version,
+            source.fingerprint,
+            source.revision,
+        ):
+            raise DomainError(
+                "PLUGIN_CHANGED", "Workflow changed; prepare its suggestion again", 409
+            )
+        step = next((s for s in manifest.steps if s.id == source.task_id), None)
+        if step is None or step.capability != "nova.reminders.create_preview":
+            raise DomainError(
+                "PLUGIN_PROPOSAL_INVALID", "This workflow cannot prepare a reminder", 422
+            )
+        return manifest
 
     @staticmethod
     def historical(row: ReadWorkflowHistoryRow) -> RegisteredReadWorkflow:

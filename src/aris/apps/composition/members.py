@@ -118,8 +118,10 @@ from aris.modules.vega.service import VegaService
 from aris.modules.vega.target_service import VegaTargetService
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 from aris.modules.vega.usage_span import VegaUsageSpans
+from aris.plugins.handoff_commands import CreateWorkflowReminderCommand
 from aris.plugins.registry_commands import ChangeReadWorkflowStateCommand, SaveReadWorkflowCommand
 from aris.plugins.registry_service import ReadWorkflowRegistry
+from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
 
 PORTAL_ROLES = (
     DefineRole(
@@ -446,6 +448,7 @@ def build_member_components(
         ManageMembersCommand(manager),
         EditOwnProfileCommand(manager),
     ]
+    workflows = None
     if config.workspace_overview:
         workflows = ReadWorkflowRegistry(
             sessions, config.namespace, **({"clock": clock} if clock is not None else {})
@@ -458,6 +461,7 @@ def build_member_components(
         if config.reminder_user_ids
         else None
     )
+    workflow_handoffs = None
     if reminders is not None:
         definitions.extend(
             (
@@ -466,6 +470,11 @@ def build_member_components(
                 ReplaceReminderCommand(reminders),
             )
         )
+        if workflows is not None:
+            workflow_handoffs = WorkflowReminderHandoffs(
+                workflows, reminders, config.confirmation_key, clock=clock
+            )
+            definitions.append(CreateWorkflowReminderCommand(workflow_handoffs))
     if config.retention_retries:
         definitions.append(
             RetryRetentionCommand(
@@ -660,6 +669,7 @@ def build_member_components(
         maintenance=maintenance,
         reservation_administration=reservation_administration,
         reminders=ReminderPortal(login, reminders) if reminders is not None else None,
+        workflow_handoffs=workflow_handoffs,
         accounts=PasswordAccountService(
             sessions,
             login,

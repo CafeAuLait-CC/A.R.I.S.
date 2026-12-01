@@ -1,7 +1,8 @@
 """Explicitly approved read workflows borrow only authenticated role capabilities."""
 
+import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import Event, RLock
 from time import monotonic
 from typing import Literal, cast
@@ -13,7 +14,14 @@ from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.intelligence.functional import TOOL_ROLES, FunctionalReadRuntime, ReadToolCall, ToolName
 from aris.intelligence.read_plan import ReadPlan, ReadTask, ReadTaskResult, execute_read_plan
-from aris.plugins.manifest import ConstantArgument, ReadWorkflowManifest, canonical
+from aris.plugins.handoff_schemas import WorkflowReminderProposal
+from aris.plugins.manifest import (
+    AfterMinutesArgument,
+    Argument,
+    ConstantArgument,
+    ReadWorkflowManifest,
+    canonical,
+)
 
 
 class WorkflowDescription(AccessContract):
@@ -43,6 +51,9 @@ class ReadWorkflowResult(AccessContract):
     tasks: tuple[ReadTaskResult, ...] = Field(max_length=8)
     attempted_calls: int = Field(ge=0, le=8)
     returned_fact_bytes: int = Field(ge=0, le=131072)
+    proposals: tuple[WorkflowReminderProposal, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
 
 
 class ReadWorkflowHost:
@@ -158,6 +169,24 @@ class ReadWorkflowHost:
             ):
                 raise DomainError("PLUGIN_INPUT_INVALID", "Check the workflow parameters", 422)
             values[item.name] = value
+        prepared_at = self.clock()
+
+        def resolve(argument: Argument) -> JsonValue:
+            if isinstance(argument, ConstantArgument):
+                return argument.value
+            value = values[argument.name]
+            if not isinstance(argument, AfterMinutesArgument):
+                return value
+            if not re.fullmatch(r"[1-9][0-9]{0,4}", value) or not 2 <= int(value) <= 10080:
+                raise DomainError(
+                    "PLUGIN_INPUT_INVALID",
+                    "Choose a reminder delay of two minutes to seven days",
+                    422,
+                )
+            if prepared_at.utcoffset() is None:
+                raise ValueError("Workflow relative time requires an aware host clock")
+            return (prepared_at.astimezone(UTC) + timedelta(minutes=int(value))).isoformat()
+
         plan = ReadPlan(
             tasks=tuple(
                 ReadTask(
@@ -165,12 +194,7 @@ class ReadWorkflowHost:
                     role_id=TOOL_ROLES[cast(ToolName, step.capability)],
                     call=ReadToolCall(
                         name=step.capability,
-                        arguments={
-                            key: value.value
-                            if isinstance(value, ConstantArgument)
-                            else values[value.name]
-                            for key, value in step.arguments.items()
-                        },
+                        arguments={key: resolve(value) for key, value in step.arguments.items()},
                     ),
                     depends_on=step.depends_on,
                 )

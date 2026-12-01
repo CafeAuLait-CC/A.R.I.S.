@@ -14,6 +14,7 @@ from aris.plugins.registry_schemas import (
     WorkflowHistoryQuery,
 )
 from aris.plugins.registry_service import ReadWorkflowRegistry
+from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
 
 
 class ReadWorkflowCatalog(AccessContract):
@@ -53,6 +54,7 @@ def workflow_read(
     payload: dict[str, JsonValue],
     *,
     registry: ReadWorkflowRegistry | None = None,
+    handoffs: WorkflowReminderHandoffs | None = None,
 ) -> WorkflowCatalog | ReadWorkflowResult | ReadWorkflowManagement | ReadWorkflowHistory:
     try:
         query = _INPUT.validate_python(payload)
@@ -81,12 +83,14 @@ def workflow_read(
     if registry is None or any(
         item.manifest.plugin_id == query.request.plugin_id for item in builtins.workflows
     ):
-        return host.execute(actor, query.request)
+        result = host.execute(actor, query.request)
+        return handoffs.attach(actor, query.request, result) if handoffs is not None else result
     captured = registry.current(actor, query.request.plugin_id)
     selected = ReadWorkflowHost(host.runtime, approved_capabilities=host.approved, clock=host.clock)
     selected.install(
         captured.manifest, approved_permissions=frozenset(captured.manifest.permissions)
     )
-    return selected.execute(
+    result = selected.execute(
         actor, query.request, current_guard=lambda: registry.guard_current(actor, captured)
     )
+    return handoffs.attach(actor, query.request, result) if handoffs is not None else result
