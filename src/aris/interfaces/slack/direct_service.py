@@ -25,6 +25,7 @@ from aris.interfaces.slack.direct_repo import DirectRepository
 from aris.interfaces.slack.direct_settings import (
     ChangeDirectSettings,
     DirectSettingsState,
+    NewDirectConversation,
 )
 from aris.interfaces.slack.direct_views import reply_body
 
@@ -151,26 +152,7 @@ class DirectService:
             raise DomainError("PERMISSION_DENIED", "Open settings in your direct chat", 403)
         _, owner = self.actor(user, "dm-settings")
         with self.transaction() as repo:
-            repo.add(
-                DirectConversation,
-                {
-                    "id": str(uuid4()),
-                    "team_id": self.team,
-                    "user_id": user,
-                    "owner_id": str(owner),
-                    "channel_id": channel,
-                    "thread_ts": "",
-                    "connection_id": None,
-                    "conversation_id": None,
-                    "purpose": "resources",
-                    "version": 1,
-                    "created_at": self.models.clock(),
-                },
-            )
-            binding = repo.scope(user, channel, "")
-            assert binding is not None
-            if binding.owner_id != str(owner):
-                raise DomainError("PERMISSION_DENIED", "Direct conversation identity changed", 403)
+            binding = self._main_binding(repo, user, owner, channel)
             return DirectSettingsState(
                 binding_id=binding.id,
                 expected_version=binding.version,
@@ -178,6 +160,31 @@ class DirectService:
                 connection_id=binding.connection_id,
                 purpose=binding.purpose,
             )
+
+    def _main_binding(
+        self, repo: DirectRepository, user: str, owner: UUID, channel: str
+    ) -> DirectConversation:
+        repo.add(
+            DirectConversation,
+            {
+                "id": str(uuid4()),
+                "team_id": self.team,
+                "user_id": user,
+                "owner_id": str(owner),
+                "channel_id": channel,
+                "thread_ts": "",
+                "connection_id": None,
+                "conversation_id": None,
+                "purpose": "resources",
+                "version": 1,
+                "created_at": self.models.clock(),
+            },
+        )
+        binding = repo.scope(user, channel, "")
+        assert binding is not None
+        if binding.owner_id != str(owner):
+            raise DomainError("PERMISSION_DENIED", "Direct conversation identity changed", 403)
+        return binding
 
     def change_settings(self, team: str, user: str, request: ChangeDirectSettings) -> None:
         request = ChangeDirectSettings.model_validate(request.model_dump())
@@ -233,6 +240,49 @@ class DirectService:
                 },
             ):
                 raise DomainError("CONFLICT", "Settings request identity differs", 409)
+
+    def new_conversation(self, team: str, user: str, request: NewDirectConversation) -> bool:
+        request = NewDirectConversation.model_validate(request.model_dump())
+        if team != self.team:
+            raise DomainError("PERMISSION_DENIED", "Workspace differs", 403)
+        actor, owner = self.actor(user, "dm-new-" + str(request.nonce))
+        workspace = self.models.workspace(actor)
+        body = encode({"new_conversation": request.model_dump(mode="json")})
+        external = "n:" + str(request.nonce)
+        with self.transaction() as repo:
+            binding = self._main_binding(repo, user, owner, request.channel_id)
+            old = repo.received(external)
+            if old is not None:
+                if old.binding_id != binding.id or old.fingerprint != digest(body):
+                    raise DomainError("CONFLICT", "New conversation request identity differs", 409)
+                return False
+            if (
+                workspace.active_run is not None
+                or repo.working(binding.id)
+                or repo.pending_output(binding.id)
+            ):
+                raise DomainError(
+                    "MODEL_BUSY", "Wait for the current reply, then try /gpu new again", 409
+                )
+            repo.finish_waiting(binding.id)
+            binding.conversation_id = None
+            binding.version += 1
+            if not repo.add(
+                DirectInput,
+                {
+                    "id": str(uuid4()),
+                    "binding_id": binding.id,
+                    "team_id": self.team,
+                    "external_id": external,
+                    "fingerprint": digest(body),
+                    "payload": body,
+                    "model_request": "",
+                    "state": "finished",
+                    "created_at": self.models.clock(),
+                },
+            ):
+                raise DomainError("CONFLICT", "New conversation request identity differs", 409)
+            return True
 
     def _receive(
         self,
@@ -328,6 +378,9 @@ class DirectService:
                 return None
             binding = repo.binding(item.binding_id)
             assert binding is not None
+            item = repo.input(item.id, refresh=True)
+            if item is None or item.state == "finished":
+                return True
         identifier = UUID(item.id)
         try:
             actor, owner = self.actor(binding.user_id, "dm-input-" + item.id)
@@ -353,6 +406,9 @@ class DirectService:
                 assert item is not None
                 binding = repo.binding(item.binding_id)
                 assert binding is not None
+                item = repo.input(item.id, refresh=True)
+                if item is None or item.state == "finished":
+                    return True
                 if binding.connection_id is None and len(connections) == 1:
                     binding.connection_id = str(connections[0].id)
                     binding.version += 1

@@ -7,7 +7,7 @@ import logging
 import time
 from functools import partial
 from typing import Any, Protocol
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import Field, ValidationError
 
@@ -37,6 +37,7 @@ from aris.interfaces.slack.direct_settings import (
     SETTINGS_CALLBACK,
     ChangeDirectSettings,
     DirectSettingsMetadata,
+    NewDirectConversation,
     settings_saved,
     settings_view,
 )
@@ -174,6 +175,59 @@ class SlackAssistant:
     def command(self, command: SlashCommand, request_id: str, received: float) -> SlackReply:
         actor = self.actor(command.team_id, command.user_id, request_id)
         parts = command.text.split(maxsplit=1)
+        if parts[:1] == ["new"]:
+            if (
+                self.direct is None
+                or command.channel_id is None
+                or not command.channel_id.startswith("D")
+                or len(parts) != 1
+            ):
+                return SlackReply(
+                    {
+                        "response_type": "ephemeral",
+                        "text": "Use /gpu new in your direct chat with Aris.",
+                    }
+                )
+            if command.trigger_id is None:
+                return SlackReply(
+                    {
+                        "response_type": "ephemeral",
+                        "text": "Please run /gpu new again in your direct chat with Aris.",
+                    }
+                )
+            nonce = uuid5(
+                NAMESPACE_URL,
+                "/aris.direct.new/"
+                + command.team_id
+                + "/"
+                + command.user_id
+                + "/"
+                + command.channel_id
+                + "/"
+                + hashlib.sha256(command.trigger_id.get_secret_value().encode()).hexdigest(),
+            )
+            try:
+                self.direct.service.new_conversation(
+                    command.team_id,
+                    command.user_id,
+                    NewDirectConversation(channel_id=command.channel_id, nonce=nonce),
+                )
+            except (DomainError, ValidationError) as error:
+                text = (
+                    "Please wait for the current reply to finish, then try /gpu new again."
+                    if isinstance(error, DomainError) and error.code == "MODEL_BUSY"
+                    else "Could not start a new conversation. Please try /gpu new again."
+                )
+                return SlackReply({"response_type": "ephemeral", "text": text})
+            return SlackReply(
+                {
+                    "response_type": "ephemeral",
+                    "text": (
+                        "New conversation started. Your model and purpose are unchanged. "
+                        "Previous conversations remain in Aris."
+                    ),
+                }
+            )
         settings = parts[:1] == ["settings"]
         if settings and (
             self.direct is None

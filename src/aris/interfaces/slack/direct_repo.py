@@ -47,13 +47,39 @@ class DirectRepository:
             .with_for_update()
         )
 
-    def input(self, identifier: str) -> DirectInput | None:
-        # Only the executor-lock owner advances inputs. Ingress inserts/deduplicates;
-        # it never mutates an existing input. Avoid taking an input-before-binding lock.
+    def input(self, identifier: str, *, refresh: bool = False) -> DirectInput | None:
+        # Explicit resets may finish waiting inputs. Reload under the binding lock;
+        # never take an input-before-binding row lock.
         return self.session.scalar(
-            select(DirectInput).where(
-                DirectInput.id == identifier, DirectInput.team_id == self.team
+            select(DirectInput)
+            .where(DirectInput.id == identifier, DirectInput.team_id == self.team)
+            .execution_options(populate_existing=refresh)
+        )
+
+    def pending_output(self, binding: str) -> bool:
+        return (
+            self.session.scalar(
+                select(DirectOutput.id)
+                .join(DirectInput, DirectInput.id == DirectOutput.input_id)
+                .where(
+                    DirectInput.team_id == self.team,
+                    DirectInput.binding_id == binding,
+                    DirectOutput.state.in_(("ready", "sending")),
+                )
+                .limit(1)
             )
+            is not None
+        )
+
+    def finish_waiting(self, binding: str) -> None:
+        self.session.execute(
+            update(DirectInput)
+            .where(
+                DirectInput.team_id == self.team,
+                DirectInput.binding_id == binding,
+                DirectInput.state == "waiting_model",
+            )
+            .values(state="finished")
         )
 
     def received(self, external: str) -> DirectInput | None:

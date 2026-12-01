@@ -33,6 +33,11 @@ class ChangeDirectSettings(DirectSettingsMetadata):
     new_conversation: bool = Field(default=False, strict=True)
 
 
+class NewDirectConversation(AccessContract):
+    channel_id: str = Field(pattern=r"^D[A-Z0-9]{1,127}$")
+    nonce: UUID
+
+
 def settings_view(
     state: DirectSettingsState, connections: tuple[ModelConnectionView, ...]
 ) -> dict[str, Any]:
@@ -65,7 +70,8 @@ def settings_view(
                 "text": plain(
                     "Settings for this direct chat. Changing the model or purpose starts a new "
                     "conversation; previous conversations stay in the portal. Threads keep their "
-                    "own settings. No question is sent from this window."
+                    "own settings. Use /gpu new to start fresh directly. "
+                    "No question is sent from this window."
                 ),
             },
             {

@@ -651,4 +651,52 @@ def test_signed_ingress_ack_is_fast_and_native_relay_preserves_original_signatur
                 assert result.status_code == 200 and result.json()["response_action"] == "update"
                 assert "Settings saved" in result.json()["view"]["blocks"][0]["text"]["text"]
             assert len(s.calls) == 1 and len(s.posts) == 2
+            command = {
+                "team_id": "TDEMO",
+                "user_id": "UMEMBER",
+                "command": "/gpu",
+                "text": "new",
+                "channel_id": "DFIXTURE",
+                "trigger_id": "fixture-new-chat",
+            }
+            raw = urlencode(command).encode()
+            before = binding(s)
+            for _ in range(2):
+                result = public.post(
+                    "/slack/commands",
+                    content=raw,
+                    headers=signed(raw, "application/x-www-form-urlencoded"),
+                )
+                assert result.status_code == 200 and result.json()["response_type"] == "ephemeral"
+                assert result.json()["text"].startswith("New conversation started.")
+                assert forwarded[-1] == raw
+                assert binding(s).version == before.version + 1
+                assert (
+                    binding(s).connection_id == before.connection_id
+                    and binding(s).purpose == before.purpose
+                )
+            for change in ({"channel_id": "CGENERAL"}, {"text": "new extra"}, {"trigger_id": ""}):
+                raw = urlencode({**command, **change}).encode()
+                result = public.post(
+                    "/slack/commands",
+                    content=raw,
+                    headers=signed(raw, "application/x-www-form-urlencoded"),
+                )
+                if change == {"trigger_id": ""}:
+                    assert result.status_code == 422
+                else:
+                    assert result.status_code == 200 and "Use /gpu new" in result.json()["text"]
+                assert binding(s).version == before.version + 1
+            assert len(s.calls) == 1 and len(s.posts) == 2 and len(settings_views) == 1
+            command.pop("trigger_id")
+            raw = urlencode(command).encode()
+            result = public.post(
+                "/slack/commands",
+                content=raw,
+                headers=signed(raw, "application/x-www-form-urlencoded"),
+            )
+            assert (
+                result.status_code == 200 and "Please run /gpu new again" in result.json()["text"]
+            )
+            assert binding(s).version == before.version + 1
     asyncio.run(s.client.aclose())
