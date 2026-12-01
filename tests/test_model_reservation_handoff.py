@@ -44,6 +44,7 @@ def capture(
     pretend=False,
     tool="nova_reservations_change_preview",
     arguments=None,
+    purpose=None,
 ):
     client, executor, _ = model_app
     sent = []
@@ -101,6 +102,7 @@ def capture(
                 "connection_id": connection,
                 "client_request_id": str(uuid4()),
                 "prompt": "Please prepare my reservation change.",
+                **({"purpose": purpose} if purpose is not None else {}),
             },
         },
     )

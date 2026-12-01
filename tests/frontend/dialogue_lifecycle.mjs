@@ -28,7 +28,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const request=async(path,body)=>{
     calls.push(body);
     if(body.action==='connections')return {connections:[{id:'model',label:'Fixture',model:'test',enabled:true,owned:true,editable:false}],conversations:[summary],conversations_more:false,recent_runs:[],active_run:null,can_manage_shared:false};
-    if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:'chat'};
+    if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:run.purpose};
     if(body.action==='close_conversation'){
       if(delayedClose)return new Promise(resolve=>{delayedClose=resolve;});
       canContinue=false;summary={...summary,ending:{reason:'owner_ended',at:new Date().toISOString()}};return structuredClone(summary);
@@ -37,7 +37,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
       if(expireOnAsk){canContinue=false;summary={...summary,ending:{reason:'expired',at:new Date().toISOString()}};throw Object.assign(Error('ended'),{code:'MODEL_CONVERSATION_ENDED',status:409});}
       const limits=body.request.dialogue_limits,reason=limits?.max_tokens?'token_limit':limits?.max_turns===1?'turn_limit':null;
       summary={...summary,id:'limited',limits,ending:reason?{reason}:undefined};canContinue=!reason;
-      Object.assign(run,{id:'limited-answer',conversation_id:'limited',prompt:body.request.prompt});return structuredClone(run);
+      Object.assign(run,{id:'limited-answer',conversation_id:'limited',prompt:body.request.prompt,purpose:body.request.purpose});return structuredClone(run);
     }
     throw Error('Unexpected action '+body.action);
   };
@@ -64,6 +64,10 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-new-chat').listeners.click();assert.equal($('models-max-tokens').value,'');$('models-connection').value='model';$('models-question').value='Unlimited question';$('models-max-tokens').value='0';
   await $('models-question-form').listeners.submit({preventDefault(){}});
   assert(!('dialogue_limits' in calls.findLast(call=>call.action==='ask').request),'An explicit zero preserves the original unlimited request contract');
+  $('models-new-chat').listeners.click();$('models-connection').value='model';$('models-purpose').value='vega';$('models-purpose').listeners.change();
+  assert.match($('models-conversation-note').textContent,/Vega/);$('models-question').value='A focused GPU question';
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert.equal(calls.findLast(call=>call.action==='ask').request.purpose,'vega');assert.equal($('models-purpose').value,'vega');assert($('models-purpose').disabled);
   // A server-side expiry keeps the unsent question while refreshing only its boundary.
   summary={...summary,id:'expiring',ending:undefined};canContinue=true;run.conversation_id='expiring';expireOnAsk=true;await surface.open();
   $('models-question').value='Keep this unsent draft';await $('models-question-form').listeners.submit({preventDefault(){}});

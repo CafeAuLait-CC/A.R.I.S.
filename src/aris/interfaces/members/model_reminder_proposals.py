@@ -28,7 +28,7 @@ class ModelReminderHandoff(ModelContract):
 def captured_reminders(
     run: ModelRunView,
 ) -> tuple[tuple[ModelReminderSuggestion, ReminderPreview], ...]:
-    if run.state != "completed" or run.purpose != "resources":
+    if run.state != "completed" or run.purpose not in {"resources", "nova"}:
         return ()
     result = []
     for source in run.evidence:

@@ -60,7 +60,7 @@ def setup(model_app, portal):
     return client, graph, manager, owner, headers, connection, parameters
 
 
-def captured(app, headers, connection, parameters, operation="create"):
+def captured(app, headers, connection, parameters, operation="create", *, purpose=None):
     result, calls = capture(
         app,
         headers,
@@ -69,6 +69,7 @@ def captured(app, headers, connection, parameters, operation="create"):
         operation,
         tool="nova_reminders_" + operation + "_preview",
         arguments=parameters,
+        purpose=purpose,
     )
     assert calls == 2
     return result
@@ -96,12 +97,16 @@ def work(manager):
 
 @pytest.mark.parametrize("portal", [CONFIG], indirect=True)
 @pytest.mark.parametrize("recurring", [False, True])
-def test_assistant_reminder_reads_and_confirmation_round_trip(model_app, portal, recurring):
+@pytest.mark.parametrize("conversation_purpose", ["resources", "nova"])
+def test_assistant_reminder_reads_and_confirmation_round_trip(
+    model_app, portal, recurring, conversation_purpose
+):
     client, graph, manager, owner, headers, connection, parameters = setup(model_app, portal)
     if recurring:
         parameters["repeat"] = {"frequency": "daily", "timezone": "UTC"}
     before = work(manager)
-    result = captured(model_app, headers, connection, parameters)
+    result = captured(model_app, headers, connection, parameters, purpose=conversation_purpose)
+    assert result["purpose"] == conversation_purpose
     assert len(result["reminder_suggestions"]) == 1 and not result["reservation_suggestions"]
     assert work(manager) == before
     reviewed = suggestion(client, headers, result)
@@ -132,11 +137,25 @@ def test_assistant_reminder_reads_and_confirmation_round_trip(model_app, portal,
     assert work(manager)[-3:] == (1, 1, 0)
     assert suggestion(client, headers, result).status_code == 409
     mine, _ = capture(
-        model_app, headers, connection, None, "mine", tool="nova_reminders_mine", arguments={}
+        model_app,
+        headers,
+        connection,
+        None,
+        "mine",
+        tool="nova_reminders_mine",
+        arguments={},
+        purpose=conversation_purpose,
     )
     assert mine["evidence"][0]["facts"]["reminders"][0]["id"] == preview["parameters"]["id"]
     assert not mine["reminder_suggestions"]
-    cancel = captured(model_app, headers, connection, {"id": preview["parameters"]["id"]}, "cancel")
+    cancel = captured(
+        model_app,
+        headers,
+        connection,
+        {"id": preview["parameters"]["id"]},
+        "cancel",
+        purpose=conversation_purpose,
+    )
     cancel_preview = suggestion(client, headers, cancel).json()["proposal"]
     assert cancel_preview["reminder"]["text"] == parameters["text"]
     if recurring:

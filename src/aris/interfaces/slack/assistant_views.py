@@ -4,6 +4,7 @@ import json
 from typing import Any
 from uuid import UUID, uuid4
 
+from aris.intelligence.conversation_purpose import PURPOSE_LABELS
 from aris.intelligence.model_evidence import ConversationPurpose
 from aris.intelligence.model_workspace_schemas import ModelConnectionView, ModelRunView
 from aris.interfaces.slack.assistant_contracts import (
@@ -74,18 +75,11 @@ def form_view(
                     "type": "static_select",
                     "action_id": "purpose",
                     "options": [
-                        {"text": plain("Resource assistant"), "value": "resources"},
-                        {
-                            "text": plain("General conversation · no resource tools"),
-                            "value": "chat",
-                        },
+                        {"text": plain(label), "value": value}
+                        for value, label in PURPOSE_LABELS.items()
                     ],
                     "initial_option": {
-                        "text": plain(
-                            "Resource assistant"
-                            if purpose == "resources"
-                            else "General conversation · no resource tools"
-                        ),
+                        "text": plain(PURPOSE_LABELS[purpose]),
                         "value": purpose,
                     },
                 },

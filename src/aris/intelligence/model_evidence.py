@@ -1,16 +1,16 @@
 """Captured read results are evidence of an earlier read, never present authorization."""
 
 import json
-from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, JsonValue, model_validator
 
+from aris.intelligence.conversation_purpose import ConversationPurpose as ConversationPurpose
+from aris.intelligence.conversation_purpose import allows_tool
 from aris.intelligence.functional import ROLE_NAMES, TOOL_ROLES, RoleId, ToolName
 from aris.intelligence.model_schemas import ModelContract
 
 MAX_DETAIL_BYTES = 196608
-ConversationPurpose = Literal["resources", "chat"]
 
 
 class ModelReadEvidence(ModelContract):
@@ -51,6 +51,8 @@ class ModelRunDetails(ModelContract):
     def bounded_details(self) -> "ModelRunDetails":
         if self.purpose == "chat" and self.evidence:
             raise ValueError("General conversations cannot contain resource tool evidence")
+        if any(not allows_tool(self.purpose, item.tool) for item in self.evidence):
+            raise ValueError("Captured evidence differs from this conversation's fixed role")
         if len({item.id for item in self.evidence}) != len(self.evidence):
             raise ValueError("Captured read identifiers must be unique")
         if len(self.model_dump_json().encode()) > MAX_DETAIL_BYTES:

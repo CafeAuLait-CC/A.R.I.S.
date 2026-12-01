@@ -157,7 +157,7 @@ def fields(s, prompt="Hello", purpose="resources"):
     }
 
 
-@pytest.mark.parametrize("purpose", ["resources", "chat"])
+@pytest.mark.parametrize("purpose", ["resources", "chat", "vega", "lyra", "nova"])
 def test_signed_form_ack_precedes_inference_and_same_submission_never_calls_twice(
     slack_models, purpose
 ):
@@ -166,6 +166,14 @@ def test_signed_form_ack_precedes_inference_and_same_submission_never_calls_twic
     assert response.status_code == 200 and len(s.state.opened) == 1 and not s.state.sent
     form = s.state.opened[-1]
     assert form["callback_id"] == FORM_CALLBACK
+    purpose_options = next(block for block in form["blocks"] if block.get("block_id") == "purpose")
+    assert {item["value"] for item in purpose_options["element"]["options"]} == {
+        "resources",
+        "chat",
+        "vega",
+        "lyra",
+        "nova",
+    }
     body = payload(form, fields(s, purpose=purpose))
     response = submit(s, body)
     assert response.status_code == 200 and response.json()["response_action"] == "update"
@@ -175,7 +183,10 @@ def test_signed_form_ack_precedes_inference_and_same_submission_never_calls_twic
     answer = result["blocks"][0]["text"]
     assert answer["type"] == "plain_text" and "<!channel>" in answer["text"]
     assert "tools" not in s.state.sent[-1]
-    assert purpose == "resources" or "general conversation mode" in json.dumps(s.state.sent[-1])
+    if purpose == "chat":
+        assert "general conversation mode" in json.dumps(s.state.sent[-1])
+    elif purpose != "resources":
+        assert "fixed to " + purpose.title() in json.dumps(s.state.sent[-1])
     duplicate = submit(s, body)
     assert duplicate.status_code == 200 and len(s.state.sent) == 1
     with s.m.manager.sessions() as db:
@@ -186,7 +197,18 @@ def test_signed_form_ack_precedes_inference_and_same_submission_never_calls_twic
     assert followup["callback_id"] == FORM_CALLBACK
     assert (
         submit(
-            s, payload(followup, {"prompt": {"prompt": {"value": "Repeat my earlier question"}}})
+            s,
+            payload(
+                followup,
+                {
+                    "prompt": {"prompt": {"value": "Repeat my earlier question"}},
+                    "purpose": {
+                        "purpose": {
+                            "selected_option": {"value": "chat" if purpose != "chat" else "nova"}
+                        }
+                    },
+                },
+            ),
         ).status_code
         == 200
     )
@@ -196,6 +218,9 @@ def test_signed_form_ack_precedes_inference_and_same_submission_never_calls_twic
         rows = db.scalars(select(ModelRunRow).order_by(ModelRunRow.turn_index)).all()
         assert rows[0].conversation_id == rows[1].conversation_id
         assert rows[1].context_turns == 1
+        assert all(
+            json.loads(row.result_details).get("purpose", "resources") == purpose for row in rows
+        )
 
 
 def test_signature_scope_current_identity_and_cross_user_status_are_not_replaceable(slack_models):

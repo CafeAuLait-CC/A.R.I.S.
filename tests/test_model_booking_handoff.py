@@ -56,8 +56,9 @@ def suggestion(client, headers, result):
 
 @pytest.mark.parametrize("portal", [BOOKING], indirect=True)
 @pytest.mark.parametrize("operation", ["create", "extend"])
+@pytest.mark.parametrize("conversation_purpose", ["resources", "nova"])
 def test_model_booking_previews_only_write_after_current_core_confirmation(
-    model_app, portal, operation
+    model_app, portal, operation, conversation_purpose
 ):
     client, graph, manager, owner, headers, connection, parameters = booking_setup(
         model_app, portal
@@ -81,7 +82,9 @@ def test_model_booking_previews_only_write_after_current_core_confirmation(
         operation,
         tool="nova_reservations_" + operation + "_preview",
         arguments=parameters,
+        purpose=conversation_purpose,
     )
+    assert result["purpose"] == conversation_purpose
     assert count == 2 and len(result["reservation_suggestions"]) == 1
     assert result["reservation_suggestions"][0]["operation"] == operation
     assert queues(manager) == before

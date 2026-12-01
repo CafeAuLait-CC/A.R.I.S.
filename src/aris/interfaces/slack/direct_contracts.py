@@ -6,7 +6,6 @@ from uuid import UUID
 from pydantic import ConfigDict, Field, model_validator
 
 from aris.core.access.schemas import AccessContract
-from aris.intelligence.model_evidence import ConversationPurpose
 
 DIRECT_ACTION = "aris.direct.control"
 DIRECT_SELECT = "aris.direct.model"
@@ -29,7 +28,7 @@ class DirectControl(AccessContract):
     version: int = Field(alias="v", ge=1, strict=True)
     action: Literal["new", "models", "purpose", "model"] = Field(alias="a")
     connection_id: UUID | None = Field(alias="c", default=None)
-    purpose: ConversationPurpose | None = Field(alias="p", default=None)
+    purpose: Literal["resources", "chat"] | None = Field(alias="p", default=None)
 
     @model_validator(mode="after")
     def coherent(self) -> "DirectControl":

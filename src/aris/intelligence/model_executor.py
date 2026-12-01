@@ -10,12 +10,16 @@ from zoneinfo import ZoneInfo
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.intelligence.conversation_purpose import (
+    PURPOSE_FOCUS,
+    PURPOSE_ROLES,
+    ConversationPurpose,
+)
 from aris.intelligence.functional import (
     TOOL_ROLES,
     FunctionalReadRuntime,
     FunctionalReadSession,
     ReadToolCall,
-    RoleId,
     ToolName,
 )
 from aris.intelligence.model_evidence import ModelReadEvidence
@@ -136,14 +140,14 @@ class ModelExecutor:
             task.cancel()
 
     def _manifest(
-        self, actor: ExternalCommandActor
+        self, actor: ExternalCommandActor, purpose: ConversationPurpose = "resources"
     ) -> tuple[tuple[ModelTool, ...], dict[str, tuple[FunctionalReadSession, ToolName]]]:
-        roles: tuple[RoleId, ...] = ("vega", "lyra", "nova")
+        roles = PURPOSE_ROLES[purpose]
         sessions = {role: self.tools.open_session(role, actor, max_calls=8) for role in roles}
         aliases: dict[str, tuple[FunctionalReadSession, ToolName]] = {}
         definitions = []
         for name, role in TOOL_ROLES.items():
-            if role == "aris_orchestrator":
+            if role not in sessions:
                 continue
             session = sessions[role]
             definition = next((tool for tool in session.manifest.tools if tool.name == name), None)
@@ -166,18 +170,17 @@ class ModelExecutor:
                 execution = await asyncio.to_thread(self.service.claim, actor, run_id)
                 if execution.owner_id != owner_id:
                     raise DomainError("PERMISSION_DENIED", "Model request owner differs", 403)
-                definitions, aliases = (
-                    self._manifest(actor) if execution.run.purpose == "resources" else ((), {})
-                )
+                definitions, aliases = self._manifest(actor, execution.run.purpose)
                 messages = [
                     *execution.history,
                     ModelMessage(role="user", text=execution.run.prompt),
                 ]
                 instructions = CHAT_INSTRUCTIONS
-                if execution.run.purpose == "resources":
+                if execution.run.purpose != "chat":
                     now = utc(self.service.clock())
                     instructions = (
                         INSTRUCTIONS
+                        + PURPOSE_FOCUS[execution.run.purpose]
                         + "\nCurrent server time: "
                         + now.isoformat()
                         + "\nCurrent user timezone: "

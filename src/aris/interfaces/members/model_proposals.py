@@ -34,7 +34,7 @@ class ModelReservationHandoff(ModelContract):
 def captured_proposals(
     run: ModelRunView,
 ) -> tuple[tuple[ModelReservationSuggestion, ReservationPreview], ...]:
-    if run.state != "completed" or run.purpose != "resources":
+    if run.state != "completed" or run.purpose not in {"resources", "nova"}:
         return ()
     result = []
     for source in run.evidence:

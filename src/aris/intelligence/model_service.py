@@ -22,6 +22,7 @@ from aris.core.time import utc
 from aris.intelligence.chatgpt_local import ChatGPTLocal
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.conversation_context import context_history
+from aris.intelligence.conversation_purpose import allows_tool, primary_role
 from aris.intelligence.credential_vault import PrivateModelVault
 from aris.intelligence.dialogue_lifecycle import (
     CloseModelConversation,
@@ -870,7 +871,9 @@ class ModelWorkspaceService:
                 connection_version=connection.version,
                 protocol=config.protocol,
                 model=config.model,
-                role_id="aris_orchestrator",
+                role_id=primary_role(
+                    ModelRunDetails.model_validate_json(run.result_details).purpose
+                ),
                 request_fingerprint=fingerprint(request.model_dump_json()),
                 state="started",
                 started_at=self.clock(),
@@ -918,9 +921,9 @@ class ModelWorkspaceService:
             if row is None or row.state != "running":
                 raise DomainError("CONFLICT", "This model question has stopped", 409)
             details = ModelRunDetails.model_validate_json(row.result_details)
-            if details.purpose != "resources":
+            if not allows_tool(details.purpose, evidence.tool):
                 raise DomainError(
-                    "TOOL_NOT_ALLOWED", "General conversations cannot use resource tools", 403
+                    "TOOL_NOT_ALLOWED", "This conversation cannot use that role's tools", 403
                 )
             updated = ModelRunDetails(
                 purpose=details.purpose,
