@@ -13,11 +13,13 @@ from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.intelligence.functional import TOOL_ROLES, FunctionalReadRuntime, ReadToolCall, ToolName
 from aris.intelligence.read_plan import ReadPlan, ReadTask, ReadTaskResult, execute_read_plan
+from aris.intelligence.read_references import ReadReference
 from aris.plugins.argument_resolution import resolve_argument
 from aris.plugins.booking_handoff_schemas import WorkflowBookingProposal
 from aris.plugins.handoff_schemas import WorkflowReminderProposal
 from aris.plugins.manifest import (
     ReadWorkflowManifest,
+    TaskResultArgument,
     canonical,
 )
 
@@ -192,9 +194,15 @@ class ReadWorkflowHost:
                         arguments={
                             key: resolve_argument(value, values, display, prepared_at)
                             for key, value in step.arguments.items()
+                            if not isinstance(value, TaskResultArgument)
                         },
                     ),
                     depends_on=step.depends_on,
+                    references={
+                        key: ReadReference(task_id=value.task_id, path=value.path)
+                        for key, value in step.arguments.items()
+                        if isinstance(value, TaskResultArgument)
+                    },
                 )
                 for step in manifest.steps
             ),

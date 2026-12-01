@@ -27,6 +27,7 @@ from aris.intelligence.model_evidence import ModelReadEvidence
 from aris.intelligence.model_read_plan import (
     PLAN_INSTRUCTIONS,
     PLAN_NAME,
+    REFERENCE_INSTRUCTIONS,
     parse_model_plan,
     plan_tool,
     run_model_plan,
@@ -207,7 +208,7 @@ class ModelExecutor:
                         + PURPOSE_FOCUS[execution.run.purpose]
                         + (QUOTA_INSTRUCTIONS if "nova_quota_mine" in aliases else "")
                         + (
-                            PLAN_INSTRUCTIONS
+                            PLAN_INSTRUCTIONS + REFERENCE_INSTRUCTIONS
                             if any(tool.name == PLAN_NAME for tool in definitions)
                             else ""
                         )

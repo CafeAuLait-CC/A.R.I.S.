@@ -1077,7 +1077,7 @@
     return card;
   }
   function workspaceUnavailable(card,section) {
-    const messages={access_denied:'当前账号没有此项查看权限。',not_enabled:'此项暂未启用。',deadline:'读取超时，请重试。',unavailable:'暂时无法读取，请重试。'};
+    const messages={access_denied:'当前账号没有此项查看权限。',not_enabled:'此项暂未启用。',deadline:'读取超时，请重试。',unavailable:'暂时无法读取，请重试。',input_unavailable:'依赖查询没有返回所需参数，请调整配置。'};
     card.append(el('p',messages[section?.reason] || messages.unavailable,'muted small'));
     return card;
   }

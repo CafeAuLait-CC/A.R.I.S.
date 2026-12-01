@@ -1,9 +1,11 @@
 """Model reads cannot schedule a reminder without the existing human confirmation."""
 
+import json
 from datetime import timedelta
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import delete, func, select
 
 from aris.core.access.admin_schemas import (
@@ -17,6 +19,7 @@ from aris.core.access.schemas import ExternalSubject
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.notifications.models import NotificationOutbox
 from aris.core.scheduler.models import ScheduledJobRow
+from aris.intelligence.model_records import ModelRunRow
 from aris.modules.reminders.models import ReminderRow
 from aris.modules.reminders.schemas import GLOBAL, PERMISSION
 from tests.test_member_portal_api import perform, post
@@ -106,6 +109,72 @@ def work(manager):
             db.scalar(select(func.count()).select_from(row))
             for row in (ReminderRow, ScheduledJobRow, NotificationOutbox)
         )
+
+
+@pytest.mark.parametrize("portal", [CONFIG], indirect=True)
+def test_task_result_references_prepare_own_cancellation_and_preserve_source_links(
+    model_app, portal
+):
+    client, graph, manager, owner, headers, connection, parameters = setup(model_app, portal)
+    reminder_id = str(uuid4())
+    perform(
+        client, graph, "reminder.create_own", {**parameters, "id": reminder_id}, "seed-reference"
+    )
+    before = work(manager)
+    result, calls = capture(
+        model_app,
+        headers,
+        connection,
+        None,
+        "cancel",
+        tool="aris_read_plan",
+        arguments={
+            "tasks": [
+                {
+                    "task_id": "mine",
+                    "role_id": "nova",
+                    "call": {"name": "nova.reminders.mine", "arguments": {}},
+                },
+                {
+                    "task_id": "preview",
+                    "role_id": "nova",
+                    "call": {"name": "nova.reminders.cancel_preview", "arguments": {}},
+                    "depends_on": ["mine"],
+                    "references": {"id": {"task_id": "mine", "path": ["reminders", 0, "id"]}},
+                },
+            ]
+        },
+    )
+    assert calls == 2 and len(result["evidence"]) == 2 and work(manager) == before
+    source = result["evidence"][1]
+    assert source["facts"]["parameters"]["id"] == reminder_id
+    assert source["task"]["references"] == {
+        "id": {"task_id": "mine", "path": ["reminders", 0, "id"]}
+    }
+    suggested = client.post(
+        "/internal/members/general",
+        headers=headers,
+        json={
+            "action": "reminder_suggestion",
+            "run_id": result["id"],
+            "evidence_id": source["id"],
+        },
+    )
+    assert suggested.status_code == 200, suggested.text
+    assert suggested.json()["proposal"]["reminder"]["id"] == reminder_id
+    assert not suggested.json()["proposal"]["write_executed"] and work(manager) == before
+    with manager.sessions.begin() as db:
+        row = db.get(ModelRunRow, result["id"])
+        details = json.loads(row.result_details)
+        details["evidence"][1]["task"]["references"]["id"]["path"] = ["missing"]
+        row.result_details = json.dumps(details)
+    with pytest.raises(ValidationError):
+        client.post(
+            "/internal/members/general",
+            headers=headers,
+            json={"action": "run", "run_id": result["id"]},
+        )
+    assert work(manager) == before
 
 
 @pytest.mark.parametrize("portal", [CONFIG], indirect=True)

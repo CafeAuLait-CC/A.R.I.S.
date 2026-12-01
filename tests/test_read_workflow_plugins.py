@@ -45,6 +45,48 @@ def installed(read, **changes):
     return host, request
 
 
+def test_workflow_result_inputs_use_only_current_successful_dependency_json():
+    reads = []
+
+    def read(actor, query):
+        assert actor == ACTOR
+        reads.append(query.node_id)
+        return Output(value="node-b" if query.node_id == "seed" else query.node_id)
+
+    manifest = definition(
+        parameters=[],
+        steps=[
+            {
+                "id": "source",
+                "capability": "lyra.usage.mine",
+                "arguments": {"node_id": {"source": "constant", "value": "seed"}},
+            },
+            {
+                "id": "consumer",
+                "capability": "lyra.usage.mine",
+                "depends_on": ["source"],
+                "arguments": {
+                    "node_id": {"source": "task_result", "task_id": "source", "path": ["value"]}
+                },
+            },
+        ],
+    )
+    host = ReadWorkflowHost(runtime(read), approved_capabilities=frozenset(manifest.permissions))
+    item = host.install(manifest, approved_permissions=frozenset(manifest.permissions))
+    result = host.execute(
+        ACTOR,
+        RunReadWorkflow(
+            plugin_id=manifest.plugin_id, version=manifest.version, fingerprint=item.fingerprint
+        ),
+    )
+    assert result.state == "completed" and reads == ["seed", "node-b"]
+    assert result.tasks[1].fact.facts == {"value": "node-b"}
+    raw = manifest.model_dump(mode="json")
+    raw["steps"][1]["depends_on"] = []
+    with pytest.raises(ValidationError):
+        ReadWorkflowManifest.model_validate(raw)
+
+
 def test_manifest_is_data_only_bounded_and_rejects_ambiguous_or_identity_inputs():
     original = definition().model_dump(mode="json")
     assert parse_manifest(json.dumps(original).encode()).fingerprint == definition().fingerprint

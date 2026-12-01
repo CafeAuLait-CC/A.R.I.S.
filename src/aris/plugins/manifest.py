@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, JsonValue, model_validator
 
 from aris.core.access.schemas import AccessContract
+from aris.intelligence.read_references import RESERVED_TARGETS, ReadReference
 
 RESERVED = frozenset(
     {
@@ -100,6 +101,10 @@ class LocalTimeArgument(AccessContract):
     timezone: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
 
 
+class TaskResultArgument(ReadReference):
+    source: Literal["task_result"]
+
+
 class TextTemplateArgument(AccessContract):
     source: Literal["text_template"]
     template: str = Field(min_length=1, max_length=512, repr=False)
@@ -126,13 +131,14 @@ Argument = Annotated[
     | AfterMinutesArgument
     | BeforeDeadlineArgument
     | LocalTimeArgument
+    | TaskResultArgument
     | TextTemplateArgument,
     Field(discriminator="source"),
 ]
 
 
 def argument_parameters(value: Argument) -> frozenset[str]:
-    if isinstance(value, ConstantArgument):
+    if isinstance(value, ConstantArgument | TaskResultArgument):
         return frozenset()
     if isinstance(value, TextTemplateArgument):
         return value.parameter_names
@@ -154,7 +160,10 @@ class WorkflowStep(AccessContract):
 
     @model_validator(mode="after")
     def no_identity_override(self) -> "WorkflowStep":
-        if any(key in RESERVED for key in self.arguments):
+        if any(
+            key in RESERVED or (isinstance(value, TaskResultArgument) and key in RESERVED_TARGETS)
+            for key, value in self.arguments.items()
+        ):
             raise ValueError("Workflow arguments cannot override the gateway identity")
         if any(
             isinstance(value, AfterMinutesArgument | BeforeDeadlineArgument)
@@ -228,6 +237,12 @@ class ReadWorkflowManifest(AccessContract):
             for step in self.steps
         ):
             raise ValueError("Workflow dependencies differ")
+        if any(
+            isinstance(value, TaskResultArgument) and value.task_id not in step.depends_on
+            for step in self.steps
+            for value in step.arguments.values()
+        ):
+            raise ValueError("Workflow result inputs require a direct declared dependency")
         done: set[str] = set()
         while len(done) < len(ids):
             ready = {

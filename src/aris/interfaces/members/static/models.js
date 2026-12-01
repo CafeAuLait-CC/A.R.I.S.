@@ -292,12 +292,17 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     sources.append(element('summary', '读取来源 · ' + (item.evidence?.length || 0)));
     const plans=new Map();
     for(const source of item.evidence || [])if(source.task){const rows=plans.get(source.task.plan_id)||[];rows.push(source);plans.set(source.task.plan_id,rows);}
-    const taskStates={available:'已完成',access_denied:'无权读取',unavailable:'暂不可用',not_enabled:'未开放',deadline:'已超时',budget:'达到预算',dependency:'依赖未完成，已跳过',cancelled:'已取消'};
+    const taskStates={available:'已完成',access_denied:'无权读取',unavailable:'暂不可用',not_enabled:'未开放',deadline:'已超时',budget:'达到预算',dependency:'依赖未完成，已跳过',input_unavailable:'所需参数不可用，已跳过',cancelled:'已取消'};
     for(const rows of plans.values()){
       const section=element('section'),list=element('ol');section.append(element('h4','组合查询 · '+rows.length+' 步'));
       for(const source of rows){
         const parents=source.task.depends_on.map(id=>rows.findIndex(row=>row.task.task_id===id)+1).filter(value=>value>0);
-        list.append(element('li',(sourceTitles[source.tool]||'已授权查询')+' · '+(taskStates[source.task.state]||'状态未知')+(parents.length?' · 依赖第 '+parents.join('、')+' 步':'')));
+        const item=element('li',(sourceTitles[source.tool]||'已授权查询')+' · '+(taskStates[source.task.state]||'状态未知')+(parents.length?' · 依赖第 '+parents.join('、')+' 步':''));
+        for(const [name,reference] of Object.entries(source.task.references || {})){
+          const index=rows.findIndex(row=>row.task.task_id===reference.task_id)+1;
+          if(index>0 && Array.isArray(reference.path))item.append(element('p',name+' 参数来自第 '+index+' 步：'+reference.path.map(part=>typeof part==='number'?'['+part+']':part).join(' → '),'muted small'));
+        }
+        list.append(item);
       }
       section.append(list);sources.append(section);
     }

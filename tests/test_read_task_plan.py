@@ -1,7 +1,7 @@
 from threading import Event
 
 import pytest
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from aris.core.access.schemas import AccessContract
 from aris.core.commands.gateway_schemas import ExternalCommandActor
@@ -37,7 +37,23 @@ def runtime(read):
     return FunctionalReadRuntime((bind_read_tool("lyra.usage.mine", Input, Output, read),))
 
 
-@pytest.mark.parametrize("invalid", ["duplicate", "missing", "cycle", "self", "role", "unbounded"])
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "duplicate",
+        "missing",
+        "cycle",
+        "self",
+        "role",
+        "unbounded",
+        "no_reference_dependency",
+        "static_overlap",
+        "identity_reference",
+        "attribute_path",
+        "negative_index",
+        "boolean_index",
+    ],
+)
 def test_plan_rejects_invalid_delegation_before_tools_run(invalid):
     first = task("first")
     with pytest.raises(ValidationError):
@@ -54,6 +70,90 @@ def test_plan_rejects_invalid_delegation_before_tools_run(invalid):
                 ReadTask(task_id="bad", role_id="nova", call=first.call)
             case "unbounded":
                 ReadPlan(tasks=(first,), max_calls=9)
+            case _:
+                reference = {"task_id": "first", "path": ["value"]}
+                field = "owner_id" if invalid == "identity_reference" else "node_id"
+                if invalid in {"attribute_path", "negative_index", "boolean_index"}:
+                    reference["path"] = {
+                        "attribute_path": ["__class__"],
+                        "negative_index": ["value", -1],
+                        "boolean_index": ["value", True],
+                    }[invalid]
+                child = ReadTask(
+                    task_id="child",
+                    role_id="lyra",
+                    call=ReadToolCall(
+                        name="lyra.usage.mine",
+                        arguments={"node_id": "static"} if invalid == "static_overlap" else {},
+                    ),
+                    depends_on=() if invalid == "no_reference_dependency" else ("first",),
+                    references={field: reference},
+                )
+                ReadPlan(tasks=(first, child))
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["node-b", None, "missing", "z" * 17000, "denied", "cancel"],
+    ids=["copied", "null", "missing", "over-budget", "permission", "cancelled"],
+)
+def test_result_references_select_current_json_without_transferring_authority(value):
+    class Source(AccessContract):
+        payload: JsonValue
+
+    seen, stop = [], Event()
+
+    def source(actor, query):
+        assert actor == ACTOR
+        if value == "cancel":
+            stop.set()
+        return Source(payload={"nodes": [] if value == "missing" else [{"id": value}]})
+
+    def consume(actor, query):
+        assert actor == ACTOR
+        seen.append(query.node_id)
+        if query.node_id == "denied":
+            raise DomainError("PERMISSION_DENIED", "A source value is not authority", 403)
+        return Output(value=query.node_id)
+
+    tools = FunctionalReadRuntime(
+        (
+            bind_read_tool("vega.hardware.general", Input, Source, source),
+            bind_read_tool("lyra.usage.mine", Input, Output, consume),
+        )
+    )
+    plan = ReadPlan(
+        tasks=(
+            task("source", role="vega"),
+            ReadTask(
+                task_id="consumer",
+                role_id="lyra",
+                call=ReadToolCall(name="lyra.usage.mine"),
+                depends_on=("source",),
+                references={
+                    "node_id": {"task_id": "source", "path": ["payload", "nodes", 0, "id"]}
+                },
+            ),
+            task("independent", node="independent"),
+        )
+    )
+    result = execute_read_plan(tools, ACTOR, plan, cancelled=stop)
+    child = result.tasks[1]
+    if value == "cancel":
+        assert child.state == "cancelled" and not seen and result.attempted_calls == 1
+    else:
+        expected = (
+            "available"
+            if value == "node-b"
+            else "access_denied"
+            if value == "denied"
+            else "input_unavailable"
+        )
+        assert child.state == expected and "independent" in seen
+        assert result.attempted_calls == (3 if value in {"node-b", "denied"} else 2)
+        if child.fact is not None:
+            assert child.fact.facts == {"value": "node-b"}
+            assert child.fact.request_id == ACTOR.request_id
 
 
 def test_plan_orders_dependencies_and_preserves_fact_subject_and_request():

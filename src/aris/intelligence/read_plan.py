@@ -1,5 +1,6 @@
 """Server-owned read plans with explicit dependencies and one shared budget."""
 
+import json
 from collections.abc import Callable
 from threading import Event
 from time import monotonic
@@ -11,6 +12,7 @@ from aris.core.access.schemas import AccessContract
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.intelligence.functional import (
+    MAX_ARGUMENT_BYTES,
     MAX_FACT_BYTES,
     MAX_TOOL_CALLS,
     TOOL_ROLES,
@@ -20,6 +22,13 @@ from aris.intelligence.functional import (
     ReadToolFact,
     RoleId,
     ToolName,
+)
+from aris.intelligence.read_references import (
+    RESERVED_TARGETS,
+    ReadReference,
+    ReferenceName,
+    ReferenceUnavailable,
+    select_reference,
 )
 
 TaskState = Literal[
@@ -31,6 +40,7 @@ TaskState = Literal[
     "budget",
     "dependency",
     "cancelled",
+    "input_unavailable",
 ]
 
 
@@ -39,6 +49,9 @@ class ReadTask(AccessContract):
     role_id: RoleId
     call: ReadToolCall
     depends_on: tuple[str, ...] = Field(default=(), max_length=MAX_TOOL_CALLS)
+    references: dict[ReferenceName, ReadReference] = Field(
+        default_factory=dict, max_length=16, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def role_owns_tool(self) -> "ReadTask":
@@ -46,6 +59,12 @@ class ReadTask(AccessContract):
             raise ValueError("Read task requires its tool's owning role")
         if len(set(self.depends_on)) != len(self.depends_on):
             raise ValueError("Task dependencies must be unique")
+        if (
+            set(self.references) & (set(self.call.arguments) | RESERVED_TARGETS)
+            or len(self.references) + len(self.call.arguments) > 16
+            or any(ref.task_id not in self.depends_on for ref in self.references.values())
+        ):
+            raise ValueError("Result references require distinct inputs and direct dependencies")
         return self
 
 
@@ -154,7 +173,22 @@ def execute_read_plan(
             else:
                 calls += 1
                 try:
-                    result = session.invoke(task.call)
+                    arguments = dict(task.call.arguments)
+                    for name, reference in task.references.items():
+                        parent = outcomes[reference.task_id].fact
+                        if parent is None:
+                            raise ReferenceUnavailable("A dependency result is unavailable")
+                        arguments[name] = select_reference(parent.facts, reference)
+                    if (
+                        task.references
+                        and len(json.dumps(arguments, ensure_ascii=False, allow_nan=False).encode())
+                        > MAX_ARGUMENT_BYTES
+                    ):
+                        raise ReferenceUnavailable("Resolved inputs exceed the input budget")
+                    result = session.invoke(task.call.model_copy(update={"arguments": arguments}))
+                except ReferenceUnavailable:
+                    calls -= 1
+                    state = "input_unavailable"
                 except DomainError as error:
                     state = "access_denied" if error.status == 403 else "unavailable"
                 else:

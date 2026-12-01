@@ -14,6 +14,7 @@ from aris.plugins.manifest import (
     BeforeDeadlineArgument,
     ConstantArgument,
     LocalTimeArgument,
+    TaskResultArgument,
     TextTemplateArgument,
 )
 
@@ -71,6 +72,8 @@ def resolve_argument(
     display: dict[str, str],
     prepared_at: datetime,
 ) -> JsonValue:
+    if isinstance(argument, TaskResultArgument):
+        raise ValueError("Task results require the owning read plan's dependency context")
     if isinstance(argument, ConstantArgument):
         return argument.value
     if isinstance(argument, TextTemplateArgument):

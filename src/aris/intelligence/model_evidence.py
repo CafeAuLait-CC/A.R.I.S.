@@ -10,6 +10,7 @@ from aris.intelligence.conversation_purpose import allows_tool
 from aris.intelligence.functional import ROLE_NAMES, TOOL_ROLES, ReadToolCall, RoleId, ToolName
 from aris.intelligence.model_schemas import ModelContract
 from aris.intelligence.read_plan import ReadPlan, ReadTask, TaskState
+from aris.intelligence.read_references import ReadReference, ReferenceName, select_reference
 
 MAX_DETAIL_BYTES = 196608
 
@@ -19,6 +20,9 @@ class ModelReadTask(ModelContract):
     task_id: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_-]*$")
     depends_on: tuple[str, ...] = Field(default=(), max_length=8)
     state: TaskState
+    references: dict[ReferenceName, ReadReference] = Field(
+        default_factory=dict, max_length=16, exclude_if=lambda value: not value
+    )
 
 
 class ModelReadEvidence(ModelContract):
@@ -81,6 +85,7 @@ class ModelRunDetails(ModelContract):
                     role_id=item.role_id,
                     call=ReadToolCall(name=item.tool, arguments={}),
                     depends_on=item.task.depends_on,
+                    references=item.task.references,
                 )
             )
         for tasks in plans.values():
@@ -99,6 +104,19 @@ class ModelRunDetails(ModelContract):
                 parent.task is not None and parent.task.state != "available" for parent in parents
             ):
                 raise ValueError("An available read task requires successful dependencies")
+            if item.task.state == "available":
+                for reference in item.task.references.values():
+                    parent = next(
+                        (
+                            p
+                            for p in parents
+                            if p.task is not None and p.task.task_id == reference.task_id
+                        ),
+                        None,
+                    )
+                    if parent is None or parent.facts is None:
+                        raise ValueError("A referenced source must contain facts")
+                    select_reference(parent.facts, reference)
             if item.task.state == "dependency" and not any(
                 parent.task is not None and parent.task.state != "available" for parent in parents
             ):

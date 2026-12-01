@@ -22,6 +22,15 @@ Use exact dotted tool names from its schema. A dependency only gates a later rea
 it does not copy arguments, grant permission, or execute a business change. Do not invent facts
 for skipped or unavailable steps. The original eight-step budget also includes skipped steps.
 """
+REFERENCE_INSTRUCTIONS = """
+To pass a value from a successful earlier read, add explicit references to a dependent task:
+"references": {"id": {"task_id": "mine", "path": ["reminders", 0, "id"]}}.
+That task must directly depend_on "mine" and omit the same field from call.arguments.
+Only JSON fields or bounded array indices can be selected. Missing/null values skip that read.
+Use an unambiguous target from authorized facts; ask the user when several targets could match.
+Never reference identity or credential inputs. Values do not transfer authority; all tools recheck
+the current member's permission. Cancellation or modification previews still require confirmation.
+"""
 
 
 def plan_tool(registered: frozenset[ToolName]) -> ModelTool:
@@ -81,6 +90,7 @@ def run_model_plan(
                 task_id=task.task_id,
                 depends_on=requests[task.task_id].depends_on,
                 state=task.state,
+                references=requests[task.task_id].references,
             ),
         )
         for task in result.tasks
