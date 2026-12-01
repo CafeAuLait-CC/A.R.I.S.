@@ -136,25 +136,10 @@ class ReadWorkflowHost:
                 )
             return manifest
 
-    def execute(
-        self,
-        actor: ExternalCommandActor,
-        request: RunReadWorkflow,
-        *,
-        cancelled: Event | None = None,
-        deadline_clock: Callable[[], float] = monotonic,
-        current_guard: Callable[[], None] | None = None,
-    ) -> ReadWorkflowResult:
+    def prepare(self, request: RunReadWorkflow) -> ReadPlan:
+        """Validate declaration inputs and prepare data; no role tool is invoked."""
         request = RunReadWorkflow.model_validate(request.model_dump(mode="json"))
-        actor = ExternalCommandActor.model_validate(actor.model_dump(mode="json"))
         manifest = self._current(request)
-
-        def current() -> None:
-            self._current(request)
-            if current_guard is not None:
-                current_guard()
-
-        current()
         if len(canonical(request.parameters).encode()) > 16384 or set(request.parameters) - {
             item.name for item in manifest.parameters
         }:
@@ -184,7 +169,7 @@ class ReadWorkflowHost:
             for p in manifest.parameters
         }
 
-        plan = ReadPlan(
+        return ReadPlan(
             tasks=tuple(
                 ReadTask(
                     task_id=step.id,
@@ -210,6 +195,27 @@ class ReadWorkflowHost:
             max_fact_bytes=manifest.max_fact_bytes,
             timeout_seconds=manifest.timeout_seconds,
         )
+
+    def execute(
+        self,
+        actor: ExternalCommandActor,
+        request: RunReadWorkflow,
+        *,
+        cancelled: Event | None = None,
+        deadline_clock: Callable[[], float] = monotonic,
+        current_guard: Callable[[], None] | None = None,
+    ) -> ReadWorkflowResult:
+        request = RunReadWorkflow.model_validate(request.model_dump(mode="json"))
+        actor = ExternalCommandActor.model_validate(actor.model_dump(mode="json"))
+        manifest = self._current(request)
+
+        def current() -> None:
+            self._current(request)
+            if current_guard is not None:
+                current_guard()
+
+        current()
+        plan = self.prepare(request)
         try:
             result = execute_read_plan(
                 self.runtime,

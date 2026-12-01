@@ -14,6 +14,8 @@ from aris.intelligence.functional import FunctionalReadRuntime
 from aris.intelligence.model_executor import ModelExecutor
 from aris.intelligence.model_service import ModelWorkspaceService
 from aris.interfaces.members.models import ModelPortal
+from aris.plugins.model_queries import ApprovedQueryWorkflows
+from aris.plugins.registry_service import ReadWorkflowRegistry
 
 
 class ModelRuntimeConfig(AccessContract):
@@ -50,7 +52,11 @@ class ModelRuntimeConfig(AccessContract):
 
 
 def build_model_portal(
-    config: ModelRuntimeConfig, login: LoginSessionService, tools: FunctionalReadRuntime
+    config: ModelRuntimeConfig,
+    login: LoginSessionService,
+    tools: FunctionalReadRuntime,
+    *,
+    query_workflows: bool = False,
 ) -> ModelPortal:
     vault = PrivateModelVault(config.private_directory, create=True)
     local = ChatGPTLocal(
@@ -65,4 +71,11 @@ def build_model_portal(
         chatgpt=local,
         clock=login.clock,
     )
-    return ModelPortal(login, service, ModelExecutor(service, tools))
+    workflows = (
+        ApprovedQueryWorkflows(
+            ReadWorkflowRegistry(login.sessions, login.namespace, clock=login.clock), tools
+        )
+        if query_workflows
+        else None
+    )
+    return ModelPortal(login, service, ModelExecutor(service, tools, workflows=workflows))

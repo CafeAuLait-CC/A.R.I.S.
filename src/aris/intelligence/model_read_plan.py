@@ -11,7 +11,7 @@ from pydantic import JsonValue, ValidationError
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.intelligence.functional import MAX_ARGUMENT_BYTES, FunctionalReadRuntime, ToolName
-from aris.intelligence.model_evidence import ModelReadEvidence, ModelReadTask
+from aris.intelligence.model_evidence import ModelReadEvidence, ModelReadTask, WorkflowReadOrigin
 from aris.intelligence.model_schemas import ModelTool
 from aris.intelligence.read_plan import ReadPlan, execute_read_plan
 
@@ -73,6 +73,7 @@ def run_model_plan(
     clock: Callable[[], datetime],
     cancelled: Event,
     before_task: Callable[[], object],
+    workflow: WorkflowReadOrigin | None = None,
 ) -> tuple[str, tuple[ModelReadEvidence, ...]]:
     plan_id = uuid4()
     result = execute_read_plan(runtime, actor, plan, cancelled=cancelled, before_task=before_task)
@@ -91,6 +92,7 @@ def run_model_plan(
                 depends_on=requests[task.task_id].depends_on,
                 state=task.state,
                 references=requests[task.task_id].references,
+                workflow=workflow,
             ),
         )
         for task in result.tasks
@@ -100,4 +102,6 @@ def run_model_plan(
         **result.model_dump(mode="json"),
         "evidence_ids": {item.task.task_id: str(item.id) for item in evidence if item.task},
     }
+    if workflow is not None:
+        output["workflow"] = workflow.model_dump(mode="json")
     return json.dumps(output, ensure_ascii=False, allow_nan=False), evidence

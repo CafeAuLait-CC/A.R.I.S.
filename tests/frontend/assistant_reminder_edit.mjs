@@ -29,6 +29,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   run.evidence.unshift({id:'mine',tool:'nova.reminders.mine',read_at:now,facts:{reminders:[original]},task:{plan_id:'read-plan',task_id:'mine',depends_on:[],state:'available'}});
   const quota={node_id:'node-a',mode:'enforced',source_version:1,period:{start_at:now,end_at:due},limit:{kind:'limited',gpu_seconds:604800},recorded_weighted_gpu_seconds:{numerator:7200,denominator:1},recorded_balance:{remaining_upper_bound_gpu_seconds:{numerator:594000,denominator:1},verified_short_gaps_included:true}};
   run.evidence.push({id:'quota',tool:'nova.quota.mine',read_at:now,facts:quota},{id:'unlimited',tool:'nova.quota.mine',read_at:now,facts:{...quota,limit:{kind:'unlimited'},recorded_balance:null}},{id:'no-policy',tool:'nova.quota.mine',read_at:now,facts:{node_id:'node-b',state:'not_selected',mode:'shadow'}});
+  run.evidence[2].task={plan_id:'quota-workflow',task_id:'quota',depends_on:[],state:'available',workflow:{plugin_id:'plugin.fixture.quota',name:'本人额度查询',version:'1.2.0',fingerprint:'a'.repeat(64),revision:2}};
   let blocked=false,changed=false,delayed=null;
   const request=async(path,body)=>{
     calls.push(body);
@@ -46,6 +47,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const texts=walk($('models-messages')).map(node=>node.textContent);
   assert(texts.includes('Nova · 修改提醒预览'));
   assert(texts.includes('组合查询 · 2 步'));assert(texts.some(text=>text.includes('Nova · 修改提醒预览 · 已完成')));assert(texts.includes('id 参数来自第 1 步：reminders → [0] → id'));
+  assert(texts.includes('查询扩展：本人额度查询 · 版本 1.2.0'));
   assert(walk($('models-messages')).some(node=>node.tagName==='ol' && node.children.length===2),'reference details do not become extra numbered tasks');
   assert(texts.some(text=>text.startsWith('原提醒：') && text.includes('Original body')));
   assert(texts.some(text=>text.startsWith('更新为：') && text.includes('Updated body')));

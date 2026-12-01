@@ -41,6 +41,12 @@ from aris.intelligence.model_schemas import (
 )
 from aris.intelligence.model_service import ModelWorkspaceService
 from aris.intelligence.model_transport import ModelTransport
+from aris.intelligence.model_workflows import (
+    WORKFLOW_INSTRUCTIONS,
+    WORKFLOW_TOOL,
+    ModelWorkflowProvider,
+    PreparedWorkflowRead,
+)
 
 INSTRUCTIONS = """You are Aris, the A.R.I.S. resource assistant.
 Answer the user's question using the registered read-only tools when resource facts are needed.
@@ -108,9 +114,12 @@ class ModelExecutor:
         service: ModelWorkspaceService,
         tools: FunctionalReadRuntime,
         transport: ModelTransport | None = None,
+        *,
+        workflows: ModelWorkflowProvider | None = None,
     ) -> None:
         self.service, self.tools = service, tools
         self.transport = transport or ModelTransport()
+        self.workflows = workflows
         self._tasks: dict[UUID, asyncio.Task[None]] = {}
         self._semaphore = asyncio.Semaphore(4)
         self._lock: AbstractContextManager[None] | None = None
@@ -196,6 +205,20 @@ class ModelExecutor:
                     raise DomainError("PERMISSION_DENIED", "Model request owner differs", 403)
                 definitions, aliases = self._manifest(actor, execution.run.purpose)
                 registered = frozenset(name for _, name in aliases.values())
+                workflows = None
+                if (
+                    execution.run.purpose == "resources"
+                    and self.workflows is not None
+                    and len(definitions) < 16
+                ):
+                    try:
+                        workflows = await asyncio.to_thread(
+                            self.workflows.capture, actor, registered
+                        )
+                    except Exception:
+                        _LOG.warning("Query workflow catalog unavailable; original tools retained")
+                    if workflows is not None:
+                        definitions = (*definitions, workflows.tool)
                 messages = [
                     *execution.history,
                     ModelMessage(role="user", text=execution.run.prompt),
@@ -212,6 +235,7 @@ class ModelExecutor:
                             if any(tool.name == PLAN_NAME for tool in definitions)
                             else ""
                         )
+                        + (WORKFLOW_INSTRUCTIONS if workflows is not None else "")
                         + "\nCurrent server time: "
                         + now.isoformat()
                         + "\nCurrent user timezone: "
@@ -259,25 +283,45 @@ class ModelExecutor:
                             raise DomainError(
                                 "TOOL_BUDGET_EXHAUSTED", "Model read-tool budget was reached", 429
                             )
-                        if call.name == PLAN_NAME:
+                        if call.name == PLAN_NAME or (
+                            call.name == WORKFLOW_TOOL and workflows is not None
+                        ):
+                            workflow_read = None
                             try:
-                                plan = parse_model_plan(
-                                    call.arguments, registered, remaining_calls, 131072 - fact_bytes
-                                )
+                                if call.name == PLAN_NAME:
+                                    plan = parse_model_plan(
+                                        call.arguments,
+                                        registered,
+                                        remaining_calls,
+                                        131072 - fact_bytes,
+                                    )
+                                else:
+                                    assert workflows is not None
+                                    workflow_read = await asyncio.to_thread(
+                                        workflows.prepare,
+                                        call.arguments,
+                                        remaining_calls,
+                                        131072 - fact_bytes,
+                                    )
+                                    plan = workflow_read.plan
                             except DomainError as error:
                                 remaining_calls -= 1
                                 content = json.dumps(
-                                    {"tool": PLAN_NAME, "error_code": error.code, "facts": None}
+                                    {"tool": call.name, "error_code": error.code, "facts": None}
                                 )
                             else:
                                 remaining_calls -= len(plan.tasks)
                                 cancelled = Event()
 
-                                def current_owner() -> None:
+                                def current_owner(
+                                    workflow_read: PreparedWorkflowRead | None = workflow_read,
+                                ) -> None:
                                     if self.service.current_owner(actor) != owner_id:
                                         raise DomainError(
                                             "PERMISSION_DENIED", "Read plan owner changed", 403
                                         )
+                                    if workflow_read is not None:
+                                        workflow_read.guard()
 
                                 try:
                                     content, batch = await asyncio.to_thread(
@@ -288,7 +332,11 @@ class ModelExecutor:
                                         clock=self.service.clock,
                                         cancelled=cancelled,
                                         before_task=current_owner,
+                                        workflow=workflow_read.origin
+                                        if workflow_read is not None
+                                        else None,
                                     )
+                                    await asyncio.to_thread(current_owner)
                                 finally:
                                     cancelled.set()
                                 if len(content.encode()) > 131072 - fact_bytes:

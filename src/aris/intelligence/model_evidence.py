@@ -13,6 +13,23 @@ from aris.intelligence.read_plan import ReadPlan, ReadTask, TaskState
 from aris.intelligence.read_references import ReadReference, ReferenceName, select_reference
 
 MAX_DETAIL_BYTES = 196608
+QUERY_WORKFLOW_TOOLS: frozenset[ToolName] = frozenset(
+    {
+        "vega.hardware.general",
+        "lyra.usage.mine",
+        "nova.reservations.mine",
+        "nova.quota.mine",
+        "nova.reminders.mine",
+    }
+)
+
+
+class WorkflowReadOrigin(ModelContract):
+    plugin_id: str = Field(pattern=r"^plugin\.[a-z][a-z0-9_.-]{0,79}$")
+    name: str = Field(min_length=1, max_length=96)
+    version: str = Field(min_length=1, max_length=32)
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    revision: int = Field(ge=0, strict=True)
 
 
 class ModelReadTask(ModelContract):
@@ -22,6 +39,9 @@ class ModelReadTask(ModelContract):
     state: TaskState
     references: dict[ReferenceName, ReadReference] = Field(
         default_factory=dict, max_length=16, exclude_if=lambda value: not value
+    )
+    workflow: WorkflowReadOrigin | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
 
@@ -42,6 +62,12 @@ class ModelReadEvidence(ModelContract):
             raise ValueError("Read evidence requires either facts or an unavailable outcome")
         if self.task is not None and (self.task.state == "available") != (self.facts is not None):
             raise ValueError("Task status differs from its saved read result")
+        if (
+            self.task is not None
+            and self.task.workflow is not None
+            and self.tool not in QUERY_WORKFLOW_TOOLS
+        ):
+            raise ValueError("Workflow model sources must remain approved queries")
         if (
             self.facts is not None
             and len(json.dumps(self.facts, allow_nan=False, ensure_ascii=False).encode()) > 65536
@@ -99,6 +125,14 @@ class ModelRunDetails(ModelContract):
             )
         for tasks in plans.values():
             ReadPlan(tasks=tuple(tasks))
+        for plan_id in plans:
+            origins = {
+                item.task.workflow.model_dump_json() if item.task.workflow is not None else None
+                for item in self.evidence
+                if item.task is not None and item.task.plan_id == plan_id
+            }
+            if len(origins) != 1:
+                raise ValueError("Read plan steps require one captured workflow origin")
         for item in self.evidence:
             if item.task is None:
                 continue

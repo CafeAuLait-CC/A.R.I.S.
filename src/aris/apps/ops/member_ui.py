@@ -269,7 +269,10 @@ def main(argv: list[str] | None = None) -> int:
             if components.functional_reads is None:
                 raise ValueError("Model workspace requires the authorized read-tool runtime")
             model_workspace = build_model_portal(
-                config.models, components.portal.login, components.functional_reads
+                config.models,
+                components.portal.login,
+                components.functional_reads,
+                query_workflows=config.members.workspace_overview,
             )
             if config.models.slack_assistant_user_ids:
                 if not slack.configured:
