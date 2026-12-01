@@ -77,6 +77,12 @@ class AskModel(ModelContract):
     purpose: ConversationPurpose | None = None
     parent_conversation_id: UUID | None = None
     parent_turn: int | None = Field(default=None, ge=1, le=2000, strict=True)
+    confirm_model_change: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
+    expected_connection_version: int | None = Field(
+        default=None, ge=1, strict=True, exclude_if=lambda value: value is None
+    )
     dialogue_limits: DialogueLimits | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -89,6 +95,10 @@ class AskModel(ModelContract):
             raise ValueError("A branch requires both source conversation and completed turn")
         if self.parent_conversation_id is not None and self.conversation_id is not None:
             raise ValueError("A branch starts a new conversation")
+        if self.confirm_model_change and self.parent_conversation_id is None:
+            raise ValueError("A confirmed model change starts a branch from a completed answer")
+        if self.confirm_model_change != (self.expected_connection_version is not None):
+            raise ValueError("A model-change confirmation requires the selected connection version")
         if self.conversation_id is not None and self.dialogue_limits is not None:
             raise ValueError("Dialogue limits are fixed when the conversation starts")
         return self

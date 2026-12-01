@@ -40,6 +40,9 @@ class ModelParentReference(ModelContract):
     through_turn: int = Field(ge=1, le=2000, strict=True)
     depth: int = Field(ge=1, le=8, strict=True)
     history_turns: int = Field(ge=1, le=16000, strict=True)
+    model_change_confirmed: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
 
 
 class ModelRunDetails(ModelContract):

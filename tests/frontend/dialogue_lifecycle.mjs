@@ -24,10 +24,11 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const session={epoch:1,session:{actor:{user_id:'owner',timezone:'UTC'}}},calls=[];
   let summary={id:'conversation',title:'Saved dialogue',connection_id:'model',version:1,updated_at:new Date().toISOString()},canContinue=true;
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',state:'completed',purpose:'chat',created_at:summary.updated_at};
+  const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
   let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0;
   const request=async(path,body)=>{
     calls.push(body);
-    if(body.action==='connections')return {connections:[{id:'model',label:'Fixture',model:'test',enabled:true,owned:true,editable:false}],conversations:[summary],conversations_more:false,recent_runs:[],active_run:null,can_manage_shared:false};
+    if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:null,can_manage_shared:false};
     if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:run.purpose};
     if(body.action==='close_conversation'){
       if(delayedClose)return new Promise(resolve=>{delayedClose=resolve;});
@@ -35,10 +36,11 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     }
     if(body.action==='ask'){
       if(unknownAsk)throw Object.assign(Error('Fixture connection interrupted'),{status:503});
+      if(body.request.confirm_model_change && modelConnections.find(item=>item.id===body.request.connection_id)?.version!==body.request.expected_connection_version) throw Object.assign(Error('Selected connection changed'),{status:409,code:'MODEL_CONNECTION_CHANGED'});
       if(expireOnAsk){canContinue=false;summary={...summary,ending:{reason:'expired',at:new Date().toISOString()}};throw Object.assign(Error('ended'),{code:'MODEL_CONVERSATION_ENDED',status:409});}
       const limits=body.request.dialogue_limits,reason=limits?.max_tokens?'token_limit':Number(limits?.max_cost_usd || 0)?'cost_limit':limits?.max_turns===1?'turn_limit':null;
-      summary={...summary,id:'limited',version:body.request.expected_version ? body.request.expected_version+1 : 1,limits,ending:reason?{reason}:undefined};canContinue=!reason;
-      Object.assign(run,{id:'limited-answer-'+(++askCount),conversation_id:'limited',turn_index:summary.version,prompt:body.request.prompt,purpose:body.request.purpose,state:failOnAsk?'failed':'completed',answer:failOnAsk?'':'Kept answer',error_code:failOnAsk?'timeout':null});return structuredClone(run);
+      summary={...summary,id:'limited',connection_id:body.request.connection_id,version:body.request.expected_version ? body.request.expected_version+1 : 1,limits,ending:reason?{reason}:undefined};canContinue=!reason;
+      Object.assign(run,{id:'limited-answer-'+(++askCount),conversation_id:'limited',connection_id:body.request.connection_id,turn_index:summary.version,prompt:body.request.prompt,purpose:body.request.purpose,state:failOnAsk?'failed':'completed',answer:failOnAsk?'':'Kept answer',error_code:failOnAsk?'timeout':null});return structuredClone(run);
     }
     throw Error('Unexpected action '+body.action);
   };
@@ -52,7 +54,28 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert($('models-question').disabled);assert($('models-end').hidden);assert(!$('models-end-dialog').open);
   assert(walk($('models-messages')).some(node=>node.textContent==='Kept answer'));
   assert(walk($('models-messages')).some(node=>node.textContent==='从这里新建对话'),'Ended history can still start a branch');
-  $('models-new-chat').listeners.click();$('models-connection').value='model';$('models-question').value='One final question';$('models-max-turns').value='1';
+  const switchModel=walk($('models-messages')).find(node=>node.textContent==='换模型继续');assert(switchModel);
+  const beforeSwitch=calls.length;switchModel.listeners.click();assert.equal(calls.length,beforeSwitch);assert.equal($('models-connection').value,'');
+  assert(!$('models-model-change').hidden);assert($('models-send').disabled);$('models-question').value='Selected model branch';
+  $('models-connection').value='other';$('models-connection').listeners.change();await $('models-question-form').listeners.submit({preventDefault(){}});assert.equal(calls.length,beforeSwitch);
+  $('models-model-change-confirm').checked=true;$('models-model-change-confirm').listeners.change();assert(!$('models-send').disabled);
+  $('models-connection').value='model';$('models-connection').listeners.change();assert(!$('models-model-change-confirm').checked);assert($('models-send').disabled);
+  $('models-connection').value='other';$('models-connection').listeners.change();$('models-model-change-confirm').checked=true;$('models-model-change-confirm').listeners.change();
+  modelConnections[1].version=4;await surface.open();assert(!$('models-model-change-confirm').checked);assert.equal($('models-question').value,'Selected model branch');
+  $('models-model-change-confirm').checked=true;$('models-model-change-confirm').listeners.change();unknownAsk=true;
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  const uncertainSwitch=calls.findLast(call=>call.action==='ask').request;assert.equal(uncertainSwitch.expected_connection_version,4);
+  modelConnections[1].version=5;await surface.open();assert($('models-model-change-confirm').checked);assert($('models-connection').disabled);assert($('models-question').disabled);
+  unknownAsk=false;await $('models-question-form').listeners.submit({preventDefault(){}});
+  const knownRejectedSwitch=calls.findLast(call=>call.action==='ask').request;assert.equal(knownRejectedSwitch.client_request_id,uncertainSwitch.client_request_id);assert.equal(knownRejectedSwitch.expected_connection_version,4);
+  assert(!$('models-model-change-confirm').checked);assert.equal($('models-question').value,'Selected model branch');assert.match($('models-message').textContent,/连接已更新/);
+  await surface.open();$('models-model-change-confirm').checked=true;$('models-model-change-confirm').listeners.change();
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  const switched=calls.findLast(call=>call.action==='ask').request;assert.notEqual(switched.client_request_id,uncertainSwitch.client_request_id);
+  assert.equal(switched.connection_id,'other');assert.equal(switched.confirm_model_change,true);assert.equal(switched.expected_connection_version,5);
+  assert.equal(switched.parent_conversation_id,'conversation');assert.equal(switched.parent_turn,1);assert.equal(switched.purpose,'chat');
+  $('models-new-chat').listeners.click();assert(!$('models-model-change-confirm').checked);assert($('models-model-change').hidden);switchModel.listeners.click();assert($('models-model-change').hidden,'A stale switch button cannot prepare a branch in another view');
+  $('models-connection').value='model';$('models-question').value='One final question';$('models-max-turns').value='1';
   await $('models-question-form').listeners.submit({preventDefault(){}});
   const sent=calls.findLast(call=>call.action==='ask');assert.equal(sent.request.dialogue_limits.max_turns,1);
   assert(!('conversation_id' in sent.request));assert.match($('models-conversation-note').textContent,/问题上限/);assert($('models-send').disabled);
@@ -113,4 +136,4 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   session.epoch++;session.session=null;surface.clear();delayedClose({...summary,ending:{reason:'owner_ended'}});await pending;
   assert.equal($('models-messages').children.length,0);assert(!$('models-end-dialog').open);assert.equal($('models-message').textContent,'');
 }
-console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question/token/cost limits, zero unlimited, confirmed-failure draft retry, expiry draft preservation and stale-login cleanup passed');
+console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question/token/cost limits, zero unlimited, confirmed model-switch branches, confirmed-failure draft retry, expiry draft preservation and stale-login cleanup passed');

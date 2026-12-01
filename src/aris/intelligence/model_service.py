@@ -603,7 +603,7 @@ class ModelWorkspaceService:
             raise DomainError(
                 "MODEL_CONVERSATION_CHANGED", "Choose a completed answer to branch", 409
             )
-        if (
+        if not request.confirm_model_change and (
             source.connection_id != connection.id
             or source.connection_boundary != self.connection_boundary(connection)
         ):
@@ -629,6 +629,7 @@ class ModelWorkspaceService:
             through_turn=request.parent_turn,
             depth=depth,
             history_turns=total + (original_parent.history_turns if original_parent else 0),
+            model_change_confirmed=request.confirm_model_change,
         )
 
     @staticmethod
@@ -662,6 +663,13 @@ class ModelWorkspaceService:
                         )
                     return self.run_view(previous), False
                 connection = self.usable(repo.connection(request.connection_id), owner)
+                if (
+                    request.expected_connection_version is not None
+                    and connection.version != request.expected_connection_version
+                ):
+                    raise DomainError(
+                        "MODEL_CONNECTION_CHANGED", "The selected model connection changed", 409
+                    )
                 now = self.clock()
                 if request.conversation_id is None:
                     limits = request.dialogue_limits
