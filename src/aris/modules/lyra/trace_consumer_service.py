@@ -37,6 +37,7 @@ from aris.modules.lyra.trace_consumer_schemas import (
     consumption_receipt,
     trace_fingerprint,
 )
+from aris.modules.lyra.trace_provenance import TraceProvenance
 from aris.modules.lyra.trace_state import (
     UsageTraceCheckpoint,
     advance_usage_trace,
@@ -388,7 +389,7 @@ class UsageTraceConsumerService:
             with transaction_savepoint(session), session.no_autoflush:
                 repo = UsageTraceRepository(session)
                 repo.lock("operation", str(request.id))
-                prior = repo.get(request.id)
+                prior = repo.progress(request.id)
                 if prior is not None:
                     if prior.request != request or prior.context.actor != context.actor:
                         raise DomainError(
@@ -397,7 +398,11 @@ class UsageTraceConsumerService:
                     current = repo.position(prior.before.configuration)
                     if current.revision < prior.position.revision:
                         raise inconsistent_trace()
-                    return consumption_receipt(prior, duplicate=True)
+                    return (
+                        prior.receipt.model_copy(update={"duplicate": True})
+                        if isinstance(prior, TraceProvenance)
+                        else consumption_receipt(prior, duplicate=True)
+                    )
                 configuration = self._configuration(request.expected_configuration_fingerprint)
                 repo.lock("consumer", configuration.consumer_id)
                 if self._configuration(request.expected_configuration_fingerprint) != configuration:

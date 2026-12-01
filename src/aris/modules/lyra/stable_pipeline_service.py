@@ -44,6 +44,7 @@ from aris.modules.lyra.trace_consumer_schemas import (
     UsageTraceConsumeContext,
 )
 from aris.modules.lyra.trace_consumer_service import UsageTraceConsumerService
+from aris.modules.lyra.trace_provenance import TraceProvenance
 
 
 class _RunSummary(TypedDict):
@@ -171,7 +172,7 @@ class StableRecordingPipelineService:
         result = RecordingPipelineRepository(session).get(id, mode="stable")
         if result is None:
             return None
-        source = UsageTraceRepository(session).get(id)
+        source = UsageTraceRepository(session).progress(id)
         if (
             source is None
             or source.request != result.request.source
@@ -180,7 +181,11 @@ class StableRecordingPipelineService:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Stable pipeline source binding differs", 503
             )
-        runs = self._runs(source)
+        runs = (
+            {run.id: (run, run.state) for run in source.runs}
+            if isinstance(source, TraceProvenance)
+            else self._runs(source)
+        )
         if set(runs) != {value.run_id for value in result.outcomes}:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Stable pipeline dispositions differ", 503)
         for outcome in result.outcomes:

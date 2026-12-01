@@ -182,10 +182,10 @@ def trace_retention_boundaries_in_transaction(
         checkpoint_seq = None
         if prefix is not None:
             tail = prefix.proofs[-1]
-            record = traces.get(tail.request.record_id)
+            record = traces.position_at(tail.request.record_id)
             if record is None or record.fingerprint != tail.request.expected_record_fingerprint:
                 raise DomainError("CONFLICT", "Retention checkpoint has no matching trace", 409)
-            sealed = record.position
+            sealed = record
             if (sealed.configuration, sealed.revision, sealed.after_seq) != (
                 config,
                 tail.revision,

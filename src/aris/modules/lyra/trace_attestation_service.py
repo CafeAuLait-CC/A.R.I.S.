@@ -100,19 +100,20 @@ class TraceAttestationService:
                 raise inconsistent_attestation()
             return None
         previous = TraceAttestationRepository(session).get(before.record_id, by_record=True)
-        parent = UsageTraceRepository(session).get(before.record_id)
+        parent = UsageTraceRepository(session).position_at(before.record_id)
         if previous is None or parent is None:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "The preceding source segment is not attested", 503
             )
         if (
-            parent.position != before
+            parent != before
             or previous.request.expected_record_fingerprint != parent.fingerprint
             or previous.consumer_id != before.configuration.consumer_id
             or previous.configuration_fingerprint != before.configuration.fingerprint
             or previous.revision != before.revision
             or previous.last_seq != before.after_seq
-            or parent.created_at > cutoff
+            or parent.recorded_at is None
+            or parent.recorded_at > cutoff
         ):
             raise DomainError("CONFLICT", "Preceding source attestation binding differs", 409)
         return previous

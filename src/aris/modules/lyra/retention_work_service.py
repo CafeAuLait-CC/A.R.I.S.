@@ -185,16 +185,15 @@ def recording_source_requirements_in_transaction(
                 prefix, build.configuration.trace, build.request.query.start_at
             )
             proof = checkpoint.proofs[-1]
-            tail = UsageTraceRepository(db).get(proof.request.record_id)
+            tail = UsageTraceRepository(db).position_at(proof.request.record_id)
             if (
                 tail is None
                 or tail.fingerprint != proof.request.expected_record_fingerprint
-                or tail.position.configuration != build.configuration.trace
-                or (tail.position.revision, tail.position.after_seq)
-                != (prefix.through_revision, prefix.last_seq)
+                or tail.configuration != build.configuration.trace
+                or (tail.revision, tail.after_seq) != (prefix.through_revision, prefix.last_seq)
             ):
                 raise DomainError("CONFLICT", "Build source checkpoint trace differs", 409)
-            anchor = _earliest_replay_source(tail.position)
+            anchor = _earliest_replay_source(tail)
             if anchor is not None:
                 first = min(first, anchor)
         consider(source.agent_id, source.node_id, first)

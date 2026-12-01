@@ -18,6 +18,8 @@ from aris.modules.lyra.trace_consumer_schemas import (
     UsageTracePosition,
     canonical_trace,
 )
+from aris.modules.lyra.trace_provenance import TraceProvenance
+from aris.modules.lyra.trace_retirement_repo import TraceRetirementRepository
 
 
 def inconsistent_trace() -> DomainError:
@@ -74,7 +76,7 @@ class UsageTraceRepository:
         except (ValueError, TypeError, KeyError, RecursionError):
             raise inconsistent_trace() from None
 
-    def get(self, record_id: UUID) -> StoredTraceConsumption | None:
+    def _row(self, record_id: UUID) -> dict[str, Any] | None:
         row = (
             self.session.execute(
                 select(*UsageTraceRecordRow.__table__.c).where(
@@ -84,7 +86,43 @@ class UsageTraceRepository:
             .mappings()
             .one_or_none()
         )
-        return self._record(dict(row)) if row is not None else None
+        return dict(row) if row is not None else None
+
+    @staticmethod
+    def _retired(row: dict[str, Any]) -> bool:
+        raw = row["canonical_record"]
+        return isinstance(raw, str) and raw.startswith(
+            '{"assessment_scope":"retired_trace_artifact"'
+        )
+
+    def progress(self, record_id: UUID) -> StoredTraceConsumption | TraceProvenance | None:
+        row = self._row(record_id)
+        if row is None:
+            return None
+        if self._retired(row):
+            saved = TraceRetirementRepository(self.session).get(record_id)
+            if saved is None:
+                raise inconsistent_trace()
+            return saved.provenance
+        return self._record(row)
+
+    def position_at(self, record_id: UUID) -> UsageTracePosition | None:
+        progress = self.progress(record_id)
+        return progress.position if progress is not None else None
+
+    def get(self, record_id: UUID) -> StoredTraceConsumption | None:
+        row = self._row(record_id)
+        if row is None:
+            return None
+        if self._retired(row):
+            if TraceRetirementRepository(self.session).get(record_id) is None:
+                raise inconsistent_trace()
+            raise DomainError(
+                "USAGE_EVIDENCE_EXPIRED",
+                "Original trace body expired under its retention policy",
+                410,
+            )
+        return self._record(row)
 
     def position(self, configuration: UsageTraceConfiguration) -> UsageTracePosition:
         cursor = (
@@ -156,7 +194,14 @@ class UsageTraceRepository:
             .mappings()
             .all()
         )
-        return tuple(self._record(dict(row)) for row in rows)
+        result = []
+        for row in rows:
+            if self._retired(dict(row)):
+                # Validate the retained provenance before reporting normal expiry.
+                self.get(UUID(row["id"]))
+                raise inconsistent_trace()
+            result.append(self._record(dict(row)))
+        return tuple(result)
 
     def append(self, record: StoredTraceConsumption) -> None:
         before, after = record.before, record.position

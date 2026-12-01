@@ -22,14 +22,13 @@ def stream_source_floor(
         or proof.consumer_id != configuration.consumer_id
     ):
         raise DomainError("CONFLICT", "Coverage stream source cursor differs", 409)
-    record = UsageTraceRepository(db).get(proof.request.record_id)
+    record = UsageTraceRepository(db).position_at(proof.request.record_id)
     if (
         record is None
         or record.fingerprint != proof.request.expected_record_fingerprint
-        or record.position.configuration != configuration
-        or (record.position.revision, record.position.after_seq)
-        != (cursor.revision, cursor.last_seq)
+        or record.configuration != configuration
+        or (record.revision, record.after_seq) != (cursor.revision, cursor.last_seq)
     ):
         raise DomainError("CONFLICT", "Coverage stream replay boundary differs", 409)
-    anchor = record.after_trace.anchor.reference.seq if record.after_trace is not None else None
+    anchor = record.trace.anchor.reference.seq if record.trace is not None else None
     return min(cursor.last_seq + 1, anchor) if anchor is not None else cursor.last_seq + 1

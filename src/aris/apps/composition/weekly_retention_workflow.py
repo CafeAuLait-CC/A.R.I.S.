@@ -20,6 +20,8 @@ from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, Da
 from aris.modules.lyra.day_detail_service import DayDetailMaintenance
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
 from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMaintenance
+from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
+from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
@@ -46,6 +48,7 @@ class WeeklyRetentionWorkflow:
         keep_complete_detail_weeks: int = 1,
         derivation_artifacts_enabled: bool = False,
         acceptance_artifacts_enabled: bool = False,
+        trace_artifacts_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -99,6 +102,23 @@ class WeeklyRetentionWorkflow:
             work.sessions,
             tuple(self.derivation_artifacts.plans.values()),
             enabled=acceptance_artifacts_enabled,
+            clock=schedules.clock,
+            wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
+        )
+        if trace_artifacts_enabled and not acceptance_artifacts_enabled:
+            raise ValueError("Trace retirement requires completed acceptance retirement")
+        self.trace_artifacts = TraceArtifactMaintenance(
+            work.sessions,
+            tuple(
+                TraceRetentionPlan.model_validate(
+                    {
+                        **self.derivation_artifacts.plans[plan.id].model_dump(),
+                        "trace": plan.configuration.trace,
+                    }
+                )
+                for plan in plans
+            ),
+            enabled=trace_artifacts_enabled,
             clock=schedules.clock,
             wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
         )
