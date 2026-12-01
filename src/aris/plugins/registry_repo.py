@@ -45,6 +45,15 @@ class ReadWorkflowRepository:
     def operation(self, command_id: UUID) -> ReadWorkflowHistoryRow | None:
         return self.db.get(ReadWorkflowHistoryRow, str(command_id))
 
+    def revision(self, plugin_id: str, revision: int) -> ReadWorkflowHistoryRow | None:
+        return self.db.scalar(
+            select(ReadWorkflowHistoryRow).where(
+                ReadWorkflowHistoryRow.namespace == self.namespace,
+                ReadWorkflowHistoryRow.plugin_id == plugin_id,
+                ReadWorkflowHistoryRow.revision == revision,
+            )
+        )
+
     def history(
         self, plugin_id: str, before: int | None, limit: int
     ) -> tuple[ReadWorkflowHistoryRow, ...]:

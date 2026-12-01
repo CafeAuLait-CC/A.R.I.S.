@@ -28,6 +28,7 @@ from aris.plugins.registry_schemas import (
     ReadWorkflowHistory,
     ReadWorkflowManagement,
     RegisteredReadWorkflow,
+    RestoreReadWorkflow,
     SaveReadWorkflow,
     WorkflowHistoryEntry,
     WorkflowHistoryQuery,
@@ -243,7 +244,7 @@ class ReadWorkflowRegistry:
         self,
         db: Session,
         execution: CommandExecution,
-        request: SaveReadWorkflow | ChangeReadWorkflowState,
+        request: SaveReadWorkflow | ChangeReadWorkflowState | RestoreReadWorkflow,
     ) -> RegisteredReadWorkflow:
         self.administrator(db, execution.actor_id)
         if execution.scope != GLOBAL:
@@ -251,12 +252,19 @@ class ReadWorkflowRegistry:
         request = (
             SaveReadWorkflow.model_validate(request.model_dump(mode="json"))
             if isinstance(request, SaveReadWorkflow)
+            else RestoreReadWorkflow.model_validate(request.model_dump(mode="json"))
+            if isinstance(request, RestoreReadWorkflow)
             else ChangeReadWorkflowState.model_validate(request.model_dump(mode="json"))
         )
-        operation = "saved" if isinstance(request, SaveReadWorkflow) else "state_changed"
-        request_fp = sha256((operation + "\x00" + request.model_dump_json()).encode()).hexdigest()
+        saving = isinstance(request, SaveReadWorkflow | RestoreReadWorkflow)
+        operation = "saved" if saving else "state_changed"
+        operation_key = "restored" if isinstance(request, RestoreReadWorkflow) else operation
+        request_fp = sha256(
+            (operation_key + "\x00" + request.model_dump_json()).encode()
+        ).hexdigest()
         repo = ReadWorkflowRepository(db, self.namespace.namespace)
         repo.lock_registry()
+        self.administrator(db, execution.actor_id)
         previous = repo.operation(execution.command_id)
         if previous is not None:
             if (previous.namespace, previous.actor_id, previous.request_fingerprint) != (
@@ -270,7 +278,7 @@ class ReadWorkflowRegistry:
         plugin_id = (
             manifest.plugin_id
             if manifest is not None
-            else cast(ChangeReadWorkflowState, request).plugin_id
+            else cast(ChangeReadWorkflowState | RestoreReadWorkflow, request).plugin_id
         )
         if plugin_id in self.reserved_ids:
             raise DomainError("PERMISSION_DENIED", "Built-in workflows cannot be replaced", 403)
@@ -278,10 +286,31 @@ class ReadWorkflowRegistry:
         old = self.view(row) if row is not None else None
         if request.expected_revision != (old.revision if old else 0):
             raise DomainError("PLUGIN_CHANGED", "Workflow changed; reload before saving", 409)
+        if isinstance(request, RestoreReadWorkflow):
+            source = repo.revision(plugin_id, request.source_revision)
+            if source is None:
+                raise DomainError(
+                    "PLUGIN_CHANGED", "Workflow history is unavailable; reload it", 409
+                )
+            historical = self.historical(source)
+            if historical.fingerprint != request.source_fingerprint:
+                raise DomainError("PLUGIN_CHANGED", "Workflow history differs; reload it", 409)
+            restored = historical.manifest.model_copy(update={"version": request.version})
+            try:
+                manifest = SaveReadWorkflow(
+                    manifest_json=restored.model_dump_json(),
+                    expected_revision=request.expected_revision,
+                    approved_permissions=request.approved_permissions,
+                    enabled=request.enabled,
+                ).manifest
+            except ValueError:
+                raise DomainError(
+                    "VALIDATION_ERROR", "Approve exactly the historical capabilities", 422
+                ) from None
         now = utc(self.clock())
         if old is not None and now < old.updated_at:
             raise inconsistent()
-        if isinstance(request, SaveReadWorkflow):
+        if isinstance(request, SaveReadWorkflow | RestoreReadWorkflow):
             assert manifest is not None
             if set(request.approved_permissions) - WORKFLOW_CAPABILITIES:
                 raise DomainError(
@@ -361,6 +390,14 @@ class ReadWorkflowRegistry:
                     "state": result.state,
                     "manifest_fingerprint": result.fingerprint,
                     "approved_capabilities": list(result.manifest.permissions),
+                    **(
+                        {
+                            "restored_from_revision": request.source_revision,
+                            "restored_from_fingerprint": request.source_fingerprint,
+                        }
+                        if isinstance(request, RestoreReadWorkflow)
+                        else {}
+                    ),
                 },
             )
         )

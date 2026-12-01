@@ -18,9 +18,9 @@ for(const layout of layouts){
   const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null,querySelectorAll:()=>[...elements.entries()].filter(([id])=>id.startsWith('extensions-')).map(([,item])=>item)};
   vm.runInNewContext(layout.workbench,{window,document,TextEncoder,structuredClone});
   const session={epoch:1,session:{workflow_management_available:false,actor:{role:'member'}}};
-  let response={workflows:[],builtins:layout.workflow_manifests,approved_capabilities:['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.reminders.create_preview','nova.reservations.choices','nova.reservations.create_preview']},defer=null;
+  let response={workflows:[],builtins:layout.workflow_manifests,approved_capabilities:['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.reminders.create_preview','nova.reservations.choices','nova.reservations.create_preview']},historyResponse={entries:[],next_before_revision:null},defer=null;
   const calls=[],intents=[];
-  const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);return defer?new Promise(resolve=>{defer=resolve;}):copy(response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
+  const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);return defer?new Promise(resolve=>{defer=resolve;}):copy(args[1].intent==='read_workflow_history'?historyResponse:response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
   surface.open();await settle();assert.equal(calls.length,0,'members do not load administrator configuration');
   session.session.workflow_management_available=true;session.session.actor.role='admin';surface.open();await settle();
   assert.equal(calls.length,1);assert(!$('extensions-builder').hidden);assert($('extensions-json').disabled);
@@ -71,6 +71,21 @@ for(const layout of layouts){
     $('extensions-mode').value='form';$('extensions-mode').listeners.change();assert.equal($('extensions-mode').value,'json');assert.deepEqual(JSON.parse($('extensions-json').value),strict);
     $('extensions-new').listeners.click();$('extensions-kind').value=kind;$('extensions-kind').listeners.change();$('extensions-template').listeners.click();assert.equal($('extensions-kind').value,kind);assert.equal($('extensions-id').value,'plugin.custom.'+kind);
   }
+  const past={manifest:advanced,revision:1,state:'enabled',fingerprint:'a'.repeat(64),updated_at:'2026-12-01T00:00:00Z'};
+  response.workflows=[{...copy(past),manifest:{...copy(advanced),version:'2.9999.9999'},revision:4,fingerprint:'c'.repeat(64)}];
+  historyResponse={entries:[{workflow:past}],next_before_revision:null};
+  surface.open();await settle();$('extensions-list').children[0].listeners.click();$('extensions-history').open=true;$('extensions-history').listeners.toggle();await settle();
+  const restoreButton=$('extensions-history-content').children[0].children.find(item=>item.tagName==='button');
+  const beforeRestore=intents.length,readsBeforeRestore=calls.length;
+  restoreButton.listeners.click();assert.equal(intents.length,beforeRestore+1);assert.equal(calls.length,readsBeforeRestore,'historical review opens locally');
+  const restoration=intents.at(-1);assert.equal(restoration[0],'plugin.restore_read_workflow');
+  assert.equal(restoration[1].version,'3.0.0');assert.equal(restoration[1].source_revision,1);assert.equal(restoration[1].expected_revision,4);assert.equal(restoration[1].source_fingerprint,past.fingerprint);assert.equal(restoration[1].enabled,true);assert.deepEqual(copy(restoration[1].approved_permissions),advanced.permissions);
+  assert(restoration[4].lines.some(line=>line.includes('依赖')));assert(restoration[4].lines.some(line=>line.includes('预算')));assert(restoration[4].lines.some(line=>line.includes('历史记录保留')));
+  response.workflows=[{...copy(past),manifest:{...copy(advanced),version:'3.0.0'},revision:5,state:'disabled',fingerprint:'d'.repeat(64)}];await restoration[4].onSaved();assert($('extensions-current').textContent.includes('修订 5'));
+  response.workflows[0].manifest.version='9999.9999.9999';surface.open();await settle();$('extensions-history').open=true;$('extensions-history').listeners.toggle();await settle();
+  const exhausted=$('extensions-history-content').children[0].children.find(item=>item.tagName==='button'),beforeExhausted=intents.length;exhausted.listeners.click();assert.equal(intents.length,beforeExhausted);assert($('extensions-message').textContent.includes('上限'));
+  surface.clear();session.epoch++;session.session.actor.role='member';restoreButton.listeners.click();assert.equal(intents.length,beforeExhausted,'a stale administrator button cannot restore after sign-out');
+  session.session.actor.role='admin';session.epoch++;
   defer=true;surface.open();await settle();surface.clear();session.epoch++;session.session.actor.role='member';defer(copy(response));await settle();
   assert($('extensions-editor').hidden);assert.equal($('extensions-list').children.length,0);assert.equal($('extensions-name').value,'','late reads cannot restore an old administrator draft');
 }

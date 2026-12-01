@@ -164,7 +164,11 @@ def main(argv: list[str] | None = None) -> int:
                             ),
                             "identity.edit_own_profile",
                             *(
-                                ["plugin.save_read_workflow", "plugin.change_read_workflow_state"]
+                                [
+                                    "plugin.save_read_workflow",
+                                    "plugin.change_read_workflow_state",
+                                    "plugin.restore_read_workflow",
+                                ]
                                 if config.members.workspace_overview
                                 else []
                             ),

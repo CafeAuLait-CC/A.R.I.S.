@@ -21,6 +21,7 @@ from aris.plugins.host import ReadWorkflowHost
 from aris.plugins.registry_models import ReadWorkflowHistoryRow, ReadWorkflowRow
 from aris.plugins.registry_schemas import (
     ChangeReadWorkflowState,
+    RestoreReadWorkflow,
     SaveReadWorkflow,
     WorkflowHistoryQuery,
 )
@@ -86,7 +87,11 @@ def test_launcher_validation_lists_optional_workflow_commands_without_database(m
             "identity.manage_members",
             "identity.edit_own_profile",
             *(
-                ["plugin.save_read_workflow", "plugin.change_read_workflow_state"]
+                [
+                    "plugin.save_read_workflow",
+                    "plugin.change_read_workflow_state",
+                    "plugin.restore_read_workflow",
+                ]
                 if enabled
                 else []
             ),
@@ -368,3 +373,167 @@ def test_postgres_workflow_updates_serialize_and_failed_commands_leave_no_partia
             raise RuntimeError("abort fixture")
     assert service.current(actor, current.manifest.plugin_id) == current
     assert count(manager.sessions, ReadWorkflowHistoryRow) == 2
+    original = (
+        service.history(actor, WorkflowHistoryQuery(plugin_id=current.manifest.plugin_id))
+        .entries[-1]
+        .workflow
+    )
+    restore = RestoreReadWorkflow(
+        plugin_id=current.manifest.plugin_id,
+        expected_revision=2,
+        source_revision=1,
+        source_fingerprint=original.fingerprint,
+        version="2.0.0",
+        approved_permissions=original.manifest.permissions,
+        enabled=True,
+    )
+    barrier = Barrier(2)
+
+    def restore_or_edit(restoring):
+        barrier.wait()
+        try:
+            with manager.sessions.begin() as db:
+                value = service.change(
+                    db,
+                    context(admin),
+                    restore if restoring else request(definition(version="3.0.0"), 2),
+                )
+            return value.revision
+        except DomainError as error:
+            return error.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(restore_or_edit, True), pool.submit(restore_or_edit, False)
+        assert {a.result(timeout=10), b.result(timeout=10)} == {3, "PLUGIN_CHANGED"}
+    assert count(manager.sessions, ReadWorkflowHistoryRow) == 3
+
+
+@pytest.mark.parametrize("portal", [True], indirect=True)
+def test_historical_restore_is_confirmed_version_bound_exact_and_preserves_old_history(
+    portal, monkeypatch
+):
+    from aris.core.audit import AuditEntry
+    from aris.plugins.manifest import ReadWorkflowManifest
+    from aris.plugins.registry_repo import ReadWorkflowRepository
+
+    app, graph, manager, admin = portal
+    service = ReadWorkflowRegistry(
+        manager.sessions, manager.administration.namespace, clock=graph.worker.commands.clock
+    )
+    raw = built_in_manifests()[1].model_dump(mode="json")
+    raw.update(
+        plugin_id="plugin.fixture.restore",
+        name="Historical resource overview",
+        provided_tools=["plugin.fixture.restore.run"],
+        max_calls=6,
+        timeout_seconds=7,
+    )
+    raw["parameters"][0]["default"] = "node-a"
+    raw["steps"][1]["depends_on"] = [raw["steps"][0]["id"]]
+    original = ReadWorkflowManifest.model_validate(raw)
+    updated = original.model_copy(
+        update={"name": "Current resource overview", "version": "2.0.0", "timeout_seconds": 8}
+    )
+    with manager.sessions.begin() as db:
+        first = service.change(db, context(admin), request(original))
+        service.change(db, context(admin), request(updated, 1))
+    restore = RestoreReadWorkflow(
+        plugin_id=original.plugin_id,
+        expected_revision=2,
+        source_revision=1,
+        source_fingerprint=first.fingerprint,
+        version="2.0.1",
+        approved_permissions=original.permissions,
+        enabled=False,
+    )
+    before = {}
+    with manager.sessions() as db:
+        before = {
+            v.command_id: v.canonical_result for v in db.scalars(select(ReadWorkflowHistoryRow))
+        }
+    for changes, code in (
+        ({"source_fingerprint": "0" * 64}, "PLUGIN_CHANGED"),
+        ({"expected_revision": 1}, "PLUGIN_CHANGED"),
+        ({"version": "2.0.0"}, "PLUGIN_CHANGED"),
+        ({"approved_permissions": original.permissions[:1]}, "VALIDATION_ERROR"),
+    ):
+        with pytest.raises(DomainError) as denied, manager.sessions.begin() as db:
+            service.change(db, context(admin), restore.model_copy(update=changes))
+        assert denied.value.code == code
+    with monkeypatch.context() as patch:
+        patch.setattr(ReadWorkflowRepository, "revision", lambda *args: None)
+        with pytest.raises(DomainError) as missing, manager.sessions.begin() as db:
+            service.change(db, context(admin), restore)
+        assert missing.value.code == "PLUGIN_CHANGED"
+    with pytest.raises(DomainError) as corrupt, manager.sessions.begin() as db:
+        history_row = db.scalar(
+            select(ReadWorkflowHistoryRow).where(ReadWorkflowHistoryRow.revision == 1)
+        )
+        history_row.result_fingerprint = "0" * 64
+        service.change(db, context(admin), restore)
+    assert corrupt.value.code == "PLUGIN_UNAVAILABLE"
+    user = register(manager, admin)
+    issue(manager, admin, user)
+    with TestClient(app) as client:
+        login(client)
+        payload = {
+            "command": "plugin.restore_read_workflow",
+            "parameters": restore.model_dump(mode="json"),
+        }
+        submitted = post(client, "/internal/commands", payload, "historical-restore")
+        assert (
+            submitted.status_code == 202
+            and submitted.json()["outcome"]["state"] == "awaiting_confirmation"
+        )
+        assert count(manager.sessions, ReadWorkflowHistoryRow) == 2
+        result = perform(
+            client, graph, payload["command"], payload["parameters"], "historical-restore"
+        )
+        value = result["outcome"]["result"]
+        assert value["revision"] == 3 and value["state"] == "disabled"
+        assert value["manifest"] == original.model_copy(update={"version": "2.0.1"}).model_dump(
+            mode="json"
+        )
+        with manager.sessions() as db:
+            for row in db.scalars(select(ReadWorkflowHistoryRow)):
+                if row.command_id in before:
+                    assert row.canonical_result == before[row.command_id]
+            audits = list(
+                db.scalars(select(AuditEntry).where(AuditEntry.target == original.plugin_id))
+            )
+            assert any(
+                a.changes.get("restored_from_revision") == 1
+                and a.changes.get("restored_from_fingerprint") == first.fingerprint
+                for a in audits
+            )
+        perform(
+            client,
+            graph,
+            "plugin.change_read_workflow_state",
+            ChangeReadWorkflowState(
+                plugin_id=original.plugin_id, expected_revision=3, state="removed"
+            ).model_dump(mode="json"),
+            "restore-remove",
+        )
+        replay = post(client, "/internal/commands", payload, "historical-restore")
+        assert (
+            replay.status_code == 200
+            and replay.json()["outcome"]["command_id"] == result["command_id"]
+            and replay.json()["outcome"]["result"]["revision"] == 3
+        )
+        reinstallation = restore.model_copy(update={"expected_revision": 4, "version": "2.0.2"})
+        result = perform(
+            client,
+            graph,
+            payload["command"],
+            reinstallation.model_dump(mode="json"),
+            "restore-removed",
+        )
+        assert (
+            result["outcome"]["result"]["state"] == "disabled"
+            and result["outcome"]["result"]["revision"] == 5
+        )
+        login(client, MEMBER_TOKEN)
+        denied = post(client, "/internal/commands", payload, "member-history-restore")
+        assert denied.status_code == 403
+    assert count(manager.sessions, ReadWorkflowHistoryRow) == 5

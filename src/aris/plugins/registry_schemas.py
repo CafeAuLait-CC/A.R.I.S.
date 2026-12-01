@@ -44,6 +44,24 @@ class ChangeReadWorkflowState(AccessContract):
     state: WorkflowState
 
 
+class RestoreReadWorkflow(AccessContract):
+    plugin_id: str = Field(pattern=PLUGIN_PATTERN)
+    expected_revision: int = Field(ge=1, strict=True)
+    source_revision: int = Field(ge=1, strict=True)
+    source_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    version: str = Field(pattern=r"^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$")
+    approved_permissions: tuple[str, ...] = Field(min_length=1, max_length=8)
+    enabled: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def bounded_source(self) -> "RestoreReadWorkflow":
+        if self.source_revision > self.expected_revision or len(
+            set(self.approved_permissions)
+        ) != len(self.approved_permissions):
+            raise ValueError("Choose an existing revision and distinct approved capabilities")
+        return self
+
+
 class RegisteredReadWorkflow(AccessContract):
     manifest: ReadWorkflowManifest
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")

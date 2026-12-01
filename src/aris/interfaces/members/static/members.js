@@ -39,9 +39,9 @@
   const maintenanceSuccess=intent=>'维护日历已保存。'+(Number.isInteger(intent.outcome?.result?.affected_reservations) && intent.outcome.result.affected_reservations>0?' 有 '+intent.outcome.result.affected_reservations+' 笔已有预约与维护时段相交，预约保持不变。':'');
   const reportSuccess=command=>command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。';
   const isReportChange=command=>['usage.publish_report_correction','usage.cancel_report_correction'].includes(command);
-  const isWorkflow=command=>['plugin.save_read_workflow','plugin.change_read_workflow_state'].includes(command);
+  const isWorkflow=command=>['plugin.save_read_workflow','plugin.change_read_workflow_state','plugin.restore_read_workflow'].includes(command);
   const isWorkflowBooking=command=>command==='plugin.create_reservation';
-  const workflowSuccess=intent=>intent.command==='plugin.save_read_workflow'?'扩展已保存。':({enabled:'扩展已启用。',disabled:'扩展已停用。',removed:'扩展已移除。'}[intent.parameters.state] || '扩展已保存。');
+  const workflowSuccess=intent=>intent.command==='plugin.restore_read_workflow'?'扩展已恢复为新版本。':intent.command==='plugin.save_read_workflow'?'扩展已保存。':({enabled:'扩展已启用。',disabled:'扩展已停用。',removed:'扩展已移除。'}[intent.parameters.state] || '扩展已保存。');
   const isReminder=command=>Boolean(command && (command.startsWith('reminder.') || command==='plugin.create_reminder' || ['gpu_watch.create_own','gpu_watch.cancel_own'].includes(command)));
   const reminderSuccess=intent=>intent.command==='gpu_watch.create_own'?'GPU 空闲提醒已开启。':intent.command==='gpu_watch.cancel_own'?'GPU 空闲提醒已取消。':intent.command==='reminder.replace_own'?'提醒已更新。':['reminder.create_own','plugin.create_reminder'].includes(intent.command)?(intent.parameters.repeat?'重复提醒已创建。':'提醒已创建。'):(intent.parameters.expected_series_version?'已停止重复提醒。':'提醒已取消。');
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}

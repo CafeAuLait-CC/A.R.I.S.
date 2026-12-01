@@ -47,6 +47,7 @@ async function page(layout,options={}) {
       if(control.changeAdminOwner)parameters.expected_owner_id='different-member';
       if(control.changeHandoff)parameters.token='different-signed-draft';
       if(control.changeWatch)parameters.expires_at='2099-01-01T00:00:00Z';
+      if(control.changeRestoration)parameters.source_fingerprint='e'.repeat(64);
       return response({command_id:'fixture-command',request:{command:control.wrongCommand?'other.command':control.command,scope:control.scope || {type:'global',id:'*'},parameters},outcome:{command_id:'fixture-command',state:control.phase,proof:'f'.repeat(64)}});
     }
     if(path.endsWith('/confirm')){control.confirmed++;assert.equal(JSON.parse(request.body).proof,'f'.repeat(64));control.phase='queued';return response({outcome:{state:'queued'}});}
@@ -75,6 +76,16 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
+  for(const action of ['cancel','save','changed','scope']){
+    const p=await page(layout,{changeRestoration:action==='changed',...(action==='scope'?{scope:{type:'node',id:'node-a'}}:{})});let saved=false;
+    p.hooks.begin('plugin.restore_read_workflow',{plugin_id:'plugin.fixture.status',expected_revision:2,source_revision:1,source_fingerprint:'a'.repeat(64),version:'2.0.1',approved_permissions:['vega.hardware.general'],enabled:false},[],null,{title:'恢复扩展历史版本',lines:['从修订1恢复为新版本2.0.1'],onSaved:()=>{saved=true;}});
+    assert.equal(p.control.submitted,0);assert.equal(p.$('review-title').textContent,'确认扩展变更');
+    p.hooks.operate(action==='cancel'?'withdraw':'confirm');await settle();
+    if(action==='cancel')assert.equal(p.control.submitted,0);
+    else if(['changed','scope'].includes(action)){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);}
+    else{assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert(saved);assert.equal(p.$('review-status').textContent,'扩展已恢复为新版本。');}
+    checks++;
+  }
   for(const action of ['cancel','save','changed','scope']){
     const p=await page(layout,{changeWatch:action==='changed',...(action==='scope'?{scope:{type:'node',id:'node-a'}}:{})});
     let saved=false;

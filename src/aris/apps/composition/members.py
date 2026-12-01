@@ -125,7 +125,11 @@ from aris.modules.vega.usage_span import VegaUsageSpans
 from aris.plugins.booking_handoff_commands import CreateWorkflowBookingCommand
 from aris.plugins.booking_handoffs import WorkflowBookingHandoffs
 from aris.plugins.handoff_commands import CreateWorkflowReminderCommand
-from aris.plugins.registry_commands import ChangeReadWorkflowStateCommand, SaveReadWorkflowCommand
+from aris.plugins.registry_commands import (
+    ChangeReadWorkflowStateCommand,
+    RestoreReadWorkflowCommand,
+    SaveReadWorkflowCommand,
+)
 from aris.plugins.registry_service import ReadWorkflowRegistry
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
 
@@ -469,7 +473,11 @@ def build_member_components(
             sessions, config.namespace, **({"clock": clock} if clock is not None else {})
         )
         definitions.extend(
-            (SaveReadWorkflowCommand(workflows), ChangeReadWorkflowStateCommand(workflows))
+            (
+                SaveReadWorkflowCommand(workflows),
+                ChangeReadWorkflowStateCommand(workflows),
+                RestoreReadWorkflowCommand(workflows),
+            )
         )
     reminders = (
         build_reminders(sessions, config.namespace, config.reminder_user_ids, clock=clock)

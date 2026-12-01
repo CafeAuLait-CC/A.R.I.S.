@@ -15,6 +15,12 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   const call=payload=>request('/internal/members/general',payload,'POST',null,media);
   const permissionText=manifest=>(manifest.permissions || []).map(value=>capabilities[value] || value).join(' · ');
   const stable=value=>JSON.stringify(value,(_,item)=>item && typeof item==='object' && !Array.isArray(item)?Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b))):item);
+  const nextVersion=value=>{
+    if(!/^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$/.test(value))return null;
+    const parts=value.split('.').map(Number);
+    for(let index=2;index>=0;index--){if(parts[index]<9999){parts[index]++;for(let tail=index+1;tail<3;tail++)parts[tail]=0;return parts.join('.');}}
+    return null;
+  };
   const editableDefaults=value=>(value.parameters || []).filter(param=>!['datetime-local','reservation-device'].includes(param.input_type));
   function originalTemplate(kind){
     const value=data?.builtins.find(item=>item.plugin_id===templates[kind]);
@@ -178,6 +184,19 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
       lines:[item.manifest.name+' · '+item.manifest.version,item.manifest.plugin_id,'所需能力：'+permissionText(item.manifest),next==='enabled'?'已登录成员可按本人权限使用。':'停止后续快捷查询；变更记录保留。'],onSaved:()=>saved(item.manifest.plugin_id),
     });
   }
+  function restore(item,source){
+    if(selected!==item || busy || held() || !permitted())return;
+    const version=nextVersion(item.manifest.version),manifest=source.manifest;
+    if(!version){message('当前版本号已达到上限，无法生成新的恢复版本。',true);return;}
+    if(manifest.plugin_id!==item.manifest.plugin_id || !Number.isSafeInteger(source.revision) || source.revision>item.revision || !/^[a-f0-9]{64}$/.test(source.fingerprint) || !Array.isArray(manifest.permissions) || manifest.permissions.some(value=>!data.approved_capabilities.includes(value))){message('历史版本暂时不可用，请重新读取。',true);return;}
+    const enabled=item.state==='enabled';
+    const defaults=manifest.parameters.filter(param=>param.default!==null && param.default!==undefined).map(param=>param.title+'：'+param.default);
+    begin('plugin.restore_read_workflow',{plugin_id:manifest.plugin_id,expected_revision:item.revision,source_revision:source.revision,source_fingerprint:source.fingerprint,version,approved_permissions:manifest.permissions,enabled},new Set(),null,{
+      title:'恢复扩展历史版本',
+      lines:[manifest.name+' · '+manifest.plugin_id,'从修订 '+source.revision+'（版本 '+manifest.version+'）恢复内容；保存为版本 '+version+'、新修订 '+(item.revision+1)+'。','当前版本 '+item.manifest.version+' 及全部历史记录保留。','所需能力：'+permissionText(manifest),'步骤：'+manifest.steps.map(step=>step.id+' · '+(capabilities[step.capability] || step.capability)+(step.depends_on.length?'（依赖 '+step.depends_on.join('、')+'）':'')).join('；'),'默认值：'+(defaults.join('；') || '无')+'。预算：最多 '+manifest.max_calls+' 次调用 / '+manifest.timeout_seconds+' 秒。',enabled?'保存后保持启用；成员仍按本人权限使用。':'保存后保持停用，需要时可再明确启用。'],
+      onSaved:()=>saved(manifest.plugin_id),
+    });
+  }
   async function history(more=false){
     if(!selected || !permitted() || held() || busy)return;
     const item=selected,epoch=session().epoch,token=++historyVersion;
@@ -186,7 +205,14 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     try{
       const result=await call({intent:'read_workflow_history',request:{plugin_id:item.manifest.plugin_id,limit:20,...(more && historyNext?{before_revision:historyNext}:{})}});
       if(token!==historyVersion || epoch!==session().epoch || !permitted() || selected!==item)return;
-      $('extensions-history-content').append(...result.entries.map(entry=>node('p','修订 '+entry.workflow.revision+' · '+entry.workflow.manifest.version+' · '+labels[entry.workflow.state]+' · '+new Date(entry.workflow.updated_at).toLocaleString('zh-CN'),'muted small')));
+      $('extensions-history-content').append(...result.entries.map(entry=>{
+        const source=entry.workflow,card=node('div',undefined,'extension-history-entry');
+        card.append(node('p','修订 '+source.revision+' · '+source.manifest.version+' · '+labels[source.state]+' · '+new Date(source.updated_at).toLocaleString('zh-CN'),'muted small'));
+        if(source.fingerprint!==item.fingerprint || item.state==='removed'){
+          const button=node('button','恢复此版本','quiet');button.type='button';button.addEventListener('click',()=>restore(item,source));card.append(button);
+        }
+        return card;
+      }));
       historyNext=result.next_before_revision;
     }catch(error){if(token===historyVersion && epoch===session().epoch && permitted())message(error.status===403?'当前账号没有扩展管理权限。':'暂时无法读取变更记录。',true);}
     finally{if(token===historyVersion && epoch===session().epoch && permitted())controls();}

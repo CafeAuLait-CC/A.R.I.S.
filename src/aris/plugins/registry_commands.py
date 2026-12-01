@@ -5,7 +5,11 @@ from aris.core.access.schemas import AccessScope, UserPrincipal
 from aris.core.commands.schemas import CommandDefinition, CommandExecution
 from aris.core.commands.service import DatabaseCommand
 from aris.core.contracts import DomainError
-from aris.plugins.registry_schemas import ChangeReadWorkflowState, SaveReadWorkflow
+from aris.plugins.registry_schemas import (
+    ChangeReadWorkflowState,
+    RestoreReadWorkflow,
+    SaveReadWorkflow,
+)
 from aris.plugins.registry_service import GLOBAL, ReadWorkflowRegistry
 
 
@@ -58,4 +62,26 @@ class ChangeReadWorkflowStateCommand(SaveReadWorkflowCommand):
             raise DomainError("PERMISSION_DENIED", "Workflow actor differs", 403)
         return self.service.change(
             session, execution, ChangeReadWorkflowState.model_validate(parameters)
+        ).model_dump(mode="json")
+
+
+class RestoreReadWorkflowCommand(SaveReadWorkflowCommand):
+    definition = CommandDefinition(
+        name="plugin.restore_read_workflow", required_permission="identity.manage"
+    )
+
+    def normalize(self, parameters: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        return RestoreReadWorkflow.model_validate(parameters).model_dump(mode="json")
+
+    def execute(
+        self,
+        session: Session,
+        execution: CommandExecution,
+        principal: UserPrincipal,
+        parameters: dict[str, JsonValue],
+    ) -> dict[str, JsonValue]:
+        if principal.user_id != execution.actor_id:
+            raise DomainError("PERMISSION_DENIED", "Workflow actor differs", 403)
+        return self.service.change(
+            session, execution, RestoreReadWorkflow.model_validate(parameters)
         ).model_dump(mode="json")
