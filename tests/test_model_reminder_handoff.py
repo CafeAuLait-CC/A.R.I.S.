@@ -148,6 +148,39 @@ def test_assistant_reminder_reads_and_confirmation_round_trip(
     )
     assert mine["evidence"][0]["facts"]["reminders"][0]["id"] == preview["parameters"]["id"]
     assert not mine["reminder_suggestions"]
+    original_id = preview["parameters"]["id"]
+    before_edit = work(manager)
+    edit = captured(
+        model_app,
+        headers,
+        connection,
+        {
+            "id": original_id,
+            "due_at": (NOW + timedelta(minutes=20)).isoformat(),
+            "text": "Updated reminder",
+        },
+        "replace",
+        purpose=conversation_purpose,
+    )
+    assert len(edit["reminder_suggestions"]) == 1 and work(manager) == before_edit
+    changed = suggestion(client, headers, edit)
+    assert changed.status_code == 200, changed.text
+    replacement = changed.json()["proposal"]
+    assert replacement["operation"] == "replace" and replacement["write_executed"] is False
+    assert replacement["reminder"]["text"] == parameters["text"]
+    assert replacement["parameters"]["previous"]["id"] == original_id
+    assert replacement["parameters"]["replacement"]["id"] != original_id
+    assert bool(replacement["parameters"]["replacement"].get("repeat")) == recurring
+    assert work(manager) == before_edit
+    perform(
+        client, graph, replacement["command"], replacement["parameters"], "assistant-reminder-edit"
+    )
+    assert suggestion(client, headers, edit).status_code == 409
+    with manager.sessions() as db:
+        assert db.get(ReminderRow, original_id).state == "cancelled"
+        assert db.get(ReminderRow, original_id).body == parameters["text"]
+    preview["parameters"] = replacement["parameters"]["replacement"]
+    assert work(manager)[-3:] == (2, 2, 0)
     cancel = captured(
         model_app,
         headers,
@@ -157,7 +190,7 @@ def test_assistant_reminder_reads_and_confirmation_round_trip(
         purpose=conversation_purpose,
     )
     cancel_preview = suggestion(client, headers, cancel).json()["proposal"]
-    assert cancel_preview["reminder"]["text"] == parameters["text"]
+    assert cancel_preview["reminder"]["text"] == "Updated reminder"
     if recurring:
         assert cancel_preview["parameters"]["expected_series_version"] == 1
         assert cancel_preview["reminder"]["repeat"]["rule"]["frequency"] == "daily"
@@ -171,7 +204,7 @@ def test_assistant_reminder_reads_and_confirmation_round_trip(
     with manager.sessions() as db:
         assert db.get(ReminderRow, preview["parameters"]["id"]).state == "cancelled"
     assert suggestion(client, headers, cancel).status_code == 409
-    assert work(manager)[-3:] == (1, 1, 0)
+    assert work(manager)[-3:] == (2, 2, 0)
     # New commands using an already cancelled creation ID cannot report a new creation.
     replay = post(
         client,
@@ -181,7 +214,7 @@ def test_assistant_reminder_reads_and_confirmation_round_trip(
     )
     confirm(client, replay.json()["outcome"], "fresh-replay-confirm")
     assert graph.worker.run_once().state == "failed"
-    assert work(manager)[-3:] == (1, 1, 0)
+    assert work(manager)[-3:] == (2, 2, 0)
     assert suggestion(client, login(client), cancel).status_code == 404
 
 
@@ -214,6 +247,31 @@ def test_reminder_suggestion_rechecks_permission_time_and_current_state(model_ap
     parameters["id"] = str(uuid4())
     perform(client, graph, "reminder.create_own", parameters, "separate-create")
     cancel = captured(model_app, headers, connection, {"id": parameters["id"]}, "cancel")
+    edit = captured(
+        model_app,
+        headers,
+        connection,
+        {"id": parameters["id"], "text": "Changed only in preview"},
+        "replace",
+    )
+    assert suggestion(client, login(client), edit).status_code == 404
+    headers = login(client, MEMBER_TOKEN)
+    members[-1][0] = NOW + timedelta(minutes=5)
+    assert suggestion(client, headers, edit).json()["error"]["code"] == "MODEL_PROPOSAL_EXPIRED"
+    members[-1][0] = NOW
+    with manager.sessions.begin() as db:
+        db.execute(delete(RoleBinding).where(RoleBinding.user_id == str(owner)))
+    assert suggestion(client, headers, edit).status_code == 403
+    graph.portal.members.administration.apply(
+        AdministrationContext(
+            actor_id=portal[-1], request_id="restore-edit-grant", reason="Fixture"
+        ),
+        AdministrationBatch(
+            changes=(
+                BindRole(user_id=owner, role_name="fixture-reminder", scope=GLOBAL, present=True),
+            )
+        ),
+    )
     perform(
         client,
         graph,
@@ -222,6 +280,7 @@ def test_reminder_suggestion_rechecks_permission_time_and_current_state(model_ap
         "separate-cancel",
     )
     assert suggestion(client, headers, cancel).json()["error"]["code"] == "MODEL_PROPOSAL_CHANGED"
+    assert suggestion(client, headers, edit).json()["error"]["code"] == "MODEL_PROPOSAL_CHANGED"
 
 
 @pytest.mark.parametrize("portal", [CONFIG], indirect=True)
@@ -234,6 +293,8 @@ def test_reminder_fabrication_and_forged_recipient_never_offer_confirmation(mode
         ({**parameters, "owner_id": str(uuid4())}, "create"),
         ({**parameters, "due_at": (NOW + timedelta(seconds=30)).isoformat()}, "create"),
         ({"id": str(uuid4())}, "cancel"),
+        ({"id": str(uuid4()), "text": "Other person's reminder"}, "replace"),
+        ({"id": str(uuid4()), "text": "Forged", "owner_id": str(uuid4())}, "replace"),
     ):
         result = captured(model_app, headers, connection, arguments, operation)
         assert not result["reminder_suggestions"] and result["evidence"][0]["facts"] is None

@@ -12,12 +12,12 @@ from aris.core.contracts import DomainError
 from aris.intelligence.functional import FunctionalReadRuntime, ReadToolCall
 from aris.intelligence.model_schemas import ModelContract
 from aris.intelligence.model_workspace_schemas import ModelRunView
-from aris.modules.reminders.schemas import ReminderPreview
+from aris.modules.reminders.schemas import ReminderPreview, ReplaceReminder
 
 
 class ModelReminderSuggestion(ModelContract):
     evidence_id: UUID
-    operation: Literal["create", "cancel"]
+    operation: Literal["create", "cancel", "replace"]
     expires_at: AwareDatetime
 
 
@@ -35,6 +35,7 @@ def captured_reminders(
         if source.facts is None or source.tool not in {
             "nova.reminders.create_preview",
             "nova.reminders.cancel_preview",
+            "nova.reminders.replace_preview",
         }:
             continue
         try:
@@ -79,6 +80,17 @@ def recheck_reminder(
 
     unexpired()
     arguments = original.parameters.model_dump(mode="json")
+    if suggestion.operation == "replace":
+        assert isinstance(original.parameters, ReplaceReminder)
+        replacement = original.parameters.replacement
+        arguments = {
+            "id": str(original.parameters.previous.id),
+            "replacement_id": str(replacement.id),
+            "due_at": replacement.due_at.isoformat(),
+            "text": replacement.text,
+            "repeat": replacement.repeat.model_dump(mode="json") if replacement.repeat else None,
+            "clear_repeat": replacement.repeat is None,
+        }
     if suggestion.operation == "cancel":
         arguments.pop("expected_version")
         arguments.pop("expected_series_version", None)

@@ -284,6 +284,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览','nova.reminders.mine':'Nova · 本人提醒','nova.reminders.create_preview':'Nova · 新建提醒预览','nova.reminders.cancel_preview':'Nova · 取消提醒预览'};
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
+  sourceTitles['nova.reminders.replace_preview']='Nova · 修改提醒预览';
   function appendSources(node, item) {
     if (item.purpose === 'chat') return;
     const sources = element('details', undefined, 'model-sources');
@@ -308,6 +309,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         if(row.repeat)node.append(element('p',window.ARISReminderRuleText(row.repeat),'muted small'));
       }
       if(!facts.reminders?.length)node.append(element('p','当时没有匹配的本人提醒。','muted small'));
+    } else if(source.tool==='nova.reminders.replace_preview') {
+      for(const [label,reminder] of [['原提醒',facts.reminder],['更新为',facts.parameters.replacement]]){
+        const zone=reminder.repeat?.rule?.timezone || reminder.repeat?.timezone;
+        const time=zone?new Date(reminder.due_at).toLocaleString('zh-CN',{timeZone:zone}):sourceTime(reminder.due_at);
+        node.append(element('p',label+'：'+time+' · '+reminder.text,'reminder-body'));
+        node.append(element('p',reminder.repeat?window.ARISReminderRuleText(reminder.repeat):'仅此一次，不重复。','muted small'));
+      }
+      node.append(element('p','只读取了修改预览，没有保存变更。','muted small'));
     } else if(['nova.reminders.create_preview','nova.reminders.cancel_preview'].includes(source.tool)) {
       const reminder=facts.reminder || facts.parameters,zone=reminder.repeat?.rule?.timezone || reminder.repeat?.timezone;
       const time=zone?new Date(reminder.due_at).toLocaleString('zh-CN',{timeZone:zone}):sourceTime(reminder.due_at);
@@ -351,7 +360,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     for(const suggestion of item.reminder_suggestions || []) {
       if(Date.now()>=new Date(suggestion.expires_at).getTime()){node.append(element('p','该提醒建议已过期，可以重新询问。','muted small'));continue;}
       const repeat=item.evidence?.find(source=>source.id===suggestion.evidence_id)?.facts?.reminder?.repeat;
-      const button=element('button',suggestion.operation==='create'?'核对新建提醒':repeat?'核对停止重复':'核对取消提醒','quiet');button.type='button';button.dataset.modelProposal=suggestion.evidence_id;
+      const button=element('button',suggestion.operation==='replace'?'核对修改提醒':suggestion.operation==='create'?'核对新建提醒':repeat?'核对停止重复':'核对取消提醒','quiet');button.type='button';button.dataset.modelProposal=suggestion.evidence_id;
       button.addEventListener('click',()=>openReminderSuggestion(item.id,suggestion.evidence_id));node.append(button);
     }
     for (const suggestion of item.reservation_suggestions || []) {

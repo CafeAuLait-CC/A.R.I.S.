@@ -6,12 +6,15 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.core.notifications.models import NotificationOutbox
 from aris.modules.reminders.models import ReminderRow
 from aris.modules.reminders.schemas import (
     CancelReminder,
     CreateReminder,
+    PreviewReminderCreation,
+    PreviewReminderReplacement,
     ReminderQuery,
     ReplaceReminder,
 )
@@ -47,6 +50,59 @@ def change(s, request, *, new_id=None, due=None):
             repeat={"frequency": "weekly", "timezone": "UTC"} if request.repeat else None,
         ),
     )
+
+
+def test_replacement_preview_preserves_omitted_rules_and_full_capacity_without_writing(reminders):
+    s = reminders
+    first, second = original(s, True), original(s, True)
+    actor = ExternalCommandActor(subject=s.subject, request_id="fixture-edit-preview")
+    with s.manager.sessions.begin() as db:
+        for index in range(98):
+            s.service.create_in_transaction(
+                db,
+                execution(s),
+                CreateReminder(
+                    id=uuid4(), due_at=s.clock[0] + timedelta(hours=1), text=f"Other {index}"
+                ),
+            )
+    before = count(s, ReminderRow), count(s, NotificationOutbox)
+    query = PreviewReminderReplacement(id=first.id, due_at=s.clock[0] + timedelta(minutes=20))
+    preview = s.service.preview_replacement(actor, query)
+    other = s.service.preview_replacement(actor, query.model_copy(update={"id": second.id}))
+    assert preview.parameters.replacement.id != other.parameters.replacement.id
+    assert preview.parameters.replacement.text == first.text
+    assert preview.parameters.replacement.repeat == first.repeat
+    assert preview.parameters.previous.expected_series_version == 1
+    one_off = s.service.preview_replacement(actor, query.model_copy(update={"clear_repeat": True}))
+    assert one_off.parameters.replacement.repeat is None
+    assert (count(s, ReminderRow), count(s, NotificationOutbox)) == before == (100, 0)
+    with pytest.raises(DomainError) as full:
+        s.service.preview_creation(
+            actor,
+            PreviewReminderCreation(due_at=s.clock[0] + timedelta(minutes=30), text="New one"),
+        )
+    assert full.value.code == "REMINDER_LIMIT"
+    for changed, status in (
+        (PreviewReminderReplacement(id=first.id, text=first.text), 422),
+        (query.model_copy(update={"replacement_id": second.id}), 409),
+        (query.model_copy(update={"due_at": s.clock[0] + timedelta(seconds=30)}), 422),
+    ):
+        with pytest.raises(DomainError) as invalid:
+            s.service.preview_replacement(actor, changed)
+        assert invalid.value.status == status
+    member = actor.model_copy(
+        update={"subject": s.subject.model_copy(update={"external_id": "UMEMBER"})}
+    )
+    with pytest.raises(DomainError) as cross_user:
+        s.service.preview_replacement(member, query)
+    assert cross_user.value.status == 404
+    with s.manager.sessions.begin() as db:
+        saved = s.service.replace_in_transaction(db, execution(s), preview.parameters)
+    assert saved.previous.state == "cancelled" and saved.reminder.repeat.rule == first.repeat
+    assert count(s, ReminderRow) == 101 and count(s, NotificationOutbox) == 0
+    with pytest.raises(DomainError) as stale:
+        s.service.preview_replacement(actor, query)
+    assert stale.value.status == 409
 
 
 @pytest.mark.parametrize("repeated", (False, True))

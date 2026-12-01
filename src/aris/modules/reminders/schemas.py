@@ -59,6 +59,40 @@ class PreviewReminderCancellation(AccessContract):
     id: UUID
 
 
+class PreviewReminderReplacement(AccessContract):
+    id: UUID
+    replacement_id: UUID | None = None
+    due_at: AwareDatetime | None = None
+    text: str | None = Field(default=None, min_length=1, max_length=1000, repr=False)
+    repeat: RecurrenceRule | None = None
+    clear_repeat: bool = Field(default=False, strict=True)
+
+    @field_validator("due_at")
+    @classmethod
+    def utc(cls, value: datetime | None) -> datetime | None:
+        return value.astimezone(UTC) if value is not None else None
+
+    @field_validator("text")
+    @classmethod
+    def readable(cls, value: str | None) -> str | None:
+        return ReminderContent.readable(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def explicit_changes(self) -> "PreviewReminderReplacement":
+        if self.repeat is not None and self.clear_repeat:
+            raise ValueError("Choose a repeat rule or remove repetition")
+        if self.replacement_id == self.id:
+            raise ValueError("A replacement must preserve the original reminder record")
+        if (
+            self.due_at is None
+            and self.text is None
+            and self.repeat is None
+            and not self.clear_repeat
+        ):
+            raise ValueError("Choose a reminder change")
+        return self
+
+
 class CancelReminder(AccessContract):
     id: UUID
     expected_version: int = Field(ge=1, strict=True)
@@ -117,9 +151,9 @@ class ReplacedReminder(AccessContract):
 
 
 class ReminderPreview(AccessContract):
-    operation: Literal["create", "cancel"]
-    command: Literal["reminder.create_own", "reminder.cancel_own"]
-    parameters: CreateReminder | CancelReminder = Field(repr=False)
+    operation: Literal["create", "cancel", "replace"]
+    command: Literal["reminder.create_own", "reminder.cancel_own", "reminder.replace_own"]
+    parameters: CreateReminder | CancelReminder | ReplaceReminder = Field(repr=False)
     reminder: ReminderView | None = None
     generated_at: AwareDatetime
     write_executed: Literal[False] = False
@@ -132,7 +166,7 @@ class ReminderPreview(AccessContract):
                 and isinstance(self.parameters, CreateReminder)
                 and self.reminder is None
             )
-        else:
+        elif self.operation == "cancel":
             valid = (
                 self.command == "reminder.cancel_own"
                 and isinstance(self.parameters, CancelReminder)
@@ -146,6 +180,17 @@ class ReminderPreview(AccessContract):
                     if self.reminder.repeat is not None
                     else None
                 )
+            )
+        else:
+            valid = (
+                self.command == "reminder.replace_own"
+                and isinstance(self.parameters, ReplaceReminder)
+                and self.reminder is not None
+                and self.reminder.state == "scheduled"
+                and self.parameters.previous.id == self.reminder.id
+                and self.parameters.previous.expected_version == self.reminder.version
+                and self.parameters.previous.expected_series_version
+                == (self.reminder.repeat.series_version if self.reminder.repeat else None)
             )
         if not valid:
             raise ValueError("Reminder preview differs from its operation")

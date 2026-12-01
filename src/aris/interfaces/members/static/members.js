@@ -1127,6 +1127,12 @@
     });
   }
   function reviewModelReminder(value) {
+    if(value.operation==='replace') {
+      const previous=value.reminder,replacement=value.parameters.replacement;
+      const describe=row=>{const repeat=row.repeat,zone=repeat?.rule?.timezone || repeat?.timezone || state.session.actor.timezone;return [row.text,new Date(row.due_at).toLocaleString('zh-CN',{timeZone:zone})+' · '+zone,repeat?window.ARISReminderRuleText(repeat):'仅此一次，不重复。'];};
+      const lines=['原提醒：',...describe(previous),'更新为：',...describe(replacement),previous.repeat?'本组之后的重复提醒将被以上安排替代，已发送记录保留。':'原待发提醒将被以上安排替代，旧记录保留。'];
+      begin(value.command,value.parameters,[],null,{title:'确认修改提醒',scope:{type:'global',id:'*'},lines,onSaved:()=>reminders.refresh()});return;
+    }
     const reminder=value.reminder || value.parameters,repeat=reminder.repeat,zone=repeat?.rule?.timezone || repeat?.timezone || state.session.actor.timezone;
     const time=new Date(reminder.due_at).toLocaleString('zh-CN',{timeZone:zone});
     const lines=[reminder.text,time+' · '+zone];if(repeat)lines.push(window.ARISReminderRuleText(repeat));lines.push(value.operation==='create'?'到期后由 Slack bot 私信本人。':repeat?'停止本组之后的重复提醒。':'取消后不会发送这条提醒。');

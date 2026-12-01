@@ -41,6 +41,7 @@ from aris.modules.reminders.schemas import (
     CreateReminder,
     PreviewReminderCancellation,
     PreviewReminderCreation,
+    PreviewReminderReplacement,
     RecurrenceView,
     ReminderPage,
     ReminderPreview,
@@ -203,10 +204,15 @@ class ReminderService:
     ) -> ReminderPreview:
         return self._preview(actor, query)
 
+    def preview_replacement(
+        self, actor: ExternalCommandActor, query: PreviewReminderReplacement
+    ) -> ReminderPreview:
+        return self._preview(actor, query)
+
     def _preview(
         self,
         actor: ExternalCommandActor,
-        query: PreviewReminderCreation | PreviewReminderCancellation,
+        query: PreviewReminderCreation | PreviewReminderCancellation | PreviewReminderReplacement,
     ) -> ReminderPreview:
         actor = ExternalCommandActor.model_validate(actor.model_dump(mode="json"))
         try:
@@ -215,6 +221,44 @@ class ReminderService:
                 owner = self.actor(db, actor.subject)
                 repo = ReminderRepository(db)
                 now = utc(self.clock())
+                previous = None
+                if isinstance(query, PreviewReminderReplacement):
+                    change = PreviewReminderReplacement.model_validate(
+                        query.model_dump(mode="json")
+                    )
+                    row = repo.get(change.id)
+                    if (
+                        row is None
+                        or row.owner_id != str(owner)
+                        or row.namespace != self.namespace.namespace
+                    ):
+                        raise DomainError("NOT_FOUND", "Reminder was not found", 404)
+                    previous = self.describe(db, row)
+                    if previous.state != "scheduled":
+                        raise DomainError(
+                            "CONFLICT", "This reminder has changed or delivery has started", 409
+                        )
+                    rule = previous.repeat.rule if previous.repeat is not None else None
+                    repeat = None if change.clear_repeat else change.repeat or rule
+                    try:
+                        query = PreviewReminderCreation(
+                            id=change.replacement_id,
+                            due_at=change.due_at or previous.due_at,
+                            text=change.text if change.text is not None else previous.text,
+                            repeat=repeat,
+                        )
+                    except ValueError:
+                        raise DomainError(
+                            "REMINDER_TIME_INVALID",
+                            "Choose a valid replacement time and repeat rule",
+                            422,
+                        ) from None
+                    if (query.due_at, query.text, query.repeat) == (
+                        previous.due_at,
+                        previous.text,
+                        rule,
+                    ):
+                        raise DomainError("VALIDATION_ERROR", "Choose a reminder change", 422)
                 if isinstance(query, PreviewReminderCreation):
                     query = PreviewReminderCreation.model_validate(query.model_dump(mode="json"))
                     if (
@@ -232,6 +276,8 @@ class ReminderService:
                         sort_keys=True,
                         ensure_ascii=False,
                     )
+                    if previous is not None:
+                        encoded = str(previous.id) + "/" + str(previous.version) + "/" + encoded
                     id = query.id or uuid5(
                         NAMESPACE_URL,
                         "aris.reminder.preview/"
@@ -246,20 +292,41 @@ class ReminderService:
                         if old.owner_id != str(owner) or old.namespace != self.namespace.namespace:
                             raise DomainError("NOT_FOUND", "Reminder was not found", 404)
                         raise DomainError("CONFLICT", "This reminder has already been saved", 409)
-                    if repo.scheduled_count(owner, self.namespace.namespace) >= 100:
+                    if repo.scheduled_count(owner, self.namespace.namespace) >= (
+                        101 if previous is not None else 100
+                    ):
                         raise DomainError(
                             "REMINDER_LIMIT",
                             "You already have one hundred scheduled reminders",
                             409,
                         )
-                    result = ReminderPreview(
-                        operation="create",
-                        command="reminder.create_own",
-                        parameters=CreateReminder(
-                            id=id, due_at=query.due_at, text=query.text, repeat=query.repeat
-                        ),
-                        generated_at=now,
+                    created = CreateReminder(
+                        id=id, due_at=query.due_at, text=query.text, repeat=query.repeat
                     )
+                    if previous is None:
+                        result = ReminderPreview(
+                            operation="create",
+                            command="reminder.create_own",
+                            parameters=created,
+                            generated_at=now,
+                        )
+                    else:
+                        result = ReminderPreview(
+                            operation="replace",
+                            command="reminder.replace_own",
+                            parameters=ReplaceReminder(
+                                previous=CancelReminder(
+                                    id=previous.id,
+                                    expected_version=previous.version,
+                                    expected_series_version=(
+                                        previous.repeat.series_version if previous.repeat else None
+                                    ),
+                                ),
+                                replacement=created,
+                            ),
+                            reminder=previous,
+                            generated_at=now,
+                        )
                 else:
                     query = PreviewReminderCancellation.model_validate(
                         query.model_dump(mode="json")

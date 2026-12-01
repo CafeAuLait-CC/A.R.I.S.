@@ -35,6 +35,7 @@ from aris.modules.nova.reservation_schemas import (
 from aris.modules.reminders.schemas import (
     PreviewReminderCancellation,
     PreviewReminderCreation,
+    PreviewReminderReplacement,
     ReminderPage,
     ReminderPreview,
     ReminderQuery,
@@ -281,6 +282,12 @@ def build_functional_reads(
                     PreviewReminderCancellation,
                     ReminderPreview,
                     reminders.preview_cancellation,
+                ),
+                bind_read_tool(
+                    "nova.reminders.replace_preview",
+                    PreviewReminderReplacement,
+                    ReminderPreview,
+                    reminders.preview_replacement,
                 ),
             )
         )
