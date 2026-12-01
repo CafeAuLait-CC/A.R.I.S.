@@ -33,6 +33,13 @@ from aris.interfaces.slack.direct_contracts import (
     DirectMessage,
 )
 from aris.interfaces.slack.direct_runtime import DirectRuntime
+from aris.interfaces.slack.direct_settings import (
+    SETTINGS_CALLBACK,
+    ChangeDirectSettings,
+    DirectSettingsMetadata,
+    settings_saved,
+    settings_view,
+)
 from aris.interfaces.slack.schemas import Interaction, SlackReply, SlashCommand
 
 _LOG = logging.getLogger(__name__)
@@ -166,6 +173,20 @@ class SlackAssistant:
 
     def command(self, command: SlashCommand, request_id: str, received: float) -> SlackReply:
         actor = self.actor(command.team_id, command.user_id, request_id)
+        parts = command.text.split(maxsplit=1)
+        settings = parts[:1] == ["settings"]
+        if settings and (
+            self.direct is None
+            or command.channel_id is None
+            or not command.channel_id.startswith("D")
+            or len(parts) != 1
+        ):
+            return SlackReply(
+                {
+                    "response_type": "ephemeral",
+                    "text": "Use /gpu settings in your direct chat with Aris.",
+                }
+            )
         workspace = self.service.workspace(actor)
         connections = tuple(
             item for item in workspace.connections if item.enabled and (item.owned or item.shared)
@@ -181,9 +202,15 @@ class SlackAssistant:
         if command.trigger_id is None:
             raise DomainError("VALIDATION_ERROR", "A Slack modal trigger is required", 422)
         trigger = command.trigger_id.get_secret_value()
-        parts = command.text.split(maxsplit=1)
         purpose: ConversationPurpose = "chat" if parts[0] == "chat" else "resources"
-        view = form_view(connections, purpose, prompt=parts[1] if len(parts) > 1 else "")
+        if settings:
+            assert self.direct is not None and command.channel_id is not None
+            state = self.direct.service.settings(
+                command.team_id, command.user_id, command.channel_id
+            )
+            view = settings_view(state, connections)
+        else:
+            view = form_view(connections, purpose, prompt=parts[1] if len(parts) > 1 else "")
 
         def open_form() -> None:
             if time.monotonic() - received >= 2.5:
@@ -196,7 +223,9 @@ class SlackAssistant:
         return SlackReply(
             {
                 "response_type": "ephemeral",
-                "text": "Choose a model and send your question in the assistant window.",
+                "text": "Opening chat settings."
+                if settings
+                else "Choose a model and send your question in the assistant window.",
             },
             after_ack=open_form,
         )
@@ -210,6 +239,8 @@ class SlackAssistant:
         view = payload.get("view")
         if not isinstance(view, dict):
             raise DomainError("VALIDATION_ERROR", "Assistant view is missing", 422)
+        if interaction.type == "view_submission" and view.get("callback_id") == SETTINGS_CALLBACK:
+            return self._save_direct_settings(interaction, view)
         try:
             if interaction.type == "block_actions":
                 actions = [
@@ -303,6 +334,48 @@ class SlackAssistant:
                     }
                 )
             raise DomainError("VALIDATION_ERROR", "Invalid assistant form", 422) from None
+
+    def _save_direct_settings(self, interaction: Interaction, view: dict[str, Any]) -> SlackReply:
+        try:
+            if self.direct is None:
+                raise ValueError("direct settings are unavailable")
+            metadata = DirectSettingsMetadata.model_validate_json(view.get("private_metadata", ""))
+            values = view["state"]["values"]
+            selected = values.get("fresh", {}).get("fresh", {}).get("selected_options", [])
+            if selected is None:
+                selected = []
+            if (
+                not isinstance(selected, list)
+                or len(selected) > 1
+                or any(
+                    not isinstance(item, dict) or item.get("value") != "new" for item in selected
+                )
+            ):
+                raise ValueError("invalid conversation choice")
+            request = ChangeDirectSettings(
+                **metadata.model_dump(),
+                connection_id=values["connection"]["connection"]["selected_option"]["value"],
+                purpose=values["purpose"]["purpose"]["selected_option"]["value"],
+                new_conversation=bool(selected),
+            )
+            self.direct.service.change_settings(interaction.team.id, interaction.user.id, request)
+            return SlackReply(
+                {"response_action": "update", "view": settings_saved()}, after_ack=self.direct.wake
+            )
+        except DomainError as error:
+            text = {
+                "MODEL_BUSY": "Wait for your current answer, then save again.",
+                "CONFLICT": "Chat settings changed. Close this window and use /gpu settings again.",
+                "MODEL_CONNECTION_UNAVAILABLE": (
+                    "Choose an available model, or reconnect in the portal."
+                ),
+            }.get(
+                error.code,
+                "These settings are unavailable. Open /gpu settings in your own direct chat.",
+            )
+        except (ValidationError, ValueError, KeyError, TypeError, AttributeError):
+            text = "Check your model and conversation purpose, then try again."
+        return SlackReply({"response_action": "errors", "errors": {"connection": text}})
 
     def _result(self, actor: ExternalCommandActor, run: ModelRunView) -> dict[str, Any]:
         can_continue = False

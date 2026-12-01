@@ -73,6 +73,19 @@ class DirectRepository:
             or 0
         )
 
+    def working(self, binding: str) -> bool:
+        return (
+            self.session.scalar(
+                select(DirectInput.id)
+                .where(
+                    DirectInput.binding_id == binding,
+                    DirectInput.state.in_(("queued", "prepared")),
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
     def next_input(self) -> DirectInput | None:
         return self.session.scalar(
             select(DirectInput)

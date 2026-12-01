@@ -450,11 +450,12 @@ def test_signed_ingress_ack_is_fast_and_native_relay_preserves_original_signatur
     s = state(m)
     s.check_ack = True
     s.ack = False
+    settings_views = []
     _, graph, _, _ = portal
     gateway = SlackAssistant(
         m.service,
         s.executor,
-        SimpleNamespace(),
+        SimpleNamespace(open_modal=lambda trigger, view: settings_views.append(view)),
         team_id="TDEMO",
         user_ids=tuple(s.service.users),
         portal_url=s.service.portal_url,
@@ -590,4 +591,49 @@ def test_signed_ingress_ack_is_fast_and_native_relay_preserves_original_signatur
             )
             wait_posts(2)
             assert "general conversation started" in s.posts[-1]["text"] and len(s.calls) == 1
+            raw = urlencode(
+                {
+                    "team_id": "TDEMO",
+                    "user_id": "UMEMBER",
+                    "command": "/gpu",
+                    "text": "settings",
+                    "channel_id": "DFIXTURE",
+                    "trigger_id": "fixture-settings",
+                }
+            ).encode()
+            result = public.post(
+                "/slack/commands",
+                content=raw,
+                headers=signed(raw, "application/x-www-form-urlencoded"),
+            )
+            assert result.status_code == 200 and forwarded[-1] == raw
+            view = settings_views[-1]
+            assert view["callback_id"] == "aris.direct.settings" and len(s.calls) == 1
+            payload = {
+                "type": "view_submission",
+                "team": {"id": "TDEMO"},
+                "user": {"id": "UMEMBER"},
+                "view": {
+                    **view,
+                    "state": {
+                        "values": {
+                            "connection": {
+                                "connection": {"selected_option": {"value": str(m.connection.id)}}
+                            },
+                            "purpose": {"purpose": {"selected_option": {"value": "chat"}}},
+                            "fresh": {"fresh": {"selected_options": None}},
+                        }
+                    },
+                },
+            }
+            raw = urlencode({"payload": json.dumps(payload)}).encode()
+            for _ in range(2):
+                result = public.post(
+                    "/slack/events",
+                    content=raw,
+                    headers=signed(raw, "application/x-www-form-urlencoded"),
+                )
+                assert result.status_code == 200 and result.json()["response_action"] == "update"
+                assert "Settings saved" in result.json()["view"]["blocks"][0]["text"]["text"]
+            assert len(s.calls) == 1 and len(s.posts) == 2
     asyncio.run(s.client.aclose())
