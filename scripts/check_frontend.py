@@ -8,6 +8,7 @@ from pathlib import Path
 from aris.interfaces.members.assets import script_dependencies
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
 from aris.interfaces.workbench import page_shell
+from aris.plugins.builtins import built_in_manifests
 
 ROOT = Path(__file__).resolve().parents[1]
 local_node = ROOT / ".local/bin/node"
@@ -39,6 +40,7 @@ layouts = [
         "html": layout.render(page_shell((assets / "index.html").read_text())),
         "workbench": layout.render(script_dependencies()),
         "source": layout.render((assets / "members.js").read_text()),
+        "workflow_manifests": [value.model_dump(mode="json") for value in built_in_manifests()],
         "account": layout.account,
         "commands": layout.commands,
         "cancel": layout.cancel,
