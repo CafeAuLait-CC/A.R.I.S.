@@ -10,6 +10,7 @@ from pydantic import AwareDatetime, Field, JsonValue, TypeAdapter, ValidationErr
 from aris.core.access.sessions import LoginSessionService
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
+from aris.intelligence.dialogue_lifecycle import CloseModelConversation
 from aris.intelligence.model_executor import ModelExecutor
 from aris.intelligence.model_schemas import ModelContract
 from aris.intelligence.model_service import ModelWorkspaceService
@@ -69,6 +70,11 @@ class RenameConversation(ModelContract):
     request: RenameModelConversation
 
 
+class CloseConversation(ModelContract):
+    action: Literal["close_conversation"]
+    request: CloseModelConversation
+
+
 class ReadConversation(ModelContract):
     action: Literal["conversation"]
     conversation_id: UUID
@@ -113,6 +119,7 @@ type ModelInput = Annotated[
     | Ask
     | ReadRun
     | ReadConversations
+    | CloseConversation
     | ReadConversation
     | RenameConversation
     | ReadReservationSuggestion
@@ -218,6 +225,8 @@ class ModelPortal:
             )
         elif isinstance(query, RenameConversation):
             result = await asyncio.to_thread(self.service.rename_conversation, actor, query.request)
+        elif isinstance(query, CloseConversation):
+            result = await asyncio.to_thread(self.service.close_conversation, actor, query.request)
         elif isinstance(query, ReadConversation):
             result = await asyncio.to_thread(
                 self.service.read_conversation,

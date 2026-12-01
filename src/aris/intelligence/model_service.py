@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4, uuid5
 
 from pydantic import SecretStr
@@ -23,6 +23,11 @@ from aris.intelligence.chatgpt_local import ChatGPTLocal
 from aris.intelligence.chatgpt_schemas import PersonalChatGPTView
 from aris.intelligence.conversation_context import context_history
 from aris.intelligence.credential_vault import PrivateModelVault
+from aris.intelligence.dialogue_lifecycle import (
+    CloseModelConversation,
+    ending,
+    saved_limits,
+)
 from aris.intelligence.model_evidence import (
     ConversationPurpose,
     ModelParentReference,
@@ -364,14 +369,16 @@ class ModelWorkspaceService:
             }
         )
 
-    @staticmethod
-    def conversation_view(row: ModelConversationRow) -> ModelConversationSummary:
+    def conversation_view(self, row: ModelConversationRow) -> ModelConversationSummary:
+        limits = saved_limits(row.dialogue_limits)
         return ModelConversationSummary(
             id=row.id,
             connection_id=row.connection_id,
             title=row.title,
             version=row.version,
             updated_at=utc(row.updated_at),
+            limits=limits,
+            ending=ending(limits, row.version, row.closed_at, row.closed_reason, self.clock()),
         )
 
     @staticmethod
@@ -457,23 +464,61 @@ class ModelWorkspaceService:
                 raise DomainError("NOT_FOUND", "Conversation was not found", 404)
             rows = repo.conversation_runs(owner, identifier, before_turn)
             connection = repo.connection(UUID(row.connection_id))
-            can_continue = False
+            summary = self.conversation_view(row)
+            same_connection = False
             try:
                 current = self.usable(connection, owner)
-                can_continue = (
-                    self.connection_boundary(current) == row.connection_boundary
-                    and row.version < 2000
-                )
+                same_connection = self.connection_boundary(current) == row.connection_boundary
             except DomainError:
                 pass
             return ModelConversationView(
-                conversation=self.conversation_view(row),
+                conversation=summary,
                 runs=tuple(self.run_view(run) for run in reversed(rows[:4])),
                 before_turn=rows[3].turn_index if len(rows) > 4 else None,
-                can_continue=can_continue,
+                can_continue=same_connection and summary.ending is None,
+                can_restart=same_connection if summary.ending is not None else None,
                 purpose=self.conversation_purpose(repo, owner, identifier),
                 parent=self.conversation_parent(repo, owner, identifier),
             )
+
+    def close_conversation(
+        self, actor: ExternalCommandActor, request: CloseModelConversation
+    ) -> ModelConversationSummary:
+        request = CloseModelConversation.model_validate(request.model_dump())
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            repo = ModelRepository(db, self.namespace)
+            row = repo.conversation(owner, request.conversation_id, lock=True)
+            if row is None:
+                raise DomainError("NOT_FOUND", "Conversation was not found", 404)
+            if row.version != request.expected_version:
+                raise DomainError(
+                    "MODEL_CONVERSATION_CHANGED", "Reload this conversation before ending it", 409
+                )
+            current = repo.active_run(owner)
+            if current is not None and current.conversation_id == row.id:
+                raise DomainError("MODEL_BUSY", "Stop the current answer before ending it", 409)
+            view = self.conversation_view(row)
+            if view.ending is not None:
+                return view
+            now = utc(self.clock())
+            if now < utc(row.updated_at):
+                raise DomainError("MODEL_CONVERSATION_UNAVAILABLE", "Dialogue clock differs", 503)
+            row.closed_at, row.closed_reason, row.updated_at = now, "owner_ended", now
+            db.add(
+                AuditEntry(
+                    id=str(uuid4()),
+                    actor=str(owner),
+                    action="model.conversation_ended",
+                    target=row.id,
+                    request_id=actor.request_id,
+                    recorded_at=now,
+                    changes={"version": row.version, "reason": "owner_ended"},
+                )
+            )
+            db.flush()
+            return self.conversation_view(row)
 
     @staticmethod
     def conversation_purpose(
@@ -569,6 +614,21 @@ class ModelWorkspaceService:
                 connection = self.usable(repo.connection(request.connection_id), owner)
                 now = self.clock()
                 if request.conversation_id is None:
+                    limits = request.dialogue_limits
+                    if (
+                        limits is not None
+                        and limits.accept_until is not None
+                        and not (
+                            now + timedelta(minutes=1)
+                            <= limits.accept_until
+                            <= now + timedelta(days=30)
+                        )
+                    ):
+                        raise DomainError(
+                            "VALIDATION_ERROR",
+                            "Choose a dialogue deadline one minute to thirty days from now",
+                            422,
+                        )
                     parent = None
                     purpose = request.purpose or "resources"
                     if request.parent_conversation_id is not None:
@@ -584,6 +644,7 @@ class ModelWorkspaceService:
                         version=1,
                         created_at=now,
                         updated_at=now,
+                        dialogue_limits=limits.model_dump_json() if limits is not None else None,
                     )
                     db.add(conversation)
                     db.flush()
@@ -592,6 +653,12 @@ class ModelWorkspaceService:
                     if existing is None:
                         raise DomainError("NOT_FOUND", "Conversation was not found", 404)
                     conversation = existing
+                    if self.conversation_view(conversation).ending is not None:
+                        raise DomainError(
+                            "MODEL_CONVERSATION_ENDED",
+                            "This dialogue has ended; start another",
+                            409,
+                        )
                     purpose = self.conversation_purpose(repo, owner, request.conversation_id)
                     parent = self.conversation_parent(repo, owner, request.conversation_id)
                     if request.purpose is not None and request.purpose != purpose:

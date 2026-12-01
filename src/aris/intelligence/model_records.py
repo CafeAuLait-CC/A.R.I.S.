@@ -56,6 +56,17 @@ class ModelConversationRow(Base):
             "length(title)>0 AND length(title)<=96", name="ck_model_conversation_title"
         ),
         CheckConstraint("length(connection_boundary)=64", name="ck_model_conversation_boundary"),
+        CheckConstraint(
+            "dialogue_limits IS NULL OR "
+            "(length(dialogue_limits)>0 AND length(dialogue_limits)<=512)",
+            name="ck_model_dialogue_limits",
+        ),
+        CheckConstraint(
+            "(closed_at IS NULL AND closed_reason IS NULL) OR "
+            "(closed_at IS NOT NULL AND closed_reason IS NOT NULL "
+            "AND closed_reason='owner_ended' AND closed_at>=created_at)",
+            name="ck_model_dialogue_closed",
+        ),
         Index("ix_model_conversations_owner_time", "owner_id", "updated_at", "id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -68,6 +79,9 @@ class ModelConversationRow(Base):
     version: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    dialogue_limits: Mapped[str | None] = mapped_column(Text, nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class ModelRunRow(Base):

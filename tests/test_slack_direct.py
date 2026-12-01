@@ -21,6 +21,7 @@ from aris.apps.api.main import create_app
 from aris.core.access.models import User
 from aris.core.contracts import DomainError
 from aris.core.db import SCHEMA_REVISION
+from aris.intelligence.dialogue_lifecycle import CloseModelConversation
 from aris.intelligence.functional import FunctionalReadRuntime
 from aris.intelligence.model_executor import ModelExecutor
 from aris.intelligence.model_records import ModelRunRow
@@ -182,6 +183,64 @@ def test_direct_conversation_replays_only_own_text_and_controls_start_new_contex
         assert binding(s, "42.000001").conversation_id != binding(s).conversation_id
         with s.m.manager.sessions() as db:
             assert db.scalar(select(func.count()).select_from(ModelRunRow)) == 4
+
+    asyncio.run(exercise(models, run))
+
+
+def test_portal_ended_direct_dialogue_starts_fresh_for_next_message_without_replaying_text(models):
+    async def run(s):
+        receive(s, 1, "Old private marker")
+        await drain(s)
+        original = binding(s)
+        original_view = models.service.read_conversation(
+            models.member_actor, UUID(original.conversation_id)
+        )
+        models.service.close_conversation(
+            models.member_actor,
+            CloseModelConversation(
+                conversation_id=UUID(original.conversation_id), expected_version=1
+            ),
+        )
+        receive(s, 2, "A fresh question")
+        await drain(s)
+        current = binding(s)
+        assert current.conversation_id != original.conversation_id
+        assert (
+            current.connection_id == original.connection_id and current.purpose == original.purpose
+        )
+        assert current.version == original.version + 1
+        assert len(s.calls) == len(s.posts) == 2 and len(s.posts[-1]["blocks"]) == 1
+        assert not any(
+            message.get("content") == "Old private marker" for message in s.calls[-1]["messages"]
+        )
+        assert not receive(s, 2, "A fresh question")
+        await drain(s)
+        assert len(s.calls) == 2
+        retained = models.service.read_conversation(
+            models.member_actor, UUID(original.conversation_id)
+        )
+        assert retained.runs == original_view.runs and not retained.can_continue
+        models.service.close_conversation(
+            models.member_actor,
+            CloseModelConversation(
+                conversation_id=UUID(current.conversation_id), expected_version=1
+            ),
+        )
+        models.service.save_connection(
+            models.actor,
+            models.request.model_copy(
+                update={
+                    "expected_version": 1,
+                    "configuration": models.request.configuration.model_copy(
+                        update={"model": "different-model"}
+                    ),
+                }
+            ),
+        )
+        receive(s, 3, "Do not silently switch this model")
+        await drain(s)
+        assert len(s.calls) == 2
+        assert binding(s).conversation_id == current.conversation_id
 
     asyncio.run(exercise(models, run))
 

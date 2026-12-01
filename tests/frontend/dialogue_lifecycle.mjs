@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {randomUUID} from 'node:crypto';
+
+class Element {
+  constructor(tag='div'){this.tagName=tag;this.children=[];this.listeners={};this.dataset={};this.value='';this.hidden=false;this.disabled=false;this.textContent='';this.classList={toggle(){}};}
+  append(...nodes){this.children.push(...nodes);}
+  replaceChildren(...nodes){this.children=nodes;}
+  addEventListener(name,callback){this.listeners[name]=callback;}
+  focus(){}
+  showModal(){this.open=true;}
+  close(){this.open=false;}
+}
+const settle=async()=>{for(let i=0;i<5;i++)await new Promise(setImmediate);};
+const walk=node=>node.children.flatMap(child=>child instanceof Element?[child,...walk(child)]:[]);
+for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
+  const elements=new Map([...layout.html.matchAll(/\bid="([^"]+)"/g)].map(v=>[v[1],new Element()]));
+  const $=id=>elements.get(id),window={},document={getElementById:()=>null,createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text}),querySelectorAll:()=>[]};
+  const Option=function(text,value){const node=new Element('option');node.textContent=text;node.value=value;return node;};
+  vm.runInNewContext(layout.workbench,{window,document,Date,Intl,Option,setTimeout,clearTimeout,crypto:{randomUUID}});
+  window.ARISModelUsage=()=>({clear(){},configure(){},refresh:async()=>{}});
+  window.ARISChatGPT=()=>({clear(){},render(){},present(){},leave(){}});
+  const session={epoch:1,session:{actor:{user_id:'owner',timezone:'UTC'}}},calls=[];
+  let summary={id:'conversation',title:'Saved dialogue',connection_id:'model',version:1,updated_at:new Date().toISOString()},canContinue=true;
+  const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',state:'completed',purpose:'chat',created_at:summary.updated_at};
+  let delayedClose=null,expireOnAsk=false;
+  const request=async(path,body)=>{
+    calls.push(body);
+    if(body.action==='connections')return {connections:[{id:'model',label:'Fixture',model:'test',enabled:true,owned:true,editable:false}],conversations:[summary],conversations_more:false,recent_runs:[],active_run:null,can_manage_shared:false};
+    if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:'chat'};
+    if(body.action==='close_conversation'){
+      if(delayedClose)return new Promise(resolve=>{delayedClose=resolve;});
+      canContinue=false;summary={...summary,ending:{reason:'owner_ended',at:new Date().toISOString()}};return structuredClone(summary);
+    }
+    if(body.action==='ask'){
+      if(expireOnAsk){canContinue=false;summary={...summary,ending:{reason:'expired',at:new Date().toISOString()}};throw Object.assign(Error('ended'),{code:'MODEL_CONVERSATION_ENDED',status:409});}
+      summary={...summary,id:'limited',limits:body.request.dialogue_limits,ending:{reason:'turn_limit'}};canContinue=false;
+      Object.assign(run,{id:'limited-answer',conversation_id:'limited',prompt:body.request.prompt});return structuredClone(run);
+    }
+    throw Error('Unexpected action '+body.action);
+  };
+  const surface=window.ARISModels({$,request,session:()=>session});
+  $('models-purpose').value='chat';await surface.open();
+  assert.equal($('models-dialogue-settings').hidden,true);
+  $('models-end').listeners.click();assert($('models-end-dialog').open);
+  const before=calls.length;$('models-end-cancel').listeners.click();assert.equal(calls.length,before,'Cancelling an immediate local preview does not send a request');
+  $('models-end').listeners.click();await $('models-end-confirm').listeners.click();
+  assert.equal(calls.at(-1).action,'close_conversation');assert.equal(calls.at(-1).request.expected_version,1);
+  assert($('models-question').disabled);assert($('models-end').hidden);assert(!$('models-end-dialog').open);
+  assert(walk($('models-messages')).some(node=>node.textContent==='Kept answer'));
+  assert(walk($('models-messages')).some(node=>node.textContent==='从这里新建对话'),'Ended history can still start a branch');
+  $('models-new-chat').listeners.click();$('models-connection').value='model';$('models-question').value='One final question';$('models-max-turns').value='1';
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  const sent=calls.findLast(call=>call.action==='ask');assert.equal(sent.request.dialogue_limits.max_turns,1);
+  assert(!('conversation_id' in sent.request));assert.match($('models-conversation-note').textContent,/问题上限/);assert($('models-send').disabled);
+  $('models-new-chat').listeners.click();assert.equal($('models-max-turns').value,'');assert.equal($('models-accept-until').value,'');
+  // A server-side expiry keeps the unsent question while refreshing only its boundary.
+  summary={...summary,id:'expiring',ending:undefined};canContinue=true;run.conversation_id='expiring';expireOnAsk=true;await surface.open();
+  $('models-question').value='Keep this unsent draft';await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert.equal($('models-question').value,'Keep this unsent draft');assert.match($('models-conversation-note').textContent,/截止时间/);
+  // A close response arriving after sign-out cannot restore private history or success notices.
+  summary={...summary,ending:undefined};canContinue=true;expireOnAsk=false;await surface.open();
+  $('models-end').listeners.click();delayedClose=true;const pending=$('models-end-confirm').listeners.click();await settle();
+  session.epoch++;session.session=null;surface.clear();delayedClose({...summary,ending:{reason:'owner_ended'}});await pending;
+  assert.equal($('models-messages').children.length,0);assert(!$('models-end-dialog').open);assert.equal($('models-message').textContent,'');
+}
+console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question limits, expiry draft preservation and stale-login cleanup passed');

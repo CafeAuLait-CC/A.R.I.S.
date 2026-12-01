@@ -288,9 +288,18 @@ def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
     assert found.status_code == 200 and [item["id"] for item in found.json()["items"]] == [
         run["conversation_id"]
     ]
+    close = {
+        "action": "close_conversation",
+        "request": {"conversation_id": run["conversation_id"], "expected_version": 1},
+    }
+    ended = client.post("/internal/members/general", headers=headers, json=close)
+    assert ended.status_code == 200 and ended.json()["ending"]["reason"] == "owner_ended"
+    replay = client.post("/internal/members/general", headers=headers, json=body)
+    assert replay.status_code == 200 and replay.json()["answer"] == "Fixture answer"
     assert len(sent) == 1
     headers = login(client)
     assert client.post("/internal/members/general", headers=headers, json=rename).status_code == 404
+    assert client.post("/internal/members/general", headers=headers, json=close).status_code == 404
     assert (
         client.post(
             "/internal/members/general",

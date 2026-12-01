@@ -129,12 +129,18 @@ class ModelRepository:
         query = select(row).where(
             row.id == str(identifier), row.owner_id == str(owner), *self._namespace(row)
         )
-        return self.session.scalar(query.with_for_update() if lock else query)
+        return self.session.scalar(
+            query.with_for_update().execution_options(populate_existing=True) if lock else query
+        )
 
     def advance_conversation(self, row: ModelConversationRow, expected: int, now: datetime) -> bool:
         changed = self.session.execute(
             update(ModelConversationRow)
-            .where(ModelConversationRow.id == row.id, ModelConversationRow.version == expected)
+            .where(
+                ModelConversationRow.id == row.id,
+                ModelConversationRow.version == expected,
+                ModelConversationRow.closed_at.is_(None),
+            )
             .values(version=expected + 1, updated_at=now)
             .returning(ModelConversationRow.id)
         )

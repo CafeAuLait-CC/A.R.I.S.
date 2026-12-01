@@ -297,25 +297,42 @@ class DirectService:
                     )
                     return True
                 conversation = binding.conversation_id
+                binding_version = binding.version
                 connection_id = binding.connection_id
                 purpose = binding.purpose
             version = None
+            ended = False
             if conversation is not None:
                 current = self.models.read_conversation(actor, UUID(conversation))
-                if not current.can_continue:
+                ended = current.conversation.ending is not None and current.can_restart is True
+                if not current.can_continue and not ended:
                     raise DomainError("MODEL_CONVERSATION_CHANGED", "Start a new conversation", 409)
-                version = current.conversation.version
+                if not ended:
+                    version = current.conversation.version
             request = AskModel(
                 connection_id=UUID(connection_id),
                 client_request_id=identifier,
                 prompt=payload["text"],
                 purpose=purpose,
-                conversation_id=UUID(conversation) if conversation else None,
+                conversation_id=UUID(conversation) if conversation and not ended else None,
                 expected_version=version,
             )
             with self.transaction() as repo:
                 item = repo.input(str(identifier))
                 assert item is not None
+                binding = repo.binding(item.binding_id)
+                if (
+                    binding is None
+                    or binding.owner_id != str(owner)
+                    or binding.version != binding_version
+                    or binding.conversation_id != conversation
+                    or binding.connection_id != connection_id
+                    or binding.purpose != purpose
+                ):
+                    raise DomainError("CONFLICT", "Direct conversation binding changed", 409)
+                if ended:
+                    binding.conversation_id = None
+                    binding.version += 1
                 item.model_request = request.model_dump_json()
                 item.state = "prepared"
             return DirectWork(identifier, actor, owner, request)

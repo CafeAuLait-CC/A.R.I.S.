@@ -1,0 +1,74 @@
+"""Owner dialogue boundaries do not change per-turn execution or spending budgets."""
+
+from datetime import UTC, datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, Field, field_validator, model_validator
+
+from aris.core.contracts import DomainError
+from aris.core.time import utc
+from aris.intelligence.model_schemas import ModelContract
+
+
+class DialogueLimits(ModelContract):
+    max_turns: int = Field(default=2000, ge=1, le=2000, strict=True)
+    accept_until: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("accept_until")
+    @classmethod
+    def utc_deadline(cls, value: datetime | None) -> datetime | None:
+        return value.astimezone(UTC) if value is not None else None
+
+
+class DialogueEnding(ModelContract):
+    reason: Literal["owner_ended", "turn_limit", "expired"]
+    at: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def exact_time(self) -> "DialogueEnding":
+        if (self.reason == "turn_limit") != (self.at is None):
+            raise ValueError("Only an observed or configured deadline has an exact end time")
+        return self
+
+
+class CloseModelConversation(ModelContract):
+    conversation_id: UUID
+    expected_version: int = Field(ge=1, le=2000, strict=True)
+
+
+def saved_limits(value: str | None) -> DialogueLimits | None:
+    if value is None:
+        return None
+    try:
+        if len(value.encode()) > 512:
+            raise ValueError("Dialogue limits are too large")
+        result = DialogueLimits.model_validate_json(value)
+        if result.model_dump_json() != value:
+            raise ValueError("Dialogue limits differ from their canonical definition")
+        return result
+    except (ValueError, TypeError, RecursionError):
+        raise DomainError(
+            "MODEL_CONVERSATION_UNAVAILABLE", "Dialogue limits are unavailable", 503
+        ) from None
+
+
+def ending(
+    limits: DialogueLimits | None,
+    version: int,
+    closed_at: datetime | None,
+    closed_reason: str | None,
+    now: datetime,
+) -> DialogueEnding | None:
+    if (closed_at is None) != (closed_reason is None) or closed_reason not in (
+        None,
+        "owner_ended",
+    ):
+        raise DomainError("MODEL_CONVERSATION_UNAVAILABLE", "Dialogue ending is unavailable", 503)
+    if closed_at is not None:
+        return DialogueEnding(reason="owner_ended", at=utc(closed_at))
+    if version >= (limits.max_turns if limits is not None else 2000):
+        return DialogueEnding(reason="turn_limit")
+    if limits is not None and limits.accept_until is not None and now >= limits.accept_until:
+        return DialogueEnding(reason="expired", at=limits.accept_until)
+    return None

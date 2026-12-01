@@ -4,7 +4,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   const endpoint = '/internal/members/general';
   let version = 0, visible = false, busy = false, timer = null, run = null;
   let connections = [], editId = null, editVersion = 0, proposed = null, saving = false;
-  let pendingAsk = null, branchDraft = null;
+  let pendingAsk = null, branchDraft = null, endingDraft = null;
   let searchQuery = '', conversationCursor = null, renameDraft = null;
   let recent = [];
   let conversation = null, conversations = [], turns = [], olderTurn = null, moreChats = false, canContinue = true;
@@ -33,6 +33,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     for (const id of ['models-conversation', 'models-new-chat', 'models-more-chats', 'models-older-turns']) $(id).disabled = busy || active(run);
     for (const id of ['models-search', 'models-search-submit', 'models-search-clear', 'models-title-input', 'models-rename-save', 'models-rename-cancel']) $(id).disabled = busy || active(run);
     $('models-rename').disabled = busy || active(run) || !conversation || held();
+    $('models-end').hidden = !conversation || Boolean(conversation.ending);
+    $('models-end').disabled = busy || active(run) || held();
+    $('models-dialogue-settings').hidden = Boolean(conversation);
+    for (const id of ['models-max-turns', 'models-accept-until', 'models-end-confirm', 'models-end-cancel']) $(id).disabled = busy || active(run);
     document.querySelectorAll('[data-model-proposal], [data-model-fork]').forEach(node => node.disabled = busy || active(run) || held());
     $('models-cancel').hidden = !active(run);
     $('models-cancel').disabled = busy;
@@ -46,7 +50,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     version++; visible = false; busy = saving = false; run = null; connections = [];
     editId = null; proposed = null; pendingAsk = null; branchDraft = null; recent = []; clearTimer(); chatgpt.clear();
     conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
-    searchQuery = ''; conversationCursor = null; $('models-search').value = ''; closeRename();
+    searchQuery = ''; conversationCursor = null; $('models-search').value = ''; closeRename(); closeEnding(); resetLimits();
     $('models-purpose').value = 'resources';
     renderConversationList(); renderThread();
     $('models-key').value = ''; $('models-question').value = '';
@@ -104,6 +108,33 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function closeRename() {
     renameDraft = null; $('models-rename-form').hidden = true; $('models-title-input').value = '';
   }
+  function closeEnding() {
+    endingDraft = null; $('models-end-dialog').close(); $('models-end-status').textContent = '';
+  }
+  function resetLimits() {
+    $('models-max-turns').value = ''; $('models-accept-until').value = ''; $('models-dialogue-settings').open = false;
+  }
+  function requestedLimits() {
+    const count = $('models-max-turns').value, until = $('models-accept-until').value;
+    if (!count && !until) return null;
+    const max = count ? Number(count) : 2000;
+    if (!Number.isInteger(max) || max < 1 || max > 2000) throw Error('问题上限须为 1 至 2000 的整数。');
+    const value = {max_turns:max};
+    if (until) {
+      const deadline = new Date(until).getTime(), distance = deadline - Date.now();
+      if (!Number.isFinite(deadline) || distance < 60000 || distance > 30*86400000) throw Error('截止时间须在 1 分钟至 30 天后。');
+      value.accept_until = new Date(deadline).toISOString();
+    }
+    return value;
+  }
+  async function refreshDialogue() {
+    if (!conversation) return;
+    const epoch = session().epoch, id = conversation.id;
+    const value = await call({action:'conversation',conversation_id:id});
+    if (!current(epoch) || conversation?.id !== id) return;
+    conversation = value.conversation; canContinue = value.can_continue; keepConversation(conversation);
+    renderConversationList(); renderThread(); controls();
+  }
   function keepConversation(value) {
     if (searchQuery && !value.title.toLocaleLowerCase().includes(searchQuery.toLocaleLowerCase())) {
       conversations = conversations.filter(item => item.id !== value.id); return;
@@ -126,7 +157,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function newChat() {
     if (busy || active(run)) return;
-    closeRename();
+    closeRename(); closeEnding(); resetLimits();
     clearTimer(); conversation = null; turns = []; olderTurn = null; canContinue = true; run = null; pendingAsk = null; branchDraft = null;
     $('models-question').value = ''; $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     renderConversationList(); renderThread(); message(''); controls();
@@ -156,7 +187,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       $('models-parent-note').append(document.createTextNode('从原对话第 '+parent.through_turn+' 轮新建 · 只继承此前文字，当前状态仍重新查询。 '),link);
     }
     const general = $('models-purpose').value === 'chat';
-    $('models-conversation-note').textContent = branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，保留原模型和用途。' : !canContinue ? '此对话无法继续，请开始新对话。' : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。';
+    const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。'}[conversation?.ending?.reason];
+    $('models-conversation-note').textContent = endText || (branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，保留原模型和用途。' : !canContinue ? '此对话无法继续，请开始新对话。' : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
+    const limits = conversation?.limits;
+    $('models-dialogue-note').hidden = !limits;
+    $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.accept_until ? ' · 提问截止 '+sourceTime(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
     $('models-messages').replaceChildren(...turns.map(item => {
       const node = element('article', undefined, 'model-turn');
       node.append(element('h3', '你'), element('div', item.prompt, 'model-prompt'));
@@ -366,7 +401,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       run = value; renderRun();
       if (active(run)) schedule(); else {
         if (!run.conversation_id) recent = [{ id: run.id, prompt_excerpt: run.prompt.slice(0,160), state:run.state }, ...recent.filter(item => item.id !== run.id)].slice(0,20);
-        renderHistory(); await refreshUsage();
+        renderHistory(); await refreshDialogue(); await refreshUsage();
       }
     } catch (error) { if (current(epoch)) message('暂时无法读取回答状态；刷新连接与用量后可继续查看。', true); }
   }
@@ -389,27 +424,56 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (!prompt || !id) return;
     closeRename();
     const purpose = $('models-purpose').value;
-    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : branchDraft ? {parent_conversation_id:branchDraft.conversation_id,parent_turn:branchDraft.turn} : {}) };
+    let limits;
+    try { limits = conversation ? null : requestedLimits(); }
+    catch(error) { message(error.message,true); return; }
+    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose || JSON.stringify(pendingAsk.dialogue_limits || null) !== JSON.stringify(limits)) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {...(limits ? {dialogue_limits:limits} : {}),...(branchDraft ? {parent_conversation_id:branchDraft.conversation_id,parent_turn:branchDraft.turn} : {})}) };
     busy = true; controls(); message('正在思考…', false, true);
     $('models-answer').hidden = true;
     try {
       const value = await call({ action: 'ask', request: pendingAsk });
       if (!current(epoch)) return;
       pendingAsk = null;
-      $('models-question').value = ''; run = value; renderRun(); schedule();
-    } catch (error) { if (current(epoch)) message(error.message, true); }
+      $('models-question').value = ''; resetLimits(); run = value; renderRun(); schedule();
+      if (!active(run)) await refreshDialogue();
+    } catch (error) {
+      if (current(epoch)) {
+        if (error.code === 'MODEL_CONVERSATION_ENDED') { pendingAsk = null; await refreshDialogue(); }
+        message(error.code === 'MODEL_CONVERSATION_ENDED' ? '该对话已结束；未发送的问题仍保留，请复制到新对话。' : error.message, true);
+      }
+    }
     finally { if (current(epoch)) { busy = false; controls(); } }
   });
   $('models-cancel').addEventListener('click', async () => {
     if (!active(run) || busy) return;
     const epoch = session().epoch; busy = true; controls();
-    try { const value = await call({ action: 'cancel', run_id: run.id }); if (current(epoch)) { run = value; clearTimer(); renderRun(); await refreshUsage(); } }
+    try { const value = await call({ action: 'cancel', run_id: run.id }); if (current(epoch)) { run = value; clearTimer(); renderRun(); await refreshDialogue(); await refreshUsage(); } }
     catch (error) { if (current(epoch)) message(error.message, true); }
     finally { if (current(epoch)) { busy = false; controls(); } }
   });
   $('models-refresh').addEventListener('click', () => open().then(schedule).catch(error => message(error.message, true)));
   $('models-fixed-reservations').addEventListener('click', () => { if (!held()) openReservations(); });
   $('models-new-chat').addEventListener('click', newChat);
+  $('models-end').addEventListener('click', () => {
+    if (busy || active(run) || !conversation || conversation.ending || held()) return;
+    closeRename(); endingDraft = {conversation_id:conversation.id,expected_version:conversation.version};
+    $('models-end-title').textContent = '结束“'+conversation.title+'”？'; $('models-end-dialog').showModal();
+  });
+  $('models-end-cancel').addEventListener('click', closeEnding);
+  $('models-end-dialog').addEventListener('cancel', event => { event.preventDefault(); if (!busy) closeEnding(); });
+  $('models-end-confirm').addEventListener('click', async () => {
+    if (!endingDraft || busy || active(run)) return;
+    const epoch = session().epoch, draft = {...endingDraft}; busy = true; controls();
+    $('models-end-status').textContent = '正在结束对话…';
+    try {
+      const value = await call({action:'close_conversation',request:draft});
+      if (!current(epoch) || conversation?.id !== draft.conversation_id) return;
+      conversation = value; canContinue = false; keepConversation(value); closeEnding();
+      renderConversationList(); renderThread(); message('对话已结束，历史已保留。');
+    } catch(error) {
+      if (current(epoch)) { closeEnding(); message(error.status === 409 ? '对话已有变化，请刷新后再结束。' : error.message,true); }
+    } finally { if (current(epoch)) { busy = false; controls(); } }
+  });
   $('models-search-form').addEventListener('submit', event => { event.preventDefault(); findConversations(); });
   $('models-search-clear').addEventListener('click', () => { if (!busy && !active(run)) { $('models-search').value = ''; findConversations(); } });
   $('models-rename').addEventListener('click', () => {
