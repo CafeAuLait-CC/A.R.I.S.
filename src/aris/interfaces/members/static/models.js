@@ -31,7 +31,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function modelChangeConfirmed() {
     if (!branchDraft?.changeModel) return true;
     const target = connections.find(item => item.id === $('models-connection').value), saved = branchDraft.confirmedTarget;
-    if (pendingAsk) return Boolean($('models-model-change-confirm').checked && saved && pendingAsk.connection_id === saved.id && pendingAsk.expected_connection_version === saved.version && pendingAsk.parent_conversation_id === branchDraft.conversation_id && pendingAsk.parent_turn === branchDraft.turn);
+    if (pendingAsk) return Boolean($('models-model-change-confirm').checked && saved && pendingAsk.connection_id === saved.id && pendingAsk.expected_connection_version === saved.version && (branchDraft.recover_run_id ? pendingAsk.recover_run_id === branchDraft.recover_run_id : pendingAsk.parent_conversation_id === branchDraft.conversation_id && pendingAsk.parent_turn === branchDraft.turn));
     return Boolean($('models-model-change-confirm').checked && target && saved && target.enabled && (target.owned || target.shared) && saved.id === target.id && saved.version === target.version);
   }
   function controls() {
@@ -50,6 +50,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     for (const id of ['models-max-turns', 'models-max-tokens', 'models-max-cost', 'models-accept-until', 'models-end-confirm', 'models-end-cancel']) $(id).disabled = busy || active(run) || Boolean(branchDraft?.changeModel && pendingAsk);
     document.querySelectorAll('[data-model-proposal], [data-model-fork], [data-model-switch]').forEach(node => node.disabled = busy || active(run) || held());
     document.querySelectorAll('[data-model-retry]').forEach(node => node.disabled = busy || active(run) || held() || !canContinue || Boolean(pendingAsk));
+    document.querySelectorAll('[data-model-recover]').forEach(node => node.disabled = busy || active(run) || held() || Boolean(pendingAsk));
     $('models-cancel').hidden = !active(run);
     $('models-cancel').disabled = busy;
     document.querySelectorAll('#models-history-list button').forEach(node => node.disabled = busy || active(run));
@@ -229,6 +230,19 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-question').value = item.prompt; $('models-question').focus();
     message('问题已放回输入框。点击“发送”会重新调用模型，可能产生新的费用。');
   }
+  function recoverQuestion(item, epoch) {
+    if (!current(epoch) || busy || active(run) || held() || !conversation || conversation.id !== item.conversation_id || conversation.version !== item.turn_index || run?.id !== item.id) return;
+    if (pendingAsk) { message('上次发送的结果尚未确认，请先刷新查看；问题已保留。', true); return; }
+    const draft = $('models-question').value.trim();
+    if (draft && draft !== item.prompt) { message('输入框中已有未发送的问题，请先发送或清空，再换模型重新提问。', true); return; }
+    const title = conversation.title;
+    newChat();
+    branchDraft = {recover_run_id:item.id,conversation_id:item.conversation_id,turn:item.turn_index,purpose:item.purpose,title,changeModel:true};
+    renderModelChoices(); $('models-connection').value = ''; $('models-purpose').value = item.purpose;
+    $('models-question').value = item.prompt;
+    renderThread(); controls(); $('models-question').focus();
+    message('请选择模型并确认发送上下文。点击“发送”才会重新调用，可能产生新的费用；原失败记录保留。点击“新对话”可取消。');
+  }
   function renderThread() {
     conversationUsage.select(conversation?.id || null);
     $('models-thread').hidden = !conversation;
@@ -240,14 +254,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (parent) {
       const link = element('button', '打开原对话', 'quiet'); link.type = 'button';
       link.addEventListener('click', () => chooseConversation(parent.conversation_id));
-      $('models-parent-note').append(document.createTextNode('从原对话第 '+parent.through_turn+' 轮新建 · 只继承此前文字，当前状态仍重新查询。 '),link);
+      $('models-parent-note').append(document.createTextNode((parent.failed_run_id ? '从原对话的失败问题新建 · 只继承失败前已完成的文字' : '从原对话第 '+parent.through_turn+' 轮新建 · 只继承此前文字')+'，当前状态仍重新查询。 '),link);
     }
     $('models-model-change').hidden = !branchDraft?.changeModel;
     const selectedModel = branchDraft?.changeModel && pendingAsk ? branchDraft.confirmedTarget : connections.find(value => value.id === $('models-connection').value);
     if (branchDraft?.changeModel && !pendingAsk && branchDraft.confirmedTarget && (branchDraft.confirmedTarget.id !== selectedModel?.id || branchDraft.confirmedTarget.version !== selectedModel?.version)) {
       branchDraft.confirmedTarget = null; $('models-model-change-confirm').checked = false;
     }
-    $('models-model-change-target').textContent = branchDraft?.changeModel ? (selectedModel ? '所选模型：'+selectedModel.label+' · '+selectedModel.model+'。' : '请先选择要使用的模型。')+'只带入选定回答及之前的问答文字；原对话和之后的内容保持。' : '';
+    $('models-model-change-target').textContent = branchDraft?.changeModel ? (selectedModel ? '所选模型：'+selectedModel.label+' · '+selectedModel.model+'。' : '请先选择要使用的模型。')+(branchDraft.recover_run_id ? '只带入失败前已完成的问答文字和本次问题；原失败记录及用量保留。' : '只带入选定回答及之前的问答文字；原对话和之后的内容保持。') : '';
     const general = $('models-purpose').value === 'chat';
     const focused = {vega:'GPU 状态（Vega）· 仅查询硬件状态，不查询用量或预约。',lyra:'本人用量（Lyra）· 仅查询本人已记录用量。',nova:'预约与提醒（Nova）· 查询本人记录并准备操作建议，保存仍需你确认。'}[$('models-purpose').value];
     const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。',token_limit:'已达到本对话的累计 Token 阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',usage_unverified:'此前调用未返回完整 Token 用量，无法按所选阈值继续本对话。已知用量与历史保留，可以新建对话。',cost_limit:'已达到本对话的已记录费用阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',cost_unverified:'此前调用的费用未知，无法按所选费用阈值继续本对话。已知用量与历史保留，可以新建对话。'}[conversation?.ending?.reason];
@@ -270,6 +284,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         const retry = element('button','重新提问','quiet'), epoch = session().epoch;
         retry.type = 'button'; retry.dataset.modelRetry = item.id;
         retry.addEventListener('click', () => retryQuestion(item, epoch)); node.append(retry);
+      }
+      if (conversation?.id === item.conversation_id && conversation?.version === item.turn_index && run?.id === item.id && !item.answer && ['failed','interrupted'].includes(item.state) && (item.parent?.depth || 0) < 8) {
+        const recover = element('button','换模型重新提问','quiet'), epoch = session().epoch;
+        recover.type = 'button'; recover.dataset.modelRecover = item.id;
+        recover.addEventListener('click', () => recoverQuestion(item, epoch)); node.append(recover);
       }
       if (item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
         const branchEpoch = session().epoch;
@@ -547,7 +566,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     let limits;
     try { limits = conversation ? null : branchDraft?.changeModel && pendingAsk ? pendingAsk.dialogue_limits || null : requestedLimits(); }
     catch(error) { message(error.message,true); return; }
-    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose || JSON.stringify(pendingAsk.dialogue_limits || null) !== JSON.stringify(limits)) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {...(limits ? {dialogue_limits:limits} : {}),...(branchDraft ? {parent_conversation_id:branchDraft.conversation_id,parent_turn:branchDraft.turn,...(branchDraft.changeModel ? {confirm_model_change:true,expected_connection_version:branchDraft.confirmedTarget.version} : {})} : {})}) };
+    const source = !branchDraft ? {} : {...(branchDraft.recover_run_id ? {recover_run_id:branchDraft.recover_run_id} : {parent_conversation_id:branchDraft.conversation_id,parent_turn:branchDraft.turn}),...(branchDraft.changeModel ? {confirm_model_change:true,expected_connection_version:branchDraft.confirmedTarget.version} : {})};
+    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose || JSON.stringify(pendingAsk.dialogue_limits || null) !== JSON.stringify(limits)) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {...(limits ? {dialogue_limits:limits} : {}),...source}) };
     busy = true; controls(); message('正在思考…', false, true);
     $('models-answer').hidden = true;
     try {
@@ -560,6 +580,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if (current(epoch)) {
         if (error.code === 'MODEL_CONVERSATION_ENDED') { pendingAsk = null; await refreshDialogue(); }
         if (error.code === 'MODEL_CONNECTION_CHANGED' && branchDraft?.changeModel) { pendingAsk = null; branchDraft.confirmedTarget = null; $('models-model-change-confirm').checked = false; }
+        if (error.code === 'MODEL_CONVERSATION_CHANGED' && branchDraft?.recover_run_id) { pendingAsk = null; branchDraft.confirmedTarget = null; $('models-model-change-confirm').checked = false; message('原对话已变化，请回到原对话重新选择失败问题。未发送的问题仍保留。', true); return; }
         message(error.code === 'MODEL_CONVERSATION_ENDED' ? '该对话已结束；未发送的问题仍保留，请复制到新对话。' : error.code === 'MODEL_CONNECTION_CHANGED' ? '所选模型连接已更新，请刷新连接并重新核对后发送。问题已保留。' : error.message, true);
       }
     }

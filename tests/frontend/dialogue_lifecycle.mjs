@@ -112,6 +112,26 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert.notEqual(retriedRequest.client_request_id,failedRequest.client_request_id);assert.equal(retriedRequest.client_request_id,unknownRequest.client_request_id,'An uncertain send keeps its original deduplication identity');assert.equal(retriedRequest.expected_version,1);
   assert.equal(retriedRequest.conversation_id,'limited');assert.equal(retriedRequest.prompt,failedRequest.prompt);
   assert(!walk($('models-messages')).some(node=>node.textContent==='重新提问'));
+  // A failed first question can explicitly choose a different model, without a completed answer.
+  $('models-new-chat').listeners.click();$('models-connection').value='model';$('models-question').value='Recover with a chosen model';failOnAsk=true;
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  const failureId=run.id,recoveryButton=walk($('models-messages')).find(node=>node.textContent==='换模型重新提问');assert(recoveryButton);
+  $('models-question').value='Keep an unrelated draft';const beforeRecovery=calls.length;recoveryButton.listeners.click();
+  assert.equal(calls.length,beforeRecovery);assert.equal($('models-question').value,'Keep an unrelated draft');
+  $('models-question').value='';recoveryButton.listeners.click();assert.equal(calls.length,beforeRecovery);
+  assert.equal($('models-question').value,'Recover with a chosen model');assert.equal($('models-connection').value,'');assert($('models-send').disabled);
+  assert.match($('models-model-change-target').textContent,/失败前/);$('models-connection').value='other';$('models-connection').listeners.change();
+  await $('models-question-form').listeners.submit({preventDefault(){}});assert.equal(calls.length,beforeRecovery);
+  $('models-model-change-confirm').checked=true;$('models-model-change-confirm').listeners.change();unknownAsk=true;
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  const uncertainRecovery=calls.findLast(call=>call.action==='ask').request;
+  assert.equal(uncertainRecovery.recover_run_id,failureId);assert.equal(uncertainRecovery.confirm_model_change,true);
+  assert(!('parent_conversation_id' in uncertainRecovery));assert(!('conversation_id' in uncertainRecovery));
+  assert($('models-connection').disabled);assert($('models-question').disabled);
+  unknownAsk=false;failOnAsk=false;await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert.equal(calls.findLast(call=>call.action==='ask').request.client_request_id,uncertainRecovery.client_request_id);
+  assert.equal(calls.findLast(call=>call.action==='ask').request.expected_connection_version,5);
+  $('models-new-chat').listeners.click();recoveryButton.listeners.click();assert.equal($('models-question').value,'');
   $('models-new-chat').listeners.click();$('models-connection').value='model';$('models-purpose').value='vega';$('models-purpose').listeners.change();
   assert.match($('models-conversation-note').textContent,/Vega/);$('models-question').value='A focused GPU question';
   await $('models-question-form').listeners.submit({preventDefault(){}});

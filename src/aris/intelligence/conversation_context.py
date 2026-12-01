@@ -46,6 +46,13 @@ def context_history(
         if parent.conversation_id in seen or len(seen) > 8:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Conversation ancestry is unavailable", 503)
         seen.add(parent.conversation_id)
+        if parent.failed_run_id is not None:
+            # Local import avoids making the repository/evidence contracts depend on recovery.
+            from aris.intelligence.model_recovery import require_failed_source
+
+            require_failed_source(
+                repo, owner, parent.failed_run_id, parent.conversation_id, parent.through_turn
+            )
         raw = repo.conversation_details(owner, parent.conversation_id)
         if raw is None:
             raise DomainError("NOT_FOUND", "Source conversation was not found", 404)

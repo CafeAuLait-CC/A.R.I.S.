@@ -43,6 +43,7 @@ from aris.intelligence.model_records import (
     ModelInvocationRow,
     ModelRunRow,
 )
+from aris.intelligence.model_recovery import recovery_parent
 from aris.intelligence.model_repo import ModelRepository
 from aris.intelligence.model_schemas import ModelConnection, ModelMessage, ModelRequest, ModelResult
 from aris.intelligence.model_workspace_schemas import (
@@ -742,6 +743,15 @@ class ModelWorkspaceService:
                     purpose = request.purpose or "resources"
                     if request.parent_conversation_id is not None:
                         purpose, parent = self.branch_parent(repo, owner, request, connection)
+                    elif request.recover_run_id is not None:
+                        recovered = recovery_parent(repo, owner, request.recover_run_id)
+                        if request.purpose is not None and request.purpose != recovered.purpose:
+                            raise DomainError(
+                                "MODEL_CONVERSATION_CHANGED",
+                                "Recovery keeps its original purpose",
+                                409,
+                            )
+                        purpose, parent = recovered.purpose, recovered.parent
                     conversation = ModelConversationRow(
                         id=str(uuid4()),
                         owner_id=str(owner),

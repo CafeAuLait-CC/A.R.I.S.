@@ -77,6 +77,7 @@ class AskModel(ModelContract):
     purpose: ConversationPurpose | None = None
     parent_conversation_id: UUID | None = None
     parent_turn: int | None = Field(default=None, ge=1, le=2000, strict=True)
+    recover_run_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     confirm_model_change: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
@@ -95,7 +96,17 @@ class AskModel(ModelContract):
             raise ValueError("A branch requires both source conversation and completed turn")
         if self.parent_conversation_id is not None and self.conversation_id is not None:
             raise ValueError("A branch starts a new conversation")
-        if self.confirm_model_change and self.parent_conversation_id is None:
+        if self.recover_run_id is not None and (
+            not self.confirm_model_change
+            or self.parent_conversation_id is not None
+            or self.conversation_id is not None
+        ):
+            raise ValueError("Recovering a failed question requires a confirmed new model branch")
+        if (
+            self.confirm_model_change
+            and self.parent_conversation_id is None
+            and self.recover_run_id is None
+        ):
             raise ValueError("A confirmed model change starts a branch from a completed answer")
         if self.confirm_model_change != (self.expected_connection_version is not None):
             raise ValueError("A model-change confirmation requires the selected connection version")

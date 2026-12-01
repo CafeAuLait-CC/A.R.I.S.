@@ -54,10 +54,19 @@ class ModelParentReference(ModelContract):
     conversation_id: UUID
     through_turn: int = Field(ge=1, le=2000, strict=True)
     depth: int = Field(ge=1, le=8, strict=True)
-    history_turns: int = Field(ge=1, le=16000, strict=True)
+    history_turns: int = Field(ge=0, le=16000, strict=True)
     model_change_confirmed: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
+    failed_run_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def recovery_scope(self) -> "ModelParentReference":
+        if (self.history_turns == 0 and self.failed_run_id is None) or (
+            self.failed_run_id is not None and not self.model_change_confirmed
+        ):
+            raise ValueError("Only a confirmed failed-question branch can have no history")
+        return self
 
 
 class ModelRunDetails(ModelContract):
