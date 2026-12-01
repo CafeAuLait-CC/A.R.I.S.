@@ -19,8 +19,8 @@ for(const layout of layouts){
   vm.runInNewContext(layout.workbench,{window,document,TextEncoder,structuredClone});
   const session={epoch:1,session:{workflow_management_available:false,actor:{role:'member'}}};
   let response={workflows:[],builtins:layout.workflow_manifests,approved_capabilities:['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.reminders.create_preview','nova.reservations.choices','nova.reservations.create_preview']},historyResponse={entries:[],next_before_revision:null},defer=null;
-  const calls=[],intents=[];
-  const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);return defer?new Promise(resolve=>{defer=resolve;}):copy(args[1].intent==='read_workflow_history'?historyResponse:response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
+  const calls=[],intents=[];let checkResult=null,checkDefer=null;
+  const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);if(args[1].intent==='read_workflow_validation')return checkDefer?new Promise(resolve=>{checkDefer=resolve;}):copy(checkResult);return defer?new Promise(resolve=>{defer=resolve;}):copy(args[1].intent==='read_workflow_history'?historyResponse:response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
   surface.open();await settle();assert.equal(calls.length,0,'members do not load administrator configuration');
   session.session.workflow_management_available=true;session.session.actor.role='admin';surface.open();await settle();
   assert.equal(calls.length,1);assert(!$('extensions-builder').hidden);assert($('extensions-json').disabled);
@@ -34,6 +34,10 @@ for(const layout of layouts){
   assert.equal(created.max_calls,3);assert.deepEqual(created.parameters.map(value=>value.name),['node_id','period']);
   assert.equal(intents[0][1].expected_revision,0);assert.deepEqual(copy(intents[0][1].approved_permissions),created.permissions);
   assert(intents[0][4].lines.some(line=>line.includes('按本人权限')));
+  checkResult={kind:'declaration_check',valid:true,issues:[],summary:{plugin_id:created.plugin_id,name:created.name,version:created.version,fingerprint:'f'.repeat(64),permissions:created.permissions,steps:3,parameters:2,max_calls:3,timeout_seconds:8}};
+  $('extensions-validate').listeners.click();await settle();assert(!$('extensions-check-result').hidden);assert($('extensions-check-result').children.some(item=>item.textContent==='结构检查通过。'));assert.equal(intents.length,1,'checking never submits a command');assert.deepEqual(JSON.parse(calls.at(-1)[1].request.manifest_json),created);
+  checkResult={kind:'declaration_check',valid:false,issues:[{field:'version',message:'Check the version format'}],summary:null};$('extensions-validate').listeners.click();await settle();assert($('extensions-check-result').children.some(item=>item.tagName==='ul'));assert.equal(intents.length,1);
+  checkDefer=true;$('extensions-validate').listeners.click();await settle();assert($('extensions-validate').disabled);assert(!$('extensions-name').disabled,'editing remains available during optional checking');$('extensions-description').value='Changed while checking';$('extensions-form').listeners.input();checkDefer({kind:'declaration_check',valid:true,issues:[],summary:{fingerprint:'f'.repeat(64),permissions:created.permissions}});await settle();assert($('extensions-check-result').hidden,'an old check cannot approve a changed draft');checkDefer=null;$('extensions-description').value=created.description;
   $('extensions-mode').value='json';$('extensions-mode').listeners.change();
   assert.deepEqual(JSON.parse($('extensions-json').value),created);assert($('extensions-name').disabled);assert(!$('extensions-json').disabled);
   $('extensions-mode').value='form';$('extensions-mode').listeners.change();assert.equal($('extensions-mode').value,'form');assert.equal($('extensions-id').value,created.plugin_id);

@@ -7,7 +7,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   const templates={reminder:'plugin.aris.quick_reminder',conference:'plugin.aris.conference_deadline',booking:'plugin.aris.quick_booking'};
   const fields=['name','id','version','description'];
   const defaults=new Map();
-  let generation=0,busy=false,data=null,selected=null,historyVersion=0,historyNext=null;
+  let generation=0,busy=false,data=null,selected=null,historyVersion=0,historyNext=null,checkVersion=0,checking=false;
   const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
   const message=(text,error=false)=>{const item=$('extensions-message');item.textContent=text;item.hidden=!text;item.classList.toggle('error',error);};
   const permitted=()=>Boolean(session().session?.workflow_management_available && session().session.actor.role==='admin');
@@ -86,6 +86,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   }
   function changeMode(){
     if(busy || held() || !permitted())return;
+    resetCheck();
     try{
       if($('extensions-mode').value==='json')$('extensions-json').value=JSON.stringify(builderValue(),null,2);
       else fillBuilder(JSON.parse($('extensions-json').value));
@@ -106,15 +107,49 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     $('extensions-json').disabled=blocked || !advanced;$('extensions-json').required=advanced;
     $('extensions-refresh').disabled=busy || held() || !permitted();
     $('extensions-new').disabled=busy || held() || !permitted() || !data;
+    $('extensions-validate').disabled=blocked || checking;
     $('extensions-history-more').hidden=!historyNext;
+  }
+  function resetCheck(){
+    checkVersion++;checking=false;$('extensions-check-result').replaceChildren();$('extensions-check-result').hidden=true;$('extensions-check-result').setAttribute('aria-busy','false');
+  }
+  const draft=()=>{
+    const raw=$('extensions-mode').value==='json'?$('extensions-json').value:JSON.stringify(builderValue());
+    if(!raw.trim() || new TextEncoder().encode(raw).length>16384)throw Error('请填写最多 16 KB 的扩展配置。');
+    return raw;
+  };
+  async function check(){
+    if(!data || busy || held() || checking || !permitted())return;
+    let raw;try{raw=draft();}catch(error){message(error.message,true);return;}
+    const token=generation,epoch=session().epoch,version=++checkVersion,resultBox=$('extensions-check-result');
+    checking=true;message('');resultBox.hidden=false;resultBox.setAttribute('aria-busy','true');resultBox.replaceChildren(node('p','正在检查配置…','muted small'));controls();
+    try{
+      const result=await call({intent:'read_workflow_validation',request:{manifest_json:raw}});
+      if(!valid(token,epoch) || version!==checkVersion)return;
+      let same=false;try{same=draft()===raw;}catch{}
+      if(!same || held()){resetCheck();return;}
+      if(result.kind!=='declaration_check' || typeof result.valid!=='boolean' || !Array.isArray(result.issues) || result.issues.length>8)throw Error('检查结果暂时不可用。');
+      if(result.valid){
+        const summary=result.summary;
+        if(!summary || !/^[a-f0-9]{64}$/.test(summary.fingerprint) || !Array.isArray(summary.permissions))throw Error('检查结果暂时不可用。');
+        resultBox.replaceChildren(node('p','结构检查通过。','small'),node('p',summary.name+' · '+summary.version+' · '+summary.steps+' 个步骤 / '+summary.parameters+' 个参数','muted small'),node('p','所需能力：'+permissionText(summary),'muted small'),node('p','最多 '+summary.max_calls+' 次调用 / '+summary.timeout_seconds+' 秒。保存时仍核对当前版本与权限。','muted small'));
+      }else{
+        if(!result.issues.length || result.summary || result.issues.some(issue=>typeof issue.field!=='string' || typeof issue.message!=='string'))throw Error('检查结果暂时不可用。');
+        const issues=node('ul');for(const issue of result.issues)issues.append(node('li',issue.field+'：'+issue.message));
+        resultBox.replaceChildren(node('p','请先调整以下配置：','small'),issues);
+      }
+    }catch(error){if(valid(token,epoch) && version===checkVersion)resultBox.replaceChildren(node('p',error.status===403?'当前账号没有扩展管理权限。':'暂时无法检查配置，请稍后重试。','error small'));}
+    finally{if(valid(token,epoch) && version===checkVersion){checking=false;resultBox.setAttribute('aria-busy','false');}controls();}
   }
   function clear(){
     generation++;historyVersion++;busy=false;data=null;selected=null;historyNext=null;
+    resetCheck();
     $('extensions-list').replaceChildren();$('extensions-builtins').replaceChildren();$('extensions-history-content').replaceChildren();
     editor();$('extensions-current').textContent='';$('extensions-editor-title').textContent='添加扩展';$('extensions-enabled').checked=true;$('extensions-editor').hidden=true;$('extensions-history').hidden=true;message('');controls();
   }
   function select(item=null){
     historyVersion++;historyNext=null;selected=item;
+    resetCheck();
     $('extensions-editor').hidden=false;$('extensions-editor-title').textContent=item?item.manifest.name:'添加扩展';
     $('extensions-current').textContent=item?item.manifest.plugin_id+' · '+item.manifest.version+' · '+labels[item.state]+' · 修订 '+item.revision:'新的快捷查询或待确认建议';
     editor(item?.manifest || null);
@@ -160,6 +195,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   }
   function save(event){
     event.preventDefault();if(!data || busy || held() || !permitted())return;
+    resetCheck();
     try{
       const raw=$('extensions-mode').value==='json'?$('extensions-json').value:JSON.stringify(builderValue());
       if(new TextEncoder().encode(raw).length>16384)throw Error('清单不能超过 16 KB。');
@@ -219,8 +255,10 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   }
   $('extensions-refresh').addEventListener('click',()=>load());$('extensions-new').addEventListener('click',()=>select());
   $('extensions-mode').addEventListener('change',changeMode);
-  $('extensions-kind').addEventListener('change',()=>{if(busy || held() || !permitted())return;try{renderDefaults();message('');}catch(error){message(error.message,true);}controls();});
+  $('extensions-kind').addEventListener('change',()=>{if(busy || held() || !permitted())return;resetCheck();try{renderDefaults();message('');}catch(error){message(error.message,true);}controls();});
   $('extensions-template').addEventListener('click',template);$('extensions-form').addEventListener('submit',save);
+  $('extensions-validate').addEventListener('click',check);
+  for(const event of ['input','change'])$('extensions-form').addEventListener(event,()=>{resetCheck();controls();});
   $('extensions-removed').addEventListener('change',()=>{list();controls();});
   $('extensions-enable').addEventListener('click',()=>state('enabled'));$('extensions-disable').addEventListener('click',()=>state('disabled'));$('extensions-remove').addEventListener('click',()=>state('removed'));
   $('extensions-history').addEventListener('toggle',()=>{if($('extensions-history').open)history();});$('extensions-history-more').addEventListener('click',()=>history(true));

@@ -34,6 +34,7 @@ from aris.plugins.registry_schemas import (
     WorkflowHistoryQuery,
     WorkflowState,
 )
+from aris.plugins.validation import CheckReadWorkflow, WorkflowCheckResult, check_workflow
 
 GLOBAL = AccessScope(type="global", id="*")
 
@@ -122,6 +123,16 @@ class ReadWorkflowRegistry:
                 return result
         except DBAPIError:
             raise inconsistent() from None
+
+    def check_declaration(
+        self, actor: ExternalCommandActor, request: CheckReadWorkflow
+    ) -> WorkflowCheckResult:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1000, 3000)
+            self.actor(db, actor, admin=True)
+            result = check_workflow(request.manifest_json.encode())
+            self.actor(db, actor, admin=True)
+            return result
 
     def active(self, actor: ExternalCommandActor) -> tuple[RegisteredReadWorkflow, ...]:
         try:

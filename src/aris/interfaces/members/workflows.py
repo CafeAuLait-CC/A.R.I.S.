@@ -16,6 +16,7 @@ from aris.plugins.registry_schemas import (
 )
 from aris.plugins.registry_service import ReadWorkflowRegistry
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
+from aris.plugins.validation import CheckReadWorkflow, WorkflowCheckResult
 
 
 class ReadWorkflowCatalog(AccessContract):
@@ -36,14 +37,27 @@ class ReadRegistryHistory(AccessContract):
     request: WorkflowHistoryQuery
 
 
+class CheckRegistryDeclaration(AccessContract):
+    intent: Literal["read_workflow_validation"]
+    request: CheckReadWorkflow
+
+
 _INPUT: TypeAdapter[
     Annotated[
-        ReadWorkflowCatalog | ReadWorkflow | ReadRegistry | ReadRegistryHistory,
+        ReadWorkflowCatalog
+        | ReadWorkflow
+        | ReadRegistry
+        | ReadRegistryHistory
+        | CheckRegistryDeclaration,
         Field(discriminator="intent"),
     ]
 ] = TypeAdapter(
     Annotated[
-        ReadWorkflowCatalog | ReadWorkflow | ReadRegistry | ReadRegistryHistory,
+        ReadWorkflowCatalog
+        | ReadWorkflow
+        | ReadRegistry
+        | ReadRegistryHistory
+        | CheckRegistryDeclaration,
         Field(discriminator="intent"),
     ]
 )
@@ -57,16 +71,24 @@ def workflow_read(
     registry: ReadWorkflowRegistry | None = None,
     handoffs: WorkflowReminderHandoffs | None = None,
     booking_handoffs: WorkflowBookingHandoffs | None = None,
-) -> WorkflowCatalog | ReadWorkflowResult | ReadWorkflowManagement | ReadWorkflowHistory:
+) -> (
+    WorkflowCatalog
+    | ReadWorkflowResult
+    | ReadWorkflowManagement
+    | ReadWorkflowHistory
+    | WorkflowCheckResult
+):
     try:
         query = _INPUT.validate_python(payload)
     except ValidationError:
         raise DomainError(
             "PLUGIN_INPUT_INVALID", "Check the selected workflow and parameters", 422
         ) from None
-    if isinstance(query, ReadRegistry | ReadRegistryHistory):
+    if isinstance(query, ReadRegistry | ReadRegistryHistory | CheckRegistryDeclaration):
         if registry is None:
             raise DomainError("PLUGIN_UNAVAILABLE", "Workflow management is unavailable", 503)
+        if isinstance(query, CheckRegistryDeclaration):
+            return registry.check_declaration(actor, query.request)
         return (
             registry.management(actor)
             if isinstance(query, ReadRegistry)

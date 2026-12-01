@@ -297,6 +297,7 @@ button.member-manage:hover:not(:disabled) { color: var(--aris-action-hover); bac
   font-size: .875rem;
 }
 .notice.error { border-left-color: var(--aris-danger); background: var(--aris-danger-bg); color: var(--aris-danger); }
+#extensions-check-result { margin-top: 14px; overflow-wrap: anywhere; }
 dialog { width: min(700px, calc(100% - 26px)); max-height: calc(100dvh - 28px); padding: 16px; border: 1px solid var(--aris-border); border-radius: var(--aris-radius); background: var(--aris-surface); color: var(--aris-text); box-shadow: 0 20px 70px #1926303c; }
 dialog::backdrop { background: #1926306b; }
 dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; margin: 0 0 0 auto; border-radius: var(--aris-radius) 0 0 var(--aris-radius); border-block: 0; border-right: 0; }
