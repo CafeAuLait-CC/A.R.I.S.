@@ -38,6 +38,15 @@ class NewDirectConversation(AccessContract):
     nonce: UUID
 
 
+class StopDirectConversation(NewDirectConversation):
+    pass
+
+
+class DirectStopResult(AccessContract):
+    run_ids: tuple[UUID, ...] = Field(default=(), max_length=32)
+    stopped_waiting: int = Field(default=0, ge=0, le=32, strict=True)
+
+
 def settings_view(
     state: DirectSettingsState, connections: tuple[ModelConnectionView, ...]
 ) -> dict[str, Any]:

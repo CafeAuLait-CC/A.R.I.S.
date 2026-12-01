@@ -66,7 +66,10 @@ class DirectRuntime:
     async def _answer(self, work: DirectWork) -> None:
         try:
             run, _ = await asyncio.to_thread(self.service.models.submit, work.actor, work.request)
-            await asyncio.to_thread(self.service.bind_run, work, run)
+            bound = await asyncio.to_thread(self.service.bind_run, work, run)
+            if not bound:
+                await self.executor.cancel(work.actor, run.id)
+                return
             if run.state in {"pending", "running"}:
                 self.executor.launch(work.actor, work.owner, run.id)
                 waiting = asyncio.create_task(self.executor.wait(run.id))

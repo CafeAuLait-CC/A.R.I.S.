@@ -82,6 +82,27 @@ class DirectRepository:
             .values(state="finished")
         )
 
+    def unfinished(self, binding: str) -> tuple[DirectInput, ...]:
+        return tuple(
+            self.session.scalars(
+                select(DirectInput)
+                .where(
+                    DirectInput.team_id == self.team,
+                    DirectInput.binding_id == binding,
+                    DirectInput.state != "finished",
+                )
+                .order_by(DirectInput.created_at, DirectInput.id)
+                .limit(33)
+            )
+        )
+
+    def retire_unsent(self, input_id: str) -> None:
+        self.session.execute(
+            update(DirectOutput)
+            .where(DirectOutput.input_id == input_id, DirectOutput.state == "ready")
+            .values(state="failed", error_code="OWNER_STOPPED")
+        )
+
     def received(self, external: str) -> DirectInput | None:
         return self.session.scalar(
             select(DirectInput).where(

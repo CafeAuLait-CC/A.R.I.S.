@@ -38,6 +38,7 @@ from aris.interfaces.slack.direct_settings import (
     ChangeDirectSettings,
     DirectSettingsMetadata,
     NewDirectConversation,
+    StopDirectConversation,
     settings_saved,
     settings_view,
 )
@@ -175,6 +176,8 @@ class SlackAssistant:
     def command(self, command: SlashCommand, request_id: str, received: float) -> SlackReply:
         actor = self.actor(command.team_id, command.user_id, request_id)
         parts = command.text.split(maxsplit=1)
+        if parts[:1] == ["stop"]:
+            return self._stop_command(command, actor, parts)
         if parts[:1] == ["new"]:
             if (
                 self.direct is None
@@ -448,6 +451,69 @@ class SlackAssistant:
             except DomainError:
                 pass
         await self._update(actor, identifier)
+
+    def _stop_command(
+        self, command: SlashCommand, actor: ExternalCommandActor, parts: list[str]
+    ) -> SlackReply:
+        if (
+            self.direct is None
+            or len(parts) != 1
+            or command.channel_id is None
+            or not command.channel_id.startswith("D")
+            or command.trigger_id is None
+        ):
+            return SlackReply(
+                {
+                    "response_type": "ephemeral",
+                    "text": "Use /gpu stop in your direct chat with Aris.",
+                }
+            )
+        nonce = uuid5(
+            NAMESPACE_URL,
+            "/aris.direct.stop/"
+            + command.team_id
+            + "/"
+            + command.user_id
+            + "/"
+            + command.channel_id
+            + "/"
+            + hashlib.sha256(command.trigger_id.get_secret_value().encode()).hexdigest(),
+        )
+        try:
+            result = self.direct.service.stop_questions(
+                command.team_id,
+                command.user_id,
+                StopDirectConversation(channel_id=command.channel_id, nonce=nonce),
+            )
+        except (DomainError, ValidationError):
+            return SlackReply(
+                {
+                    "response_type": "ephemeral",
+                    "text": "Could not stop the reply. Please try /gpu stop again.",
+                }
+            )
+        text = (
+            "正在停止当前回答…"
+            if result.run_ids
+            else "已停止等待中的问题。"
+            if result.stopped_waiting
+            else "当前主私聊没有待处理的回答。"
+        )
+        return SlackReply(
+            {"response_type": "ephemeral", "text": text},
+            after_ack=partial(self._stop_direct, actor, result.run_ids),
+        )
+
+    async def _stop_direct(
+        self, actor: ExternalCommandActor, identifiers: tuple[UUID, ...]
+    ) -> None:
+        for identifier in identifiers:
+            try:
+                await self.executor.cancel(actor, identifier)
+            except DomainError:
+                _LOG.warning("Direct reply stop requires current-owner review")
+        if self.direct is not None:
+            await self.direct.wake()
 
     async def _stop(self, actor: ExternalCommandActor, identifier: UUID) -> None:
         await self.executor.cancel(actor, identifier)

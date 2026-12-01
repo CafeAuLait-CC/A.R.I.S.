@@ -699,4 +699,73 @@ def test_signed_ingress_ack_is_fast_and_native_relay_preserves_original_signatur
                 result.status_code == 200 and "Please run /gpu new again" in result.json()["text"]
             )
             assert binding(s).version == before.version + 1
+            # /gpu stop traverses the same signed bridge and cancels only its captured run.
+            assert local.portal is not None
+            for _ in range(4):
+                local.portal.call(s.executor._semaphore.acquire)
+
+            async def admitted(event_id):
+                for _ in range(100):
+
+                    def find():
+                        with m.manager.sessions() as db:
+                            return db.scalar(
+                                select(DirectInput.run_id).where(
+                                    DirectInput.external_id == "e:" + event_id
+                                )
+                            )
+
+                    value = await asyncio.to_thread(find)
+                    if value:
+                        return UUID(value)
+                    await asyncio.sleep(0.01)
+                raise AssertionError("Main question was not admitted")
+
+            try:
+                receive(s, 90, "Stop this pending answer")
+                local.portal.call(s.runtime.wake)
+                target = local.portal.call(admitted, "Ev90")
+                stop_command = {**command, "text": "stop", "trigger_id": "fixture-stop"}
+                stop_raw = urlencode(stop_command).encode()
+                stopped = public.post(
+                    "/slack/commands",
+                    content=stop_raw,
+                    headers=signed(stop_raw, "application/x-www-form-urlencoded"),
+                )
+                assert stopped.status_code == 200 and stopped.json()["text"] == "正在停止当前回答…"
+                assert forwarded[-1] == stop_raw
+                wait_posts(3)
+                assert m.service.read_run(m.member_actor, target).state == "cancelled"
+                assert "stopped" in s.posts[-1]["text"] and len(s.calls) == 1
+                receive(s, 91, "Keep this later pending answer")
+                local.portal.call(s.runtime.wake)
+                later = local.portal.call(admitted, "Ev91")
+                replay = public.post(
+                    "/slack/commands",
+                    content=stop_raw,
+                    headers=signed(stop_raw, "application/x-www-form-urlencoded"),
+                )
+                assert replay.json() == stopped.json()
+                assert m.service.read_run(m.member_actor, later).state == "pending"
+            finally:
+                for _ in range(4):
+                    local.portal.call(s.executor._semaphore.release)
+            wait_posts(4)
+            assert (
+                m.service.read_run(m.member_actor, later).state == "completed" and len(s.calls) == 2
+            )
+            for patch in ({"channel_id": "CGENERAL"}, {"text": "stop extra"}, {"trigger_id": None}):
+                raw_stop = urlencode(
+                    {
+                        key: value
+                        for key, value in (stop_command | patch).items()
+                        if value is not None
+                    }
+                ).encode()
+                result = public.post(
+                    "/slack/commands",
+                    content=raw_stop,
+                    headers=signed(raw_stop, "application/x-www-form-urlencoded"),
+                )
+                assert result.status_code == 200 and "Use /gpu stop" in result.json()["text"]
     asyncio.run(s.client.aclose())

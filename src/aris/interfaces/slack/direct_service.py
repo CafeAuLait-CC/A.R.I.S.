@@ -26,7 +26,9 @@ from aris.interfaces.slack.direct_repo import DirectRepository
 from aris.interfaces.slack.direct_settings import (
     ChangeDirectSettings,
     DirectSettingsState,
+    DirectStopResult,
     NewDirectConversation,
+    StopDirectConversation,
 )
 from aris.interfaces.slack.direct_views import reply_body
 
@@ -242,6 +244,56 @@ class DirectService:
                 },
             ):
                 raise DomainError("CONFLICT", "Settings request identity differs", 409)
+
+    def stop_questions(
+        self, team: str, user: str, request: StopDirectConversation
+    ) -> DirectStopResult:
+        request = StopDirectConversation.model_validate(request.model_dump())
+        if team != self.team:
+            raise DomainError("PERMISSION_DENIED", "Workspace differs", 403)
+        _, owner = self.actor(user, "dm-stop-" + str(request.nonce))
+        body = encode({"stop_questions": request.model_dump(mode="json")})
+        external = "x:" + str(request.nonce)
+        with self.transaction() as repo:
+            binding = self._main_binding(repo, user, owner, request.channel_id)
+            old = repo.received(external)
+            if old is not None:
+                if old.binding_id != binding.id or old.fingerprint != digest(body):
+                    raise DomainError("CONFLICT", "Stop request identity differs", 409)
+                return DirectStopResult.model_validate_json(old.model_request)
+            items = repo.unfinished(binding.id)
+            if len(items) > 32:
+                raise DomainError("DEPENDENCY_UNAVAILABLE", "Direct backlog is unavailable", 503)
+            runs: list[UUID] = []
+            waiting = 0
+            for item in items:
+                if "control" in json.loads(item.payload):
+                    continue
+                if item.state == "prepared" and item.run_id is not None:
+                    runs.append(UUID(item.run_id))
+                else:
+                    item.state = "finished"
+                    repo.retire_unsent(item.id)
+                    waiting += 1
+            result = DirectStopResult(run_ids=tuple(dict.fromkeys(runs)), stopped_waiting=waiting)
+            if runs or waiting:
+                binding.version += 1
+            if not repo.add(
+                DirectInput,
+                {
+                    "id": str(uuid4()),
+                    "binding_id": binding.id,
+                    "team_id": self.team,
+                    "external_id": external,
+                    "fingerprint": digest(body),
+                    "payload": body,
+                    "model_request": result.model_dump_json(),
+                    "state": "finished",
+                    "created_at": self.models.clock(),
+                },
+            ):
+                raise DomainError("CONFLICT", "Stop request identity differs", 409)
+            return result
 
     def new_conversation(self, team: str, user: str, request: NewDirectConversation) -> bool:
         request = NewDirectConversation.model_validate(request.model_dump())
@@ -484,6 +536,9 @@ class DirectService:
                 item = repo.input(str(identifier))
                 assert item is not None
                 binding = repo.binding(item.binding_id)
+                item = repo.input(item.id, refresh=True)
+                if item is None or item.state == "finished":
+                    return True
                 if (
                     binding is None
                     or binding.owner_id != str(owner)
@@ -561,12 +616,16 @@ class DirectService:
             binding.version += 1
             self._reply(repo, item, binding, text, choices=choices)
 
-    def bind_run(self, work: DirectWork, run: ModelRunView) -> None:
+    def bind_run(self, work: DirectWork, run: ModelRunView) -> bool:
         with self.transaction() as repo:
             item = repo.input(str(work.identifier))
             assert item is not None
             binding = repo.binding(item.binding_id)
             assert binding is not None
+            item = repo.input(item.id, refresh=True)
+            assert item is not None
+            if item.state == "finished" and binding.owner_id == str(work.owner):
+                return False
             if (
                 binding.owner_id != str(work.owner)
                 or item.state != "prepared"
@@ -575,6 +634,7 @@ class DirectService:
                 raise DomainError("CONFLICT", "Direct message binding changed", 409)
             item.run_id = str(run.id)
             binding.conversation_id = str(run.conversation_id)
+            return True
 
     def finish_input(self, work: DirectWork, run: ModelRunView) -> None:
         owner = self.models.current_owner(work.actor)
@@ -619,6 +679,10 @@ class DirectService:
             assert item is not None
             binding = repo.binding(item.binding_id)
             assert binding is not None
+            item = repo.input(item.id, refresh=True)
+            assert item is not None
+            if item.state == "finished":
+                return
             item.state = "finished"
             if item.run_id is not None:
                 repo.retire_progress(item.id)
