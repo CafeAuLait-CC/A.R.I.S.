@@ -144,6 +144,8 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     $('extensions-json').disabled=blocked || !advanced;$('extensions-json').required=advanced;
     $('extensions-refresh').disabled=busy || held() || !permitted();
     $('extensions-new').disabled=busy || held() || !permitted() || !data;
+    $('extensions-copy').hidden=!selected;
+    $('extensions-copy').disabled=blocked || !selected;
     $('extensions-validate').disabled=blocked || checking;
     $('extensions-history-more').hidden=!historyNext;
   }
@@ -222,6 +224,19 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   async function saved(id){
     await load({force:true,id});onSaved();
   }
+  function duplicate(){
+    if(!selected || !data || busy || held() || !permitted())return;
+    try{
+      const value=JSON.parse(draft());
+      if(!value || typeof value!=='object' || Array.isArray(value) || typeof value.name!=='string' || !value.name || !/^plugin\.[a-z][a-z0-9_.-]{0,79}$/.test(value.plugin_id) || !Array.isArray(value.provided_tools) || value.provided_tools.length!==1 || value.provided_tools[0]!==value.plugin_id+'.run')throw Error('请先核对当前配置的标识、名称和入口。');
+      const source=value.plugin_id;
+      value.plugin_id='plugin.'+source.slice(7,69)+'.copy_'+crypto.randomUUID().replaceAll('-','').slice(0,8);
+      value.provided_tools=[value.plugin_id+'.run'];value.name=Array.from(value.name).slice(0,92).join('')+'（副本）';value.version='1.0.0';
+      select();editor(value);$('extensions-enabled').checked=false;
+      $('extensions-editor-title').textContent='另存为新扩展';$('extensions-current').textContent='来自 '+source+'；原扩展和历史记录保留。';
+      message('已复制当前配置。可修改新标识和名称；保存时才会安装，默认停用。');controls();
+    }catch(error){message(error instanceof SyntaxError?'JSON 格式有误，当前草稿已保留。':error.message,true);}
+  }
   function template(){
     if(!data || held() || busy)return;
     const kind=$('extensions-kind').value || 'query';
@@ -291,6 +306,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     finally{if(token===historyVersion && epoch===session().epoch && permitted())controls();}
   }
   $('extensions-refresh').addEventListener('click',()=>load());$('extensions-new').addEventListener('click',()=>select());
+  $('extensions-copy').addEventListener('click',duplicate);
   $('extensions-mode').addEventListener('change',changeMode);
   $('extensions-kind').addEventListener('change',()=>{if(busy || held() || !permitted())return;resetCheck();try{renderDefaults();message('');}catch(error){message(error.message,true);}controls();});
   $('extensions-template').addEventListener('click',template);$('extensions-form').addEventListener('submit',save);

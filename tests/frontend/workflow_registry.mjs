@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {randomUUID} from 'node:crypto';
 
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 class Element {
@@ -16,7 +17,7 @@ const copy=value=>JSON.parse(JSON.stringify(value));
 for(const layout of layouts){
   const elements=new Map([...layout.html.matchAll(/\bid="([^"]+)"/g)].map(value=>[value[1],new Element()]));
   const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null,querySelectorAll:()=>[...elements.entries()].filter(([id])=>id.startsWith('extensions-')).map(([,item])=>item)};
-  vm.runInNewContext(layout.workbench,{window,document,TextEncoder,structuredClone});
+  vm.runInNewContext(layout.workbench,{window,document,TextEncoder,structuredClone,crypto:{randomUUID}});
   const session={epoch:1,session:{workflow_management_available:false,actor:{role:'member'}}};
   let response={workflows:[],builtins:layout.workflow_manifests,approved_capabilities:['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.reminders.create_preview','nova.reservations.choices','nova.reservations.create_preview','nova.quota.mine','nova.reminders.mine']},historyResponse={entries:[],next_before_revision:null},defer=null;
   const calls=[],intents=[];let checkResult=null,checkDefer=null;
@@ -84,6 +85,20 @@ for(const layout of layouts){
     $('extensions-mode').value='form';$('extensions-mode').listeners.change();assert.equal($('extensions-mode').value,'json');assert.deepEqual(JSON.parse($('extensions-json').value),strict);
     $('extensions-new').listeners.click();$('extensions-kind').value=kind;$('extensions-kind').listeners.change();$('extensions-template').listeners.click();assert.equal($('extensions-kind').value,kind);assert.equal($('extensions-id').value,'plugin.custom.'+kind);
   }
+  const copySource=copy(advanced);copySource.steps[0].arguments.extra={source:'constant',value:'Preserve custom settings'};
+  response.workflows=[{manifest:copySource,revision:7,state:'enabled'}];surface.open();await settle();$('extensions-list').children[0].listeners.click();assert.equal($('extensions-mode').value,'json');
+  const sourceBefore=JSON.stringify(response.workflows),beforeDuplicateCalls=calls.length,beforeDuplicateIntents=intents.length;
+  $('extensions-json').value='{invalid';$('extensions-copy').listeners.click();assert.equal($('extensions-json').value,'{invalid');assert.equal(JSON.stringify(response.workflows),sourceBefore);
+  const editedCopy=copy(copySource);editedCopy.parameters[0].default='node-b';$('extensions-json').value=JSON.stringify(editedCopy);
+  $('extensions-copy').listeners.click();assert.equal(calls.length,beforeDuplicateCalls);assert.equal(intents.length,beforeDuplicateIntents);
+  const duplicate=JSON.parse($('extensions-json').value);assert.match(duplicate.plugin_id,/^plugin\.[a-z][a-z0-9_.-]{0,79}$/);assert.notEqual(duplicate.plugin_id,editedCopy.plugin_id);
+  assert.deepEqual(duplicate.provided_tools,[duplicate.plugin_id+'.run']);assert.equal(duplicate.version,'1.0.0');assert(duplicate.name.endsWith('（副本）'));
+  for(const key of Object.keys(editedCopy).filter(key=>!['plugin_id','provided_tools','version','name'].includes(key)))assert.deepEqual(duplicate[key],editedCopy[key],key+' is preserved');
+  assert.equal($('extensions-mode').value,'json');assert(!$('extensions-enabled').checked);assert($('extensions-copy').hidden);assert($('extensions-history').hidden);
+  $('extensions-form').listeners.submit({preventDefault(){}});const copiedIntent=intents.at(-1);assert.equal(copiedIntent[1].expected_revision,0);assert.equal(copiedIntent[1].enabled,false);
+  assert.equal(JSON.stringify(response.workflows),sourceBefore,'preparing a copy never updates the source');
+  response.workflows.push({manifest:duplicate,revision:1,state:'disabled'});await copiedIntent[4].onSaved();assert($('extensions-current').textContent.includes(duplicate.plugin_id));assert($('extensions-current').textContent.includes('修订 1'));
+  assert.deepEqual(response.workflows[0].manifest,copySource);assert.equal(response.workflows[0].revision,7);
   const past={manifest:advanced,revision:1,state:'enabled',fingerprint:'a'.repeat(64),updated_at:'2026-12-01T00:00:00Z'};
   response.workflows=[{...copy(past),manifest:{...copy(advanced),version:'2.9999.9999'},revision:4,fingerprint:'c'.repeat(64)}];
   historyResponse={entries:[{workflow:past}],next_before_revision:null};
@@ -98,6 +113,7 @@ for(const layout of layouts){
   response.workflows[0].manifest.version='9999.9999.9999';surface.open();await settle();$('extensions-history').open=true;$('extensions-history').listeners.toggle();await settle();
   const exhausted=$('extensions-history-content').children[0].children.find(item=>item.tagName==='button'),beforeExhausted=intents.length;exhausted.listeners.click();assert.equal(intents.length,beforeExhausted);assert($('extensions-message').textContent.includes('上限'));
   surface.clear();session.epoch++;session.session.actor.role='member';restoreButton.listeners.click();assert.equal(intents.length,beforeExhausted,'a stale administrator button cannot restore after sign-out');
+  $('extensions-copy').listeners.click();assert.equal(intents.length,beforeExhausted,'copying cannot restore an old administrator draft');assert.equal($('extensions-json').value,'');
   session.session.actor.role='admin';session.epoch++;
   defer=true;surface.open();await settle();surface.clear();session.epoch++;session.session.actor.role='member';defer(copy(response));await settle();
   assert($('extensions-editor').hidden);assert.equal($('extensions-list').children.length,0);assert.equal($('extensions-name').value,'','late reads cannot restore an old administrator draft');
