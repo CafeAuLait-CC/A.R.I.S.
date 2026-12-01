@@ -1,14 +1,14 @@
 """Short-lived, owner-bound handoffs never grant a workflow command authority."""
 
 from datetime import timedelta
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, Field, model_validator
 
 from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.schemas import AccessContract
-from aris.modules.reminders.schemas import CreateReminder, ReminderPreview
+from aris.modules.reminders.schemas import CreateReminder, ReminderPreview, ReminderView
 
 
 class WorkflowHandoffSource(AccessContract):
@@ -56,3 +56,22 @@ class WorkflowReminderProposal(AccessContract):
 
 class ConfirmWorkflowReminder(AccessContract):
     token: str = Field(min_length=32, max_length=16384, repr=False)
+
+
+class ConfirmWorkflowReminders(AccessContract):
+    tokens: tuple[Annotated[str, Field(min_length=32, max_length=16384)], ...] = Field(
+        min_length=2, max_length=4, repr=False
+    )
+
+    @model_validator(mode="after")
+    def bounded_distinct(self) -> "ConfirmWorkflowReminders":
+        if (
+            len(set(self.tokens)) != len(self.tokens)
+            or sum(len(value.encode()) for value in self.tokens) > 49152
+        ):
+            raise ValueError("Choose distinct reminder suggestions within the batch budget")
+        return self
+
+
+class WorkflowReminderBatchResult(AccessContract):
+    reminders: tuple[ReminderView, ...] = Field(min_length=2, max_length=4)

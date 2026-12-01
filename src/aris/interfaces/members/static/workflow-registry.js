@@ -5,7 +5,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   const capabilities={'vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约','nova.reminders.create_preview':'提醒建议','nova.reservations.choices':'可预约设备','nova.reservations.create_preview':'预约建议','nova.quota.mine':'本人额度','nova.reminders.mine':'本人提醒'};
   const queries=['hardware','usage','reservations'];
   const queryLabels={hardware:'GPU 状态',usage:'本人用量',reservations:'本人预约'};
-  const templates={quota:'plugin.aris.own_quota',reminders:'plugin.aris.own_reminders',reminder:'plugin.aris.quick_reminder',conference:'plugin.aris.conference_deadline',booking:'plugin.aris.quick_booking'};
+  const templates={quota:'plugin.aris.own_quota',reminders:'plugin.aris.own_reminders',reminder:'plugin.aris.quick_reminder',conference:'plugin.aris.conference_deadline',conference_bundle:'plugin.aris.conference_bundle',booking:'plugin.aris.quick_booking'};
   const fields=['name','id','version','description'];
   const defaults=new Map();
   const defaultRows=new Map();

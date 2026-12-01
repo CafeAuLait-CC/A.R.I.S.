@@ -67,12 +67,20 @@ def test_launcher_validation_lists_optional_workflow_commands_without_database(m
     )
     monkeypatch.setattr(member_ui, "read_private", lambda *_: config)
     monkeypatch.setattr(member_ui, "build_engine", lambda *_a, **_k: pytest.fail("DB accessed"))
-    for enabled, booking in ((False, False), (True, False), (False, True), (True, True)):
+    for enabled, booking, reminders in (
+        (False, False, False),
+        (True, False, False),
+        (False, True, False),
+        (True, True, False),
+        (False, False, True),
+        (True, False, True),
+    ):
         config = config.model_copy(
             update={
                 "members": config.members.model_copy(
                     update={
                         "workspace_overview": enabled,
+                        "reminder_user_ids": ("UADMIN",) if reminders else (),
                         "booking": PortalBookingConfig.model_validate(BOOKING["booking"])
                         if booking
                         else None,
@@ -84,6 +92,16 @@ def test_launcher_validation_lists_optional_workflow_commands_without_database(m
         value = json.loads(capsys.readouterr().out)
         assert value["database_accessed"] is False
         assert value["commands"] == [
+            *(
+                [
+                    "reminder.create_own",
+                    "reminder.cancel_own",
+                    "reminder.replace_own",
+                    *(["plugin.create_reminder", "plugin.create_reminders"] if enabled else []),
+                ]
+                if reminders
+                else []
+            ),
             "identity.manage_members",
             "identity.edit_own_profile",
             *(

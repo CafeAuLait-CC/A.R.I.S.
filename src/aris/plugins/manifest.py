@@ -88,7 +88,10 @@ class BeforeDeadlineArgument(AccessContract):
     source: Literal["before_deadline"]
     deadline: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
     timezone: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
-    days_before: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    days_before: (
+        Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+        | Annotated[int, Field(strict=True, ge=0, le=30)]
+    )
 
 
 class LocalTimeArgument(AccessContract):
@@ -134,7 +137,10 @@ def argument_parameters(value: Argument) -> frozenset[str]:
     if isinstance(value, TextTemplateArgument):
         return value.parameter_names
     if isinstance(value, BeforeDeadlineArgument):
-        return frozenset((value.deadline, value.timezone, value.days_before))
+        return frozenset(
+            (value.deadline, value.timezone)
+            + ((value.days_before,) if isinstance(value.days_before, str) else ())
+        )
     if isinstance(value, LocalTimeArgument):
         return frozenset((value.name, value.timezone))
     return frozenset((value.name,))

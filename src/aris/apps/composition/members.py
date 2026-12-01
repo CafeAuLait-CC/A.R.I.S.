@@ -124,7 +124,10 @@ from aris.modules.vega.usage_archive_service import VegaUsageArchive
 from aris.modules.vega.usage_span import VegaUsageSpans
 from aris.plugins.booking_handoff_commands import CreateWorkflowBookingCommand
 from aris.plugins.booking_handoffs import WorkflowBookingHandoffs
-from aris.plugins.handoff_commands import CreateWorkflowReminderCommand
+from aris.plugins.handoff_commands import (
+    CreateWorkflowReminderCommand,
+    CreateWorkflowRemindersCommand,
+)
 from aris.plugins.registry_commands import (
     ChangeReadWorkflowStateCommand,
     RestoreReadWorkflowCommand,
@@ -512,7 +515,12 @@ def build_member_components(
             workflow_handoffs = WorkflowReminderHandoffs(
                 workflows, reminders, config.confirmation_key, clock=clock
             )
-            definitions.append(CreateWorkflowReminderCommand(workflow_handoffs))
+            definitions.extend(
+                (
+                    CreateWorkflowReminderCommand(workflow_handoffs),
+                    CreateWorkflowRemindersCommand(workflow_handoffs),
+                )
+            )
     if config.retention_retries:
         definitions.append(
             RetryRetentionCommand(

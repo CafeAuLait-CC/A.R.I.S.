@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
                                     "reminder.cancel_own",
                                     "reminder.replace_own",
                                     *(
-                                        ["plugin.create_reminder"]
+                                        ["plugin.create_reminder", "plugin.create_reminders"]
                                         if config.members.workspace_overview
                                         else []
                                     ),

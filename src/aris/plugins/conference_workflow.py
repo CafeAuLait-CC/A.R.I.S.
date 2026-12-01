@@ -73,3 +73,29 @@ def conference_deadline_manifest() -> ReadWorkflowManifest:
             "max_calls": 1,
         }
     )
+
+
+def conference_bundle_manifest() -> ReadWorkflowManifest:
+    value = conference_deadline_manifest().model_dump(mode="json")
+    value.update(
+        plugin_id="plugin.aris.conference_bundle",
+        name="会议截稿组合提醒",
+        description="提前一次及截止时各提醒本人一次；须在所选提前时间之前设置，核对后一次保存。",
+        provided_tools=["plugin.aris.conference_bundle.run"],
+        max_calls=2,
+    )
+    lead = next(p for p in value["parameters"] if p["name"] == "days_before")
+    lead["choices"] = ["1", "3", "7"]
+    lead["choice_labels"] = {"1": "1 天", "3": "3 天", "7": "7 天"}
+    early = value["steps"][0]
+    early["id"] = "early_reminder"
+    deadline = {
+        **early,
+        "id": "deadline_reminder",
+        "arguments": {
+            **early["arguments"],
+            "due_at": {**early["arguments"]["due_at"], "days_before": 0},
+        },
+    }
+    value["steps"] = [early, deadline]
+    return ReadWorkflowManifest.model_validate(value)

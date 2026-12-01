@@ -46,6 +46,7 @@ async function page(layout,options={}) {
       if(control.changeMaintenance)parameters.coverage.end_at='2026-11-30T00:00:00Z';
       if(control.changeAdminOwner)parameters.expected_owner_id='different-member';
       if(control.changeHandoff)parameters.token='different-signed-draft';
+      if(control.changeBatch)parameters.tokens[1]='different-signed-draft';
       if(control.changeWatch)parameters.expires_at='2099-01-01T00:00:00Z';
       if(control.changeRestoration)parameters.source_fingerprint='e'.repeat(64);
       return response({command_id:'fixture-command',request:{command:control.wrongCommand?'other.command':control.command,scope:control.scope || {type:'global',id:'*'},parameters},outcome:{command_id:'fixture-command',state:control.phase,proof:'f'.repeat(64)}});
@@ -64,7 +65,7 @@ async function page(layout,options={}) {
   }
   const context=vm.createContext({document,window,URL,fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,Intl,Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
   vm.runInContext(layout.workbench,context);
-  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceQuota,workspaceReminders,workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,"UTC")};\n})();'),context);
+  vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={state,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceQuota,workspaceReminders,workflowBatch:proposals=>workspaceReminderBatch(proposals,state.epoch,workspaceVersion),workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,"UTC")};\n})();'),context);
   await settle();const hooks=context.testHooks,$=id=>elements.get(id);
   const begin=()=>hooks.begin('identity.edit_own_profile',{expected_revision:2,profile:{display_name:'Updated',timezone:'UTC',email:'draft@example.test'}},new Set());
   const beginMember=()=>{
@@ -76,6 +77,22 @@ async function page(layout,options={}) {
 }
 let checks=0;
 for(const layout of layouts){
+  for(const action of ['cancel','save','changed','scope','expired','stale']){
+    const p=await page(layout,{changeBatch:action==='changed',...(action==='scope'?{scope:{type:'node',id:'node-a'}}:{})});
+    p.$('workspace-detail').hidden=false;
+    const proposals=[0,1].map(index=>({token:String(index).repeat(64),expires_at:action==='expired'?'2020-01-01T00:00:00Z':'2099-01-01T00:00:00Z',preview:{operation:'create',parameters:{text:'Reminder '+index,due_at:'2099-02-0'+(index+1)+'T12:00:00Z'}}}));
+    const card=p.hooks.workflowBatch(proposals),button=card.children.find(node=>node.tagName==='button');
+    if(action==='stale')p.hooks.state.epoch++;
+    for(const click of button.listeners.click)click();
+    assert.equal(p.control.submitted,0);
+    if(['expired','stale'].includes(action)){assert.equal(p.hooks.state.intent,null);if(action==='expired')assert(p.$('workspace-status').textContent.includes('过期'));checks++;continue;}
+    assert.equal(p.$('review-title').textContent,'确认提醒');assert(p.$('review-content').children.some(node=>node.textContent.includes('Reminder 1')));
+    p.hooks.operate(action==='cancel'?'withdraw':'confirm');await settle();
+    if(action==='cancel')assert.equal(p.control.submitted,0);
+    else if(['changed','scope'].includes(action)){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);}
+    else {assert.equal(p.control.command,'plugin.create_reminders');assert.deepEqual(p.control.parameters.tokens,proposals.map(proposal=>proposal.token));p.control.phase='succeeded';await p.tick();assert.equal(p.$('review-status').textContent,'2 条提醒已创建。');assert(button.hidden);}
+    checks++;
+  }
   {
     const p=await page(layout),content=node=>[node.textContent,...node.children.map(content)].join(' ');
     p.hooks.ownQuota.configure(['node-a']);

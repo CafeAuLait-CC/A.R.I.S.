@@ -5,7 +5,10 @@ from datetime import datetime
 
 from aris.intelligence.functional import FunctionalReadRuntime, RoleId, ToolName
 from aris.plugins.booking_workflow import booking_manifest
-from aris.plugins.conference_workflow import conference_deadline_manifest
+from aris.plugins.conference_workflow import (
+    conference_bundle_manifest,
+    conference_deadline_manifest,
+)
 from aris.plugins.host import ReadWorkflowHost
 from aris.plugins.manifest import ReadWorkflowManifest
 
@@ -157,6 +160,7 @@ def built_in_manifests() -> tuple[ReadWorkflowManifest, ...]:
                 "max_calls": 1,
             }
         ),
+        conference_bundle_manifest(),
     )
 
 

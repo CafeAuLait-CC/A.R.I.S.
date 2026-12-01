@@ -42,8 +42,8 @@
   const isWorkflow=command=>['plugin.save_read_workflow','plugin.change_read_workflow_state','plugin.restore_read_workflow'].includes(command);
   const isWorkflowBooking=command=>command==='plugin.create_reservation';
   const workflowSuccess=intent=>intent.command==='plugin.restore_read_workflow'?'扩展已恢复为新版本。':intent.command==='plugin.save_read_workflow'?'扩展已保存。':({enabled:'扩展已启用。',disabled:'扩展已停用。',removed:'扩展已移除。'}[intent.parameters.state] || '扩展已保存。');
-  const isReminder=command=>Boolean(command && (command.startsWith('reminder.') || command==='plugin.create_reminder' || ['gpu_watch.create_own','gpu_watch.cancel_own'].includes(command)));
-  const reminderSuccess=intent=>intent.command==='gpu_watch.create_own'?'GPU 空闲提醒已开启。':intent.command==='gpu_watch.cancel_own'?'GPU 空闲提醒已取消。':intent.command==='reminder.replace_own'?'提醒已更新。':['reminder.create_own','plugin.create_reminder'].includes(intent.command)?(intent.parameters.repeat?'重复提醒已创建。':'提醒已创建。'):(intent.parameters.expected_series_version?'已停止重复提醒。':'提醒已取消。');
+  const isReminder=command=>Boolean(command && (command.startsWith('reminder.') || ['plugin.create_reminder','plugin.create_reminders','gpu_watch.create_own','gpu_watch.cancel_own'].includes(command)));
+  const reminderSuccess=intent=>intent.command==='plugin.create_reminders'?intent.parameters.tokens.length+' 条提醒已创建。':intent.command==='gpu_watch.create_own'?'GPU 空闲提醒已开启。':intent.command==='gpu_watch.cancel_own'?'GPU 空闲提醒已取消。':intent.command==='reminder.replace_own'?'提醒已更新。':['reminder.create_own','plugin.create_reminder'].includes(intent.command)?(intent.parameters.repeat?'重复提醒已创建。':'提醒已创建。'):(intent.parameters.expected_series_version?'已停止重复提醒。':'提醒已取消。');
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
   function reviewNotice(value,error=false,working=false) {if($('review-status').textContent!==value)$('review-status').textContent=value;$('review-status').classList.toggle('error',error);$('review-status').classList.toggle('working',working);$('review-dialog').setAttribute('aria-busy',String(working));}
@@ -1391,13 +1391,14 @@
     });
     return card;
   }
-  function workspaceReminder(section,proposal,epoch,version) {
+  function workspaceReminder(section,proposal,epoch,version,allowConfirmation=true) {
     const card=workspaceCard('提醒建议');
     if(!section?.facts)return workspaceUnavailable(card,section);
     if(!proposal || proposal.preview.operation!=='create') {card.append(el('p','此入口只能查看建议，请在“我的提醒”创建。','muted small'));return card;}
     const preview=proposal.preview,zone=state.session.actor.timezone;
     const time=new Date(preview.parameters.due_at).toLocaleString('zh-CN',{timeZone:zone});
     card.append(el('p',preview.parameters.text),el('p',time+' · '+zone,'muted small'),el('p','确认后保存，到期时由 Slack bot 私信本人。','muted small'));
+    if(!allowConfirmation)return card;
     const button=el('button','核对并创建提醒','quiet');button.type='button';button.dataset.workflowReminder='';card.append(button);
     let saved=false;
     const current=()=>state.epoch===epoch && workspaceVersion===version && !$('workspace-detail').hidden;
@@ -1408,6 +1409,22 @@
         title:'确认创建提醒',scope:{type:'global',id:'*'},
         lines:[preview.parameters.text,time+' · '+zone,'到期后由 Slack bot 私信本人。'],
         onSaved:()=>{reminders.refresh();saved=true;button.hidden=true;if(current())card.append(el('p','提醒已创建。','muted small'));},
+      });
+    });
+    return card;
+  }
+  function workspaceReminderBatch(proposals,epoch,version) {
+    const card=workspaceCard('组合提醒'),button=el('button','核对并创建 '+proposals.length+' 条提醒','quiet');button.type='button';card.append(button);
+    const zone=state.session.actor.timezone;
+    const current=()=>state.epoch===epoch && workspaceVersion===version && !$('workspace-detail').hidden;
+    let saved=false;
+    button.addEventListener('click',()=>{
+      if(!current() || saved || state.busy || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
+      if(proposals.some(proposal=>Date.now()>=new Date(proposal.expires_at).getTime())){$('workspace-status').textContent='组合提醒建议已过期，请重新生成。';button.disabled=true;return;}
+      begin('plugin.create_reminders',{tokens:proposals.map(proposal=>proposal.token)},[],null,{
+        title:'确认 '+proposals.length+' 条提醒',scope:{type:'global',id:'*'},
+        lines:[...proposals.flatMap((proposal,index)=>['第 '+(index+1)+' 条：'+proposal.preview.parameters.text,new Date(proposal.preview.parameters.due_at).toLocaleString('zh-CN',{timeZone:zone})+' · '+zone]),'一次保存全部提醒；任何一条无法保存时都不创建。'],
+        onSaved:()=>{reminders.refresh();saved=true;button.hidden=true;if(current())card.append(el('p',proposals.length+' 条提醒已创建。','muted small'));},
       });
     });
     return card;
@@ -1440,13 +1457,15 @@
       const parameters=Object.fromEntries(inputs.filter(input=>input.value).map(input=>[input.dataset.workflowParameter,input.value]));
       const data=await request('/internal/members/general',{intent:'read_workflow',request:{plugin_id:selected.manifest.plugin_id,version:selected.manifest.version,fingerprint:selected.fingerprint,parameters}},'POST',null,'application/vnd.aris.workspace+json');
       if(!current())return;
+      const proposals=data.proposals || [],batch=data.state==='completed' && proposals.length>=2 && proposals.length<=4 && proposals.length===data.tasks.filter(task=>task.tool==='nova.reminders.create_preview').length;
       const renderers={'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'nova.reservations.mine':workspaceReservations,'nova.quota.mine':workspaceQuota,'nova.reminders.mine':workspaceReminders};
       const cards=data.tasks.filter(task=>renderers[task.tool] || ['nova.reminders.create_preview','nova.reservations.create_preview'].includes(task.tool)).map(task=>{
         const section=task.fact || {tool:task.tool,reason:task.state};
-        if(task.tool==='nova.reminders.create_preview')return workspaceReminder(section,(data.proposals || []).find(p=>p.preview.parameters.id===task.fact?.facts?.parameters?.id),epoch,version);
+        if(task.tool==='nova.reminders.create_preview')return workspaceReminder(section,proposals.find(p=>p.preview.parameters.id===task.fact?.facts?.parameters?.id),epoch,version,!batch);
         if(task.tool==='nova.reservations.create_preview')return workspaceBooking(section,(data.reservation_proposals || []).find(p=>reviewFingerprint(p.preview)===reviewFingerprint(task.fact?.facts)),epoch,version,parameters.timezone || 'UTC');
         return renderers[task.tool](section);
       });
+      if(batch)cards.push(workspaceReminderBatch(proposals,epoch,version));
       $('workspace-facts').replaceChildren(...cards);
       $('workspace-status').textContent=selected.manifest.name+' · 更新于 '+new Date(data.read_at).toLocaleTimeString('zh-CN')+(data.state==='completed'?'':' · 部分查询暂不可用');
     } catch(error) {

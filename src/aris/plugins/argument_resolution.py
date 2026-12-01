@@ -34,7 +34,12 @@ def _local_instant(local: datetime, zone: ZoneInfo) -> datetime:
 
 def _deadline(argument: BeforeDeadlineArgument, values: dict[str, str], now: datetime) -> str:
     try:
-        raw, days = values[argument.deadline], values[argument.days_before]
+        raw = values[argument.deadline]
+        days = (
+            values[argument.days_before]
+            if isinstance(argument.days_before, str)
+            else str(argument.days_before)
+        )
         if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?", raw):
             raise ValueError("A local deadline must include its date and time")
         if not re.fullmatch(r"0|[1-9][0-9]?", days) or int(days) > 30:

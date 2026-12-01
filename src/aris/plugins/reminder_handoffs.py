@@ -14,7 +14,9 @@ from aris.core.time import utc
 from aris.modules.reminders.schemas import CreateReminder, ReminderPreview, ReminderView
 from aris.modules.reminders.service import ReminderService
 from aris.plugins.handoff_schemas import (
+    ConfirmWorkflowReminders,
     WorkflowHandoffSource,
+    WorkflowReminderBatchResult,
     WorkflowReminderGrant,
     WorkflowReminderProposal,
 )
@@ -117,6 +119,10 @@ class WorkflowReminderHandoffs:
 
     def execute(self, db: Session, execution: CommandExecution, token: str) -> ReminderView:
         grant = self.signer.read(token)
+        self.ready(db, execution, grant)
+        return self.reminders.create_in_transaction(db, execution, grant.reminder)
+
+    def ready(self, db: Session, execution: CommandExecution, grant: WorkflowReminderGrant) -> None:
         if grant.namespace != self.registry.namespace or grant.owner_id != execution.actor_id:
             raise DomainError("PERMISSION_DENIED", "Workflow reminder owner differs", 403)
         now = utc(self.clock())
@@ -125,4 +131,43 @@ class WorkflowReminderHandoffs:
                 "PLUGIN_PROPOSAL_EXPIRED", "Prepare this reminder suggestion again", 409
             )
         self.registry.require_handoff_manifest(db, grant.source)
-        return self.reminders.create_in_transaction(db, execution, grant.reminder)
+
+    def batch_grants(self, request: ConfirmWorkflowReminders) -> tuple[WorkflowReminderGrant, ...]:
+        grants = tuple(self.signer.read(token) for token in request.tokens)
+        sources = {
+            (
+                grant.namespace.provider,
+                grant.namespace.namespace,
+                grant.owner_id,
+                grant.source.plugin_id,
+                grant.source.version,
+                grant.source.fingerprint,
+                grant.source.revision,
+                grant.issued_at,
+            )
+            for grant in grants
+        }
+        if (
+            len(sources) != 1
+            or len({grant.reminder.id for grant in grants}) != len(grants)
+            or len({grant.source.task_id for grant in grants}) != len(grants)
+            or len({(grant.reminder.text, grant.reminder.due_at) for grant in grants})
+            != len(grants)
+        ):
+            raise DomainError(
+                "PLUGIN_PROPOSAL_INVALID", "Prepare one complete set of reminder suggestions", 422
+            )
+        return grants
+
+    def execute_batch(
+        self, db: Session, execution: CommandExecution, request: ConfirmWorkflowReminders
+    ) -> WorkflowReminderBatchResult:
+        grants = self.batch_grants(request)
+        for grant in grants:
+            self.ready(db, execution, grant)
+        return WorkflowReminderBatchResult(
+            reminders=tuple(
+                self.reminders.create_in_transaction(db, execution, grant.reminder)
+                for grant in grants
+            )
+        )
