@@ -11,6 +11,12 @@ from sqlalchemy.exc import DBAPIError
 
 from aris.core.contracts import DomainError
 from aris.modules.lyra.models import UsageResidencySegmentRow, UsageResidencySegmentSetRow
+from aris.modules.lyra.segment_provenance import (
+    SegmentSetProvenance,
+    capture_segment_provenance,
+    segment_index_fingerprint,
+    segment_index_header,
+)
 from aris.modules.lyra.segment_store_schemas import (
     RecordResidencySegments,
     ResidencySegmentLookup,
@@ -79,6 +85,28 @@ def test_fixed_segment_sets_indexes_and_replay_preserve_original_read_only_candi
     before = counts(state)
     assert before[-2:] == (3, 2)
     for value in values:
+        header = capture_segment_provenance(value)
+        assert header.request == value.request and header.original_fingerprint == value.fingerprint
+        assert header.segment_count == len(value.analysis.segments)
+        assert header.source_record_id == value.analysis.attestation.request.record_id
+        assert not header.original_artifact_available and not header.deletion_enabled
+        assert not header.retirement_eligibility_assessed
+        assert not hasattr(header, "analysis") and not hasattr(header, "segments")
+        assert SegmentSetProvenance.model_validate_json(header.model_dump_json()) == header
+        from aris.modules.lyra.segment_store_repo import ResidencySegmentRepository
+
+        indexed = tuple(segment_index_header(value, i) for i in range(header.segment_count))
+        assert header.index_fingerprint == segment_index_fingerprint(indexed)
+        assert [row.model_dump(mode="json") for row in indexed] == [
+            ResidencySegmentRepository._index_fields(value, i) for i in range(header.segment_count)
+        ]
+        for changes in (
+            {"deletion_enabled": True},
+            {"segment_count": 100},
+            {"fingerprint": "f" * 64},
+        ):
+            with pytest.raises(ValidationError):
+                SegmentSetProvenance.model_validate({**header.model_dump(), **changes})
         assert store(state).exact(value.request.id) == value
         assert store(state).reverify(value.request.id) == value
         replay = store(state).record(POST, value.request)
