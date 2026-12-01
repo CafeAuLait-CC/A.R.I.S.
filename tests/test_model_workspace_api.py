@@ -269,6 +269,13 @@ def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
     )
     assert conversation.status_code == 200
     assert conversation.json()["runs"][0]["answer_html"] == "<p>Fixture answer</p>\n"
+    usage_request = {"action": "conversation_usage", "conversation_id": run["conversation_id"]}
+    usage = client.post("/internal/members/general", headers=headers, json=usage_request)
+    assert usage.status_code == 200 and usage.json()["accepted_questions"] == 1
+    assert usage.json()["totals"]["attempts"] == 1
+    assert usage.json()["totals"]["known_input_tokens"] == 10
+    assert usage.json()["totals"]["known_output_tokens"] == 3
+    assert usage.json()["totals"]["missing_cost_reports"] == 1
     rename = {
         "action": "rename_conversation",
         "request": {
@@ -299,6 +306,10 @@ def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
     assert len(sent) == 1
     headers = login(client)
     assert client.post("/internal/members/general", headers=headers, json=rename).status_code == 404
+    assert (
+        client.post("/internal/members/general", headers=headers, json=usage_request).status_code
+        == 404
+    )
     assert client.post("/internal/members/general", headers=headers, json=close).status_code == 404
     assert (
         client.post(

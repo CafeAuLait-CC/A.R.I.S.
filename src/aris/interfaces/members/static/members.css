@@ -487,10 +487,13 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 .model-usage-heading label,.model-settings-heading label { max-width:24rem; flex:1; }
 #models-config-form { display:grid; gap:1rem; margin-top:1.25rem; }
 #models-config-form button { justify-self:start; }
-#models-usage { grid-template-columns:repeat(3,minmax(0,1fr)); }
+#models-usage,#models-conversation-usage-rows { grid-template-columns:repeat(3,minmax(0,1fr)); }
+#models-conversation-usage { margin:12px 0; }
+#models-conversation-usage > button { margin-top:12px; }
+#models-conversation-usage-status.error { color:var(--danger,#b3261e); }
 .model-history-item { display:block; margin-top:.65rem; text-align:left; max-width:100%; overflow-wrap:anywhere; }
 #models-confirm-content dd { overflow-wrap:anywhere; }
-@media(max-width:640px) { #models-usage { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:640px) { #models-usage,#models-conversation-usage-rows { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 
 .model-usage-table { max-width:100%; overflow-x:auto; margin-top:1rem; }
 .model-usage-table table { min-width:640px; width:100%; }

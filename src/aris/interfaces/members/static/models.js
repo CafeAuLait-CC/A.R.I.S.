@@ -11,6 +11,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   const active = value => value && ['pending', 'running'].includes(value.state);
   const call = body => request(endpoint, body, 'POST', null, media);
   const usage = window.ARISModelUsage({$,call,session});
+  const conversationUsage = window.ARISConversationUsage({$,call,session});
   const chatgpt = window.ARISChatGPT({ $, call, session, reload: () => open() });
   const current = epoch => epoch === session().epoch && Boolean(session().session);
   const element = (tag, text, css) => {
@@ -47,6 +48,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function clearTimer() { clearTimeout(timer); timer = null; }
   function clear() {
     usage.clear();
+    conversationUsage.clear();
     version++; visible = false; busy = saving = false; run = null; connections = [];
     editId = null; proposed = null; pendingAsk = null; branchDraft = null; recent = []; clearTimer(); chatgpt.clear();
     conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
@@ -134,6 +136,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (!current(epoch) || conversation?.id !== id) return;
     conversation = value.conversation; canContinue = value.can_continue; keepConversation(conversation);
     renderConversationList(); renderThread(); controls();
+    await conversationUsage.refreshVisible();
   }
   function keepConversation(value) {
     if (searchQuery && !value.title.toLocaleLowerCase().includes(searchQuery.toLocaleLowerCase())) {
@@ -175,6 +178,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     message('已选定分支位置。填写新问题并发送后才会保存；点击“新对话”可取消。');
   }
   function renderThread() {
+    conversationUsage.select(conversation?.id || null);
     $('models-thread').hidden = !conversation;
     $('models-thread-title').textContent = conversation?.title || '';
     $('models-older-turns').hidden = !olderTurn;
@@ -335,6 +339,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-question').value = ''; $('models-connection').value = conversation.connection_id;
     $('models-answer').hidden = true; renderConversationList(); renderThread();
     if (run) renderRun(); controls(); schedule();
+    await conversationUsage.refreshVisible();
   }
   async function chooseConversation(id, older = false) {
     if (busy || active(run)) return;
@@ -540,5 +545,5 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } catch (error) { if (current(epoch)) { $('models-confirm').close(); message(error.name === 'AbortError' ? '保存结果尚未确认，请刷新连接后查看。' : error.message, true); } }
     finally { delete body.credential; if (current(epoch)) { saving = false; controls(); } }
   });
-  return { clear, open, controls, present() { visible = true; schedule(); chatgpt.present(); }, leave() { visible = false; clearTimer(); chatgpt.leave(); } };
+  return { clear, open, controls, present() { visible = true; schedule(); chatgpt.present(); }, leave() { visible = false; clearTimer(); conversationUsage.pause(); chatgpt.leave(); } };
 };

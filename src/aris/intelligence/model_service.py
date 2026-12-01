@@ -47,6 +47,7 @@ from aris.intelligence.model_workspace_schemas import (
     ModelConnectionView,
     ModelConversationPage,
     ModelConversationSummary,
+    ModelConversationUsage,
     ModelConversationView,
     ModelRunSummary,
     ModelRunView,
@@ -479,6 +480,24 @@ class ModelWorkspaceService:
                 can_restart=same_connection if summary.ending is not None else None,
                 purpose=self.conversation_purpose(repo, owner, identifier),
                 parent=self.conversation_parent(repo, owner, identifier),
+            )
+
+    def conversation_usage(
+        self, actor: ExternalCommandActor, identifier: UUID
+    ) -> ModelConversationUsage:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            repo = ModelRepository(db, self.namespace)
+            if repo.conversation(owner, identifier) is None:
+                raise DomainError("NOT_FOUND", "Conversation was not found", 404)
+            questions, totals, in_progress = repo.conversation_usage(owner, identifier)
+            return ModelConversationUsage(
+                conversation_id=identifier,
+                accepted_questions=questions,
+                totals=totals,
+                in_progress=in_progress,
+                read_at=utc(self.clock()),
             )
 
     def close_conversation(

@@ -40,5 +40,18 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert.equal($('models-usage').children.length,0);assert.equal($('models-usage-export').disabled,true,'Logout cancels delayed downloads');
   state={epoch:3,session:{actor:{user_id:'member'}}};$('models-usage-scope').value='workspace';panel.configure(false);
   assert.equal($('models-usage-scope').value,'own');assert.equal($('models-usage-scope-label').hidden,true);
+  const dialogueCalls=[],dialogueCall=input=>new Promise(resolve=>dialogueCalls.push({input,resolve}));
+  const dialogue=window.ARISConversationUsage({$,call:dialogueCall,session:()=>state});
+  dialogue.select('first');await dialogue.refreshVisible();assert.equal(dialogueCalls.length,0,'Collapsed dialogue usage does not read');
+  $('models-conversation-usage').open=true;$('models-conversation-usage').listeners.toggle();assert.equal(dialogueCalls.length,1);
+  dialogue.select('second');assert.equal($('models-conversation-usage').open,false);
+  $('models-conversation-usage').open=true;$('models-conversation-usage').listeners.toggle();assert.equal(dialogueCalls.length,2);
+  const dialogueValue=(id,count)=>({...value(count),conversation_id:id,accepted_questions:count,read_at:'2025-11-03T08:00:00Z'});
+  dialogueCalls[1].resolve(dialogueValue('second',2));await settle();dialogueCalls[0].resolve(dialogueValue('first',1));await settle();
+  assert.match(content($('models-conversation-usage-rows')),/已受理问题 2/,'Late previous dialogues must not overwrite current usage');
+  assert.match(content($('models-conversation-usage-rows')),/累计费用 未知/);
+  $('models-conversation-usage-refresh').listeners.click();$('models-conversation-usage-refresh').listeners.click();assert.equal(dialogueCalls.length,3,'An in-progress read is not duplicated');
+  state={epoch:4,session:null};dialogue.clear();dialogueCalls[2].resolve(dialogueValue('second',3));await settle();
+  assert.equal($('models-conversation-usage-rows').children.length,0);assert($('models-conversation-usage').hidden);
 }
-console.log('Model usage: filter races, invalid dates, 25-hour day, exact export period and logout cancellation passed');
+console.log('Model usage: filter races, invalid dates, 25-hour day, exact export period, lazy dialogue reads, dialogue races and logout cancellation passed');

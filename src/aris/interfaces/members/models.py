@@ -81,6 +81,11 @@ class ReadConversation(ModelContract):
     before_turn: int | None = Field(default=None, ge=1, le=2001, strict=True)
 
 
+class ReadConversationUsage(ModelContract):
+    action: Literal["conversation_usage"]
+    conversation_id: UUID
+
+
 class ReadReservationSuggestion(ModelContract):
     action: Literal["reservation_suggestion"]
     run_id: UUID
@@ -121,6 +126,7 @@ type ModelInput = Annotated[
     | ReadConversations
     | CloseConversation
     | ReadConversation
+    | ReadConversationUsage
     | RenameConversation
     | ReadReservationSuggestion
     | ReadReminderSuggestion
@@ -227,6 +233,10 @@ class ModelPortal:
             result = await asyncio.to_thread(self.service.rename_conversation, actor, query.request)
         elif isinstance(query, CloseConversation):
             result = await asyncio.to_thread(self.service.close_conversation, actor, query.request)
+        elif isinstance(query, ReadConversationUsage):
+            result = await asyncio.to_thread(
+                self.service.conversation_usage, actor, query.conversation_id
+            )
         elif isinstance(query, ReadConversation):
             result = await asyncio.to_thread(
                 self.service.read_conversation,

@@ -235,7 +235,9 @@ class ModelRepository:
             .with_for_update()
         )
 
-    def _usage_query(self, owner: UUID | None, start: datetime, end: datetime) -> Select[Any]:
+    def _usage_query(
+        self, owner: UUID | None, start: datetime | None, end: datetime | None
+    ) -> Select[Any]:
         row = ModelInvocationRow
         query = (
             select(
@@ -256,11 +258,37 @@ class ModelRepository:
                 func.sum(row.cost_usd).label("cost"),
             )
             .join(ModelRunRow, row.run_id == ModelRunRow.id)
-            .where(*self._namespace(ModelRunRow), row.started_at >= start, row.started_at < end)
+            .where(*self._namespace(ModelRunRow))
         )
+        if start is not None:
+            query = query.where(row.started_at >= start)
+        if end is not None:
+            query = query.where(row.started_at < end)
         if owner is not None:
             query = query.where(row.owner_id == str(owner))
         return query
+
+    def conversation_usage(
+        self, owner: UUID, identifier: UUID
+    ) -> tuple[int, ModelUsageTotals, int]:
+        runs = ModelRunRow
+        questions = (
+            select(func.count(runs.id))
+            .where(
+                runs.owner_id == str(owner),
+                runs.conversation_id == str(identifier),
+                *self._namespace(runs),
+            )
+            .correlate(None)
+            .scalar_subquery()
+        )
+        row = self.session.execute(
+            self._usage_query(owner, None, None)
+            .where(runs.owner_id == str(owner), runs.conversation_id == str(identifier))
+            .add_columns(questions.label("questions"))
+        ).one()
+        totals, in_progress = self._usage_totals(row)
+        return row.questions, totals, in_progress
 
     @staticmethod
     def _usage_totals(result: Any) -> tuple[ModelUsageTotals, int]:

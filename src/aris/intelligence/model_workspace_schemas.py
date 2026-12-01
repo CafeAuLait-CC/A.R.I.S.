@@ -158,6 +158,14 @@ class ModelConversationView(ModelContract):
     parent: ModelParentReference | None = None
 
 
+class ModelConversationUsage(ModelContract):
+    conversation_id: UUID
+    accepted_questions: int = Field(ge=0, le=2000)
+    totals: ModelUsageTotals
+    in_progress: int = Field(ge=0)
+    read_at: datetime
+
+
 class ModelUsageView(ModelContract):
     by_model: tuple[ModelUsageGroup, ...] = Field(default=(), max_length=128)
     groups_truncated: bool = False
