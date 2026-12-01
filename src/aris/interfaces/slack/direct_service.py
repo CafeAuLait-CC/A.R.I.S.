@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -51,6 +52,7 @@ class DirectDelivery:
     identifier: UUID
     channel: str
     body: dict[str, Any]
+    update_ts: str | None = None
 
 
 class DirectService:
@@ -339,6 +341,8 @@ class DirectService:
         label: str = "",
         answer_only: bool = False,
     ) -> None:
+        if kind == "answer" and item.run_id is not None:
+            repo.retire_progress(item.id)
         body = encode(
             reply_body(
                 binding,
@@ -616,6 +620,8 @@ class DirectService:
             binding = repo.binding(item.binding_id)
             assert binding is not None
             item.state = "finished"
+            if item.run_id is not None:
+                repo.retire_progress(item.id)
             if error.code in {"PERMISSION_DENIED", "NOT_FOUND"} or error.status == 401:
                 return
             message = (
@@ -643,18 +649,82 @@ class DirectService:
             assert item is not None
             binding = repo.binding(item.binding_id)
             assert binding is not None
-            body = json.loads(row.body)
-            if (
-                digest(row.body) != row.fingerprint
-                or body.get("channel") != binding.channel_id
-                or body.get("thread_ts", "") != binding.thread_ts
-            ):
-                row.state = "failed"
-                row.error_code = "DELIVERY_CHANGED"
+            return self._claim(repo, row, item, binding)
+
+    def progress_delivery(self, work: DirectWork) -> DirectDelivery | None:
+        actor, owner = self.actor(
+            work.actor.subject.external_id, "dm-progress-" + str(work.identifier)
+        )
+        if owner != work.owner or actor.subject != work.actor.subject:
+            raise DomainError("PERMISSION_DENIED", "Direct progress owner changed", 403)
+        with self.transaction() as repo:
+            item = repo.input(str(work.identifier))
+            if item is None:
                 return None
-            row.state = "sending"
-            row.attempts += 1
-            return DirectDelivery(UUID(row.id), binding.channel_id, body)
+            binding = repo.binding(item.binding_id)
+            if (
+                binding is None
+                or binding.owner_id != str(owner)
+                or item.model_request != work.request.model_dump_json()
+            ):
+                raise DomainError("PERMISSION_DENIED", "Direct progress binding differs", 403)
+            if item.state != "prepared" or item.run_id is None:
+                return None
+            self._reply(repo, item, binding, "正在思考…", kind="progress", answer_only=True)
+            row = repo.input_output(item.id, "progress")
+            assert row is not None
+            if row.state != "ready" or utc(row.available_at) > self.models.clock():
+                return None
+            return self._claim(repo, row, item, binding)
+
+    @staticmethod
+    def _valid_body(row: DirectOutput, binding: DirectConversation) -> bool:
+        try:
+            body = json.loads(row.body)
+            return (
+                digest(row.body) == row.fingerprint
+                and body.get("channel") == binding.channel_id
+                and body.get("thread_ts", "") == binding.thread_ts
+            )
+        except (ValueError, TypeError, AttributeError):
+            return False
+
+    def _update_target(
+        self, repo: DirectRepository, row: DirectOutput, binding: DirectConversation
+    ) -> str | None:
+        if row.kind != "answer":
+            return None
+        progress = repo.input_output(row.input_id, "progress")
+        if progress is None or progress.state != "delivered":
+            return None
+        if (
+            not self._valid_body(progress, binding)
+            or not progress.message_ts
+            or not re.fullmatch(r"[0-9]{1,20}\.[0-9]{1,12}", progress.message_ts)
+        ):
+            raise DomainError("PERMISSION_DENIED", "Direct progress receipt differs", 403)
+        return progress.message_ts
+
+    def _claim(
+        self,
+        repo: DirectRepository,
+        row: DirectOutput,
+        item: DirectInput,
+        binding: DirectConversation,
+    ) -> DirectDelivery | None:
+        if not self._valid_body(row, binding) or (
+            row.kind == "progress" and item.state != "prepared"
+        ):
+            row.state, row.error_code = "failed", "DELIVERY_CHANGED"
+            return None
+        try:
+            target = self._update_target(repo, row, binding)
+        except DomainError:
+            row.state, row.error_code = "failed", "DELIVERY_CHANGED"
+            return None
+        row.state = "sending"
+        row.attempts += 1
+        return DirectDelivery(UUID(row.id), binding.channel_id, json.loads(row.body), target)
 
     def authorize_delivery(self, delivery: DirectDelivery) -> None:
         with self.transaction() as repo:
@@ -664,15 +734,23 @@ class DirectService:
             assert item is not None
             binding = repo.binding(item.binding_id)
             assert binding is not None
+            if delivery.update_ts != self._update_target(repo, row, binding):
+                raise DomainError("PERMISSION_DENIED", "Direct update target differs", 403)
         actor, owner = self.actor(binding.user_id, "dm-delivery-" + str(delivery.identifier))
         if (
             str(owner) != binding.owner_id
             or row.state != "sending"
             or digest(encode(delivery.body)) != row.fingerprint
+            or delivery.channel != binding.channel_id
+            or not self._valid_body(row, binding)
         ):
             raise DomainError("PERMISSION_DENIED", "Direct delivery identity differs", 403)
         if item.run_id is not None:
-            self.models.read_run(actor, UUID(item.run_id))
+            run = self.models.read_run(actor, UUID(item.run_id))
+            if row.kind == "progress" and (
+                item.state != "prepared" or run.state not in {"pending", "running"}
+            ):
+                raise DomainError("PROGRESS_NOT_NEEDED", "This question has already finished", 409)
 
     def finish_delivery(
         self,

@@ -18,6 +18,40 @@ def send_message_payload(
     transport: httpx.BaseTransport | None = None,
     expected_channel: str | None = None,
 ) -> TransportReceipt:
+    return _message_request(config, body, "chat.postMessage", transport, expected_channel)
+
+
+def update_message_payload(
+    config: SlackSettings,
+    body: dict[str, Any],
+    *,
+    message_ts: str,
+    expected_channel: str,
+    transport: httpx.BaseTransport | None = None,
+) -> TransportReceipt:
+    if (
+        not re.fullmatch(r"D[A-Z0-9]{1,127}", expected_channel)
+        or not re.fullmatch(r"[0-9]{1,20}\.[0-9]{1,12}", message_ts)
+        or body.get("channel") != expected_channel
+    ):
+        raise NotificationDeliveryError("SLACK_UPDATE_TARGET_INVALID")
+    payload = {
+        key: body[key]
+        for key in ("channel", "text", "blocks", "parse", "link_names")
+        if key in body
+    }
+    payload.update(ts=message_ts, attachments=[])
+    return _message_request(config, payload, "chat.update", transport, expected_channel, message_ts)
+
+
+def _message_request(
+    config: SlackSettings,
+    body: dict[str, Any],
+    method: str,
+    transport: httpx.BaseTransport | None,
+    expected_channel: str | None,
+    expected_ts: str | None = None,
+) -> TransportReceipt:
     if not config.bot_token.get_secret_value() or not config.team_id:
         raise NotificationDeliveryError("SLACK_UNCONFIGURED")
     if not isinstance(body.get("channel"), str) or not re.fullmatch(
@@ -34,7 +68,7 @@ def send_message_payload(
         ) as client:
             with client.stream(
                 "POST",
-                "https://slack.com/api/chat.postMessage",
+                "https://slack.com/api/" + method,
                 headers={"Authorization": "Bearer " + config.bot_token.get_secret_value()},
                 json=body,
             ) as response:
@@ -84,6 +118,8 @@ def send_message_payload(
             "not_in_channel",
             "restricted_action",
         }
+        if method == "chat.update":
+            permanent |= {"cant_update_message", "message_not_found", "edit_window_closed"}
         if isinstance(code, str) and code in permanent:
             raise NotificationDeliveryError("SLACK_" + code.upper())
         raise NotificationDeliveryError("SLACK_RESPONSE_UNCERTAIN", outcome_unknown=True)
@@ -96,5 +132,7 @@ def send_message_payload(
     ):
         raise NotificationDeliveryError("SLACK_RECEIPT_UNCERTAIN", outcome_unknown=True)
     if expected_channel is not None and channel != expected_channel:
+        raise NotificationDeliveryError("SLACK_RECEIPT_UNCERTAIN", outcome_unknown=True)
+    if expected_ts is not None and timestamp != expected_ts:
         raise NotificationDeliveryError("SLACK_RECEIPT_UNCERTAIN", outcome_unknown=True)
     return TransportReceipt(channel_ref=channel, message_ref=timestamp)

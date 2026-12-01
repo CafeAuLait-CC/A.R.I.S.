@@ -177,6 +177,24 @@ class DirectRepository:
             .with_for_update(of=DirectOutput)
         )
 
+    def input_output(self, input_id: str, kind: str) -> DirectOutput | None:
+        return self.session.scalar(
+            select(DirectOutput)
+            .join(DirectInput, DirectInput.id == DirectOutput.input_id)
+            .where(
+                DirectInput.team_id == self.team,
+                DirectOutput.input_id == input_id,
+                DirectOutput.kind == kind,
+            )
+            .with_for_update(of=DirectOutput)
+        )
+
+    def retire_progress(self, input_id: str) -> None:
+        row = self.input_output(input_id, "progress")
+        if row is not None and row.state == "ready":
+            row.state = "failed"
+            row.error_code = row.error_code or "ANSWER_FINISHED"
+
     def next_output_at(self) -> datetime | None:
         return self.session.scalar(
             select(func.min(DirectOutput.available_at))

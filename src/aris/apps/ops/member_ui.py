@@ -288,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
                         ),
                         model_workspace.executor,
                         slack,
+                        progress_after_seconds=1.0,
                     )
                     if config.models.slack_direct_messages
                     else None
