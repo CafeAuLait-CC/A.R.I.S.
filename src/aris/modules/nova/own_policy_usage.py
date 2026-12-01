@@ -14,6 +14,7 @@ from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.schemas import AccessRequirement, AccessScope, AuthorizedUsersQuery
 from aris.core.access.service import AccessService
 from aris.core.commands.budgets import transaction_budget
+from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.current_coverage_progress import CurrentDayCoverageProgress
@@ -302,6 +303,42 @@ class OwnPolicyUsageService:
             or enforcement_runtime.nodes != self.nodes
         ):
             raise ValueError("Own quota formal runtime differs from its configured sources")
+
+    def read_external(self, actor: ExternalCommandActor, node_id: str) -> OwnPolicyUsage:
+        actor = ExternalCommandActor.model_validate(actor.model_dump(mode="json"))
+        if (actor.subject.provider, actor.subject.namespace) != (
+            self.namespace.provider,
+            self.namespace.namespace,
+        ):
+            raise DomainError("PERMISSION_DENIED", "Own quota workspace differs", 403)
+        access = AccessService(self.sessions)
+        try:
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, 3000)
+                principal = access.resolve_external_in_transaction(db, actor.subject)
+                if principal is None:
+                    raise DomainError("PERMISSION_DENIED", "Own quota identity is unavailable", 403)
+            context = ActorContext(actor_id=principal.user_id, request_id=actor.request_id)
+            result = self.read(context, node_id)
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, 3000)
+                current = access.resolve_external_in_transaction(db, actor.subject)
+                if current is None or current.user_id != principal.user_id:
+                    raise DomainError("PERMISSION_DENIED", "Own quota identity changed", 403)
+                _OwnSelectedSource(
+                    self.sessions,
+                    self.namespace,
+                    self.name,
+                    node_id,
+                    principal.user_id,
+                    self.clock,
+                    self.enforcement_runtime,
+                ).authorize(db, context)
+            return result
+        except DBAPIError:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Own policy usage is unavailable", 503
+            ) from None
 
     def accessible_nodes(self, actor: ActorContext) -> tuple[str, ...]:
         result = []

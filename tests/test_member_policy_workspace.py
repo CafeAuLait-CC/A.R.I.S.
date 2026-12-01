@@ -6,13 +6,16 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from aris.apps.api.main import create_app
+from aris.apps.composition.functional_reads import build_functional_reads
 from aris.apps.composition.members import MemberRuntimeConfig, build_member_components
 from aris.apps.composition.portal_policy import POLICY_PORTAL_COMMANDS
 from aris.core.access.models import ExternalIdentity, Permission, Role, RoleBinding, RolePermission
+from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
+from aris.intelligence.functional import ReadToolCall
 from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicyConfig
 from aris.interfaces.slack.config import SlackSettings
@@ -1136,6 +1139,27 @@ def member_usage_only(p, node):
         )
 
 
+def own_quota_actor(p):
+    namespace = p.service.requirements.review.namespace
+    with p.service.sessions() as db:
+        identity = db.scalar(
+            select(ExternalIdentity).where(
+                ExternalIdentity.user_id == str(p.actor.actor_id),
+                ExternalIdentity.provider == namespace.provider,
+                ExternalIdentity.namespace == namespace.namespace,
+            )
+        )
+        assert identity is not None
+        return ExternalCommandActor(
+            subject={
+                "provider": namespace.provider,
+                "namespace": namespace.namespace,
+                "external_id": identity.external_id,
+            },
+            request_id="fixture-own-quota-tool",
+        )
+
+
 def test_member_own_policy_selected_only_and_revocation(publication):
     p = publication
     method = CurrentUsageNode(
@@ -1171,6 +1195,19 @@ def test_member_own_policy_selected_only_and_revocation(publication):
     )
     assert value.state == "recorded_below_limit"
     body = value.model_dump_json()
+    external = own_quota_actor(p)
+    assert own.read_external(external, "node-a").model_dump_json() == body
+    runtime = build_functional_reads(quota=own)
+    assert not runtime.manifest("vega").tools and not runtime.manifest("lyra").tools
+    session = runtime.open_session("nova", external)
+    result = session.invoke(ReadToolCall(name="nova.quota.mine", arguments={"node_id": "node-a"}))
+    assert result.role_id == "nova" and result.facts == value.model_dump(mode="json")
+    for extra in ({"owner_id": str(uuid4())}, {"source_version": 99}, {"period": "last_week"}):
+        with pytest.raises(DomainError) as denied:
+            session.invoke(
+                ReadToolCall(name="nova.quota.mine", arguments={"node_id": "node-a", **extra})
+            )
+        assert denied.value.code == "TOOL_INPUT_INVALID"
     for secret in (
         "published_by",
         "command_id",
@@ -1195,11 +1232,11 @@ def test_member_own_policy_selected_only_and_revocation(publication):
 
     own.usage = SimpleNamespace(model_totals=revoke_then_read)
     with pytest.raises(DomainError) as denied:
-        own.read(p.actor, "node-a")
+        own.read_external(external, "node-a")
     assert denied.value.status == 403
 
 
-def test_member_own_policy_unselected_not_zero_and_workspace_bound(publication):
+def test_member_own_policy_unselected_not_zero_and_workspace_bound(publication, monkeypatch):
     from aris.core.access.admin_schemas import IdentityNamespace
 
     p = publication
@@ -1223,6 +1260,20 @@ def test_member_own_policy_unselected_not_zero_and_workspace_bound(publication):
     value = own.read(p.actor, method.node_id)
     assert value.state == "not_selected" and value.recorded_weighted_gpu_seconds is None
     assert value.limit is None and value.period is None
+    external = own_quota_actor(p)
+    assert own.read_external(external, method.node_id).model_dump_json() == value.model_dump_json()
+    for field, changed in (("namespace", "TOTHER"), ("external_id", "UNOTREGISTERED")):
+        with pytest.raises(DomainError) as denied:
+            own.read_external(
+                external.model_copy(
+                    update={"subject": external.subject.model_copy(update={field: changed})}
+                ),
+                method.node_id,
+            )
+        assert denied.value.status == 403
+    with pytest.raises(DomainError) as missing:
+        own.read_external(external, "not-configured")
+    assert missing.value.status == 404
     other = OwnPolicyUsageService(
         p.service.sessions,
         IdentityNamespace(provider="slack", namespace="TOTHER"),
@@ -1234,6 +1285,22 @@ def test_member_own_policy_unselected_not_zero_and_workspace_bound(publication):
     with pytest.raises(DomainError) as denied:
         other.read(p.actor, method.node_id)
     assert denied.value.status == 403
+    original = own.read
+
+    def detach_identity(actor, node):
+        result = original(actor, node)
+        with p.service.sessions.begin() as db:
+            db.execute(
+                update(ExternalIdentity)
+                .where(ExternalIdentity.user_id == str(actor.actor_id))
+                .values(external_id="UDETACHED")
+            )
+        return result
+
+    monkeypatch.setattr(own, "read", detach_identity)
+    with pytest.raises(DomainError) as detached:
+        own.read_external(external, method.node_id)
+    assert detached.value.status == 403
 
 
 def test_member_own_policy_http_cookie_scope_and_admin_separation(policy_portal):
@@ -1247,9 +1314,10 @@ def test_member_own_policy_http_cookie_scope_and_admin_separation(policy_portal)
     )
     p.config = p.config.model_copy(
         update={
+            "workspace_overview": True,
             "policy_workspace": p.config.policy_workspace.model_copy(
                 update={"current_usage_nodes": (method,)}
-            )
+            ),
         }
     )
     p.graph = build_member_components(
@@ -1270,6 +1338,12 @@ def test_member_own_policy_http_cookie_scope_and_admin_separation(policy_portal)
             response.headers["vary"] == "Accept" and response.headers["cache-control"] == "no-store"
         )
         assert response.json()["owner_id"] == str(p.publication.actor.actor_id)
+        assert p.graph.functional_reads is not None
+        tool = p.graph.functional_reads.open_session(
+            "nova",
+            ExternalCommandActor(subject=p.config.user_tokens[0].subject, request_id="quota-tool"),
+        ).invoke(ReadToolCall(name="nova.quota.mine", arguments={"node_id": method.node_id}))
+        assert tool.facts == response.json()
         assert "publication" not in response.json() and "evidence" not in response.json()
         for extra in (
             {"owner_id": str(uuid4())},

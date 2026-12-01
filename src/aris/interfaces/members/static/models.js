@@ -285,6 +285,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览','nova.reminders.mine':'Nova · 本人提醒','nova.reminders.create_preview':'Nova · 新建提醒预览','nova.reminders.cancel_preview':'Nova · 取消提醒预览'};
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
   sourceTitles['nova.reminders.replace_preview']='Nova · 修改提醒预览';
+  sourceTitles['nova.quota.mine']='Nova · 本人额度';
   function appendSources(node, item) {
     if (item.purpose === 'chat') return;
     const sources = element('details', undefined, 'model-sources');
@@ -312,7 +313,25 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function renderCapturedFact(node, source) {
     const facts = source.facts;
-    if(source.tool==='nova.reminders.mine') {
+    if(source.tool==='nova.quota.mine') {
+      const hours=value=>{
+        if(!value || !(Number(value.denominator)>0))return '未知';
+        const result=Number(value.numerator)/Number(value.denominator)/3600;
+        return Number.isFinite(result)?result.toFixed(3)+' GPU 小时':'未知';
+      };
+      node.append(element('p',facts.node_id+' · '+(facts.state==='not_selected'?'未选择策略':facts.mode==='enforced'?'正式策略':'试运行策略')+(facts.source_version?' · 版本 '+facts.source_version:'')));
+      if(facts.period)node.append(element('p',sourceTime(facts.period.start_at)+' – '+sourceTime(facts.period.end_at),'muted small'));
+      if(facts.state==='not_selected')node.append(element('p','此节点当时尚未选择策略，额度未核对。'));
+      else {
+        node.append(element('p',facts.limit?.kind==='unlimited'?'当前策略不限额':facts.limit?.kind==='limited'?'当前周期额度：'+(facts.limit.gpu_seconds/3600).toFixed(3)+' GPU 小时':'当前周期额度尚未核对。'));
+        node.append(element('p','已记录用量：'+hours(facts.recorded_weighted_gpu_seconds)));
+        if(facts.recorded_balance){
+          node.append(element('p','剩余额度上界：'+hours(facts.recorded_balance.remaining_upper_bound_gpu_seconds)));
+          if(facts.recorded_balance.verified_short_gaps_included)node.append(element('p','核实短空档已计入此边界。','muted small'));
+        }
+      }
+      node.append(element('p','这是当时的本人额度核对，剩余上界不代表完整余额或可预约授权。','muted small'));
+    } else if(source.tool==='nova.reminders.mine') {
       node.append(element('h4','Nova · 本人的提醒'));
       for(const row of (facts.reminders || []).slice(0,20)){
         const time=row.repeat?new Date(row.due_at).toLocaleString('zh-CN',{timeZone:row.repeat.rule.timezone}):sourceTime(row.due_at);

@@ -686,6 +686,7 @@ def build_member_components(
     functional_reads = None
     if config.workspace_overview:
         functional_reads = build_functional_reads(
+            quota=policy.own_quota.service if policy and policy.own_quota else None,
             reminders=reminders,
             reservation_changes=config.own_reservation_changes,
             booking=config.booking is not None,

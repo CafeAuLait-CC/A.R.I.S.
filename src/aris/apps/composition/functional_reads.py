@@ -27,6 +27,7 @@ from aris.interfaces.reservations.service import PersonalReservationQueries
 from aris.interfaces.usage.personal import PersonalUsageQueries, PersonalUsageSummary, ReportPeriod
 from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
 from aris.modules.nova.booking_preview_schemas import PreviewReservationExtension
+from aris.modules.nova.own_policy_usage import OwnPolicyUsage, OwnPolicyUsageService
 from aris.modules.nova.reservation_schemas import (
     CreateReservation,
     MineQuery,
@@ -192,12 +193,13 @@ def build_functional_reads(
     reservation_changes: bool = False,
     booking: bool = False,
     reminders: ReminderService | None = None,
+    quota: OwnPolicyUsageService | None = None,
 ) -> FunctionalReadRuntime:
     if (reservation_changes or booking) and reservations is None:
         raise ValueError("Reservation proposals require the original personal query service")
     bindings = [
         (service.namespace, service.sessions.kw.get("bind"))
-        for service in (usage, reservations, hardware, reminders)
+        for service in (usage, reservations, hardware, reminders, quota)
         if service is not None
     ]
     if bindings and any(
@@ -206,6 +208,12 @@ def build_functional_reads(
     ):
         raise ValueError("Functional tools require one configured identity namespace and database")
     tools = []
+    if quota is not None:
+
+        def own_quota(actor: ExternalCommandActor, query: NodeReadInput) -> OwnPolicyUsage:
+            return quota.read_external(actor, query.node_id)
+
+        tools.append(bind_read_tool("nova.quota.mine", NodeReadInput, OwnPolicyUsage, own_quota))
     if usage is not None:
 
         def mine(actor: ExternalCommandActor, query: MineUsageInput) -> PersonalUsageSummary:

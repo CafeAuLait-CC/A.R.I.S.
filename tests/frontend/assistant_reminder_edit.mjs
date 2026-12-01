@@ -26,6 +26,8 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const conversation={id:'dialogue',title:'Edit reminder',connection_id:'model',version:1,updated_at:now};
   const run={id:'answer',conversation_id:conversation.id,connection_id:'model',turn_index:1,prompt:'Change reminder',answer:'Prepared a preview.',state:'completed',purpose:'nova',created_at:now,evidence:[{id:'source',tool:'nova.reminders.replace_preview',read_at:now,facts:proposal}],reminder_suggestions:[{operation:'replace',evidence_id:'source',expires_at:new Date(Date.now()+300000).toISOString()}]};
   run.purpose='resources';run.evidence[0].task={plan_id:'read-plan',task_id:'preview',depends_on:[],state:'available'};
+  const quota={node_id:'node-a',mode:'enforced',source_version:1,period:{start_at:now,end_at:due},limit:{kind:'limited',gpu_seconds:604800},recorded_weighted_gpu_seconds:{numerator:7200,denominator:1},recorded_balance:{remaining_upper_bound_gpu_seconds:{numerator:594000,denominator:1},verified_short_gaps_included:true}};
+  run.evidence.push({id:'quota',tool:'nova.quota.mine',read_at:now,facts:quota},{id:'unlimited',tool:'nova.quota.mine',read_at:now,facts:{...quota,limit:{kind:'unlimited'},recorded_balance:null}},{id:'no-policy',tool:'nova.quota.mine',read_at:now,facts:{node_id:'node-b',state:'not_selected',mode:'shadow'}});
   let blocked=false,changed=false,delayed=null;
   const request=async(path,body)=>{
     calls.push(body);
@@ -45,6 +47,10 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(texts.includes('组合查询 · 1 步'));assert(texts.some(text=>text.includes('Nova · 修改提醒预览 · 已完成')));
   assert(texts.some(text=>text.startsWith('原提醒：') && text.includes('Original body')));
   assert(texts.some(text=>text.startsWith('更新为：') && text.includes('Updated body')));
+  assert(texts.includes('Nova · 本人额度'));assert(texts.includes('当前周期额度：168.000 GPU 小时'));assert(texts.includes('剩余额度上界：165.000 GPU 小时'));
+  assert(texts.includes('核实短空档已计入此边界。'));assert(texts.includes('当前策略不限额'));assert(texts.includes('此节点当时尚未选择策略，额度未核对。'));
+  assert(texts.includes('node-b · 未选择策略'));
+  assert(texts.includes('这是当时的本人额度核对，剩余上界不代表完整余额或可预约授权。'));
   const button=walk($('models-messages')).find(node=>node.textContent==='核对修改提醒');assert(button);
   blocked=true;let before=calls.length;button.listeners.click();await settle();
   assert.equal(calls.length,before);assert.equal(reviews.length,0,'Another pending confirmation blocks handoff');

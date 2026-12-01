@@ -80,6 +80,16 @@ before quoting them. Ask for clarification if a local time is ambiguous or nonex
 Do not calculate an unrequested booking window or claim an operation was performed.
 """
 _LOG = logging.getLogger(__name__)
+
+QUOTA_INSTRUCTIONS = """
+For current quota questions, read nova_quota_mine for the requested node. Use its returned policy
+period boundaries and mode, not an assumed calendar or an invented policy. Recorded use is a
+known subtotal. A remaining_upper_bound is a ceiling on remaining credit, never an exact or
+guaranteed balance; any captured lower bound only describes the supplied saved evidence.
+Use verified short gaps only when its balance explicitly includes them. Preserve missing,
+not_selected and unlimited states. This read never authorizes a reservation. Do not subtract
+lyra.usage.mine's recorded subtotal from a guessed limit and present it as complete remaining quota.
+"""
 CHAT_INSTRUCTIONS = """You are Aris in general conversation mode.
 Respond to the user's message without accessing A.R.I.S. resources or tools.
 You have no hardware, usage, account, reservation or administrative tools in this conversation.
@@ -195,6 +205,7 @@ class ModelExecutor:
                     instructions = (
                         INSTRUCTIONS
                         + PURPOSE_FOCUS[execution.run.purpose]
+                        + (QUOTA_INSTRUCTIONS if "nova_quota_mine" in aliases else "")
                         + (
                             PLAN_INSTRUCTIONS
                             if any(tool.name == PLAN_NAME for tool in definitions)
