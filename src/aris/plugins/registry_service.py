@@ -18,8 +18,11 @@ from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.commands.schemas import CommandExecution
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.intelligence.functional import FunctionalReadRuntime
+from aris.intelligence.model_evidence import QUERY_WORKFLOW_TOOLS
 from aris.plugins.builtins import WORKFLOW_CAPABILITIES, built_in_manifests
 from aris.plugins.handoff_schemas import WorkflowHandoffSource
+from aris.plugins.host import ReadWorkflowHost, RunReadWorkflow
 from aris.plugins.manifest import ReadWorkflowManifest
 from aris.plugins.registry_models import ReadWorkflowHistoryRow, ReadWorkflowRow
 from aris.plugins.registry_repo import ReadWorkflowRepository
@@ -34,6 +37,7 @@ from aris.plugins.registry_schemas import (
     WorkflowHistoryQuery,
     WorkflowState,
 )
+from aris.plugins.trial import TrialReadWorkflow, WorkflowTrialResult
 from aris.plugins.validation import CheckReadWorkflow, WorkflowCheckResult, check_workflow
 
 GLOBAL = AccessScope(type="global", id="*")
@@ -133,6 +137,44 @@ class ReadWorkflowRegistry:
             result = check_workflow(request.manifest_json.encode())
             self.actor(db, actor, admin=True)
             return result
+
+    def trial_declaration(
+        self,
+        actor: ExternalCommandActor,
+        request: TrialReadWorkflow,
+        runtime: FunctionalReadRuntime,
+    ) -> WorkflowTrialResult:
+        request = TrialReadWorkflow.model_validate(request.model_dump(mode="json"))
+
+        def guard() -> None:
+            with self.sessions() as db:
+                transaction_budget(db, 100, 1000, 3000)
+                self.actor(db, actor, admin=True)
+
+        guard()
+        checked = check_workflow(request.manifest_json.encode())
+        if not checked.valid:
+            raise DomainError("PLUGIN_INPUT_INVALID", "Check the workflow declaration", 422)
+        manifest = ReadWorkflowManifest.model_validate_json(request.manifest_json)
+        if set(manifest.permissions) - QUERY_WORKFLOW_TOOLS:
+            raise DomainError(
+                "PLUGIN_TRIAL_QUERY_ONLY", "Trials accept query-only declarations", 422
+            )
+        host = ReadWorkflowHost(
+            runtime, approved_capabilities=QUERY_WORKFLOW_TOOLS, clock=self.clock
+        )
+        host.install(manifest, approved_permissions=frozenset(manifest.permissions))
+        result = host.execute(
+            actor,
+            RunReadWorkflow(
+                plugin_id=manifest.plugin_id,
+                version=manifest.version,
+                fingerprint=manifest.fingerprint,
+                parameters=request.parameters,
+            ),
+            current_guard=guard,
+        )
+        return WorkflowTrialResult(result=result)
 
     def active(self, actor: ExternalCommandActor) -> tuple[RegisteredReadWorkflow, ...]:
         try:

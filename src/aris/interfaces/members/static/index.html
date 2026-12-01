@@ -127,9 +127,17 @@
               <label id="extensions-json-field" for="extensions-json" hidden>JSON 清单<textarea id="extensions-json" class="extensions-json" rows="16" maxlength="16384" spellcheck="false" disabled></textarea></label>
               <p class="muted small">最多 16 KB。更新清单内容时，请提高版本号。</p>
               <label class="check"><input id="extensions-enabled" type="checkbox" checked>启用此扩展</label>
-              <div class="dialog-actions"><button id="extensions-template" type="button" class="quiet">填入示例</button><button id="extensions-validate" type="button" class="quiet">检查配置</button><button type="submit">保存更改</button></div>
+              <div class="dialog-actions"><button id="extensions-template" type="button" class="quiet">填入示例</button><button id="extensions-validate" type="button" class="quiet">检查配置</button><button id="extensions-try" type="button" class="quiet">试运行查询</button><button type="submit">保存更改</button></div>
               <div id="extensions-check-result" role="status" aria-live="polite" hidden></div>
             </form>
+            <section id="extensions-trial" aria-labelledby="extensions-trial-title" hidden>
+              <div class="policy-section-heading"><h3 id="extensions-trial-title">试运行查询</h3><button id="extensions-trial-close" type="button" class="quiet">关闭</button></div>
+              <p class="muted small">只查询本人有权查看的信息；不会保存或启用扩展。提醒和预约建议请在正式入口核对。</p>
+              <div id="extensions-trial-parameters" class="extension-fields"></div>
+              <button id="extensions-trial-run" type="button" class="quiet">运行查询</button>
+              <p id="extensions-trial-status" role="status" aria-live="polite" class="muted small"></p>
+              <div id="extensions-trial-results" class="workspace-facts" aria-live="polite"></div>
+            </section>
             <div id="extensions-state" class="dialog-actions" hidden><button id="extensions-enable" type="button" class="quiet" hidden>启用</button><button id="extensions-disable" type="button" class="quiet" hidden>停用</button><button id="extensions-remove" type="button" class="quiet danger" hidden>移除</button></div>
             <details id="extensions-history" hidden><summary>变更记录</summary><div id="extensions-history-content"></div><button id="extensions-history-more" type="button" class="quiet" hidden>更早记录</button></details>
           </section>

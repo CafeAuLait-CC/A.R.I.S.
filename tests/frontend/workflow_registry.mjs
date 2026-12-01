@@ -20,8 +20,8 @@ for(const layout of layouts){
   vm.runInNewContext(layout.workbench,{window,document,TextEncoder,structuredClone,crypto:{randomUUID}});
   const session={epoch:1,session:{workflow_management_available:false,actor:{role:'member'}}};
   let response={workflows:[],builtins:layout.workflow_manifests,approved_capabilities:['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.reminders.create_preview','nova.reservations.choices','nova.reservations.create_preview','nova.quota.mine','nova.reminders.mine']},historyResponse={entries:[],next_before_revision:null},defer=null;
-  const calls=[],intents=[];let checkResult=null,checkDefer=null;
-  const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);if(args[1].intent==='read_workflow_validation')return checkDefer?new Promise(resolve=>{checkDefer=resolve;}):copy(checkResult);return defer?new Promise(resolve=>{defer=resolve;}):copy(args[1].intent==='read_workflow_history'?historyResponse:response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
+  const calls=[],intents=[];let checkResult=null,checkDefer=null,trialResult=null,trialDefer=null;
+  const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);if(args[1].intent==='read_workflow_validation')return checkDefer?new Promise(resolve=>{checkDefer=resolve;}):copy(checkResult);if(args[1].intent==='read_workflow_trial')return trialDefer?new Promise(resolve=>{trialDefer=resolve;}):copy(trialResult);return defer?new Promise(resolve=>{defer=resolve;}):copy(args[1].intent==='read_workflow_history'?historyResponse:response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
   surface.open();await settle();assert.equal(calls.length,0,'members do not load administrator configuration');
   session.session.workflow_management_available=true;session.session.actor.role='admin';surface.open();await settle();
   assert.equal(calls.length,1);assert(!$('extensions-builder').hidden);assert($('extensions-json').disabled);
@@ -117,5 +117,25 @@ for(const layout of layouts){
   session.session.actor.role='admin';session.epoch++;
   defer=true;surface.open();await settle();surface.clear();session.epoch++;session.session.actor.role='member';defer(copy(response));await settle();
   assert($('extensions-editor').hidden);assert.equal($('extensions-list').children.length,0);assert.equal($('extensions-name').value,'','late reads cannot restore an old administrator draft');
+  defer=null;session.session.actor.role='admin';session.epoch++;response.workflows=[];surface.open();await settle();
+  $('extensions-mode').value='json';$('extensions-json').value=JSON.stringify(created);const trialRaw=$('extensions-json').value;
+  const beforeTrialCalls=calls.length,beforeTrialIntents=intents.length;
+  $('extensions-try').listeners.click();assert(!$('extensions-trial').hidden);assert.equal(calls.length,beforeTrialCalls,'opening the parameter form does not query');
+  $('extensions-trial-close').listeners.click();assert($('extensions-trial').hidden);assert.equal(calls.length,beforeTrialCalls);
+  $('extensions-try').listeners.click();
+  const trialParam=name=>$('extensions-trial-parameters').children.map(label=>label.children.at(-1)).find(input=>input.id==='extensions-trial-param-'+name);
+  trialParam('node_id').value='node-a';trialParam('period').value='week';
+  trialResult={kind:'declaration_trial',result:{plugin_id:created.plugin_id,version:created.version,fingerprint:'a'.repeat(64),state:'partial',read_at:'2026-12-01T12:00:00Z',tasks:[{task_id:'hardware',tool:'vega.hardware.general',state:'available'},{task_id:'usage',tool:'lyra.usage.mine',state:'unavailable'}]}};
+  $('extensions-trial-run').listeners.click();await settle();
+  assert.equal(calls.at(-1)[1].intent,'read_workflow_trial');assert.equal(calls.at(-1)[1].request.manifest_json,trialRaw);assert.deepEqual(copy(calls.at(-1)[1].request.parameters),{node_id:'node-a',period:'week'});
+  assert.equal(intents.length,beforeTrialIntents,'trials never request Core commands');assert.equal($('extensions-json').value,trialRaw);assert.equal($('extensions-trial-results').children.length,2);assert($('extensions-trial-status').textContent.includes('部分查询'));assert($('extensions-trial-status').textContent.includes('未保存'));
+  trialParam('period').value='today';trialParam('period').listeners.input();assert.equal($('extensions-trial-results').children.length,0);
+  trialDefer=true;$('extensions-trial-run').listeners.click();await settle();assert($('extensions-refresh').disabled);assert(!$('extensions-trial-close').disabled);
+  $('extensions-trial-close').listeners.click();trialDefer(copy(trialResult));trialDefer=null;await settle();assert($('extensions-trial').hidden);assert.equal($('extensions-trial-results').children.length,0,'closed trials discard late private facts');
+  $('extensions-try').listeners.click();trialParam('node_id').value='node-a';trialParam('period').value='week';trialDefer=true;$('extensions-trial-run').listeners.click();await settle();
+  surface.clear();session.epoch++;session.session.actor.role='member';trialDefer(copy(trialResult));trialDefer=null;await settle();assert($('extensions-trial').hidden);assert.equal($('extensions-trial-results').children.length,0,'old administrator results cannot survive logout');
+  $('extensions-try').listeners.click();assert($('extensions-trial').hidden);
+  session.session.actor.role='admin';session.epoch++;surface.open();await settle();$('extensions-mode').value='json';$('extensions-json').value=JSON.stringify(layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.quick_reminder'));
+  const noPreviewReads=calls.length;$('extensions-try').listeners.click();assert($('extensions-trial').hidden);assert.equal(calls.length,noPreviewReads);assert($('extensions-message').textContent.includes('仅支持查询'));
 }
 console.log('Workflow editor: server templates, local confirmation, exact advanced settings, versioned edits, member scope and stale-session cleanup passed');

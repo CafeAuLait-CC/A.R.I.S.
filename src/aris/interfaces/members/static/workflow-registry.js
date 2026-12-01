@@ -1,15 +1,18 @@
 "use strict";
-window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
+window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery}) => {
   const media='application/vnd.aris.workspace+json';
   const labels={enabled:'已启用',disabled:'已停用',removed:'已移除'};
   const capabilities={'vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约','nova.reminders.create_preview':'提醒建议','nova.reservations.choices':'可预约设备','nova.reservations.create_preview':'预约建议','nova.quota.mine':'本人额度','nova.reminders.mine':'本人提醒'};
   const queries=['hardware','usage','reservations'];
   const queryLabels={hardware:'GPU 状态',usage:'本人用量',reservations:'本人预约'};
+  const trialCapabilities=new Set(['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.quota.mine','nova.reminders.mine']);
   const templates={quota:'plugin.aris.own_quota',reminders:'plugin.aris.own_reminders',reminder:'plugin.aris.quick_reminder',conference:'plugin.aris.conference_deadline',conference_bundle:'plugin.aris.conference_bundle',booking:'plugin.aris.quick_booking'};
   const fields=['name','id','version','description'];
   const defaults=new Map();
   const defaultRows=new Map();
   let generation=0,busy=false,data=null,selected=null,historyVersion=0,historyNext=null,checkVersion=0,checking=false;
+  let trialVersion=0,trialRunning=false,trialDraft=null;
+  const trialInputs=new Map();
   const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
   const message=(text,error=false)=>{const item=$('extensions-message');item.textContent=text;item.hidden=!text;item.classList.toggle('error',error);};
   const permitted=()=>Boolean(session().session?.workflow_management_available && session().session.actor.role==='admin');
@@ -129,7 +132,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     controls();
   }
   function controls(){
-    const blocked=busy || held() || !data || !permitted();
+    const blocked=busy || trialRunning || held() || !data || !permitted();
     for(const item of document.querySelectorAll('#extensions-panel input,#extensions-panel select,#extensions-panel textarea,#extensions-panel button'))item.disabled=blocked;
     const advanced=$('extensions-mode').value==='json';
     $('extensions-builder').hidden=advanced;$('extensions-json-field').hidden=!advanced;
@@ -142,15 +145,57 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     for(const id of ['max-calls','timeout','max-fact-bytes'])$('extensions-'+id).disabled=blocked || advanced || !query;
     $('extensions-kind-note').textContent=query || ['quota','reminders'].includes($('extensions-kind').value)?'默认值可在使用时修改，仅查看本人有权读取的信息。':'默认值可在使用时修改。此扩展只准备建议，成员核对确认后才会保存；不会自动执行。';
     $('extensions-json').disabled=blocked || !advanced;$('extensions-json').required=advanced;
-    $('extensions-refresh').disabled=busy || held() || !permitted();
-    $('extensions-new').disabled=busy || held() || !permitted() || !data;
+    $('extensions-refresh').disabled=busy || trialRunning || held() || !permitted();
+    $('extensions-new').disabled=busy || trialRunning || held() || !permitted() || !data;
     $('extensions-copy').hidden=!selected;
     $('extensions-copy').disabled=blocked || !selected;
     $('extensions-validate').disabled=blocked || checking;
+    $('extensions-trial-close').disabled=!permitted() || held();
+    $('extensions-trial-run').disabled=blocked || !trialDraft;
     $('extensions-history-more').hidden=!historyNext;
   }
   function resetCheck(){
     checkVersion++;checking=false;$('extensions-check-result').replaceChildren();$('extensions-check-result').hidden=true;$('extensions-check-result').setAttribute('aria-busy','false');
+  }
+  function resetTrial(){
+    trialVersion++;trialRunning=false;trialDraft=null;trialInputs.clear();
+    $('extensions-trial').hidden=true;$('extensions-trial-parameters').replaceChildren();$('extensions-trial-results').replaceChildren();$('extensions-trial-results').setAttribute('aria-busy','false');$('extensions-trial-status').textContent='';
+  }
+  function prepareTrial(){
+    if(!data || busy || trialRunning || held() || !permitted())return;
+    try{
+      const raw=draft(),value=JSON.parse(raw);
+      if(!value || !Array.isArray(value.permissions) || !value.permissions.length || value.permissions.some(item=>!trialCapabilities.has(item)))throw Error('试运行仅支持查询。此配置可先检查结构，再通过正式入口准备建议。');
+      if(!Array.isArray(value.parameters) || value.parameters.length>8)throw Error('请先检查配置中的参数。');
+      resetTrial();trialDraft=raw;
+      for(const param of value.parameters){
+        if(typeof param.name!=='string' || trialInputs.has(param.name) || typeof param.title!=='string' || !Number.isSafeInteger(param.max_length) || param.max_length<1 || param.max_length>128 || !Array.isArray(param.choices) || param.choices.some(choice=>typeof choice!=='string'))throw Error('请先检查配置中的参数。');
+        const label=node('label',param.title),input=node(param.choices.length?'select':'input');input.id='extensions-trial-param-'+param.name;label.setAttribute('for',input.id);
+        if(param.choices.length){for(const choice of param.choices){const option=node('option',param.choice_labels?.[choice] || choice);option.value=choice;input.append(option);}}
+        else{input.type='text';input.maxLength=param.max_length;}
+        input.value=param.default || '';input.required=!param.default;
+        input.addEventListener('input',()=>{trialVersion++;$('extensions-trial-results').replaceChildren();$('extensions-trial-status').textContent='参数已更改，请重新运行查询。';});
+        label.append(input);trialInputs.set(param.name,input);$('extensions-trial-parameters').append(label);
+      }
+      $('extensions-trial').hidden=false;$('extensions-trial-status').textContent='填写参数后运行；当前草稿尚未保存。';message('');controls();
+    }catch(error){resetTrial();message(error instanceof SyntaxError?'JSON 格式有误，请检查清单。':error.message,true);controls();}
+  }
+  async function runTrial(){
+    if(!trialDraft || !data || busy || trialRunning || held() || !permitted())return;
+    const raw=trialDraft;
+    if(draft()!==raw){resetTrial();controls();return;}
+    const parameters=Object.fromEntries([...trialInputs].map(([name,input])=>[name,input.value.trim()]).filter(([,value])=>value));
+    if([...trialInputs].some(([name,input])=>input.required && !parameters[name])){$('extensions-trial-status').textContent='请填写查询参数。';return;}
+    const token=generation,epoch=session().epoch,version=++trialVersion,box=$('extensions-trial-results');trialRunning=true;box.replaceChildren();box.setAttribute('aria-busy','true');$('extensions-trial-status').textContent='正在查询…';controls();
+    try{
+      const reply=await call({intent:'read_workflow_trial',request:{manifest_json:raw,parameters}});
+      if(!valid(token,epoch) || version!==trialVersion || held())return;
+      const result=reply.result,value=JSON.parse(raw);
+      if(reply.kind!=='declaration_trial' || !result || result.plugin_id!==value.plugin_id || result.version!==value.version || !/^[a-f0-9]{64}$/.test(result.fingerprint) || !['completed','partial','unavailable'].includes(result.state) || !Array.isArray(result.tasks) || result.tasks.length>8 || result.tasks.some(task=>!trialCapabilities.has(task.tool)) || (result.proposals || []).length || (result.reservation_proposals || []).length)throw Error('试运行结果暂时不可用。');
+      box.replaceChildren(...result.tasks.map(task=>renderQuery?.(task) || node('p',(capabilities[task.tool] || task.task_id)+' · '+(task.state==='available'?'查询完成':'暂不可用'),'small')));
+      $('extensions-trial-status').textContent=(result.state==='completed'?'试运行完成':'部分查询暂不可用')+' · 未保存或启用扩展 · '+new Date(result.read_at).toLocaleString('zh-CN');
+    }catch(error){if(valid(token,epoch) && version===trialVersion)$('extensions-trial-status').textContent=error.status===403?'当前账号没有扩展管理权限。':error.status===422?'请核对配置、查询能力和参数。':'暂时无法完成试运行，请稍后重试。';}
+    finally{if(valid(token,epoch) && version===trialVersion){trialRunning=false;box.setAttribute('aria-busy','false');}controls();}
   }
   const draft=()=>{
     const raw=$('extensions-mode').value==='json'?$('extensions-json').value:JSON.stringify(builderValue());
@@ -183,12 +228,14 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   function clear(){
     generation++;historyVersion++;busy=false;data=null;selected=null;historyNext=null;
     resetCheck();
+    resetTrial();
     $('extensions-list').replaceChildren();$('extensions-builtins').replaceChildren();$('extensions-history-content').replaceChildren();
     editor();$('extensions-current').textContent='';$('extensions-editor-title').textContent='添加扩展';$('extensions-enabled').checked=true;$('extensions-editor').hidden=true;$('extensions-history').hidden=true;message('');controls();
   }
   function select(item=null){
     historyVersion++;historyNext=null;selected=item;
     resetCheck();
+    resetTrial();
     $('extensions-editor').hidden=false;$('extensions-editor-title').textContent=item?item.manifest.name:'添加扩展';
     $('extensions-current').textContent=item?item.manifest.plugin_id+' · '+item.manifest.version+' · '+labels[item.state]+' · 修订 '+item.revision:'新的快捷查询或待确认建议';
     editor(item?.manifest || null);
@@ -209,7 +256,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
     if(!values.length)$('extensions-list').append(node('p','尚未添加扩展。','muted small'));
   }
   async function load({force=false,id=selected?.manifest.plugin_id}={}){
-    if(!permitted() || busy || (!force && held()))return;
+    if(!permitted() || busy || trialRunning || (!force && held()))return;
     const token=++generation,epoch=session().epoch;busy=true;message('正在读取扩展…');controls();
     try{
       const next=await call({intent:'read_workflow_management'});
@@ -307,11 +354,12 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved}) => {
   }
   $('extensions-refresh').addEventListener('click',()=>load());$('extensions-new').addEventListener('click',()=>select());
   $('extensions-copy').addEventListener('click',duplicate);
+  $('extensions-try').addEventListener('click',prepareTrial);$('extensions-trial-run').addEventListener('click',runTrial);$('extensions-trial-close').addEventListener('click',()=>{resetTrial();controls();});
   $('extensions-mode').addEventListener('change',changeMode);
   $('extensions-kind').addEventListener('change',()=>{if(busy || held() || !permitted())return;resetCheck();try{renderDefaults();message('');}catch(error){message(error.message,true);}controls();});
   $('extensions-template').addEventListener('click',template);$('extensions-form').addEventListener('submit',save);
   $('extensions-validate').addEventListener('click',check);
-  for(const event of ['input','change'])$('extensions-form').addEventListener(event,()=>{resetCheck();controls();});
+  for(const event of ['input','change'])$('extensions-form').addEventListener(event,()=>{resetCheck();resetTrial();controls();});
   $('extensions-removed').addEventListener('change',()=>{list();controls();});
   $('extensions-enable').addEventListener('click',()=>state('enabled'));$('extensions-disable').addEventListener('click',()=>state('disabled'));$('extensions-remove').addEventListener('click',()=>state('removed'));
   $('extensions-history').addEventListener('toggle',()=>{if($('extensions-history').open)history();});$('extensions-history-more').addEventListener('click',()=>history(true));

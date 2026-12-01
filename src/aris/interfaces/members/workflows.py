@@ -16,6 +16,7 @@ from aris.plugins.registry_schemas import (
 )
 from aris.plugins.registry_service import ReadWorkflowRegistry
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
+from aris.plugins.trial import TrialReadWorkflow, WorkflowTrialResult
 from aris.plugins.validation import CheckReadWorkflow, WorkflowCheckResult
 
 
@@ -42,13 +43,19 @@ class CheckRegistryDeclaration(AccessContract):
     request: CheckReadWorkflow
 
 
+class TrialRegistryDeclaration(AccessContract):
+    intent: Literal["read_workflow_trial"]
+    request: TrialReadWorkflow
+
+
 _INPUT: TypeAdapter[
     Annotated[
         ReadWorkflowCatalog
         | ReadWorkflow
         | ReadRegistry
         | ReadRegistryHistory
-        | CheckRegistryDeclaration,
+        | CheckRegistryDeclaration
+        | TrialRegistryDeclaration,
         Field(discriminator="intent"),
     ]
 ] = TypeAdapter(
@@ -57,7 +64,8 @@ _INPUT: TypeAdapter[
         | ReadWorkflow
         | ReadRegistry
         | ReadRegistryHistory
-        | CheckRegistryDeclaration,
+        | CheckRegistryDeclaration
+        | TrialRegistryDeclaration,
         Field(discriminator="intent"),
     ]
 )
@@ -77,6 +85,7 @@ def workflow_read(
     | ReadWorkflowManagement
     | ReadWorkflowHistory
     | WorkflowCheckResult
+    | WorkflowTrialResult
 ):
     try:
         query = _INPUT.validate_python(payload)
@@ -84,11 +93,16 @@ def workflow_read(
         raise DomainError(
             "PLUGIN_INPUT_INVALID", "Check the selected workflow and parameters", 422
         ) from None
-    if isinstance(query, ReadRegistry | ReadRegistryHistory | CheckRegistryDeclaration):
+    if isinstance(
+        query,
+        ReadRegistry | ReadRegistryHistory | CheckRegistryDeclaration | TrialRegistryDeclaration,
+    ):
         if registry is None:
             raise DomainError("PLUGIN_UNAVAILABLE", "Workflow management is unavailable", 503)
         if isinstance(query, CheckRegistryDeclaration):
             return registry.check_declaration(actor, query.request)
+        if isinstance(query, TrialRegistryDeclaration):
+            return registry.trial_declaration(actor, query.request, host.runtime)
         return (
             registry.management(actor)
             if isinstance(query, ReadRegistry)

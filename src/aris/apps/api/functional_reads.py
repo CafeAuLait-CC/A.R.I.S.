@@ -14,6 +14,7 @@ from aris.plugins.host import ReadWorkflowResult, WorkflowCatalog
 from aris.plugins.registry_schemas import ReadWorkflowHistory, ReadWorkflowManagement
 from aris.plugins.registry_service import ReadWorkflowRegistry
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
+from aris.plugins.trial import WorkflowTrialResult
 from aris.plugins.validation import WorkflowCheckResult
 
 
@@ -52,6 +53,7 @@ def build_reader(
         | ReadWorkflowManagement
         | ReadWorkflowHistory
         | WorkflowCheckResult
+        | WorkflowTrialResult
     ):
         session = login.current(token)
         actor = ExternalCommandActor(subject=session.subject, request_id=request_id)
@@ -71,6 +73,7 @@ def build_reader(
                 "read_workflow_management",
                 "read_workflow_history",
                 "read_workflow_validation",
+                "read_workflow_trial",
             }
             else dispatch_functional_read(runtime, actor, payload)
         )
