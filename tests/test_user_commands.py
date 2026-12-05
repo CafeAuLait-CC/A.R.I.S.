@@ -1,3 +1,4 @@
+import copy
 import json
 import time
 from datetime import timedelta
@@ -16,6 +17,7 @@ from aris.core.commands.gateway import UserCommandGateway
 from aris.core.commands.gateway_schemas import ExternalCommandSubmit, GatewayLimits
 from aris.core.commands.models import CommandIntakeReceipt, CommandRecord
 from aris.core.commands.queue_repo import CommandQueueRepository
+from aris.core.commands.service import CommandService
 from aris.core.commands.worker import CommandWorker
 from aris.core.config import AgentCredential
 from aris.core.contracts import DomainError
@@ -286,11 +288,31 @@ def test_absent_current_subject_is_denied_without_automatic_registration(user_ap
 
 
 def test_unknown_and_unexposed_commands_cannot_use_the_user_surface(user_api):
-    client, _, sessions, _, action, _, _ = user_api
+    client, intake, sessions, _, action, _, _ = user_api
     result = client.post(
         "/internal/commands", headers=headers(), json={"command": "events.replay", "parameters": {}}
     )
     assert result.status_code == 403 and command_count(sessions) == 0 and action.calls == 0
+    actions = []
+    for index in range(65):
+        registered = type(action)()
+        registered.definition = action.definition.model_copy(
+            update={"name": f"profile.fixture_{index}"}
+        )
+        actions.append(registered)
+    expanded = copy.copy(intake)
+    expanded.commands = CommandService(sessions, actions)
+    names = tuple(command.definition.name for command in actions)
+    for capacity in (33, 64):
+        gateway = UserCommandGateway(expanded, names[:capacity], LIMITS)
+        assert len(gateway.allowed) == capacity
+    for invalid in ((), names, (names[0], names[0])):
+        with pytest.raises(ValueError):
+            UserCommandGateway(expanded, invalid, LIMITS)
+    with pytest.raises(DomainError) as unknown:
+        UserCommandGateway(expanded, (*names[:63], "profile.unregistered"), LIMITS)
+    assert unknown.value.code == "VALIDATION_ERROR"
+    assert command_count(sessions) == 0 and all(command.calls == 0 for command in actions)
 
 
 def test_user_credential_binding_rejects_reuse_and_hides_secrets():
