@@ -35,6 +35,13 @@ from aris.modules.lyra.trace_consumer_schemas import UsageTracePosition
 from aris.modules.lyra.weekly_report_models import WeeklyReportRow
 
 
+class RecordingRegistrationBusy(DomainError):
+    """A live registrar owns the gate; no database operation has failed."""
+
+    def __init__(self) -> None:
+        super().__init__("RETRYABLE_DATABASE_ERROR", "Recording registration is active", 503)
+
+
 class RetentionRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -179,7 +186,7 @@ class RetentionRepository:
         if shared:
             self.session.execute(text("SELECT pg_advisory_xact_lock_shared(:key)"), {"key": key})
         elif not self.session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key}):
-            raise DomainError("RETRYABLE_DATABASE_ERROR", "Recording registration is active", 503)
+            raise RecordingRegistrationBusy()
 
     def derivation_source_bounds(
         self, agent_id: str, node_id: str, *, maximum_records: int, maximum_characters: int

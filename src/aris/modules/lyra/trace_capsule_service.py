@@ -20,7 +20,7 @@ from aris.modules.lyra.closed_ledger_reader import (
 )
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
-from aris.modules.lyra.retention_repo import RetentionRepository
+from aris.modules.lyra.retention_repo import RecordingRegistrationBusy, RetentionRepository
 from aris.modules.lyra.segment_retirement_models import SegmentSetRetirementWorkRow
 from aris.modules.lyra.trace_capsule_models import TraceCapsuleWorkRow
 from aris.modules.lyra.trace_capsule_pins import retained_derivation_source_pin
@@ -363,8 +363,12 @@ class TraceCapsuleDetailMaintenance:
                 row = TraceCapsuleRepository(db).work(selected, lock=True)
                 if row is None or row.state == "completed":
                     return {"state": "lost_work", "retired": 0, "removed_bytes": 0}
-                row.failures += 1
-                row.state = "failed" if row.failures >= 3 else "waiting"
+                busy = isinstance(error, RecordingRegistrationBusy)
+                if busy:
+                    code = "WAITING_RECORDING_REGISTRATION"
+                else:
+                    row.failures += 1
+                row.state = "waiting" if busy or row.failures < 3 else "failed"
                 row.reason, row.updated_at = code, self.traces._now()
                 row.available_at = (
                     None if row.state == "failed" else row.updated_at + timedelta(seconds=30)

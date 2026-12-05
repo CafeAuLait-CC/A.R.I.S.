@@ -419,10 +419,36 @@ def test_postgresql_pending_source_registration_blocks_detail_exit_without_deadl
         verified_week, monkeypatch, on_time_weekly_recording
     )
     assert capsules.discover() == 1
+    with schedules.sessions() as db:
+        original_bodies = tuple(
+            db.scalars(
+                select(TraceRetirementRow.canonical_receipt).order_by(TraceRetirementRow.record_id)
+            )
+        )
     with schedules.sessions.begin() as registering, ThreadPoolExecutor(max_workers=1) as pool:
         protect_pending_recording_in_transaction(registering)
-        result = pool.submit(capsules.run_once).result(timeout=3)
-        assert result["state"] == "waiting" and result["reason"] == "RETRYABLE_DATABASE_ERROR"
-        assert result["retired"] == 0
-    clock["now"] += timedelta(seconds=30)
+        # Four real lock collisions must not exhaust the three-failure budget.
+        for _ in range(4):
+            due = clock["now"] + timedelta(seconds=30)
+            result = pool.submit(capsules.run_once).result(timeout=3)
+            assert result["state"] == "waiting"
+            assert result["reason"] == "WAITING_RECORDING_REGISTRATION"
+            assert result["retired"] == 0
+            assert capsules.next_due_at() == due
+            with schedules.sessions() as db:
+                row = db.scalar(select(TraceCapsuleWorkRow))
+                assert row.failures == row.after_revision == row.retired_count == 0
+                assert row.removed_bytes == 0 and row.transient_guard is None
+                assert (
+                    tuple(
+                        db.scalars(
+                            select(TraceRetirementRow.canonical_receipt).order_by(
+                                TraceRetirementRow.record_id
+                            )
+                        )
+                    )
+                    == original_bodies
+                )
+            assert capsules.run_once()["state"] == "idle"
+            clock["now"] = due
     assert capsules.run_once()["retired"] > 0
