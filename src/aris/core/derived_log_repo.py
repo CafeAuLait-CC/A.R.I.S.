@@ -1,6 +1,9 @@
 """Bounded Core metadata inventory and exact live publication/causation pins."""
 
-from sqlalchemy import and_, select
+from collections.abc import Iterator
+
+from sqlalchemy import String, and_, bindparam, cast, func, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
 from aris.core.audit import AuditEntry
@@ -25,7 +28,7 @@ class DerivedLogRepository:
     def inventory(
         self, scope: ProgressLogScope, policy: DerivedLogPolicy
     ) -> tuple[list[EventEnvelope], list[ProgressAuditSnapshot]]:
-        e, a = DomainEvent, AuditEntry
+        e = DomainEvent
         condition = and_(
             e.event_type.in_(policy.types),
             e.event_version == 1,
@@ -33,7 +36,6 @@ class DerivedLogRepository:
             e.recorded_at < scope.before,
             e.occurred_at < scope.before,
         )
-        objects = select(e.aggregate_id).where(condition)
         events: list[EventEnvelope] = []
         audits: list[ProgressAuditSnapshot] = []
         size = 0
@@ -47,12 +49,8 @@ class DerivedLogRepository:
                     "USAGE_SOURCE_TOO_LARGE", "Derived log inventory exceeds its finite budget", 503
                 )
             events.append(value)
-        for audit_row in self.db.scalars(
-            select(a)
-            .where(a.action.in_(policy.types), a.target.in_(objects))
-            .limit(MAX_PAIRS * 2 + 1)
-            .execution_options(yield_per=256)
-        ):
+        aggregate_ids = tuple(sorted({value.aggregate_id for value in events}))
+        for audit_row in self._audit_rows(aggregate_ids, policy):
             saved = audit_snapshot(audit_row)
             size += len(saved.model_dump_json().encode())
             if len(audits) >= MAX_PAIRS * 2 or size > MAX_BYTES:
@@ -63,6 +61,36 @@ class DerivedLogRepository:
                 )
             audits.append(saved)
         return events, audits
+
+    def _audit_rows(
+        self, aggregate_ids: tuple[str, ...], policy: DerivedLogPolicy
+    ) -> Iterator[AuditEntry]:
+        # The event page above was completely validated and bounded. Reuse its
+        # exact target set instead of scanning the event JSON a second time.
+        if not aggregate_ids:
+            return
+        postgres = self.db.get_bind().dialect.name == "postgresql"
+        pages = (
+            (aggregate_ids,)
+            if postgres
+            else (aggregate_ids[index : index + 512] for index in range(0, len(aggregate_ids), 512))
+        )
+        for page in pages:
+            if postgres:
+                # A set-producing subquery keeps custom AND generic prepared
+                # plans hashable. ANY(array_param) may scan every element per
+                # audit row in a generic plan. One array also avoids bind limits.
+                values = bindparam("aggregate_ids", value=list(page), type_=ARRAY(String(128)))
+                targets = select(func.unnest(cast(values, ARRAY(String(128)))))
+                target = AuditEntry.target.in_(targets)
+            else:
+                target = AuditEntry.target.in_(page)
+            yield from self.db.scalars(
+                select(AuditEntry)
+                .where(AuditEntry.action.in_(policy.types), target)
+                .limit(MAX_PAIRS * 2 + 1)
+                .execution_options(yield_per=256)
+            )
 
     def removable(self, primary: tuple[str, ...], anchors: tuple[str, ...]) -> set[str]:
         if not 1 <= len(primary) <= 64 or len(primary) != len(anchors):
