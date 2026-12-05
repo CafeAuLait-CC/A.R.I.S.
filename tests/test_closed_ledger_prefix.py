@@ -291,10 +291,82 @@ def test_database_rejects_wrong_source_fake_freeze_future_cutoff_and_atomic_fail
     assert service.step()["state"] == "completed"
 
 
-def test_closed_migration_empty_roundtrip(database_url):
+def test_closed_migration_empty_roundtrip(database_url, monkeypatch):
+    from aris.core.db import build_engine
+
+    monkeypatch.setenv("ARIS_DATABASE_URL", database_url)
+    monkeypatch.setenv("ARIS_ENVIRONMENT", "test")
     command.upgrade(Config("alembic.ini"), "0087")
+    engine = build_engine(database_url)
+    try:
+        with engine.connect() as db:
+            original = (
+                db.scalar(
+                    text("SELECT pg_get_functiondef('aris_closed_auth_insert()'::regprocedure)")
+                )
+                if engine.dialect.name == "postgresql"
+                else db.scalar(
+                    text("SELECT sql FROM sqlite_master WHERE name='closed_auth_insert'")
+                )
+            )
+        command.upgrade(Config("alembic.ini"), "0088")
+        command.upgrade(Config("alembic.ini"), "0088")
+        with engine.connect() as db:
+            current = (
+                db.scalar(
+                    text("SELECT pg_get_functiondef('aris_closed_auth_insert()'::regprocedure)")
+                )
+                if engine.dialect.name == "postgresql"
+                else db.scalar(
+                    text("SELECT sql FROM sqlite_master WHERE name='closed_auth_insert'")
+                )
+            )
+            expected = original
+            if engine.dialect.name == "postgresql":
+                for alias in ("o", "retained"):
+                    expected = expected.replace(
+                        f"({alias}.canonical_request::jsonb#>>'{{derivation_id}}')",
+                        f"({alias}.canonical_request::jsonb ->> 'derivation_id')",
+                        1,
+                    )
+                assert current != original
+            assert current == expected
+            if engine.dialect.name == "postgresql":
+                # Eligibility of the installed guard's exact expression is the
+                # contract here; tiny fixtures may naturally prefer seq scans.
+                db.execute(text("SET LOCAL enable_seqscan=off"))
+                plan = db.scalar(
+                    text(
+                        "EXPLAIN (FORMAT JSON) SELECT id FROM usage_ledger_operations "
+                        "WHERE (canonical_request::jsonb ->> 'derivation_id')=:id"
+                    ),
+                    {"id": str(UUID(int=0))},
+                )
+                assert "ix_closed_operation_derivation" in json.dumps(plan)
+                for value in ({}, {"derivation_id": None}, {"derivation_id": "id"}, []):
+                    assert db.scalar(
+                        text(
+                            "SELECT (CAST(:body AS jsonb) #>> '{derivation_id}') "
+                            "IS NOT DISTINCT FROM (CAST(:body AS jsonb) ->> 'derivation_id')"
+                        ),
+                        {"body": json.dumps(value)},
+                    )
+        command.downgrade(Config("alembic.ini"), "0087")
+        with engine.connect() as db:
+            restored = (
+                db.scalar(
+                    text("SELECT pg_get_functiondef('aris_closed_auth_insert()'::regprocedure)")
+                )
+                if engine.dialect.name == "postgresql"
+                else db.scalar(
+                    text("SELECT sql FROM sqlite_master WHERE name='closed_auth_insert'")
+                )
+            )
+            assert restored == original
+    finally:
+        engine.dispose()
     command.downgrade(Config("alembic.ini"), "0086")
-    command.upgrade(Config("alembic.ini"), "0087")
+    command.upgrade(Config("alembic.ini"), "0088")
 
 
 def test_unlocked_lock_hint_cannot_authorize_a_different_closure(verified_week, monkeypatch):
