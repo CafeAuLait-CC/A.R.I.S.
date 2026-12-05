@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from aris.apps.composition.closed_ledger_retention import authoritative_closed_days
 from aris.apps.composition.daily_coverage import verify_daily_coverage
 from aris.apps.composition.day_detail_retention import retire_verified_day_detail
+from aris.apps.composition.derived_log_retention import DerivedLogRetention
 from aris.apps.composition.progress_log_retention import ProgressLogRetention
 from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
 from aris.apps.composition.verified_week_retention import (
@@ -67,6 +68,7 @@ class WeeklyRetentionWorkflow:
         ledger_prefix_rows_enabled: bool = False,
         normal_progress_logs_enabled: bool = False,
         trace_capsule_details_enabled: bool = False,
+        derivation_progress_logs_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -212,6 +214,18 @@ class WeeklyRetentionWorkflow:
             self.trace_artifacts,
             enabled=trace_capsule_details_enabled,
             closed_deadline=self.closed_ledger.next_due_at,
+        )
+        if derivation_progress_logs_enabled and not (
+            ledger_prefix_rows_enabled and segment_artifacts_enabled
+        ):
+            raise ValueError(
+                "Derived log retirement requires completed source and ledger retention"
+            )
+        self.derived_logs = DerivedLogRetention(
+            work.sessions,
+            tuple(self.trace_artifacts.plans.values()),
+            enabled=derivation_progress_logs_enabled,
+            clock=schedules.clock,
         )
         self.legacy_window_details = WindowDetailMaintenance(
             work.sessions, self.segment_artifacts, enabled=legacy_window_details_enabled

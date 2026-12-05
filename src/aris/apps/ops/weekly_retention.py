@@ -58,6 +58,9 @@ class WeeklyRetentionConfig(AccessContract):
     normal_progress_logs_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
+    derivation_progress_logs_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
     trace_capsule_details_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
@@ -91,6 +94,10 @@ class WeeklyRetentionConfig(AccessContract):
                 )
             )
             or (self.normal_progress_logs_enabled and not self.ledger_prefix_rows_enabled)
+            or (
+                self.derivation_progress_logs_enabled
+                and not (self.ledger_prefix_rows_enabled and self.segment_artifacts_enabled)
+            )
             or (
                 self.trace_capsule_details_enabled
                 and not (self.ledger_prefix_rows_enabled and self.segment_artifacts_enabled)
@@ -407,6 +414,33 @@ class WeeklyRetentionRunner:
             if capsules.enabled
             else {}
         )
+        derived_logs = self.workflow.derived_logs
+        derived_discovered = derived_logs.discover()
+        derived_rows = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            derived_current = derived_logs.run_once()
+            if derived_current["state"] == "idle":
+                break
+            value = derived_current.get("rows", 0)
+            derived_rows += value if type(value) is int else 0
+            if derived_current["state"] in {"waiting", "failed"}:
+                reason = derived_current.get("reason")
+                if isinstance(reason, str):
+                    waiting.add(reason)
+                break
+        else:
+            more = True
+        derived_stats: dict[str, JsonValue] = (
+            {
+                "retired_derivation_progress_rows": derived_rows,
+                "discovered_derived_log_scopes": derived_discovered,
+                "failed_derived_log_scopes": derived_logs.failed_count(),
+            }
+            if derived_logs.enabled
+            else {}
+        )
         legacy_windows = self.workflow.legacy_window_details
         legacy_window_discovered = legacy_windows.discover()
         legacy_window_retired = legacy_window_removed = legacy_window_failed = 0
@@ -437,6 +471,7 @@ class WeeklyRetentionRunner:
                 aggregates.next_due_at(),
                 closed.next_due_at(),
                 progress_logs.next_due_at(),
+                derived_logs.next_due_at(),
                 acceptances.next_due_at(),
                 traces.next_due_at(),
                 segments.next_due_at(),
@@ -453,6 +488,7 @@ class WeeklyRetentionRunner:
             **operation_stats,
             **closed_stats,
             **progress_stats,
+            **derived_stats,
             **entry_stats,
             **aggregate_stats,
             **capsule_stats,
@@ -499,6 +535,7 @@ class WeeklyRetentionRunner:
                 or aggregate_failed
                 or closed.failed_count()
                 or progress_logs.failed_count()
+                or derived_logs.failed_count()
             ),
             "next_due_at": due.isoformat() if due is not None else None,
         }, due
@@ -580,6 +617,7 @@ class WeeklyRetentionRunner:
                 or result.get("discovered_trace_weeks")
                 or result.get("retired_segment_artifacts")
                 or result.get("retired_named_trace_capsules")
+                or result.get("retired_derivation_progress_rows")
                 or result.get("discovered_trace_capsule_weeks")
                 or result.get("discovered_segment_weeks")
                 or result.get("retired_legacy_window_details")
@@ -627,6 +665,7 @@ def automatic_retention_runner(
         ledger_prefix_rows_enabled=config.ledger_prefix_rows_enabled,
         normal_progress_logs_enabled=config.normal_progress_logs_enabled,
         trace_capsule_details_enabled=config.trace_capsule_details_enabled,
+        derivation_progress_logs_enabled=config.derivation_progress_logs_enabled,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
     if sessions.kw["bind"].dialect.name == "postgresql":
@@ -763,6 +802,7 @@ def main(argv: list[str] | None = None) -> int:
                     aggregate_status.next_due_at(),
                     runner.workflow.closed_ledger.next_due_at(),
                     runner.workflow.progress_logs.next_due_at(),
+                    runner.workflow.derived_logs.next_due_at(),
                     runner.workflow.acceptance_artifacts.next_due_at(),
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),
