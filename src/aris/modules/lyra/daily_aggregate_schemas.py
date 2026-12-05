@@ -194,11 +194,13 @@ def aggregate_marker(value: DailyAggregateRetirement) -> str:
 def aggregate_net_removed_bytes(value: DailyAggregateRetirement) -> int:
     # Negative is possible for a very small original day. Report that truthfully;
     # retiring identifiers is a grain change, not a guaranteed physical saving.
+    # Both the original rollup and the retirement row store a marker. Progress,
+    # audit and scalar storage are separate from this canonical-body metric.
     return (
         value.original_body_bytes
         - value.aggregate_body_bytes
         - len(canonical_trace(value).encode())
-        - len(aggregate_marker(value).encode())
+        - 2 * len(aggregate_marker(value).encode())
     )
 
 

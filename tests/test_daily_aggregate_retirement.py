@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, delete, event, select, text
+from sqlalchemy import LargeBinary, cast, create_engine, delete, event, func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from aris.core.access.models import RoleBinding
@@ -179,6 +179,35 @@ def test_successors_keep_old_weekly_and_personal_summary_outputs_without_ledger_
     query = WeeklyFromDailyQuery(
         node_id="node-a", week=incoming.week, timezone=definition.calendar.timezone
     )
+
+    def canonical_text_bytes(db):
+        # Count actual stored UTF-8 TEXT columns, including both stored markers.
+        # No receipt-size fields or production savings formula are used here.
+        def size(column):
+            if db.get_bind().dialect.name == "postgresql":
+                return func.octet_length(column)
+            return func.length(cast(column, LargeBinary))
+
+        scope = tuple(str(id) for id in ids)
+        original = db.scalar(
+            select(func.coalesce(func.sum(size(DailyUsageRollupRow.canonical_rollup)), 0)).where(
+                DailyUsageRollupRow.snapshot_id.in_(scope)
+            )
+        )
+        successor = db.scalar(
+            select(
+                func.coalesce(
+                    func.sum(
+                        size(DailyAggregateRetirementRow.canonical_aggregate)
+                        + size(DailyAggregateRetirementRow.canonical_receipt)
+                        + size(DailyAggregateRetirementRow.canonical_tombstone)
+                    ),
+                    0,
+                )
+            ).where(DailyAggregateRetirementRow.snapshot_id.in_(scope))
+        )
+        return original + successor
+
     with schedules.sessions() as db:
         ids = tuple(
             UUID(id)
@@ -188,6 +217,7 @@ def test_successors_keep_old_weekly_and_personal_summary_outputs_without_ledger_
         )
         old = DailyUsageRollupRepository(db).get("node-a", ids)
         report = weekly_from_daily(query, tuple(old.values()))
+        before_text_bytes = canonical_text_bytes(db)
     assert maintenance.discover() == 1 and maintenance.discover() == 0
     disabled = DailyAggregateArtifactMaintenance(
         schedules.sessions, tuple(maintenance.plans.values())
@@ -237,6 +267,12 @@ def test_successors_keep_old_weekly_and_personal_summary_outputs_without_ledger_
         event.remove(engine, "before_cursor_execute", only_daily)
     with schedules.sessions() as db:
         work_id = UUID(db.scalar(select(DailyAggregateWorkRow.work_id)))
+        saved_net = db.scalar(
+            select(DailyAggregateWorkRow.net_removed_bytes).where(
+                DailyAggregateWorkRow.work_id == str(work_id)
+            )
+        )
+        assert saved_net == before_text_bytes - canonical_text_bytes(db)
         proof = maintenance.verify_in_transaction(db, work_id)
         assert (
             len(proof.days) == 7
