@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -5,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from aris.apps.api.main import create_app
@@ -265,8 +267,22 @@ def test_schedule_change_is_a_conflict_and_unfinished_week_is_not_enqueued(readi
     assert changed.value.code == "CONFLICT"
 
 
-def test_existing_weekly_report_has_authenticated_list_detail_and_fixed_exports(readings, settings):
-    scheduler, plan, history, actor, _, clock = weekly(readings)
+@pytest.mark.parametrize("mode", ["mine", "node"])
+@pytest.mark.parametrize("has_recorded_use", [True, False])
+def test_existing_weekly_report_has_authenticated_list_detail_and_fixed_exports(
+    readings, settings, mode, has_recorded_use
+):
+    scheduler, plan, history, actor, _, clock = weekly(readings, mode)
+    window = query()
+    if not has_recorded_use:
+        plan = plan.model_copy(update={"first_week": plan.first_week + timedelta(days=7)})
+        clock[0] += timedelta(days=7)
+        window = window.model_copy(
+            update={
+                "start_at": window.start_at + timedelta(days=7),
+                "end_at": window.end_at + timedelta(days=7),
+            }
+        )
     batch = enqueue_weekly_reports(scheduler, CONTEXT, plan, now=clock[0])
     scheduler.run_once(CONTEXT)
     id = str(batch.results[0].job.request.id)
@@ -279,11 +295,10 @@ def test_existing_weekly_report_has_authenticated_list_detail_and_fixed_exports(
     )
     assert producer.run_once(CONTEXT, plan).state == "prepared"
     headers = {"Authorization": "Bearer " + TOKEN}
-    selection = {"node_id": "node-a", "mode": "mine", "id": id}
-    window = query()
+    selection = {"node_id": "node-a", "mode": mode, "id": id}
     listing = {
         "node_id": "node-a",
-        "mode": "mine",
+        "mode": mode,
         "window": {
             "kind": "utc",
             "start_at": window.start_at.isoformat(),
@@ -300,7 +315,7 @@ def test_existing_weekly_report_has_authenticated_list_detail_and_fixed_exports(
         plans = client.post(
             "/internal/usage/weekly/plans",
             headers=headers,
-            json={"node_id": "node-a", "mode": "mine"},
+            json={"node_id": "node-a", "mode": mode},
         )
         assert (
             plans.status_code == 200
@@ -311,7 +326,7 @@ def test_existing_weekly_report_has_authenticated_list_detail_and_fixed_exports(
             client.post(
                 "/internal/usage/weekly/plans",
                 headers=headers,
-                json={"node_id": "node-a", "mode": "node"},
+                json={"node_id": "node-a", "mode": "node" if mode == "mine" else "mine"},
             ).json()["items"]
             == []
         )
@@ -333,21 +348,55 @@ def test_existing_weekly_report_has_authenticated_list_detail_and_fixed_exports(
             ][0]["id"]
             == id
         )
-        assert (
-            client.post("/internal/usage/weekly/read", headers=headers, json=selection).json()[
-                "history"
-            ]["recorded_microseconds"]
-            == 30000000
-        )
-        first = client.post("/internal/usage/weekly/report", headers=headers, json=selection)
+        saved = client.post("/internal/usage/weekly/read", headers=headers, json=selection).json()
+        expected = 30000000 if has_recorded_use else 0
+        assert saved["history"]["recorded_microseconds"] == expected
+
+        def reject_original_detail(conn, cursor, statement, parameters, context, executemany):
+            assert not any(
+                table in statement.lower()
+                for table in ("usage_ledger_", "usage_trace_", "agent_messages")
+            ), "Saved weekly exports must not read original ledger or sample detail"
+
+        engine = history.sessions.kw["bind"]
+        event.listen(engine, "before_cursor_execute", reject_original_detail)
+        try:
+            first = client.post("/internal/usage/weekly/report", headers=headers, json=selection)
+            exported = client.post("/internal/usage/weekly/csv", headers=headers, json=selection)
+        finally:
+            event.remove(engine, "before_cursor_execute", reject_original_detail)
         assert first.status_code == 200 and "<!doctype html>" in first.text.lower()
         assert "不代表全部实际用量" in first.text
-        csv = client.post("/internal/usage/weekly/csv", headers=headers, json=selection)
-        assert csv.status_code == 200 and "recorded" in csv.text
+        assert "已保存汇总" in first.text and "不包含逐段明细" in first.text
+        assert exported.status_code == 200
+        rows = list(csv.DictReader(io.StringIO(exported.content.decode("utf-8-sig"))))
+        assert rows[0]["record_type"] == "summary"
+        assert int(rows[0]["recorded_microseconds"]) == expected
+        assert all(
+            row["source_coverage"] == "unknown"
+            and row["total_usage_microseconds"] == ""
+            and row["report_fingerprint"] == saved["fingerprint"]
+            and row["history_fingerprint"] == saved["history"]["fingerprint"]
+            for row in rows
+        )
+        for kind in ("day", "owner", "gpu"):
+            assert (
+                sum(int(row["recorded_microseconds"]) for row in rows if row["record_type"] == kind)
+                == expected
+            )
+        assert "entry_id" not in rows[0] and "start_utc" not in rows[0]
         readings[0][0].post(POST, post_window(readings[0], start=40, seq=101))
         assert (
             client.post("/internal/usage/weekly/report", headers=headers, json=selection).content
             == first.content
+        )
+        assert (
+            client.post("/internal/usage/weekly/csv", headers=headers, json=selection).content
+            == exported.content
+        )
+        assert (
+            client.post("/internal/usage/weekly/read", headers=headers, json=selection).json()
+            == saved
         )
         assert client.post("/internal/usage/weekly/read", json=selection).status_code == 401
         assert (

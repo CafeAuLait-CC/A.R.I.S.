@@ -61,7 +61,9 @@ def original_entry_from_index(
         or saved.entry_fingerprint != point.fingerprint
         or receipt.head.node_id != provenance.node_id
         or (receipt.head.revision, receipt.head.fingerprint) != (point.revision, point.fingerprint)
-        or receipt.created_at != point.recorded_at
+        # Posting stamps the entry before it finishes the immutable receipt.
+        # The indexed timestamp is still authenticated by the exact entry hash.
+        or receipt.created_at < point.recorded_at
         or config.fingerprint
         != saved.recording.acceptance.first_request.expected_recording_configuration_fingerprint
         or point.posting_configuration_fingerprint not in (None, config.fingerprint)

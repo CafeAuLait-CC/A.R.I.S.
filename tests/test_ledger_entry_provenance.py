@@ -3,6 +3,7 @@
 import json
 import sys
 from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -85,6 +86,20 @@ def test_original_measurement_reuse_requires_exact_entry_hash_and_original_sourc
             segment = LedgerSegmentRepository(db).covering(original.node_id, original.revision)
             assert segment is not None
             point = next(item for item in segment.entries if item.entry_id == original.id)
+            assert cap.recording.ledger.created_at > point.recorded_at
+            with pytest.raises(ValueError, match="Index differs"):
+                original_entry_from_index(
+                    point.model_copy(
+                        update={
+                            "recorded_at": cap.recording.ledger.created_at
+                            + timedelta(microseconds=1)
+                        }
+                    ),
+                    cap,
+                    original.details.configuration,
+                    event_id=original.event_id,
+                    request_id=original.request_id,
+                )
             for include_context in (True, False):
                 # Old segment encodings omit posting context; exact old entry
                 # hash still binds the shared configuration and request metadata.
