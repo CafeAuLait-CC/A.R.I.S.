@@ -76,6 +76,16 @@ def on_time_weekly_recording(source_weekly_recording):
     graph = build_lyra_components(
         state[0].sessions, stable_config(state), clock=lambda: state[4]["now"]
     )
+    ticks = 0
+
+    def posting_clock():
+        nonlocal ticks
+        ticks += 1
+        return state[4]["now"] + timedelta(microseconds=ticks)
+
+    # Real posting finishes its receipt after stamping its entry. A frozen
+    # clock hid that valid ordering in retained-body reconstruction tests.
+    graph.pump.jobs.stable_recorder.ledger.clock = posting_clock
     for _ in range(8):
         assert not graph.run_once()["failures"]
     assert state[4]["now"] < datetime(2026, 11, 23, tzinfo=UTC)
