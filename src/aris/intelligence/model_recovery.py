@@ -32,12 +32,19 @@ def recovery_parent(repo: ModelRepository, owner: UUID, run_id: UUID) -> ModelRu
         raise DomainError("MODEL_CONVERSATION_CHANGED", "Reload the latest failed question", 409)
     require_failed_source(repo, owner, run_id, identifier, failed.turn_index)
     details = ModelRunDetails.model_validate_json(failed.result_details)
+    if details.role_dialogue is not None:
+        raise DomainError(
+            "MODEL_CONVERSATION_CHANGED",
+            "Start a new question instead of branching a finite role explanation",
+            409,
+        )
     parent = details.parent
     depth = parent.depth + 1 if parent else 1
     if depth > 8:
         raise DomainError("MODEL_CONVERSATION_CHANGED", "Branch depth reached", 409)
     total = repo.completed_count(owner, identifier, failed.turn_index)
     return ModelRunDetails(
+        node_report_scopes=details.node_report_scopes,
         purpose=details.purpose,
         parent=ModelParentReference(
             conversation_id=identifier,

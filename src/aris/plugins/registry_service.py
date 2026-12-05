@@ -216,7 +216,10 @@ class ReadWorkflowRegistry:
         source: WorkflowHandoffSource,
         *,
         capability: Literal[
-            "nova.reminders.create_preview", "nova.reservations.create_preview"
+            "nova.reminders.create_preview",
+            "nova.reservations.create_preview",
+            "nova.reminders.cancel_preview",
+            "nova.reminders.replace_preview",
         ] = "nova.reminders.create_preview",
     ) -> ReadWorkflowManifest:
         """Hold a custom declaration's row until its host command commits."""

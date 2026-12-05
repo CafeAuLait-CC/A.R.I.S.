@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, Field, SecretStr, ValidationError
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
+from aris.core.access.admin_repo import AccessAdministrationRepository
 from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.password_repo import PasswordRepository
 from aris.core.access.schemas import AccessContract, ExternalSubject, UserPrincipal
@@ -18,6 +19,7 @@ from aris.core.access.service import AccessService
 from aris.core.access.session_models import LoginSession
 from aris.core.access.session_repo import LoginRepository
 from aris.core.audit import AuditEntry
+from aris.core.commands.budgets import transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.time import utc
 
@@ -47,6 +49,17 @@ class CurrentSession(AccessContract):
     csrf: SecretStr = Field(repr=False)
 
 
+class BrowserLogin(AccessContract):
+    issued_at: AwareDatetime
+    expires_at: AwareDatetime
+    current: bool
+
+
+class BrowserLogins(AccessContract):
+    sessions: tuple[BrowserLogin, ...] = Field(min_length=1, max_length=21)
+    has_more: bool
+
+
 def authentication_required() -> DomainError:
     return DomainError("PERMISSION_DENIED", "Please sign in to continue", 401)
 
@@ -59,11 +72,15 @@ class LoginSessionService:
         legacy_credentials: Mapping[str, ExternalSubject],
         *,
         reserved_digests: Sequence[str] = (),
+        password_only: bool = False,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self.sessions, self.namespace = sessions, namespace
         self.access = AccessService(sessions)
         self.legacy = dict(legacy_credentials)
+        if password_only and self.legacy:
+            raise ValueError("Password-only login cannot bind legacy credentials")
+        self.password_only = password_only
         self.reserved = frozenset(reserved_digests) | frozenset(self.legacy)
         self.clock = clock or (lambda: datetime.now(UTC))
         if any(
@@ -94,6 +111,8 @@ class LoginSessionService:
     def login(
         self, credential: SecretStr, *, remember: bool, request_id: str | None = None
     ) -> SessionGrant:
+        if self.password_only:
+            raise authentication_required()
         candidate = secret_digest(self._raw(credential.get_secret_value()))
         try:
             with self.sessions.begin() as session:
@@ -158,6 +177,7 @@ class LoginSessionService:
         principal = self.access.resolve_external_in_transaction(session, subject)
         if identity is None or principal is None:
             raise authentication_required()
+        self._password_ready(session, identity.user_id)
         credential = repo.user_credential(identity.user_id)
         if generation is None:
             if self.legacy.get(candidate) != subject or credential is not None:
@@ -207,63 +227,122 @@ class LoginSessionService:
             max_age=seconds if remember else None,
         )
 
+    def _password_ready(self, session: Session, user_id: str) -> None:
+        if self.password_only:
+            account = PasswordRepository(session).user_account(user_id)
+            if account is None or account.password_hash is None:
+                raise authentication_required()
+
     def current(self, token: str | None, csrf: str | None = None) -> CurrentSession:
         raw = self._raw(token)
         try:
             with self.sessions() as session, session.no_autoflush:
-                repo = LoginRepository(session)
-                current = repo.current_identity(secret_digest(raw), self.now(), self.namespace)
-                if current is None:
-                    raise authentication_required()
-                stored, identity, credential, user = current
-                if identity.id != stored.identity_id:
-                    raise authentication_required()
-                subject = ExternalSubject(
-                    provider=identity.provider,
-                    namespace=identity.namespace,
-                    external_id=identity.external_id,
-                )
-                if stored.credential_generation is None:
-                    if (
-                        self.legacy.get(stored.credential_digest) != subject
-                        or credential is not None
-                    ):
-                        raise authentication_required()
-                else:
-                    if (
-                        credential is None
-                        or credential.disabled_at is not None
-                        or credential.generation != stored.credential_generation
-                        or not hmac.compare_digest(
-                            credential.token_digest, stored.credential_digest
-                        )
-                    ):
-                        raise authentication_required()
-                expected_csrf = csrf_token(raw)
-                if not hmac.compare_digest(stored.csrf_digest, secret_digest(expected_csrf)):
-                    raise authentication_required()
-                if csrf is not None and (
-                    len(csrf) != 64
-                    or not hmac.compare_digest(stored.csrf_digest, secret_digest(csrf))
-                ):
-                    raise DomainError("PERMISSION_DENIED", "The page token is invalid", 403)
-                try:
-                    principal = UserPrincipal(
-                        user_id=user.id, display_name=user.display_name, timezone=user.timezone
-                    )
-                except ValidationError:
-                    raise DomainError(
-                        "DEPENDENCY_UNAVAILABLE", "Identity configuration is invalid", 503
-                    ) from None
-                return CurrentSession(
-                    principal=principal,
-                    subject=subject,
-                    expires_at=utc(stored.expires_at),
-                    remember=utc(stored.expires_at) - utc(stored.issued_at) == timedelta(days=7),
-                    csrf=expected_csrf,
-                )
+                return self._current_in_transaction(session, raw, csrf)[0]
         except DBAPIError:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Login is unavailable", 503) from None
+
+    def _current_in_transaction(
+        self, session: Session, raw: str, csrf: str | None = None
+    ) -> tuple[CurrentSession, LoginSession]:
+        repo = LoginRepository(session)
+        current = repo.current_identity(secret_digest(raw), self.now(), self.namespace)
+        if current is None:
+            raise authentication_required()
+        stored, identity, credential, user = current
+        if identity.id != stored.identity_id:
+            raise authentication_required()
+        self._password_ready(session, user.id)
+        subject = ExternalSubject(
+            provider=identity.provider,
+            namespace=identity.namespace,
+            external_id=identity.external_id,
+        )
+        if stored.credential_generation is None:
+            if self.legacy.get(stored.credential_digest) != subject or credential is not None:
+                raise authentication_required()
+        else:
+            if (
+                credential is None
+                or credential.disabled_at is not None
+                or credential.generation != stored.credential_generation
+                or not hmac.compare_digest(credential.token_digest, stored.credential_digest)
+            ):
+                raise authentication_required()
+        expected_csrf = csrf_token(raw)
+        if not hmac.compare_digest(stored.csrf_digest, secret_digest(expected_csrf)):
+            raise authentication_required()
+        if csrf is not None and (
+            len(csrf) != 64 or not hmac.compare_digest(stored.csrf_digest, secret_digest(csrf))
+        ):
+            raise DomainError("PERMISSION_DENIED", "The page token is invalid", 403)
+        try:
+            principal = UserPrincipal(
+                user_id=user.id, display_name=user.display_name, timezone=user.timezone
+            )
+        except ValidationError:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Identity configuration is invalid", 503
+            ) from None
+        view = CurrentSession(
+            principal=principal,
+            subject=subject,
+            expires_at=utc(stored.expires_at),
+            remember=utc(stored.expires_at) - utc(stored.issued_at) == timedelta(days=7),
+            csrf=expected_csrf,
+        )
+        return view, stored
+
+    def browser_logins(self, token: str | None) -> BrowserLogins:
+        raw = self._raw(token)
+        try:
+            with self.sessions() as session, session.no_autoflush:
+                transaction_budget(session, 1000, 1000, 5000)
+                _, stored = self._current_in_transaction(session, raw)
+                others = LoginRepository(session).other_sessions(stored, self.now())
+                return BrowserLogins(
+                    sessions=(
+                        BrowserLogin(
+                            issued_at=utc(stored.issued_at),
+                            expires_at=utc(stored.expires_at),
+                            current=True,
+                        ),
+                        *(
+                            BrowserLogin(issued_at=utc(start), expires_at=utc(end), current=False)
+                            for start, end in others[:20]
+                        ),
+                    ),
+                    has_more=len(others) > 20,
+                )
+        except DBAPIError:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Login information is temporarily unavailable", 503
+            ) from None
+
+    def logout_others(self, token: str | None, *, request_id: str | None = None) -> int:
+        raw = self._raw(token)
+        try:
+            with self.sessions.begin() as session:
+                transaction_budget(session, 1000, 1000, 5000)
+                AccessAdministrationRepository(session).lock_directory()
+                current, stored = self._current_in_transaction(session, raw)
+                now = self.now()
+                count = LoginRepository(session).revoke_other_sessions(stored, now)
+                session.add(
+                    AuditEntry(
+                        id=str(uuid4()),
+                        actor=str(current.principal.user_id),
+                        action="access.session.others_ended",
+                        target="member-login",
+                        request_id=request_id or str(uuid4()),
+                        recorded_at=now,
+                        changes={"revoked_count": count},
+                    )
+                )
+                return count
+        except DBAPIError:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Other sessions could not be signed out", 503
+            ) from None
 
     def logout(self, token: str | None, *, request_id: str | None = None) -> None:
         raw = self._raw(token)

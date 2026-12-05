@@ -26,9 +26,16 @@ from aris.intelligence.conversation_purpose import PURPOSE_ROLES, allows_tool, p
 from aris.intelligence.credential_vault import PrivateModelVault
 from aris.intelligence.dialogue_lifecycle import (
     CloseModelConversation,
+    DialogueLimits,
     ending,
     saved_limits,
     usage_ending,
+)
+from aris.intelligence.model_catalog_schemas import (
+    CatalogConnection,
+    ModelCatalogView,
+    ProviderModelCatalog,
+    ReadModelCatalog,
 )
 from aris.intelligence.model_evidence import (
     ConversationPurpose,
@@ -46,6 +53,7 @@ from aris.intelligence.model_records import (
 from aris.intelligence.model_recovery import recovery_parent
 from aris.intelligence.model_repo import ModelRepository
 from aris.intelligence.model_schemas import ModelConnection, ModelMessage, ModelRequest, ModelResult
+from aris.intelligence.model_usage import ModelUsageTotals
 from aris.intelligence.model_workspace_schemas import (
     AskModel,
     ModelConnectionView,
@@ -61,7 +69,18 @@ from aris.intelligence.model_workspace_schemas import (
     SaveModelConnection,
     SavePersonalChatGPT,
 )
+from aris.intelligence.node_report_access import (
+    RESTRICTED_SOURCE_ANSWER,
+    captured_node_reports,
+    require_node_reports,
+)
 from aris.intelligence.oidc import OAuthUnavailable
+from aris.intelligence.role_dialogue import (
+    EXPLANATION_TOOLS,
+    RoleDialogueProgress,
+    RoleExplanation,
+    RoleInvocationUsage,
+)
 from aris.intelligence.workspace_budget import (
     daily_budget_summary,
     daily_budget_view,
@@ -171,7 +190,7 @@ class ModelWorkspaceService:
                 connections=tuple(self.connection_view(row, owner, admin) for row in rows),
                 can_manage_shared=admin,
                 budget=daily_budget_summary(db, self.namespace),
-                active_run=self.run_view(active) if active is not None else None,
+                active_run=self.visible_run(db, active) if active is not None else None,
                 recent_runs=tuple(
                     ModelRunSummary(
                         id=row.id,
@@ -423,9 +442,79 @@ class ModelWorkspaceService:
             db.flush()
             return self.connection_view(row, owner, True)
 
+    def _catalog_row(
+        self, db: Session, actor: ExternalCommandActor, request: ReadModelCatalog
+    ) -> tuple[UUID, ModelConnectionRow]:
+        owner = self.actor(db, actor, admin=True)
+        row = ModelRepository(db, self.namespace).connection(request.connection_id)
+        if row is None:
+            raise DomainError("NOT_FOUND", "Model connection was not found", 404)
+        if row.version != request.expected_version:
+            raise DomainError("MODEL_CONNECTION_CHANGED", "Reload the saved model connection", 409)
+        if not row.enabled:
+            raise DomainError("MODEL_CONNECTION_DISABLED", "Enable the saved connection first", 409)
+        if ModelConnection.model_validate_json(row.configuration).protocol == "chatgpt_responses":
+            raise DomainError(
+                "MODEL_OAUTH_REQUIRED", "Use the personal ChatGPT model directory", 422
+            )
+        return owner, row
+
+    def catalog_connection(
+        self, actor: ExternalCommandActor, request: ReadModelCatalog
+    ) -> CatalogConnection:
+        request = ReadModelCatalog.model_validate(request.model_dump())
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner, row = self._catalog_row(db, actor, request)
+            value = self.vault.read(UUID(row.owner_id), UUID(row.credential_id))
+            key = value.get("api_key") if value is not None else None
+            if not isinstance(key, str) or not key:
+                raise DomainError(
+                    "MODEL_CREDENTIAL_REQUIRED", "Provider credentials are unavailable", 503
+                )
+            return CatalogConnection(
+                id=UUID(row.id),
+                owner_id=UUID(row.owner_id),
+                actor_id=owner,
+                version=row.version,
+                credential_id=UUID(row.credential_id),
+                configuration=ModelConnection.model_validate_json(row.configuration),
+                credential=SecretStr(key),
+            )
+
+    def finish_catalog(
+        self,
+        actor: ExternalCommandActor,
+        snapshot: CatalogConnection,
+        result: ProviderModelCatalog,
+    ) -> ModelCatalogView:
+        result = ProviderModelCatalog.model_validate(result.model_dump())
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner, row = self._catalog_row(
+                db,
+                actor,
+                ReadModelCatalog(connection_id=snapshot.id, expected_version=snapshot.version),
+            )
+            if (
+                owner != snapshot.actor_id
+                or UUID(row.owner_id) != snapshot.owner_id
+                or UUID(row.credential_id) != snapshot.credential_id
+                or ModelConnection.model_validate_json(row.configuration) != snapshot.configuration
+            ):
+                raise DomainError(
+                    "MODEL_CONNECTION_CHANGED", "The model directory source changed", 409
+                )
+            return ModelCatalogView(
+                connection_id=snapshot.id,
+                connection_version=snapshot.version,
+                models=result.models,
+                truncated=result.truncated,
+            )
+
     @staticmethod
-    def run_view(row: ModelRunRow) -> ModelRunView:
-        details = ModelRunDetails.model_validate_json(row.result_details)
+    def run_view(row: ModelRunRow, details: ModelRunDetails | None = None) -> ModelRunView:
+        details = details or ModelRunDetails.model_validate_json(row.result_details)
         return ModelRunView.model_validate(
             {
                 "id": row.id,
@@ -437,6 +526,7 @@ class ModelWorkspaceService:
                 "evidence": details.evidence,
                 "purpose": details.purpose,
                 "parent": details.parent,
+                "role_dialogue": details.role_dialogue,
                 "state": row.state,
                 "prompt": row.prompt,
                 "answer": row.answer,
@@ -445,6 +535,75 @@ class ModelWorkspaceService:
                 "finished_at": utc(row.finished_at) if row.finished_at is not None else None,
             }
         )
+
+    def source_access(self, db: Session, owner: UUID, scopes: tuple[str, ...]) -> bool:
+        try:
+            require_node_reports(self.access, db, owner, scopes)
+            return True
+        except DomainError as error:
+            if error.code != "PERMISSION_DENIED":
+                raise
+            return False
+
+    def visible_run(self, db: Session, row: ModelRunRow) -> ModelRunView:
+        details = ModelRunDetails.model_validate_json(row.result_details)
+        view = self.run_view(row, details)
+        if self.source_access(db, UUID(row.owner_id), details.node_report_scopes):
+            if details.role_dialogue is not None:
+                try:
+                    progress = details.role_dialogue
+                    groups = ModelRepository(db, self.namespace).role_invocation_usage(
+                        UUID(row.owner_id), UUID(row.id)
+                    )
+                    by_role = {group.role: group for group in groups}
+                    if (
+                        set(by_role) - set(progress.settings.roles)
+                        or len(by_role) != len(groups)
+                        or sum(group.totals.attempts for group in groups)
+                        > progress.settings.max_invocations
+                    ):
+                        raise ValueError("Role usage differs from this fixed dialogue")
+                    usage = tuple(
+                        by_role.get(role)
+                        or RoleInvocationUsage(role=role, totals=ModelUsageTotals(), in_progress=0)
+                        for role in progress.settings.roles
+                    )
+                    ordinal = 1
+                    for group in usage:
+                        if group.first_ordinal is not None:
+                            if group.last_ordinal is None or group.first_ordinal != ordinal:
+                                raise ValueError("Role invocation ranges are out of order")
+                            ordinal = group.last_ordinal + 1
+                    for step in progress.responses:
+                        captured = by_role.get(step.role)
+                        if captured is None or (captured.first_ordinal, captured.last_ordinal) != (
+                            step.first_ordinal,
+                            step.last_ordinal,
+                        ):
+                            raise ValueError("Role usage differs from its completed step")
+                    return view.model_copy(update={"role_usage": usage})
+                except (ValueError, TypeError, KeyError):
+                    raise DomainError(
+                        "DEPENDENCY_UNAVAILABLE", "Saved role invocation usage is inconsistent", 503
+                    ) from None
+            return view
+        return view.model_copy(
+            update={
+                "source_access": "restricted",
+                "answer": RESTRICTED_SOURCE_ANSWER,
+                "evidence": (),
+                "role_dialogue": None,
+            }
+        )
+
+    @staticmethod
+    def inherited_scopes(
+        repo: ModelRepository, owner: UUID, conversation: UUID, turn: int
+    ) -> tuple[str, ...]:
+        raw = repo.details_at_turn(owner, conversation, turn)
+        if raw is None:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Dialogue source scope is unavailable", 503)
+        return ModelRunDetails.model_validate_json(raw).node_report_scopes
 
     def conversation_view(
         self, row: ModelConversationRow, repo: ModelRepository
@@ -557,12 +716,17 @@ class ModelWorkspaceService:
                 same_connection = self.connection_boundary(current) == row.connection_boundary
             except DomainError:
                 pass
+            scopes = self.inherited_scopes(repo, owner, identifier, row.version)
+            source_access = self.source_access(db, owner, scopes)
             return ModelConversationView(
+                source_access=None if source_access else "restricted",
                 conversation=summary,
-                runs=tuple(self.run_view(run) for run in reversed(rows[:4])),
+                runs=tuple(self.visible_run(db, run) for run in reversed(rows[:4])),
                 before_turn=rows[3].turn_index if len(rows) > 4 else None,
-                can_continue=same_connection and summary.ending is None,
-                can_restart=same_connection if summary.ending is not None else None,
+                can_continue=same_connection and source_access and summary.ending is None,
+                can_restart=same_connection and source_access
+                if summary.ending is not None
+                else None,
                 purpose=self.conversation_purpose(repo, owner, identifier),
                 parent=self.conversation_parent(repo, owner, identifier),
             )
@@ -653,6 +817,16 @@ class ModelWorkspaceService:
         source = repo.conversation(owner, request.parent_conversation_id)
         if source is None:
             raise DomainError("NOT_FOUND", "Source conversation was not found", 404)
+        source_details = repo.conversation_details(owner, request.parent_conversation_id)
+        if source_details is None:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Conversation details are unavailable", 503)
+        source_info = ModelRunDetails.model_validate_json(source_details)
+        if source_info.role_dialogue is not None:
+            raise DomainError(
+                "MODEL_CONVERSATION_CHANGED",
+                "A finite role explanation cannot be used as a conversation branch",
+                409,
+            )
         if not repo.completed_turn(owner, request.parent_conversation_id, request.parent_turn):
             raise DomainError(
                 "MODEL_CONVERSATION_CHANGED", "Choose a completed answer to branch", 409
@@ -666,12 +840,12 @@ class ModelWorkspaceService:
                 "The source model changed; start a new conversation",
                 409,
             )
-        purpose = self.conversation_purpose(repo, owner, request.parent_conversation_id)
+        purpose = source_info.purpose
         if request.purpose is not None and request.purpose != purpose:
             raise DomainError(
                 "MODEL_CONVERSATION_CHANGED", "A branch keeps the source purpose", 409
             )
-        original_parent = self.conversation_parent(repo, owner, request.parent_conversation_id)
+        original_parent = source_info.parent
         depth = original_parent.depth + 1 if original_parent else 1
         if depth > 8:
             raise DomainError(
@@ -702,6 +876,7 @@ class ModelWorkspaceService:
         return row
 
     def submit(self, actor: ExternalCommandActor, request: AskModel) -> tuple[ModelRunView, bool]:
+        request = AskModel.model_validate(request.model_dump())
         # Omitted optional fields keep the exact fingerprint of pre-conversation requests.
         digest = fingerprint(request.model_dump_json(exclude_none=True))
         try:
@@ -715,7 +890,7 @@ class ModelWorkspaceService:
                         raise DomainError(
                             "CONFLICT", "This request identifier was already used", 409
                         )
-                    return self.run_view(previous), False
+                    return self.visible_run(db, previous), False
                 connection = self.usable(repo.connection(request.connection_id), owner)
                 if (
                     request.expected_connection_version is not None
@@ -726,8 +901,11 @@ class ModelWorkspaceService:
                     )
                 now = self.clock()
                 require_daily_budget(db, self.namespace, now)
+                scopes: tuple[str, ...] = ()
                 if request.conversation_id is None:
                     limits = request.dialogue_limits
+                    if request.role_dialogue is not None and limits is None:
+                        limits = DialogueLimits(max_turns=1)
                     if (
                         limits is not None
                         and limits.accept_until is not None
@@ -746,6 +924,10 @@ class ModelWorkspaceService:
                     purpose = request.purpose or "resources"
                     if request.parent_conversation_id is not None:
                         purpose, parent = self.branch_parent(repo, owner, request, connection)
+                        assert request.parent_turn is not None
+                        scopes = self.inherited_scopes(
+                            repo, owner, request.parent_conversation_id, request.parent_turn
+                        )
                     elif request.recover_run_id is not None:
                         recovered = recovery_parent(repo, owner, request.recover_run_id)
                         if request.purpose is not None and request.purpose != recovered.purpose:
@@ -755,6 +937,7 @@ class ModelWorkspaceService:
                                 409,
                             )
                         purpose, parent = recovered.purpose, recovered.parent
+                        scopes = recovered.node_report_scopes
                     conversation = ModelConversationRow(
                         id=str(uuid4()),
                         owner_id=str(owner),
@@ -775,6 +958,9 @@ class ModelWorkspaceService:
                     if existing is None:
                         raise DomainError("NOT_FOUND", "Conversation was not found", 404)
                     conversation = existing
+                    scopes = self.inherited_scopes(
+                        repo, owner, request.conversation_id, existing.version
+                    )
                     if self.conversation_view(conversation, repo).ending is not None:
                         raise DomainError(
                             "MODEL_CONVERSATION_ENDED",
@@ -813,6 +999,7 @@ class ModelWorkspaceService:
                             "Reload this conversation before continuing",
                             409,
                         )
+                require_node_reports(self.access, db, owner, scopes)
                 row = ModelRunRow(
                     id=str(uuid4()),
                     owner_id=str(owner),
@@ -827,15 +1014,20 @@ class ModelWorkspaceService:
                     input_fingerprint=digest,
                     prompt=request.prompt,
                     answer="",
-                    result_details=ModelRunDetails(purpose=purpose, parent=parent).model_dump_json(
-                        exclude_defaults=True
-                    ),
+                    result_details=ModelRunDetails(
+                        node_report_scopes=scopes,
+                        purpose=purpose,
+                        parent=parent,
+                        role_dialogue=RoleDialogueProgress(settings=request.role_dialogue)
+                        if request.role_dialogue is not None
+                        else None,
+                    ).model_dump_json(exclude_defaults=True),
                     state="pending",
                     created_at=now,
                 )
                 db.add(row)
                 db.flush()
-                return self.run_view(row), True
+                return self.visible_run(db, row), True
         except (IntegrityError, DomainError) as error:
             # Re-enter through current authorization after a concurrent duplicate commit.
             with self.sessions() as db:
@@ -845,7 +1037,7 @@ class ModelWorkspaceService:
                     owner, request.client_request_id
                 )
                 if previous is not None and previous.input_fingerprint == digest:
-                    return self.run_view(previous), False
+                    return self.visible_run(db, previous), False
             if isinstance(error, DomainError):
                 raise
             raise DomainError(
@@ -858,7 +1050,7 @@ class ModelWorkspaceService:
             row = ModelRepository(db, self.namespace).run(self.actor(db, actor), run_id)
             if row is None:
                 raise DomainError("NOT_FOUND", "Model answer was not found", 404)
-            return self.run_view(row)
+            return self.visible_run(db, row)
 
     def usage(
         self,
@@ -903,6 +1095,8 @@ class ModelWorkspaceService:
                     "CONFLICT", "Model connection changed before the request started", 409
                 )
             configuration = ModelConnection.model_validate_json(connection.configuration)
+            details = ModelRunDetails.model_validate_json(row.result_details)
+            require_node_reports(self.access, db, owner, details.node_report_scopes)
             history: list[ModelMessage] = []
             if row.conversation_id is not None:
                 conversation = repo.conversation(owner, UUID(row.conversation_id))
@@ -955,6 +1149,49 @@ class ModelWorkspaceService:
             if connection.version != run.connection_version:
                 raise DomainError("CONFLICT", "Model connection changed during the request", 409)
             config = ModelConnection.model_validate_json(connection.configuration)
+            details = ModelRunDetails.model_validate_json(run.result_details)
+            require_node_reports(self.access, db, owner, details.node_report_scopes)
+            role = primary_role(details.purpose)
+            if details.role_dialogue is not None:
+                progress = details.role_dialogue
+                active_role = progress.active_role
+                if (
+                    active_role is None
+                    or ordinal != repo.invocation_count(owner, run_id) + 1
+                    or ordinal > progress.settings.max_invocations
+                    or ordinal - progress.first_ordinal >= 3
+                    or self.clock()
+                    >= utc(run.created_at) + timedelta(seconds=progress.settings.timeout_seconds)
+                    or any(
+                        tool.name
+                        not in {
+                            name.replace(".", "_")
+                            for name in EXPLANATION_TOOLS
+                            if name.startswith(active_role + ".")
+                        }
+                        for tool in request.tools
+                    )
+                ):
+                    raise DomainError(
+                        "MODEL_STEP_LIMIT", "This role explanation reached its shared limit", 409
+                    )
+                role = active_role
+                assert run.conversation_id is not None
+                conversation = repo.conversation(owner, UUID(run.conversation_id))
+                if conversation is None:
+                    raise DomainError("NOT_FOUND", "Role explanation session is unavailable", 404)
+                limits = saved_limits(conversation.dialogue_limits)
+                if limits is not None and (limits.max_tokens or limits.max_cost_usd):
+                    _, totals, in_progress = repo.conversation_usage(
+                        owner, UUID(run.conversation_id)
+                    )
+                    stop = usage_ending(limits, totals, in_progress)
+                    if stop is not None:
+                        raise DomainError(
+                            "MODEL_DIALOGUE_" + stop.reason.upper(),
+                            "This role explanation reached its usage limit",
+                            429,
+                        )
             if ordinal == 1:
                 require_daily_budget(db, self.namespace, self.clock())
             row = ModelInvocationRow(
@@ -966,9 +1203,7 @@ class ModelWorkspaceService:
                 connection_version=connection.version,
                 protocol=config.protocol,
                 model=config.model,
-                role_id=primary_role(
-                    ModelRunDetails.model_validate_json(run.result_details).purpose
-                ),
+                role_id=role,
                 request_fingerprint=fingerprint(request.model_dump_json()),
                 state="started",
                 started_at=self.clock(),
@@ -1031,16 +1266,84 @@ class ModelWorkspaceService:
             if row is None or row.state != "running":
                 raise DomainError("CONFLICT", "This model question has stopped", 409)
             details = ModelRunDetails.model_validate_json(row.result_details)
+            scopes = tuple(
+                sorted(set(details.node_report_scopes) | set(captured_node_reports(batch)))
+            )
+            require_node_reports(self.access, db, owner, scopes)
             if any(not allows_tool(details.purpose, item.tool) for item in batch):
                 raise DomainError(
                     "TOOL_NOT_ALLOWED", "This conversation cannot use that role's tools", 403
                 )
+            if details.role_dialogue is not None and any(
+                item.role_id != details.role_dialogue.active_role
+                or item.tool not in EXPLANATION_TOOLS
+                or item.task is not None
+                for item in batch
+            ):
+                raise DomainError(
+                    "TOOL_NOT_ALLOWED", "This explanation step cannot use that tool", 403
+                )
             updated = ModelRunDetails(
+                node_report_scopes=scopes,
                 purpose=details.purpose,
                 parent=details.parent,
                 evidence=(*details.evidence, *batch),
+                role_dialogue=details.role_dialogue,
             )
             row.result_details = updated.model_dump_json(exclude_defaults=True)
+
+    def complete_role_explanation(
+        self,
+        actor: ExternalCommandActor,
+        run_id: UUID,
+        invocation_id: UUID,
+        answer: str,
+        *,
+        expected_owner: UUID,
+    ) -> RoleDialogueProgress:
+        with self.sessions.begin() as db:
+            transaction_budget(db, 100, 1500, 6000)
+            owner = self.actor(db, actor)
+            if owner != expected_owner:
+                raise DomainError("PERMISSION_DENIED", "Role explanation owner changed", 403)
+            repo = ModelRepository(db, self.namespace)
+            row = repo.run(owner, run_id, lock=True)
+            attempt = repo.invocation(invocation_id)
+            if row is None or row.state != "running" or attempt is None:
+                raise DomainError("CONFLICT", "Role explanation is no longer running", 409)
+            details = ModelRunDetails.model_validate_json(row.result_details)
+            progress = details.role_dialogue
+            if (
+                progress is None
+                or progress.active_role is None
+                or attempt.run_id != row.id
+                or attempt.owner_id != row.owner_id
+                or attempt.state != "completed"
+                or attempt.role_id != progress.active_role
+                or attempt.ordinal != repo.invocation_count(owner, run_id)
+                or attempt.ordinal < progress.first_ordinal
+            ):
+                raise DomainError("CONFLICT", "Role explanation step no longer matches", 409)
+            step = RoleExplanation(
+                role=progress.active_role,
+                answer=answer,
+                first_ordinal=progress.first_ordinal,
+                last_ordinal=attempt.ordinal,
+                completed_at=self.clock(),
+                evidence_ids=tuple(
+                    item.id for item in details.evidence if item.role_id == progress.active_role
+                ),
+            )
+            updated = RoleDialogueProgress(
+                settings=progress.settings, responses=(*progress.responses, step)
+            )
+            row.result_details = ModelRunDetails(
+                node_report_scopes=details.node_report_scopes,
+                purpose=details.purpose,
+                evidence=details.evidence,
+                role_dialogue=updated,
+            ).model_dump_json(exclude_defaults=True)
+            return updated
 
     def finish_run(
         self,
@@ -1067,6 +1370,12 @@ class ModelWorkspaceService:
                 raise DomainError("PERMISSION_DENIED", "Model run namespace differs", 403)
             if owner is None or str(owner) != row.owner_id:
                 answer, error_code = "", "identity_unavailable"
+            details = ModelRunDetails.model_validate_json(row.result_details)
+            if details.role_dialogue is not None and not error_code:
+                if details.role_dialogue.active_role is not None:
+                    answer, error_code = "", "role_explanation_incomplete"
+                elif answer != details.role_dialogue.answer:
+                    answer, error_code = "", "role_explanation_changed"
             if len(answer) > 65536:
                 answer, error_code = "", "output_limit"
             row.answer, row.error_code, row.finished_at = answer, error_code, self.clock()
@@ -1081,7 +1390,7 @@ class ModelWorkspaceService:
                 raise DomainError("NOT_FOUND", "Model request was not found", 404)
             if row.state in {"pending", "running"}:
                 row.state, row.finished_at = "cancelled", self.clock()
-            return self.run_view(row)
+            return self.visible_run(db, row)
 
     def recover(self) -> int:
         """Call once after taking the exclusive runtime lock; never replay an invocation."""

@@ -8,6 +8,7 @@ class Element {
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=nodes;}
   addEventListener(name,callback){this.listeners[name]=callback;}
+  setAttribute(){}
   focus(){}
   showModal(){this.open=true;}
   close(){this.open=false;}
@@ -25,12 +26,13 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   let summary={id:'conversation',title:'Saved dialogue',connection_id:'model',version:1,updated_at:new Date().toISOString()},canContinue=true;
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',state:'completed',purpose:'chat',created_at:summary.updated_at};
   const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
-  let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null;
+  let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
+  let restricted=false;
   const request=async(path,body)=>{
     calls.push(body);
     if(body.action==='conversations')return delaySearch?new Promise(resolve=>{delaySearch=resolve;}):{items:body.purpose==='lyra'?[]:[{...structuredClone(summary),id:'filtered-chat'}],before:body.purpose==='vega'&&!body.before?'2026-12-01T00:00:00Z':null,before_id:body.purpose==='vega'&&!body.before?'cursor-id':null};
     if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:null,can_manage_shared:false};
-    if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:run.purpose};
+    if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:run.purpose,source_access:restricted?'restricted':undefined};
     if(body.action==='close_conversation'){
       if(delayedClose)return new Promise(resolve=>{delayedClose=resolve;});
       canContinue=false;summary={...summary,ending:{reason:'owner_ended',at:new Date().toISOString()}};return structuredClone(summary);
@@ -41,7 +43,9 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
       if(expireOnAsk){canContinue=false;summary={...summary,ending:{reason:'expired',at:new Date().toISOString()}};throw Object.assign(Error('ended'),{code:'MODEL_CONVERSATION_ENDED',status:409});}
       const limits=body.request.dialogue_limits,reason=limits?.max_tokens?'token_limit':Number(limits?.max_cost_usd || 0)?'cost_limit':limits?.max_turns===1?'turn_limit':null;
       summary={...summary,id:'limited',connection_id:body.request.connection_id,version:body.request.expected_version ? body.request.expected_version+1 : 1,limits,ending:reason?{reason}:undefined};canContinue=!reason;
-      Object.assign(run,{id:'limited-answer-'+(++askCount),conversation_id:'limited',connection_id:body.request.connection_id,turn_index:summary.version,prompt:body.request.prompt,purpose:body.request.purpose,state:failOnAsk?'failed':'completed',answer:failOnAsk?'':'Kept answer',error_code:failOnAsk?'timeout':null});return structuredClone(run);
+      Object.assign(run,{id:'limited-answer-'+(++askCount),conversation_id:'limited',connection_id:body.request.connection_id,turn_index:summary.version,prompt:body.request.prompt,purpose:body.request.purpose,state:failOnAsk?'failed':'completed',answer:failOnAsk?'':'Kept answer',error_code:failOnAsk?'timeout':null});
+      if(body.request.role_dialogue && explanationResult)Object.assign(run,structuredClone(explanationResult));else{delete run.role_dialogue;delete run.role_explanations;}
+      return structuredClone(run);
     }
     throw Error('Unexpected action '+body.action);
   };
@@ -161,6 +165,37 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-search-clear').listeners.click();await settle();assert(!('purpose' in calls.at(-1)));assert.equal($('models-history-purpose').value,'');assert.equal($('models-question').value,'Keep while filtering');
   delaySearch=true;$('models-history-purpose').value='chat';$('models-search-form').listeners.submit({preventDefault(){}});await settle();session.epoch++;surface.clear();delaySearch({items:[summary],before:null,before_id:null});delaySearch=null;await settle();assert.equal($('models-history-purpose').value,'');assert.equal($('models-conversation').children.length,1);assert.equal($('models-conversation').children[0].textContent,'新对话');
   // A close response arriving after sign-out cannot restore private history or success notices.
+  const retainedRun=structuredClone(run),retainedSummary=structuredClone(summary);
+  expireOnAsk=false;$('models-new-chat').listeners.click();$('models-purpose').value='resources';$('models-purpose').listeners.change();
+  $('models-max-turns').value='7';const beforeExplanation=calls.length;
+  $('models-explanation').checked=true;$('models-explanation').listeners.change();assert.equal(calls.length,beforeExplanation);assert.equal($('models-max-turns').value,'1');assert($('models-max-turns').disabled);assert.match($('models-conversation-note').textContent,/Vega.*Nova/);
+  $('models-explanation').checked=false;$('models-explanation').listeners.change();assert.equal($('models-max-turns').value,'7','unchecking restores the previous unsaved question limit');
+  $('models-explanation').checked=true;$('models-explanation').listeners.change();$('models-connection').value='model';$('models-question').value='Explain hardware and booking constraints';unknownAsk=true;
+  await $('models-question-form').listeners.submit({preventDefault(){}});const uncertainExplanation=calls.findLast(call=>call.action==='ask').request;
+  assert.deepEqual(JSON.parse(JSON.stringify(uncertainExplanation.role_dialogue)),{});assert.equal(uncertainExplanation.dialogue_limits.max_turns,1);
+  explanationResult={state:'interrupted',answer:'',answer_html:'',error_code:'timeout',role_dialogue:{settings:{kind:'resource_explanation',max_invocations:6,timeout_seconds:180},responses:[{role:'vega',answer:'First step retained'}]},role_explanations:[{role:'vega',answer_html:'<p>First step retained</p>'}]};unknownAsk=false;
+  explanationResult.role_usage=[{role:'vega',in_progress:0,totals:{attempts:2,completed:2,known_input_tokens:110,known_output_tokens:23,known_cost_usd:'0.000450000',missing_cost_reports:0}},{role:'nova',in_progress:0,totals:{attempts:0,completed:0,known_input_tokens:0,known_output_tokens:0,known_cost_usd:'0',missing_cost_reports:0}}];
+  await $('models-question-form').listeners.submit({preventDefault(){}});assert.equal(calls.findLast(call=>call.action==='ask').request.client_request_id,uncertainExplanation.client_request_id,'unknown role requests preserve their original identity');
+  assert($('models-explanation').checked);assert($('models-explanation').disabled);assert(walk($('models-messages')).some(node=>node.innerHTML==='<p>First step retained</p>'));assert(walk($('models-messages')).some(node=>node.textContent.includes('已完成 1 / 2')));
+  const roleTexts=walk($('models-messages')).map(node=>node.textContent);assert(roleTexts.includes('角色调用用量'));assert(roleTexts.includes('0.000450000 USD'));assert(roleTexts.includes('未调用'));assert(roleTexts.includes('—'));assert(roleTexts.includes('两个角色共享本次说明的原预算；缺报和未定价部分保持未知。'));
+  assert(!walk($('models-messages')).some(node=>['从这里新建对话','换模型继续','换模型重新提问'].includes(node.textContent)),'finite explanations cannot silently become recurring or cross-role branches');
+  $('models-new-chat').listeners.click();assert(!$('models-explanation').checked);assert.equal($('models-max-turns').value,'');
+  $('models-explanation').checked=true;$('models-explanation').listeners.change();const pairReads=calls.length;
+  $('models-explanation-pair').value='lyra,nova';$('models-explanation-pair').listeners.change();assert.equal(calls.length,pairReads);assert.match($('models-conversation-note').textContent,/Lyra.*本人已记录用量.*Nova/);assert(!$('models-explanation-pair-field').hidden);
+  $('models-connection').value='model';$('models-question').value='Explain my use and quota';unknownAsk=true;await $('models-question-form').listeners.submit({preventDefault(){}});const usagePair=calls.findLast(call=>call.action==='ask').request;assert.deepEqual(JSON.parse(JSON.stringify(usagePair.role_dialogue.roles)),['lyra','nova']);
+  $('models-explanation-pair').value='vega,lyra';$('models-explanation-pair').listeners.change();await $('models-question-form').listeners.submit({preventDefault(){}});const hardwarePair=calls.findLast(call=>call.action==='ask').request;assert.notEqual(hardwarePair.client_request_id,usagePair.client_request_id,'editing the accepted role pair cannot reuse an uncertain request identity');assert.deepEqual(JSON.parse(JSON.stringify(hardwarePair.role_dialogue.roles)),['vega','lyra']);
+  explanationResult={state:'interrupted',answer:'',answer_html:'',error_code:'timeout',role_dialogue:{settings:{kind:'resource_explanation',max_invocations:6,timeout_seconds:180,roles:['vega','lyra']},responses:[{role:'vega',answer:'Hardware step retained'}]},role_explanations:[{role:'vega',answer_html:'<p>Hardware step retained</p>'}]};unknownAsk=false;
+  explanationResult.role_usage=[{role:'vega',in_progress:0,totals:{attempts:1,completed:1,known_input_tokens:100,known_output_tokens:20,known_cost_usd:'0',missing_cost_reports:1}},{role:'lyra',in_progress:1,totals:{attempts:1,completed:0,known_input_tokens:0,known_output_tokens:0,missing_input_reports:1,missing_output_reports:1,known_cost_usd:'0',missing_cost_reports:1}}];
+  await $('models-question-form').listeners.submit({preventDefault(){}});assert.equal(calls.findLast(call=>call.action==='ask').request.client_request_id,hardwarePair.client_request_id);assert.equal($('models-explanation-pair').value,'vega,lyra');assert($('models-explanation-pair').disabled);assert(walk($('models-messages')).some(node=>node.textContent.includes('Vega → Lyra')),'saved progress restores the accepted pair');
+  const missingRoleTexts=walk($('models-messages')).map(node=>node.textContent);assert(missingRoleTexts.includes('0 USD · 总费用未知'));assert(missingRoleTexts.includes('结果未确认 · 1 次'));assert(missingRoleTexts.includes('0 · 1 次缺报'));
+  $('models-new-chat').listeners.click();assert.equal($('models-explanation-pair').value,'vega,nova');assert($('models-explanation-pair-field').hidden);
+  explanationResult=null;Object.assign(run,retainedRun);delete run.role_dialogue;delete run.role_explanations;delete run.role_usage;summary=retainedSummary;
+  restricted=true;canContinue=false;Object.assign(run,{state:'completed',purpose:'lyra',source_access:'restricted',answer:'Private statistics must not render',answer_html:'<p>Private statistics must not render</p>',evidence:[{tool:'lyra.reports.weekly.node',facts:{private:'Hidden source'}},{tool:'lyra.reports.daily.node',facts:{private:'Hidden daily source'}},{tool:'lyra.reports.weekly.combined.node',facts:{private:'Hidden combined source'}}]});
+  await surface.open();assert.match($('models-conversation-note').textContent,/当前权限不足/);assert($('models-send').disabled);
+  assert(!walk($('models-messages')).some(node=>(node.textContent || '').includes('Private statistics') || (node.innerHTML || '').includes('Private statistics')));
+  assert(!walk($('models-messages')).some(node=>['从这里新建对话','换模型继续'].includes(node.textContent)));assert(!walk($('models-messages')).some(node=>node.className==='model-sources'));
+  $('models-new-chat').listeners.click();assert(!/当前权限不足/.test($('models-conversation-note').textContent));
+  restricted=false;Object.assign(run,retainedRun);delete run.source_access;delete run.answer_html;delete run.evidence;
   summary={...summary,ending:undefined};canContinue=true;expireOnAsk=false;await surface.open();
   $('models-end').listeners.click();delayedClose=true;const pending=$('models-end-confirm').listeners.click();await settle();
   session.epoch++;session.session=null;surface.clear();delayedClose({...summary,ending:{reason:'owner_ended'}});await pending;

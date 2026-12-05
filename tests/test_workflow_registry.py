@@ -97,7 +97,16 @@ def test_launcher_validation_lists_optional_workflow_commands_without_database(m
                     "reminder.create_own",
                     "reminder.cancel_own",
                     "reminder.replace_own",
-                    *(["plugin.create_reminder", "plugin.create_reminders"] if enabled else []),
+                    *(
+                        [
+                            "plugin.create_reminder",
+                            "plugin.create_reminders",
+                            "plugin.cancel_reminder",
+                            "plugin.replace_reminder",
+                        ]
+                        if enabled
+                        else []
+                    ),
                 ]
                 if reminders
                 else []

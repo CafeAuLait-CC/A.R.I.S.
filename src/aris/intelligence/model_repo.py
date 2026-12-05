@@ -20,6 +20,7 @@ from aris.intelligence.model_records import (
     ModelRunRow,
 )
 from aris.intelligence.model_usage import ModelUsageGroup, ModelUsageTotals
+from aris.intelligence.role_dialogue import RoleInvocationUsage
 
 
 class ModelRepository:
@@ -234,16 +235,19 @@ class ModelRepository:
         )
         return rows, self.completed_count(owner, identifier, turn)
 
-    def conversation_details(self, owner: UUID, identifier: UUID) -> str | None:
+    def details_at_turn(self, owner: UUID, identifier: UUID, turn: int) -> str | None:
         row = ModelRunRow
         return self.session.scalar(
             select(row.result_details).where(
                 row.owner_id == str(owner),
                 *self._namespace(row),
                 row.conversation_id == str(identifier),
-                row.turn_index == 1,
+                row.turn_index == turn,
             )
         )
+
+    def conversation_details(self, owner: UUID, identifier: UUID) -> str | None:
+        return self.details_at_turn(owner, identifier, 1)
 
     def invocation(self, identifier: UUID) -> ModelInvocationRow | None:
         return self.session.scalar(
@@ -307,6 +311,45 @@ class ModelRepository:
         ).one()
         totals, in_progress = self._usage_totals(row)
         return row.questions, totals, in_progress
+
+    def invocation_count(self, owner: UUID, run_id: UUID) -> int:
+        return (
+            self.session.scalar(
+                select(func.count(ModelInvocationRow.id)).where(
+                    ModelInvocationRow.owner_id == str(owner),
+                    ModelInvocationRow.run_id == str(run_id),
+                )
+            )
+            or 0
+        )
+
+    def role_invocation_usage(self, owner: UUID, run_id: UUID) -> tuple[RoleInvocationUsage, ...]:
+        row = ModelInvocationRow
+        groups = self.session.execute(
+            self._usage_query(owner, None, None)
+            .where(ModelRunRow.owner_id == str(owner), ModelRunRow.id == str(run_id))
+            .add_columns(
+                row.role_id,
+                func.min(row.ordinal).label("first_ordinal"),
+                func.max(row.ordinal).label("last_ordinal"),
+            )
+            .group_by(row.role_id)
+            .order_by(row.role_id)
+            .limit(3)
+        ).all()
+        result = []
+        for group in groups:
+            totals, active = self._usage_totals(group)
+            result.append(
+                RoleInvocationUsage(
+                    role=group.role_id,
+                    totals=totals,
+                    in_progress=active,
+                    first_ordinal=group.first_ordinal,
+                    last_ordinal=group.last_ordinal,
+                )
+            )
+        return tuple(result)
 
     @staticmethod
     def _usage_totals(result: Any) -> tuple[ModelUsageTotals, int]:

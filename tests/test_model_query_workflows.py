@@ -9,13 +9,15 @@ import pytest
 from pydantic import ValidationError
 
 from aris.core.contracts import DomainError
-from aris.intelligence.functional import TOOL_ROLES
+from aris.intelligence.functional import TOOL_ROLES, FunctionalReadRuntime, bind_read_tool
 from aris.intelligence.model_evidence import ModelRunDetails
 from aris.intelligence.model_executor import ModelExecutor
 from aris.intelligence.model_transport import ModelTransport
 from aris.intelligence.model_workflows import WORKFLOW_TOOL
 from aris.intelligence.model_workspace_schemas import AskModel
 from aris.intelligence.read_plan import execute_read_plan
+from aris.interfaces.usage.personal_daily import PersonalDailyQuery, PersonalDailySummary
+from aris.interfaces.usage.personal_weekly import PersonalWeeklyQuery, PersonalWeeklySummary
 from aris.plugins.builtins import built_in_manifests
 from aris.plugins.model_queries import ApprovedQueryWorkflows
 from aris.plugins.registry_schemas import ChangeReadWorkflowState
@@ -24,9 +26,100 @@ from tests.test_member_portal_core import members as members
 from tests.test_model_read_plans import tool_call
 from tests.test_model_workspace import chat
 from tests.test_model_workspace import models as models
-from tests.test_read_task_plan import Output, runtime
+from tests.test_read_task_plan import Input, Output, runtime
 from tests.test_read_workflow_plugins import definition
 from tests.test_workflow_registry import context, request
+
+
+@pytest.mark.parametrize("period", ("day", "week"))
+def test_saved_personal_reports_can_be_captured_as_approved_queries_without_owner_inputs(
+    models, period
+):
+    m, reads, sent = models, [], []
+    daily = period == "day"
+    name = "lyra.reports.daily.mine" if daily else "lyra.reports.weekly.mine"
+    input_type = PersonalDailyQuery if daily else PersonalWeeklyQuery
+    output_type = PersonalDailySummary if daily else PersonalWeeklySummary
+    parameters = {"node_id": "node-a", period: "2026-11-16"}
+
+    def read(actor, query):
+        assert actor == m.member_actor and query.node_id == "node-a"
+        reads.append(query)
+        extra = (
+            {"timezone": None, "source": "not_saved", "original": None, "version": None}
+            if daily
+            else {}
+        )
+        return output_type(
+            **query.model_dump(), state="not_saved", report=None, read_at=m.clock[0], **extra
+        )
+
+    tools = FunctionalReadRuntime((bind_read_tool(name, input_type, output_type, read),))
+    registry = ReadWorkflowRegistry(
+        m.manager.sessions, m.manager.administration.namespace, clock=lambda: m.clock[0]
+    )
+    adapter = ApprovedQueryWorkflows(registry, tools)
+    management = registry.management(m.actor)
+    assert len(management.builtins) == 13 and len(management.approved_capabilities) == 12
+    assert {"lyra.reports.daily.mine", "lyra.reports.weekly.mine"} <= set(
+        management.approved_capabilities
+    )
+    assert "lyra.reports.weekly.node" not in management.approved_capabilities
+    captured = adapter.capture(m.member_actor, frozenset({name}))
+    arguments = {"workflow_id": "plugin.aris.personal_saved_" + period, "parameters": parameters}
+    assert captured is not None
+    with pytest.raises(DomainError) as limited:
+        captured.prepare(arguments, 0, 1024)
+    assert limited.value.code == "TOOL_BUDGET_EXHAUSTED" and not reads
+    with pytest.raises(DomainError):
+        captured.prepare(
+            {**arguments, "parameters": {**parameters, "owner_id": str(m.admin)}}, 8, 131072
+        )
+    assert not reads
+    for invalid_date in ("2026-02-30", "20261116", "2026-11-16T00:00:00Z"):
+        with pytest.raises(DomainError) as invalid:
+            captured.prepare(
+                {**arguments, "parameters": {**parameters, period: invalid_date}}, 8, 131072
+            )
+        assert invalid.value.code == "PLUGIN_INPUT_INVALID" and not reads
+
+    def respond(request_):
+        body = json.loads(request_.content)
+        sent.append(body)
+        if len(sent) == 1:
+            assert WORKFLOW_TOOL in {item["function"]["name"] for item in body["tools"]}
+            return tool_call(WORKFLOW_TOOL, arguments)
+        returned = json.loads(body["messages"][-1]["content"])
+        assert returned["attempted_calls"] == 1 and returned["tasks"][0]["state"] == "available"
+        return httpx.Response(200, json=chat("The saved report is not available."))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            runner = ModelExecutor(m.service, tools, ModelTransport(client), workflows=adapter)
+            await runner.start()
+            try:
+                view, _ = m.service.submit(
+                    m.member_actor,
+                    AskModel(
+                        connection_id=m.connection.id,
+                        client_request_id=uuid4(),
+                        prompt="Read my saved report",
+                    ),
+                )
+                runner.launch(m.member_actor, m.member, view.id)
+                await runner.wait(view.id)
+                return m.service.read_run(m.member_actor, view.id)
+            finally:
+                await runner.close()
+
+    saved = asyncio.run(run())
+    assert saved.state == "completed" and len(reads) == 1 and len(sent) == 2
+    assert len(saved.evidence) == 1 and saved.evidence[0].tool == name
+    assert saved.evidence[0].facts["state"] == "not_saved"
+    assert saved.evidence[0].facts["report"] is None
+    assert saved.evidence[0].task.workflow.plugin_id == arguments["workflow_id"]
+    with pytest.raises(DomainError):
+        m.service.read_run(m.actor, saved.id)
 
 
 def declaration():
@@ -59,6 +152,103 @@ def installed(m, read):
     with m.manager.sessions.begin() as db:
         registry.change(db, context(m.admin), request(manifest))
     return tools, registry, manifest, ApprovedQueryWorkflows(registry, tools)
+
+
+@pytest.mark.parametrize("extra_call", (False, True))
+def test_full_registered_catalogue_keeps_query_workflows_and_the_shared_eight_read_budget(
+    models, extra_call
+):
+    m, reads, sent = models, [], []
+
+    def read(actor, query):
+        assert actor == m.member_actor
+        reads.append(query.node_id)
+        return Output(value="node-b")
+
+    _, registry, manifest, _ = installed(m, read)
+    tools = FunctionalReadRuntime(
+        tuple(bind_read_tool(name, Input, Output, read) for name in TOOL_ROLES)
+    )
+    adapter = ApprovedQueryWorkflows(registry, tools)
+
+    def respond(request_):
+        body = json.loads(request_.content)
+        sent.append(body)
+        if len(sent) == 1:
+            aliases = {item["function"]["name"] for item in body["tools"]}
+            assert aliases == {
+                *(name.replace(".", "_") for name in TOOL_ROLES),
+                "aris_read_plan",
+                WORKFLOW_TOOL,
+            }
+            assert len(aliases) == 21
+            calls = [
+                (
+                    WORKFLOW_TOOL,
+                    {"workflow_id": manifest.plugin_id, "parameters": {}},
+                ),
+                *(("vega_hardware_general", {"node_id": "node-a"}) for _ in range(6)),
+            ]
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "read-" + str(index),
+                                        "type": "function",
+                                        "function": {
+                                            "name": name,
+                                            "arguments": json.dumps(arguments),
+                                        },
+                                    }
+                                    for index, (name, arguments) in enumerate(calls)
+                                ],
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 3},
+                },
+            )
+        assert len(reads) == 8 and not body.get("tools")
+        if extra_call:
+            return tool_call("vega_hardware_general", {"node_id": "node-a"})
+        return httpx.Response(200, json=chat("The authorized saved query completed."))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            runner = ModelExecutor(m.service, tools, ModelTransport(client), workflows=adapter)
+            await runner.start()
+            try:
+                row, _ = m.service.submit(
+                    m.member_actor,
+                    AskModel(
+                        connection_id=m.connection.id,
+                        client_request_id=uuid4(),
+                        prompt="Read my approved query and six hardware observations",
+                    ),
+                )
+                runner.launch(m.member_actor, m.member, row.id)
+                await runner.wait(row.id)
+                return m.service.read_run(m.member_actor, row.id)
+            finally:
+                await runner.close()
+
+    saved = asyncio.run(run())
+    assert saved.state == ("failed" if extra_call else "completed")
+    assert len(sent) == 2 and len(reads) == 8
+    assert len(saved.evidence) == 8
+    assert saved.evidence[0].task.workflow.plugin_id == manifest.plugin_id
+    assert len({item.id for item in saved.evidence}) == 8
+    if extra_call:
+        assert saved.error_code == "invalid_response" and saved.answer == ""
+    else:
+        assert saved.answer == "The authorized saved query completed."
 
 
 def test_captured_queries_recheck_current_registry_inputs_permissions_and_remaining_budget(models):

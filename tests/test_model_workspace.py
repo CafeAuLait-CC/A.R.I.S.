@@ -265,27 +265,32 @@ def test_restart_interrupts_committed_attempt_without_reissuing_it(models):
     asyncio.run(check_lock())
 
 
-def test_provider_failure_preserves_missing_usage_and_does_not_retry(models):
+@pytest.mark.parametrize("failure", ("authentication", "invalid_response"))
+def test_provider_failure_preserves_missing_usage_and_does_not_retry(models, failure):
     m = models
     calls = []
 
     def respond(request):
         calls.append(request)
-        return httpx.Response(401, text="private-provider-credential")
+        if failure == "authentication":
+            return httpx.Response(401, text="private-provider-credential")
+        body = chat()
+        body["usage"]["extra"] = {"diagnostic": "OVERFLOW"}
+        return httpx.Response(200, content=json.dumps(body).replace('"OVERFLOW"', "1e309"))
 
     async def run(runner):
         (view, _), _ = ask(m)
         runner.launch(m.member_actor, m.member, view.id)
         await runner._tasks[view.id]
         result = m.service.read_run(m.member_actor, view.id)
-        assert (
-            result.state == "failed"
-            and result.error_code == "authentication"
-            and result.answer == ""
-        )
+        assert result.state == "failed" and result.error_code == failure and result.answer == ""
 
     asyncio.run(execute(m, run, respond))
     assert len(calls) == 1
+    with m.service.sessions() as db:
+        invocation = db.scalars(select(ModelInvocationRow)).one()
+        assert invocation.state == "failed" and invocation.error_code == failure
+        assert invocation.usage_report == "{}"
     m.clock[0] += timedelta(seconds=1)
     totals = m.service.usage(m.actor, m.clock[0] - timedelta(days=1), m.clock[0], workspace=True)
     assert totals.totals.failed == 1 and totals.totals.missing_input_reports == 1

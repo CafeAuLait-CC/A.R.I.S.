@@ -5,6 +5,86 @@ import {Element,page,settle} from './helpers/member_page.mjs';
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 let checks=0;
 for(const layout of layouts){
+  for(const action of ['cancel','save','lost','revoked','stale-list']){
+    const p=await page(layout,{moreLogins:true,holdLogins:action==='stale-list',holdLogout:action==='save',logoutLost:action==='lost',logoutDenied:action==='revoked'});
+    assert.equal(p.calls.filter(call=>call.path.includes('view=logins')).length,0,'sign-in list is on demand, without polling');
+    const loading=p.$('load-browser-logins').listeners.click[0]();await settle();
+    if(action==='stale-list'){
+      p.hooks.state.epoch++;p.control.releaseLogins();await loading;
+      assert.equal(p.$('browser-logins-list').children.length,0,'late list cannot cross a session change');checks++;continue;
+    }
+    await loading;assert.equal(p.$('browser-logins-list').children[0].children.length,2);
+    assert(p.$('browser-logins-message').textContent.includes('20 most recent'));
+    const before=p.calls.length;
+    p.$('logout-other-sessions').listeners.click[0]();
+    assert(p.$('logout-others-dialog').open);assert.equal(p.calls.length,before,'confirmation opens without preparing a server request');
+    if(action==='cancel'){
+      p.$('cancel-logout-others').listeners.click[0]();assert(!p.$('logout-others-dialog').open);assert.equal(p.control.logoutOthers || 0,0);
+    }else{
+      const saving=p.$('confirm-logout-others').listeners.click[0]();await settle();
+      if(action==='save'){
+        assert(p.$('confirm-logout-others').disabled);assert(p.$('browser-logins-message').textContent.includes('Signing out'));
+        p.control.releaseLogout();
+      }
+      await saving;assert.equal(p.control.logoutOthers,1);assert(!p.$('logout-others-dialog').open);
+      if(action==='lost')assert(p.$('browser-logins-message').textContent.includes('check the result'));
+      else if(action==='revoked'){assert.equal(p.hooks.state.session,null);assert.equal(p.$('browser-logins-message').textContent,'');}
+      else{assert(p.$('browser-logins-message').textContent.includes('Other sessions signed out'));assert(p.hooks.state.session,'the current login is kept');}
+      const mutation=p.calls.find(call=>call.path===layout.account+'/logout');assert.deepEqual(JSON.parse(mutation.body),{others:true});
+    }
+    checks++;
+  }
+  for(const [operation,action] of [['cancel','save'],['replace','save'],['cancel','cancel'],['replace','expired'],['cancel','stale'],['replace','changed']]){
+    const p=await page(layout,{changeHandoff:action==='changed'});p.$('workspace-detail').hidden=false;
+    const repeating=operation==='cancel',rule={frequency:'daily',interval:1,time:'09:00',timezone:'UTC'};
+    const previous={text:'<script>Original private reminder</script>',due_at:'2099-02-01T09:00:00Z',...(repeating?{repeat:{rule,state:'scheduled'}}:{})};
+    const proposal={command:'plugin.'+(operation==='cancel'?'cancel_reminder':'replace_reminder'),token:'original-change-draft',expires_at:action==='expired'?'2020-01-01T00:00:00Z':'2099-01-01T00:00:00Z',preview:{operation,reminder:previous,parameters:operation==='replace'?{replacement:{text:previous.text,due_at:'2099-02-02T09:00:00Z'}}:{id:'original-reminder'}}};
+    const card=p.hooks.workflowChange(proposal),button=card.children.find(node=>node.tagName==='button');
+    assert(card.children.some(node=>node.textContent===previous.text),'original text uses plain DOM text');
+    if(operation==='replace')assert(card.children.some(node=>node.textContent==='更新为：'));
+    else assert(card.children.some(node=>node.textContent.includes('已发送记录保留')));
+    if(action==='stale')p.hooks.state.epoch++;
+    button.listeners.click[0]();assert.equal(p.control.submitted,0,'review opens locally');
+    if(['expired','stale'].includes(action)){assert(!p.$('review-dialog').open);checks++;continue;}
+    assert(p.$('review-dialog').open);assert.equal(p.$('review-title').textContent,'确认提醒');
+    assert(!p.$('review-content').children.some(node=>node.textContent.includes(proposal.token)));
+    p.hooks.operate(action==='cancel'?'withdraw':'confirm');await settle();
+    if(action==='cancel')assert.equal(p.control.submitted,0);
+    else if(action==='changed'){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);}
+    else{assert.equal(p.control.command,proposal.command);assert.deepEqual(p.control.parameters,{token:proposal.token});assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert.equal(p.$('review-status').textContent,repeating?'重复提醒已停止。':'提醒已更新。');assert(button.hidden);button.listeners.click[0]();assert.equal(p.control.submitted,1);}
+    checks++;
+  }
+  for(const period of ['day','week']){
+    const p=await page(layout);p.$('workspace-detail').hidden=false;
+    const manifest=layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.personal_saved_'+period);
+    assert(manifest,'saved report is a real server template');
+    p.hooks.setWorkflowCatalog([{manifest,fingerprint:'f'.repeat(64)}]);p.$('workspace-workflow').value=manifest.plugin_id;
+    const before=p.calls.length;await p.hooks.workflowFields();
+    const field=p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]').find(input=>input.dataset.workflowParameter===period);
+    assert.equal(field.type,'date');assert.equal(field.value,'');assert(field.required);field.value='2026-11-16';assert.equal(field.value,'2026-11-16');
+    assert.equal(p.calls.length,before,'choosing a calendar date does not send queries');assert.equal(p.control.submitted,0);
+    p.hooks.state.session.workspace_overview_available=true;p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]').find(input=>input.dataset.workflowParameter==='node_id').value='node-a';field.value='2026-02-30';await p.hooks.refreshPersonalWorkspace();assert.match(p.$('workspace-status').textContent,/有效日期/);assert.equal(p.calls.length,before);if(period==='week'){field.value='2026-11-17';await p.hooks.refreshPersonalWorkspace();assert.match(p.$('workspace-status').textContent,/周一/);assert.equal(p.calls.length,before);}field.value='2026-11-16';
+    const content=node=>[node.textContent,...node.children.map(content)].join(' '),tool='lyra.reports.'+(period==='day'?'daily':'weekly')+'.mine';
+    const facts={assessment_scope:period==='day'?'saved_personal_day':'saved_personal_week',node_id:'node-a',[period]:'2026-11-16',timezone:'America/Vancouver',state:'saved',report:{coverage:'partial',timezone:'America/Vancouver',recorded_microseconds:0,total_usage_microseconds:null,retained_gap_microseconds:0,session_microseconds:null}};
+    const card=content(p.hooks.workspaceSavedReport({tool,facts}));
+    assert.match(card,/0 GPU 小时/);assert.match(card,/完整用量：未知/);assert.match(card,/会话占用 未知/);assert.match(card,/部分覆盖/);assert.match(card,/温哥华时间/);
+    assert.match(content(p.hooks.workspaceSavedReport({tool,facts:{...facts,state:'not_saved',report:null}})),/不代表用量为零/);
+    assert.match(content(p.hooks.workspaceSavedReport({tool,reason:'access_denied'})),/没有此项查看权限/);
+    assert.equal(p.control.submitted,0);checks+=4;
+  }
+  for(const action of ['available','empty','stale']){
+    const values=action==='empty'?[]:[{id:'own-reminder',text:'<b>Own pending reminder</b>',due_at:'2099-02-01T09:00:00Z',state:'scheduled'},{id:'old-reminder',text:'Old cancelled reminder',due_at:'2099-02-01T09:00:00Z',state:'cancelled'}];
+    const p=await page(layout,{workflowReminders:values,holdReminderList:action==='stale',moreReminders:action==='available'});p.$('workspace-detail').hidden=false;
+    const manifest=layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.delay_reminder');
+    p.hooks.setWorkflowCatalog([manifest,layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.own_reminders')].map(manifest=>({manifest,fingerprint:'f'.repeat(64)})));p.$('workspace-workflow').value=manifest.plugin_id;
+    const loading=p.hooks.workflowFields();await settle();
+    const input=p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]').find(node=>node.dataset.workflowParameter==='reminder_id');
+    assert(input);assert.equal(p.control.submitted,0);
+    const reads=p.calls.filter(call=>call.path===layout.account+'/general');assert.equal(reads.length,1);assert.equal(JSON.parse(reads[0].body).request.plugin_id,'plugin.aris.own_reminders');
+    if(action==='stale'){p.hooks.state.epoch++;p.control.releaseReminders();await loading;assert(input.disabled);assert.equal(input.children[0].textContent,'正在读取本人待办提醒…');}
+    else{await loading;assert.equal(input.value,'','selecting a target requires the member');assert.equal(input.disabled,action==='empty');assert.equal(input.children.length,action==='empty'?1:2);if(action==='available'){assert.equal(input.children[1].value,'own-reminder');assert(input.children[1].textContent.includes(values[0].text));assert(p.$('workspace-status').textContent.includes('20 条'));}else assert(p.$('workspace-status').textContent.includes('没有可修改'));}
+    checks++;
+  }
   for(const action of ['cancel','save','changed','scope','expired','stale']){
     const p=await page(layout,{changeBatch:action==='changed',...(action==='scope'?{scope:{type:'node',id:'node-a'}}:{})});
     p.$('workspace-detail').hidden=false;
@@ -77,10 +157,10 @@ for(const layout of layouts){
     }
     checks++;
   }
-  for(const action of ['cancel','save','changed','expired','stale']){
+  for(const action of ['cancel','save','changed','expired','stale','repeat-save','repeat-cancel']){
     const p=await page(layout,{changeHandoff:action==='changed'});
     p.$('workspace-detail').hidden=false;
-    const proposal={command:'plugin.create_reminder',token:'original-signed-draft',expires_at:new Date(Date.now()+(action==='expired'?-1000:300000)).toISOString(),preview:{operation:'create',parameters:{text:'My reminder draft',due_at:new Date(Date.now()+900000).toISOString()}}};
+    const proposal={command:'plugin.create_reminder',token:'original-signed-draft',expires_at:new Date(Date.now()+(action==='expired'?-1000:300000)).toISOString(),preview:{operation:'create',parameters:{text:'My reminder draft',due_at:new Date(Date.now()+900000).toISOString(),...(action.startsWith('repeat-')?{repeat:{frequency:'weekly',timezone:'America/New_York',until:null}}:{})}}};
     const card=p.hooks.workflowProposal(proposal),button=card.children.find(v=>v.tagName==='button');
     if(action==='stale')p.hooks.state.epoch++;
     button.listeners.click[0]();
@@ -92,14 +172,15 @@ for(const layout of layouts){
       assert(p.$('review-dialog').open);assert.equal(p.$('review-title').textContent,'确认提醒');
       assert(p.$('review-content').children.some(v=>v.textContent==='My reminder draft'));
       assert(!p.$('review-content').children.some(v=>v.textContent.includes(proposal.token)));
-      p.hooks.operate(action==='cancel'?'withdraw':'confirm');await settle();
-      if(action==='cancel')assert.equal(p.control.submitted,0);
+      if(action.startsWith('repeat-'))assert(p.$('review-content').children.some(v=>v.textContent.includes('每周') && v.textContent.includes('America/New_York') && v.textContent.includes('持续至停止')));
+      p.hooks.operate(['cancel','repeat-cancel'].includes(action)?'withdraw':'confirm');await settle();
+      if(['cancel','repeat-cancel'].includes(action))assert.equal(p.control.submitted,0);
       else if(action==='changed'){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);}
       else {
         assert.deepEqual(p.control.parameters,{token:proposal.token});assert.equal(p.control.confirmed,1);
         p.control.phase='succeeded';await p.tick();
-        assert.equal(p.$('review-status').textContent,'提醒已创建。');assert(button.hidden);
-        assert(card.children.some(v=>v.textContent==='提醒已创建。'));
+        assert.equal(p.$('review-status').textContent,action==='repeat-save'?'重复提醒已创建。':'提醒已创建。');assert(button.hidden);
+        assert(card.children.some(v=>v.textContent===(action==='repeat-save'?'重复提醒已创建。':'提醒已创建。')));
         button.listeners.click[0]();assert.equal(p.control.submitted,1,'saved drafts cannot be submitted again');
       }
     }

@@ -59,7 +59,13 @@ from aris.interfaces.slack.client import SlackClient
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.invitations import SlackInvitationSender
 from aris.interfaces.usage.activity_service import ActivityPreviewAccess, ActivityPreviewConfig
+from aris.interfaces.usage.combined_weekly import CombinedWeeklyQueries
+from aris.interfaces.usage.node_daily import NodeDailyQueries
+from aris.interfaces.usage.node_weekly import NodeWeeklyQueries
 from aris.interfaces.usage.personal import PersonalUsageQueries
+from aris.interfaces.usage.personal_combined_weekly import PersonalCombinedWeeklyQueries
+from aris.interfaces.usage.personal_daily import PersonalDailyQueries
+from aris.interfaces.usage.personal_weekly import PersonalWeeklyQueries
 from aris.interfaces.usage.service import UsageHistorySurface
 from aris.modules.gpu_watches.commands import CancelGpuWatchCommand, CreateGpuWatchCommand
 from aris.modules.gpu_watches.service import GpuWatchService
@@ -134,6 +140,7 @@ from aris.plugins.registry_commands import (
     SaveReadWorkflowCommand,
 )
 from aris.plugins.registry_service import ReadWorkflowRegistry
+from aris.plugins.reminder_change_commands import ChangeWorkflowReminderCommand
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
 
 PORTAL_ROLES = (
@@ -171,7 +178,10 @@ class MemberRuntimeConfig(AccessContract):
         default=(), max_length=64, exclude_if=lambda value: not value
     )
     origin: str = "http://127.0.0.1:53387"
-    user_tokens: tuple[UserTokenBinding, ...] = Field(min_length=1, max_length=128, repr=False)
+    user_tokens: tuple[UserTokenBinding, ...] = Field(
+        default=(), max_length=128, repr=False, exclude_if=lambda value: not value
+    )
+    password_only: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     confirmation_key: SecretStr = Field(min_length=32, max_length=512, repr=False)
     confirmation_key_id: str = Field(default="members-development", pattern=r"^[A-Za-z0-9_.-]+$")
     confirmation_ttl_seconds: int = Field(default=300, ge=30, le=900, strict=True)
@@ -221,6 +231,8 @@ class MemberRuntimeConfig(AccessContract):
 
     @model_validator(mode="after")
     def fixed_namespace_and_origin(self) -> "MemberRuntimeConfig":
+        if self.password_only == bool(self.user_tokens):
+            raise ValueError("Choose password-only login or explicit legacy login bindings")
         if len(set(self.gpu_watch_user_ids)) != len(self.gpu_watch_user_ids) or not set(
             self.gpu_watch_user_ids
         ) <= set(self.reminder_user_ids):
@@ -315,7 +327,7 @@ class MemberRuntimeConfig(AccessContract):
 
 def validate_member_configuration(
     settings: Settings, slack: SlackSettings, config: MemberRuntimeConfig
-) -> BoundSubjectTokens:
+) -> BoundSubjectTokens | None:
     if settings.environment not in {"test", "development"}:
         raise ValueError("bound member login is development-only")
     if config.reminder_user_ids and settings.environment != "test" and not slack.configured:
@@ -368,7 +380,7 @@ def validate_member_configuration(
         slack.bot_token,
         slack.signing_secret,
         config.confirmation_key,
-        *(value.token for value in settings.agent_credentials.values()),
+        *settings.agent_tokens(),
     ]
     if any(
         hmac.compare_digest(
@@ -378,8 +390,12 @@ def validate_member_configuration(
         if token is not config.confirmation_key
     ):
         raise ValueError("confirmation key must be independent")
-    auth = BoundSubjectTokens(config.user_tokens, reserved_tokens=reserved)
-    if any(
+    auth = (
+        BoundSubjectTokens(config.user_tokens, reserved_tokens=reserved)
+        if config.user_tokens
+        else None
+    )
+    if auth is not None and any(
         (subject.provider, subject.namespace)
         != (config.namespace.provider, config.namespace.namespace)
         for _, subject in auth.bindings
@@ -432,7 +448,8 @@ def build_member_components(
     login = LoginSessionService(
         sessions,
         config.namespace,
-        {digest.hex(): subject for digest, subject in bindings.bindings},
+        {digest.hex(): subject for digest, subject in bindings.bindings} if bindings else {},
+        password_only=config.password_only,
         reserved_digests=tuple(
             secret_digest(token.get_secret_value())
             for token in (
@@ -440,7 +457,7 @@ def build_member_components(
                 slack.bot_token,
                 slack.signing_secret,
                 config.confirmation_key,
-                *(value.token for value in settings.agent_credentials.values()),
+                *settings.agent_tokens(),
             )
         ),
         clock=clock,
@@ -519,6 +536,8 @@ def build_member_components(
                 (
                     CreateWorkflowReminderCommand(workflow_handoffs),
                     CreateWorkflowRemindersCommand(workflow_handoffs),
+                    ChangeWorkflowReminderCommand(workflow_handoffs.changes, "cancel"),
+                    ChangeWorkflowReminderCommand(workflow_handoffs.changes, "replace"),
                 )
             )
     if config.retention_retries:
@@ -739,6 +758,38 @@ def build_member_components(
     functional_reads = None
     if config.workspace_overview:
         functional_reads = build_functional_reads(
+            personal_combined_weekly_reports=PersonalCombinedWeeklyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None
+            and config.combined_weekly_reports
+            and config.personal_node_snapshots
+            else None,
+            combined_weekly_reports=CombinedWeeklyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None and config.combined_weekly_reports
+            else None,
+            node_daily_reports=NodeDailyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None
+            else None,
+            daily_reports=PersonalDailyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None and config.personal_node_snapshots
+            else None,
+            node_weekly_reports=NodeWeeklyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None
+            else None,
+            weekly_reports=PersonalWeeklyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None and config.personal_node_snapshots
+            else None,
             quota=policy.own_quota.service if policy and policy.own_quota else None,
             reminders=reminders,
             reservation_changes=config.own_reservation_changes,

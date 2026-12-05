@@ -21,7 +21,9 @@ from aris.plugins.manifest import (
     ReadWorkflowManifest,
     TaskResultArgument,
     canonical,
+    is_iso_calendar_date,
 )
+from aris.plugins.reminder_change_schemas import WorkflowReminderChangeProposal
 
 
 class WorkflowDescription(AccessContract):
@@ -55,6 +57,9 @@ class ReadWorkflowResult(AccessContract):
         default=(), max_length=8, exclude_if=lambda value: not value
     )
     reservation_proposals: tuple[WorkflowBookingProposal, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
+    reminder_change_proposals: tuple[WorkflowReminderChangeProposal, ...] = Field(
         default=(), max_length=8, exclude_if=lambda value: not value
     )
 
@@ -156,6 +161,10 @@ class ReadWorkflowHost:
                 or (item.choices and value not in item.choices)
             ):
                 raise DomainError("PLUGIN_INPUT_INVALID", "Check the workflow parameters", 422)
+            if item.input_type == "date" and not is_iso_calendar_date(value):
+                raise DomainError(
+                    "PLUGIN_INPUT_INVALID", "Enter a calendar date as YYYY-MM-DD", 422
+                )
             values[item.name] = value
         prepared_at = self.clock()
 
@@ -177,12 +186,19 @@ class ReadWorkflowHost:
                     call=ReadToolCall(
                         name=step.capability,
                         arguments={
-                            key: resolve_argument(value, values, display, prepared_at)
+                            key: resolve_argument(
+                                value,
+                                values,
+                                display,
+                                prepared_at,
+                                reminder_time=step.capability == "nova.reminders.create_preview",
+                            )
                             for key, value in step.arguments.items()
                             if not isinstance(value, TaskResultArgument)
                         },
                     ),
                     depends_on=step.depends_on,
+                    run_when=step.run_when,
                     references={
                         key: ReadReference(task_id=value.task_id, path=value.path)
                         for key, value in step.arguments.items()

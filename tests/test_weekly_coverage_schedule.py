@@ -93,6 +93,10 @@ CONTEXT = SchedulerContext(request_id="fixture-weekly-coverage")
 
 @pytest.fixture
 def on_time_weekly_recording(monkeypatch, request):
+    from tests import test_partition_recording as partition_fixtures
+    from tests import test_usage_derivations as derivation_fixtures
+    from tests import test_usage_ledger as ledger_fixtures
+
     class FixtureClock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -102,6 +106,9 @@ def on_time_weekly_recording(monkeypatch, request):
     with monkeypatch.context() as clock:
         clock.setattr(vega_service, "datetime", FixtureClock)
         clock.setattr(test_telemetry, "datetime", FixtureClock)
+        clock.setattr(partition_fixtures, "datetime", FixtureClock)
+        clock.setattr(derivation_fixtures, "datetime", FixtureClock)
+        clock.setattr(ledger_fixtures, "datetime", FixtureClock)
         return request.getfixturevalue("partition_recording")
 
 
@@ -675,7 +682,7 @@ def test_closed_days_survive_restart_and_feed_weekly_report_without_raw_samples(
 
 
 def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
-    on_time_weekly_recording, settings
+    on_time_weekly_recording, settings, monkeypatch
 ):
     partition_recording = on_time_weekly_recording
     schedules, config, legacy, _, _ = setup(partition_recording, settings)
@@ -684,7 +691,11 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
     )
     config = config.model_copy(update={"plans": (definition,)})
     week = definition.calendar.first_week
-    ongoing = preview_week_retention(schedules, definition, week + timedelta(days=7))
+    open_week = week + timedelta(days=7)
+    open_period = weekly_report_period(definition.calendar, open_week)
+    with monkeypatch.context() as current_week:
+        current_week.setattr(schedules, "clock", lambda: open_period.end_at - timedelta(seconds=1))
+        ongoing = preview_week_retention(schedules, definition, open_week)
     assert ongoing.blockers == ("week_still_open",) and ongoing.observations is None
     unbuilt = preview_week_retention(schedules, definition, week)
     assert unbuilt.blockers == ("week_report_missing",) and not unbuilt.deletion_enabled
@@ -818,7 +829,8 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
     late_retirement = preview_week_retention(schedules, definition, week)
     assert late_retirement.observations.messages == retirement.observations.messages
     assert late_retirement.observations.late_arrivals == retirement.observations.late_arrivals + 1
-    assert "late_arrivals_need_review" in late_retirement.blockers
+    assert all(value.outside_freeze == 0 for value in late_retirement.daily_arrivals)
+    assert "late_arrivals_need_review" not in late_retirement.blockers
     with schedules.sessions.begin() as db:
         db.execute(
             update(AgentMessage)
@@ -828,6 +840,7 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
     outside = preview_week_retention(schedules, definition, week)
     changed_day = next(value for value in outside.daily_arrivals if value.day == day)
     assert changed_day.outside_freeze == 1
+    assert "late_arrivals_need_review" in outside.blockers
     assert "packets_outside_daily_freeze" in outside.blockers
     assert outside.reviewed == review and not outside.deletion_enabled
     day_end = next(

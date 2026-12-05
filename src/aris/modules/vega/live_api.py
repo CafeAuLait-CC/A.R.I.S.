@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from uuid import UUID
 
 from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
@@ -38,8 +38,20 @@ async def preview_events(
         hub.close_viewer(key)
 
 
-async def send_controls(socket: WebSocket, hub: LiveHub, connection: CollectorConnection) -> None:
+async def send_controls(
+    socket: WebSocket,
+    hub: LiveHub,
+    connection: CollectorConnection,
+    *,
+    authorize: Callable[[], None] | None = None,
+) -> None:
     while connection.connected:
+        if authorize is not None:
+            try:
+                authorize()
+            except DomainError:
+                await socket.close(code=1008)
+                return
         await socket.send_text(hub.lease(connection).model_dump_json())
         try:
             await asyncio.wait_for(connection.control.get(), timeout=10)
@@ -55,8 +67,12 @@ def build_live_router(hub: LiveHub, settings: Settings) -> APIRouter:
         # Authenticate before upgrading; identities also bind the hello.
         agent_id = socket.query_params.get("agent_id", "")
         node_id = socket.query_params.get("node_id", "")
-        try:
+
+        def authorize() -> None:
             require_agent(settings, agent_id, node_id, socket.headers.get("x-agent-token"))
+
+        try:
+            authorize()
         except DomainError:
             await socket.close(code=1008)
             return
@@ -70,17 +86,21 @@ def build_live_router(hub: LiveHub, settings: Settings) -> APIRouter:
             hello = LiveHello.model_validate_json(raw)
             if hello.agent_id != agent_id or hello.node_id != node_id:
                 raise ValueError("preview identity mismatch")
+            authorize()
             connection = hub.attach(hello)
-            sender = asyncio.create_task(send_controls(socket, hub, connection))
+            sender = asyncio.create_task(
+                send_controls(socket, hub, connection, authorize=authorize)
+            )
             while connection.connected:
                 raw = await socket.receive_text()
                 if len(raw.encode()) > 65536:
                     raise ValueError("preview frame too large")
+                authorize()
                 frame = LiveFrame.model_validate_json(raw)
                 hub.accept(connection, frame)
         except WebSocketDisconnect:
             pass
-        except (ValueError, TimeoutError, RuntimeError, KeyError) as exc:
+        except (DomainError, ValueError, TimeoutError, RuntimeError, KeyError) as exc:
             logger.warning("preview_connection failure_type=%s", type(exc).__name__)
             with contextlib.suppress(RuntimeError, WebSocketDisconnect):
                 await socket.close(code=1008)

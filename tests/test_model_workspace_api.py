@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from aris.apps.api.main import create_app
 from aris.intelligence.credential_vault import PrivateModelVault
 from aris.intelligence.functional import FunctionalReadRuntime
+from aris.intelligence.model_catalog import ModelCatalogService, ModelCatalogTransport
 from aris.intelligence.model_executor import ModelExecutor
 from aris.intelligence.model_service import ModelWorkspaceService
 from aris.intelligence.model_transport import ModelTransport
@@ -39,6 +40,10 @@ def model_app(portal, settings, tmp_path):
 
     def respond(request):
         sent.append(request)
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"data": [{"id": "fixture-directory", "display_name": "Directory model"}]}
+            )
         return httpx.Response(
             200,
             json={
@@ -55,7 +60,12 @@ def model_app(portal, settings, tmp_path):
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     executor = ModelExecutor(service, FunctionalReadRuntime(()), ModelTransport(client))
-    models = ModelPortal(graph.portal.login, service, executor)
+    models = ModelPortal(
+        graph.portal.login,
+        service,
+        executor,
+        catalogs=ModelCatalogService(service, ModelCatalogTransport(client)),
+    )
     app = create_app(
         settings,
         SlackSettings(_env_file=None, signing_secret="", bot_token="", team_id=""),
@@ -127,6 +137,83 @@ def test_model_transport_requires_cookie_same_origin_csrf_and_strict_input(model
     assert response.status_code == 422
     response = client.post(url + "?unexpected=1", headers=headers, json={"action": "connections"})
     assert response.status_code == 422
+
+
+def test_portal_role_explanation_uses_existing_session_and_renders_both_saved_steps(model_app):
+    client, executor, sent = model_app
+    headers = login(client)
+    connection = save(client, headers).json()["id"]
+    headers = login(client, MEMBER_TOKEN)
+    body = {
+        "action": "ask",
+        "request": {
+            "connection_id": connection,
+            "client_request_id": str(uuid4()),
+            "prompt": "Explain current resources and my reservation constraints",
+            "role_dialogue": {},
+        },
+    }
+    asked = client.post("/internal/members/general", headers=headers, json=body)
+    assert (
+        asked.status_code == 200
+        and asked.json()["role_dialogue"]["settings"]["max_invocations"] == 6
+    )
+    run_id = asked.json()["id"]
+    client.portal.call(executor.wait, UUID(run_id))
+    saved = client.post(
+        "/internal/members/general", headers=headers, json={"action": "run", "run_id": run_id}
+    ).json()
+    assert saved["state"] == "completed" and len(sent) == 2
+    assert [step["role"] for step in saved["role_explanations"]] == ["vega", "nova"]
+    assert all(
+        step["answer_html"] == "<p>Fixture answer</p>\n" for step in saved["role_explanations"]
+    )
+    assert "Vega" in saved["answer_html"] and "Nova" in saved["answer_html"]
+    assert "private-fixture-provider-key" not in str(saved)
+    duplicate = client.post("/internal/members/general", headers=headers, json=body)
+    assert duplicate.status_code == 200 and duplicate.json()["id"] == run_id and len(sent) == 2
+    headers = login(client)
+    assert (
+        client.post(
+            "/internal/members/general", headers=headers, json={"action": "run", "run_id": run_id}
+        ).status_code
+        == 404
+    )
+
+
+def test_provider_catalogue_uses_saved_admin_connection_without_inference_or_member_access(
+    model_app,
+):
+    from sqlalchemy import func, select
+
+    from aris.intelligence.model_records import ModelInvocationRow, ModelRunRow
+
+    client, executor, sent = model_app
+    headers = login(client)
+    connection = save(client, headers).json()["id"]
+    query = {
+        "action": "connection_catalog",
+        "request": {"connection_id": connection, "expected_version": 1},
+    }
+    result = client.post("/internal/members/general", headers=headers, json=query)
+    assert result.status_code == 200 and result.json()["connection_id"] == connection
+    assert result.json()["models"] == [{"id": "fixture-directory", "label": "Directory model"}]
+    assert len(sent) == 1 and sent[0].method == "GET" and sent[0].url.path == "/v1/models"
+    assert "private-fixture-provider-key" not in result.text
+    invalid = {**query, "request": {**query["request"], "base_url": "https://other.invalid/v1"}}
+    assert (
+        client.post("/internal/members/general", headers=headers, json=invalid).status_code == 422
+    )
+    invalid = {**query, "request": {**query["request"], "expected_version": 2}}
+    assert (
+        client.post("/internal/members/general", headers=headers, json=invalid).status_code == 409
+    )
+    headers = login(client, MEMBER_TOKEN)
+    assert client.post("/internal/members/general", headers=headers, json=query).status_code == 403
+    assert len(sent) == 1
+    with executor.service.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(ModelRunRow)) == 0
+        assert db.scalar(select(func.count()).select_from(ModelInvocationRow)) == 0
 
 
 def test_model_member_cannot_manage_keys_or_read_workspace_usage(model_app):

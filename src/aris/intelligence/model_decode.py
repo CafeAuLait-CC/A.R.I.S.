@@ -1,6 +1,7 @@
 """Decode completed model proposals and reported usage without inferring missing counts."""
 
 import json
+import math
 from typing import Any
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
@@ -15,6 +16,38 @@ def object_value(value: object) -> dict[str, Any]:
     if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
         raise ValueError("Expected an object")
     return value
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON object field")
+        result[key] = value
+    return result
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError("Non-finite JSON number")
+
+
+def _finite_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite JSON number")
+    return number
+
+
+def decode_json_object(value: str | bytes) -> dict[str, Any]:
+    """New provider data must have one unambiguous value for every object field."""
+    return object_value(
+        json.loads(
+            value,
+            object_pairs_hook=_unique_fields,
+            parse_constant=_invalid_constant,
+            parse_float=_finite_float,
+        )
+    )
 
 
 def array_value(value: object) -> list[Any]:
@@ -32,7 +65,7 @@ def usage_value(protocol: Protocol, value: object) -> ModelUsage:
         return ModelUsage()
     try:
         report = JSON_OBJECT.validate_python(value, strict=True)
-        if len(json.dumps(report).encode()) > 16384:
+        if len(json.dumps(report, allow_nan=False).encode()) > 16384:
             return ModelUsage()
     except (ValidationError, ValueError, RecursionError):
         return ModelUsage()
@@ -76,7 +109,7 @@ def _call(call_id: object, name: object, arguments: object) -> ModelToolCall:
     if isinstance(arguments, str):
         if len(arguments.encode()) > 16384:
             raise ValueError("Tool arguments exceed budget")
-        arguments = JSON_OBJECT.validate_json(arguments, strict=True)
+        arguments = JSON_OBJECT.validate_python(decode_json_object(arguments), strict=True)
     return ModelToolCall.model_validate({"id": call_id, "name": name, "arguments": arguments})
 
 

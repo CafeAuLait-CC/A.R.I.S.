@@ -2,7 +2,9 @@ import secrets
 from datetime import datetime
 
 from sqlalchemy import select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.models import ExternalIdentity, User
@@ -119,3 +121,40 @@ class LoginRepository:
                 )
             else:
                 stored.disabled_at = now
+
+    @staticmethod
+    def _other_sessions(current: LoginSession, now: datetime) -> tuple[ColumnElement[bool], ...]:
+        return (
+            LoginSession.user_id == current.user_id,
+            LoginSession.identity_id == current.identity_id,
+            LoginSession.token_digest != current.token_digest,
+            LoginSession.credential_digest == current.credential_digest,
+            LoginSession.credential_generation.is_(None)
+            if current.credential_generation is None
+            else LoginSession.credential_generation == current.credential_generation,
+            LoginSession.revoked_at.is_(None),
+            LoginSession.expires_at > now,
+        )
+
+    def other_sessions(
+        self, current: LoginSession, now: datetime
+    ) -> list[tuple[datetime, datetime]]:
+        return [
+            (row.issued_at, row.expires_at)
+            for row in self.session.execute(
+                select(LoginSession.issued_at, LoginSession.expires_at)
+                .where(*self._other_sessions(current, now))
+                .order_by(LoginSession.issued_at.desc(), LoginSession.token_digest)
+                .limit(21)
+            )
+        ]
+
+    def revoke_other_sessions(self, current: LoginSession, now: datetime) -> int:
+        result = self.session.execute(
+            update(LoginSession)
+            .where(*self._other_sessions(current, now))
+            .values(revoked_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        assert isinstance(result, CursorResult)
+        return result.rowcount

@@ -205,6 +205,12 @@ class MemberAdministrationService:
                 if user is None:
                     raise DomainError("VALIDATION_ERROR", "Member is not registered", 422)
                 if isinstance(item, IssueLoginCredential):
+                    if self.login.password_only:
+                        raise DomainError(
+                            "VALIDATION_ERROR",
+                            "Use Slack activation or password reset in password-only mode",
+                            422,
+                        )
                     if item.user_id == context.actor_id:
                         raise DomainError(
                             "VALIDATION_ERROR",
@@ -361,6 +367,12 @@ class MemberAdministrationService:
                     changed=True,
                 )
             session.flush()
+            if self.login.password_only and not repo.has_password_administrator(
+                self.administration.namespace
+            ):
+                raise DomainError(
+                    "CONFLICT", "Keep at least one active administrator with a password", 409
+                )
             return {
                 "revision": state.revision,
                 "directory": result.model_dump(mode="json"),

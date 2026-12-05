@@ -178,7 +178,7 @@ def reserved_credentials(
 ) -> list[SecretStr]:
     return [
         settings.read_token,
-        *(item.token for item in settings.agent_credentials.values()),
+        *settings.agent_tokens(),
         slack.bot_token,
         slack.signing_secret,
         config.confirmation_key,
@@ -191,7 +191,7 @@ def validate_m2_configuration(
     key = config.confirmation_key.get_secret_value()
     other_keys = [
         settings.read_token,
-        *(item.token for item in settings.agent_credentials.values()),
+        *settings.agent_tokens(),
         slack.bot_token,
         slack.signing_secret,
     ]

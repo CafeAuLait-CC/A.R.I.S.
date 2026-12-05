@@ -33,9 +33,8 @@ class WorkflowReminderGrant(AccessContract):
         if (
             not self.issued_at < self.expires_at <= self.issued_at + timedelta(minutes=5)
             or self.reminder.due_at <= self.expires_at
-            or self.reminder.repeat is not None
         ):
-            raise ValueError("A workflow reminder handoff requires a bounded single reminder")
+            raise ValueError("A workflow reminder handoff requires a bounded creation preview")
         return self
 
 

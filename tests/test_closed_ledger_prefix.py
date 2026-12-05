@@ -295,9 +295,35 @@ def test_sql_derivation_authority_requires_every_retained_soft_reference(verifie
 
     schedules, definition, clock, service = prepared_closed(verified_week)
     assert service.discover() == 1
+    from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMaintenance
+
+    derivation_exit = DerivationArtifactMaintenance(
+        schedules.sessions, service.plans, enabled=True, clock=schedules.clock
+    )
+    assert derivation_exit.discover() == 1
+    for _ in range(8):
+        result = derivation_exit.run_once()
+        assert result["state"] in {"ready", "completed"}, result
+        if result["state"] == "completed":
+            break
+    else:
+        pytest.fail("Derivation capsule fixture did not complete")
+    from aris.modules.lyra.derivation_retirement_models import DerivationRetirementRow
+    from aris.modules.lyra.derivation_retirement_repo import DerivationRetirementRepository
+
     with schedules.sessions() as db:
         id = UUID(db.scalar(select(ClosedLedgerWorkRow.work_id)))
-        op_id = UUID(db.scalar(select(UsageLedgerOperationRow.id).limit(1)))
+        derivation_ids = tuple(
+            UUID(value)
+            for value in db.scalars(
+                select(DerivationRetirementRow.derivation_id).order_by(
+                    DerivationRetirementRow.derivation_id
+                )
+            )
+        )
+        assert derivation_ids
+        cap = DerivationRetirementRepository(db).get_many(derivation_ids)[derivation_ids[0]]
+        op_id = cap.recording.id
         original = UsageLedgerRepository(db).operation(op_id)
     assert original is not None
     original = original.model_copy(
@@ -367,19 +393,6 @@ def test_sql_derivation_authority_requires_every_retained_soft_reference(verifie
             db.rollback()
 
     refuse_unselected_reference(False)
-    from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMaintenance
-
-    derivation_exit = DerivationArtifactMaintenance(
-        schedules.sessions, service.plans, enabled=True, clock=schedules.clock
-    )
-    assert derivation_exit.discover() == 1
-    for _ in range(8):
-        result = derivation_exit.run_once()
-        assert result["state"] in {"ready", "completed"}, result
-        if result["state"] == "completed":
-            break
-    else:
-        pytest.fail("Derivation capsule fixture did not complete")
     operations = LedgerOperationArtifactMaintenance(
         schedules.sessions, service.plans, enabled=True, clock=schedules.clock
     )

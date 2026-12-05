@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import JsonValue
 
 from aris.core.contracts import DomainError
+from aris.modules.reminders.recurrence import RecurrenceRule
 from aris.modules.reminders.schemas import MAX_REMINDER_DAYS
 from aris.plugins.manifest import (
     AfterMinutesArgument,
@@ -14,6 +15,7 @@ from aris.plugins.manifest import (
     BeforeDeadlineArgument,
     ConstantArgument,
     LocalTimeArgument,
+    RepeatRuleArgument,
     TaskResultArgument,
     TextTemplateArgument,
 )
@@ -71,6 +73,8 @@ def resolve_argument(
     values: dict[str, str],
     display: dict[str, str],
     prepared_at: datetime,
+    *,
+    reminder_time: bool = False,
 ) -> JsonValue:
     if isinstance(argument, TaskResultArgument):
         raise ValueError("Task results require the owning read plan's dependency context")
@@ -81,6 +85,15 @@ def resolve_argument(
         if len(result) > 1000:
             raise DomainError("PLUGIN_INPUT_INVALID", "Reminder text exceeds its length limit", 422)
         return result
+    if isinstance(argument, RepeatRuleArgument):
+        try:
+            return RecurrenceRule.model_validate(
+                {"frequency": values[argument.frequency], "timezone": values[argument.timezone]}
+            ).model_dump(mode="json")
+        except ValueError:
+            raise DomainError(
+                "PLUGIN_INPUT_INVALID", "Check the repeating frequency and IANA timezone", 422
+            ) from None
     if isinstance(argument, LocalTimeArgument):
         try:
             raw = values[argument.name]
@@ -91,8 +104,10 @@ def resolve_argument(
             ).isoformat()
         except (ValueError, OverflowError, ZoneInfoNotFoundError):
             raise DomainError(
-                "PLUGIN_BOOKING_TIME_INVALID",
-                "Check the booking date and IANA timezone; choose an unambiguous local time",
+                "PLUGIN_TIME_INVALID" if reminder_time else "PLUGIN_BOOKING_TIME_INVALID",
+                "Check the reminder date and IANA timezone; choose an unambiguous local time"
+                if reminder_time
+                else "Check the booking date and IANA timezone; choose an unambiguous local time",
                 422,
             ) from None
     if isinstance(argument, AfterMinutesArgument | BeforeDeadlineArgument):

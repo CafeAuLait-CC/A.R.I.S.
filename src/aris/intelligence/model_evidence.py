@@ -9,14 +9,19 @@ from aris.intelligence.conversation_purpose import ConversationPurpose as Conver
 from aris.intelligence.conversation_purpose import allows_tool
 from aris.intelligence.functional import ROLE_NAMES, TOOL_ROLES, ReadToolCall, RoleId, ToolName
 from aris.intelligence.model_schemas import ModelContract
+from aris.intelligence.node_report_access import NodeReportScope, captured_node_reports
+from aris.intelligence.read_conditions import DependencyMode, dependency_matches
 from aris.intelligence.read_plan import ReadPlan, ReadTask, TaskState
 from aris.intelligence.read_references import ReadReference, ReferenceName, select_reference
+from aris.intelligence.role_dialogue import EXPLANATION_TOOLS, RoleDialogueProgress
 
 MAX_DETAIL_BYTES = 196608
 QUERY_WORKFLOW_TOOLS: frozenset[ToolName] = frozenset(
     {
         "vega.hardware.general",
         "lyra.usage.mine",
+        "lyra.reports.daily.mine",
+        "lyra.reports.weekly.mine",
         "nova.reservations.mine",
         "nova.quota.mine",
         "nova.reminders.mine",
@@ -42,6 +47,9 @@ class ModelReadTask(ModelContract):
     )
     workflow: WorkflowReadOrigin | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    run_when: DependencyMode = Field(
+        default="all_available", exclude_if=lambda value: value == "all_available"
     )
 
 
@@ -96,12 +104,44 @@ class ModelParentReference(ModelContract):
 
 
 class ModelRunDetails(ModelContract):
+    node_report_scopes: tuple[NodeReportScope, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
     purpose: ConversationPurpose = "resources"
     parent: ModelParentReference | None = None
     evidence: tuple[ModelReadEvidence, ...] = Field(default=(), max_length=8)
+    role_dialogue: RoleDialogueProgress | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def bounded_details(self) -> "ModelRunDetails":
+        if (
+            tuple(sorted(set(self.node_report_scopes))) != self.node_report_scopes
+            or not set(captured_node_reports(self.evidence)).issubset(self.node_report_scopes)
+            or (
+                self.node_report_scopes
+                and (self.purpose == "chat" or self.role_dialogue is not None)
+            )
+        ):
+            raise ValueError("Saved node-report context must retain its exact access scopes")
+        if self.role_dialogue is not None:
+            if self.purpose != "resources" or self.parent is not None:
+                raise ValueError("A role explanation requires a new independent resource session")
+            claimed: set[UUID] = set()
+            for response in self.role_dialogue.responses:
+                for identifier in response.evidence_ids:
+                    fact = next((item for item in self.evidence if item.id == identifier), None)
+                    if fact is None or fact.role_id != response.role:
+                        raise ValueError("An explanation source must belong to that exact role")
+                    claimed.add(identifier)
+            if any(
+                item.tool not in EXPLANATION_TOOLS
+                or item.task is not None
+                or (item.id not in claimed and item.role_id != self.role_dialogue.active_role)
+                for item in self.evidence
+            ):
+                raise ValueError("Role explanations only retain their own approved read facts")
         if self.purpose == "chat" and self.evidence:
             raise ValueError("General conversations cannot contain resource tool evidence")
         if any(not allows_tool(self.purpose, item.tool) for item in self.evidence):
@@ -121,6 +161,7 @@ class ModelRunDetails(ModelContract):
                     call=ReadToolCall(name=item.tool, arguments={}),
                     depends_on=item.task.depends_on,
                     references=item.task.references,
+                    run_when=item.task.run_when,
                 )
             )
         for tasks in plans.values():
@@ -143,10 +184,14 @@ class ModelRunDetails(ModelContract):
                 and parent.task.plan_id == item.task.plan_id
                 and parent.task.task_id in item.task.depends_on
             ]
-            if item.task.state == "available" and any(
-                parent.task is not None and parent.task.state != "available" for parent in parents
-            ):
-                raise ValueError("An available read task requires successful dependencies")
+            matches = dependency_matches(
+                item.task.run_when,
+                (parent.task.state for parent in parents if parent.task is not None),
+            )
+            if item.task.state == "available" and not matches:
+                raise ValueError(
+                    "An available read task must match its declared dependency condition"
+                )
             if item.task.state == "available":
                 for reference in item.task.references.values():
                     parent = next(
@@ -160,10 +205,8 @@ class ModelRunDetails(ModelContract):
                     if parent is None or parent.facts is None:
                         raise ValueError("A referenced source must contain facts")
                     select_reference(parent.facts, reference)
-            if item.task.state == "dependency" and not any(
-                parent.task is not None and parent.task.state != "available" for parent in parents
-            ):
-                raise ValueError("A skipped read task requires a failed dependency")
+            if item.task.state == "dependency" and matches:
+                raise ValueError("A dependency-skipped read task cannot match its run condition")
         if len(self.model_dump_json().encode()) > MAX_DETAIL_BYTES:
             raise ValueError("Model result details exceed their byte budget")
         return self

@@ -17,6 +17,7 @@ def script_dependencies() -> str:
     usage = (Path(__file__).with_name("static") / "model-usage.js").read_text()
     daily_budget = (Path(__file__).with_name("static") / "daily-model-budget.js").read_text()
     conversation_usage = (Path(__file__).with_name("static") / "conversation-usage.js").read_text()
+    catalog = (Path(__file__).with_name("static") / "model-catalog.js").read_text()
     models = (Path(__file__).with_name("static") / "models.js").read_text()
     reminders = (Path(__file__).with_name("static") / "reminders.js").read_text()
     gpu_watches = (Path(__file__).with_name("static") / "gpu-watches.js").read_text()
@@ -45,6 +46,8 @@ def script_dependencies() -> str:
         + daily_budget
         + "\n"
         + conversation_usage
+        + "\n"
+        + catalog
         + "\n"
         + models
         + "\n"

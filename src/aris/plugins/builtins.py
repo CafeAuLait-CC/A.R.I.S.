@@ -11,17 +11,23 @@ from aris.plugins.conference_workflow import (
 )
 from aris.plugins.host import ReadWorkflowHost
 from aris.plugins.manifest import ReadWorkflowManifest
+from aris.plugins.recurring_reminder_workflow import recurring_reminder_manifest
+from aris.plugins.reminder_change_workflow import reminder_change_manifests
 
 WORKFLOW_CAPABILITIES: frozenset[ToolName] = frozenset(
     {
         "vega.hardware.general",
         "lyra.usage.mine",
+        "lyra.reports.daily.mine",
+        "lyra.reports.weekly.mine",
         "nova.reservations.mine",
         "nova.reminders.create_preview",
         "nova.reservations.choices",
         "nova.reservations.create_preview",
         "nova.quota.mine",
         "nova.reminders.mine",
+        "nova.reminders.cancel_preview",
+        "nova.reminders.replace_preview",
     }
 )
 
@@ -161,6 +167,45 @@ def built_in_manifests() -> tuple[ReadWorkflowManifest, ...]:
             }
         ),
         conference_bundle_manifest(),
+        *reminder_change_manifests(),
+        recurring_reminder_manifest(),
+        *personal_report_manifests(),
+    )
+
+
+def personal_report_manifests() -> tuple[ReadWorkflowManifest, ...]:
+    return tuple(
+        ReadWorkflowManifest.model_validate(
+            {
+                "plugin_id": "plugin.aris.personal_saved_" + period,
+                "name": "本人已保存" + label,
+                "description": "查询明确日期的本人已保存"
+                + label
+                + "；不调用模型、不重算或扫描原始数据。",
+                "version": "1.0.0",
+                "permissions": [capability],
+                "provided_tools": ["plugin.aris.personal_saved_" + period + ".run"],
+                "parameters": [
+                    {"name": "node_id", "title": "节点"},
+                    {"name": field, "title": title, "input_type": "date", "max_length": 10},
+                ],
+                "steps": [
+                    {
+                        "id": "report",
+                        "capability": capability,
+                        "arguments": {
+                            "node_id": {"source": "parameter", "name": "node_id"},
+                            field: {"source": "parameter", "name": field},
+                        },
+                    }
+                ],
+                "max_calls": 1,
+            }
+        )
+        for period, label, field, title, capability in (
+            ("day", "日报", "day", "日期", "lyra.reports.daily.mine"),
+            ("week", "周报", "week", "起始周一", "lyra.reports.weekly.mine"),
+        )
     )
 
 
@@ -175,7 +220,13 @@ def build_builtin_host(
     roles: tuple[RoleId, ...] = ("vega", "lyra", "nova")
     available = {tool.name for role in roles for tool in runtime.manifest(role).tools}
     for manifest in built_in_manifests():
-        if "nova.reminders.create_preview" in manifest.permissions and not include_reminders:
+        if (
+            any(
+                capability.startswith("nova.reminders.") and capability.endswith("_preview")
+                for capability in manifest.permissions
+            )
+            and not include_reminders
+        ):
             continue
         if "nova.reservations.create_preview" in manifest.permissions and not include_booking:
             continue

@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import Field, model_validator
 from sqlalchemy.orm import Session
 
+from aris.core.access.schemas import AccessContract
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_rollup import CoverageDuration
@@ -16,6 +17,13 @@ from aris.modules.lyra.usage_history import calendar_boundaries
 from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.lyra.window_schemas import UsageWindowQuery
+
+
+class DailyOwnerUsage(AccessContract):
+    owner_id: UUID
+    recorded_microseconds: int = Field(ge=0)
+    retained_gap_microseconds: int | None = Field(ge=0)
+    session_microseconds: int | None = Field(ge=0)
 
 
 class SavedDailySummary(IntervalContract):
@@ -33,6 +41,9 @@ class SavedDailySummary(IntervalContract):
     verified_session_microseconds: int | None = Field(ge=0)
     session_evidence_state: Literal["not_assessed", "partial", "assessed"]
     durations: tuple[CoverageDuration, ...]
+    owner_usage: tuple[DailyOwnerUsage, ...] | None = Field(
+        default=None, max_length=128, exclude_if=lambda value: value is None
+    )
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
     def content_fingerprint(self) -> str:
@@ -64,6 +75,32 @@ class SavedDailySummary(IntervalContract):
                 != self.verified_usage_microseconds + (self.verified_retained_gap_microseconds or 0)
             )
             or self.fingerprint != self.content_fingerprint()
+            or (
+                self.owner_usage is not None
+                and (
+                    self.scope != "node"
+                    or len({row.owner_id for row in self.owner_usage}) != len(self.owner_usage)
+                    or sum(row.recorded_microseconds for row in self.owner_usage)
+                    != self.verified_usage_microseconds
+                    or any(
+                        (row.retained_gap_microseconds is None)
+                        != (self.verified_retained_gap_microseconds is None)
+                        or (row.session_microseconds is None)
+                        != (self.verified_session_microseconds is None)
+                        or (
+                            row.session_microseconds is not None
+                            and row.session_microseconds
+                            != row.recorded_microseconds + (row.retained_gap_microseconds or 0)
+                        )
+                        for row in self.owner_usage
+                    )
+                    or (
+                        self.verified_retained_gap_microseconds is not None
+                        and sum(row.retained_gap_microseconds or 0 for row in self.owner_usage)
+                        != self.verified_retained_gap_microseconds
+                    )
+                )
+            )
         ):
             raise ValueError("Daily summary differs from its current member scope or saved totals")
         return self
@@ -81,8 +118,11 @@ class SavedDailySummaryReader:
         *,
         node_id: str,
         mode: Literal["mine", "node"],
+        include_owner_usage: bool = False,
     ) -> SavedDailySummary:
-        values = self.read_many_in_transaction(db, actor, (id,), node_id=node_id, mode=mode)
+        values = self.read_many_in_transaction(
+            db, actor, (id,), node_id=node_id, mode=mode, include_owner_usage=include_owner_usage
+        )
         if id not in values:
             raise DomainError("NOT_FOUND", "Saved daily summary is unavailable", 404)
         return values[id]
@@ -95,22 +135,33 @@ class SavedDailySummaryReader:
         *,
         node_id: str,
         mode: Literal["mine", "node"],
+        include_owner_usage: bool = False,
     ) -> dict[UUID, SavedDailySummary]:
         if mode not in ("mine", "node") or not 1 <= len(ids) <= 7 or len(set(ids)) != len(ids):
             raise DomainError(
                 "VALIDATION_ERROR", "Select at most seven distinct daily summaries", 422
             )
         owner = actor.actor_id if mode == "mine" else None
+        if type(include_owner_usage) is not bool or (include_owner_usage and mode != "node"):
+            raise DomainError("VALIDATION_ERROR", "Owner summaries require a node report", 422)
         if mode == "mine" and not self.windows.personal_node_projection:
             raise DomainError("PERMISSION_DENIED", "Personal daily summaries are unavailable", 403)
         self.windows.require_in_transaction(db, actor, node_id, owner, mode)
         saved = DailyUsageRollupRepository(db).get(node_id, ids)
-        result = {id: self._view(value, owner, mode) for id, value in saved.items()}
+        result = {
+            id: self._view(value, owner, mode, include_owner_usage=include_owner_usage)
+            for id, value in saved.items()
+        }
         self.windows.require_in_transaction(db, actor, node_id, owner, mode)
         return result
 
     def _view(
-        self, value: DailyRollup, owner: UUID | None, mode: Literal["mine", "node"]
+        self,
+        value: DailyRollup,
+        owner: UUID | None,
+        mode: Literal["mine", "node"],
+        *,
+        include_owner_usage: bool = False,
     ) -> SavedDailySummary:
         id = value.snapshot_id
         if (
@@ -152,6 +203,30 @@ class SavedDailySummaryReader:
             if session
             else None
         )
+        users = None
+        if include_owner_usage:
+            recorded: dict[UUID, int] = {}
+            retained: dict[UUID, int] = {}
+            for row in rows:
+                assert row.owner_id is not None
+                recorded[row.owner_id] = recorded.get(row.owner_id, 0) + row.microseconds
+            if session is not None:
+                for gap in session.retained_totals:
+                    retained[gap.owner_id] = retained.get(gap.owner_id, 0) + gap.microseconds
+            owners = recorded.keys() | retained.keys()
+            if len(owners) > 128:
+                raise DomainError("USAGE_REPORT_TOO_LARGE", "Saved day has too many owners", 503)
+            users = tuple(
+                DailyOwnerUsage(
+                    owner_id=id,
+                    recorded_microseconds=recorded.get(id, 0),
+                    retained_gap_microseconds=retained.get(id, 0) if gaps is not None else None,
+                    session_microseconds=recorded.get(id, 0) + retained.get(id, 0)
+                    if gaps is not None
+                    else None,
+                )
+                for id in sorted(owners, key=str)
+            )
         draft = SavedDailySummary.model_construct(
             snapshot_id=id,
             source_summary_fingerprint=source_summary_fingerprint(value),
@@ -171,6 +246,7 @@ class SavedDailySummaryReader:
             if session.unverified_gap_microseconds or not session.adjacent_context_loaded
             else "assessed",
             durations=rows,
+            owner_usage=users,
             fingerprint="0" * 64,
         )
         result = SavedDailySummary.model_validate(

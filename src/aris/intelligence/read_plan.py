@@ -23,6 +23,11 @@ from aris.intelligence.functional import (
     RoleId,
     ToolName,
 )
+from aris.intelligence.read_conditions import (
+    FALLBACK_QUERY_TOOLS,
+    DependencyMode,
+    dependency_matches,
+)
 from aris.intelligence.read_references import (
     RESERVED_TARGETS,
     ReadReference,
@@ -52,6 +57,9 @@ class ReadTask(AccessContract):
     references: dict[ReferenceName, ReadReference] = Field(
         default_factory=dict, max_length=16, exclude_if=lambda value: not value
     )
+    run_when: DependencyMode = Field(
+        default="all_available", exclude_if=lambda value: value == "all_available"
+    )
 
     @model_validator(mode="after")
     def role_owns_tool(self) -> "ReadTask":
@@ -59,6 +67,10 @@ class ReadTask(AccessContract):
             raise ValueError("Read task requires its tool's owning role")
         if len(set(self.depends_on)) != len(self.depends_on):
             raise ValueError("Task dependencies must be unique")
+        if self.run_when != "all_available" and (
+            not self.depends_on or self.call.name not in FALLBACK_QUERY_TOOLS
+        ):
+            raise ValueError("A fallback needs declared dependencies and a pure query tool")
         if (
             set(self.references) & (set(self.call.arguments) | RESERVED_TARGETS)
             or len(self.references) + len(self.call.arguments) > 16
@@ -158,7 +170,9 @@ def execute_read_plan(
             state = "cancelled"
         elif clock() >= deadline:
             state = "deadline"
-        elif any(outcomes[parent].state != "available" for parent in task.depends_on):
+        elif not dependency_matches(
+            task.run_when, (outcomes[parent].state for parent in task.depends_on)
+        ):
             state = "dependency"
         elif calls == plan.max_calls:
             state = "budget"

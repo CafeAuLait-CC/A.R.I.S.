@@ -8,6 +8,7 @@ class Element {
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=nodes;}
   addEventListener(name,callback){this.listeners[name]=callback;}
+  setAttribute(){}
   focus(){}
   showModal(){this.open=true;}
   close(){this.open=false;}
@@ -30,10 +31,14 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const quota={node_id:'node-a',mode:'enforced',source_version:1,period:{start_at:now,end_at:due},limit:{kind:'limited',gpu_seconds:604800},recorded_weighted_gpu_seconds:{numerator:7200,denominator:1},recorded_balance:{remaining_upper_bound_gpu_seconds:{numerator:594000,denominator:1},verified_short_gaps_included:true}};
   run.evidence.push({id:'quota',tool:'nova.quota.mine',read_at:now,facts:quota},{id:'unlimited',tool:'nova.quota.mine',read_at:now,facts:{...quota,limit:{kind:'unlimited'},recorded_balance:null}},{id:'no-policy',tool:'nova.quota.mine',read_at:now,facts:{node_id:'node-b',state:'not_selected',mode:'shadow'}});
   run.evidence[2].task={plan_id:'quota-workflow',task_id:'quota',depends_on:[],state:'available',workflow:{plugin_id:'plugin.fixture.quota',name:'本人额度查询',version:'1.2.0',fingerprint:'a'.repeat(64),revision:2}};
-  let blocked=false,changed=false,delayed=null;
+  const savedWeek={timezone:'America/Vancouver',saved_at:now,coverage:'partial',recorded_microseconds:3600000000,retained_gap_microseconds:0,session_microseconds:3600000000,total_usage_microseconds:null,version:{source:'published'},days:[{day:'2026-11-16',available:true,recorded_microseconds:3600000000,session_microseconds:3600000000},{day:'2026-11-17',available:false,recorded_microseconds:null,session_microseconds:null}]};
+  run.evidence.push({id:'saved-week',tool:'lyra.reports.weekly.mine',read_at:now,facts:{node_id:'node-a',week:'2026-11-16',state:'saved',report:savedWeek}},{id:'missing-week',tool:'lyra.reports.weekly.mine',read_at:now,facts:{node_id:'node-a',week:'2026-11-09',state:'not_saved',report:null}},{id:'empty-week',tool:'lyra.reports.weekly.mine',read_at:now,facts:{node_id:'node-b',week:'2026-11-16',state:'saved',report:{...savedWeek,recorded_microseconds:0,session_microseconds:0}}});
+  const savedDay={coverage:'partial',recorded_microseconds:3600000000,retained_gap_microseconds:null,session_microseconds:null,total_usage_microseconds:null,start_at:'2026-11-16T07:00:00Z',end_at:'2026-11-17T07:00:00Z'};
+  run.evidence.push({id:'saved-day',tool:'lyra.reports.daily.mine',read_at:now,facts:{node_id:'node-a',day:'2026-11-16',timezone:'America/Vancouver',state:'saved',source:'calendar_day',report:savedDay}},{id:'missing-day',tool:'lyra.reports.daily.mine',read_at:now,facts:{node_id:'node-a',day:'2026-11-17',state:'not_saved',report:null}},{id:'zero-day',tool:'lyra.reports.daily.mine',read_at:now,facts:{node_id:'node-a',day:'2026-11-16',timezone:'America/Vancouver',state:'saved',source:'saved_weekly_report',version:{source:'published'},report:{...savedDay,coverage:'complete',recorded_microseconds:0,total_usage_microseconds:0,retained_gap_microseconds:0,session_microseconds:0}}});
+  let blocked=false,changed=false,delayed=null,canManage=false;
   const request=async(path,body)=>{
     calls.push(body);
-    if(body.action==='connections')return {connections:[{id:'model',label:'Fixture',model:'test',enabled:true,owned:true}],conversations:[conversation],recent_runs:[],active_run:null,can_manage_shared:false};
+    if(body.action==='connections')return {connections:[{id:'model',label:'Fixture',model:'test',enabled:true,owned:true}],conversations:[conversation],recent_runs:[],active_run:null,can_manage_shared:canManage};
     if(body.action==='conversation')return {conversation,runs:[run],before_turn:null,can_continue:true,purpose:'nova'};
     if(body.action==='reminder_suggestion'){
       if(changed)throw Object.assign(Error('Changed'),{status:409});
@@ -55,6 +60,27 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(texts.includes('核实短空档已计入此边界。'));assert(texts.includes('当前策略不限额'));assert(texts.includes('此节点当时尚未选择策略，额度未核对。'));
   assert(texts.includes('node-b · 未选择策略'));
   assert(texts.includes('这是当时的本人额度核对，剩余上界不代表完整余额或可预约授权。'));
+  assert(texts.includes('Lyra · 本人已保存周报'));assert(texts.includes('已记录 1.000 GPU 小时 · 核实短空档 0.000 GPU 小时 · 会话占用 1.000 GPU 小时'));
+  assert(texts.includes('部分覆盖 · 完整用量 未知 · America/Vancouver'));assert(texts.includes('未保存'));assert(texts.includes('该周没有已保存的本人周报；这不表示用量为零。'));
+  assert(texts.includes('已记录 0.000 GPU 小时 · 核实短空档 0.000 GPU 小时 · 会话占用 0.000 GPU 小时'));assert(texts.some(text=>text.includes('已发布修订')));
+  assert(texts.includes('Lyra · 本人已保存日报'));assert(texts.includes('node-a · 2026-11-16 · 本人已保存日报 · America/Vancouver'));
+  assert(texts.includes('已记录 1.000 GPU 小时 · 核实短空档 未知 · 会话占用 未知'));assert(texts.includes('完整覆盖 · 完整用量 0.000 GPU 小时'));
+  assert(texts.includes('该日没有已保存的本人日汇总；这不表示用量为零。'));assert(texts.some(text=>text.startsWith('周报生成前的已保存日汇总')));assert(texts.some(text=>text.startsWith('已发布周报修订中的日汇总')));
+  const originalQuota=run.evidence[2];canManage=true;
+  run.evidence[2]={id:'node-week',tool:'lyra.reports.weekly.node',read_at:now,facts:{node_id:'node-a',week:'2026-11-16',state:'saved',report:{...savedWeek,users:[{display_name:'Private <b>name</b>',recorded_microseconds:3600000000,retained_gap_microseconds:null,session_microseconds:null}]}}};
+  await surface.open();const nodeTexts=walk($('models-messages')).map(node=>node.textContent);assert(nodeTexts.includes('Lyra · 节点已保存周报'));assert(nodeTexts.includes('Private <b>name</b>'));assert(nodeTexts.includes('用户显示名为读取时的标签。'));assert(nodeTexts.includes('未知'));
+  assert(!walk($('models-messages')).some(node=>(node.innerHTML || '').includes('Private <b>name</b>')),'labels never become browser markup');
+  run.evidence[2]={id:'node-day',tool:'lyra.reports.daily.node',read_at:now,facts:{node_id:'node-a',day:'2026-11-16',timezone:'America/Vancouver',state:'saved',source:'calendar_day',report:{...savedDay,users:[{display_name:'Daily private <b>name</b>',recorded_microseconds:3600000000,retained_gap_microseconds:null,session_microseconds:null}]}}};
+  await surface.open();const dailyNodeTexts=walk($('models-messages')).map(node=>node.textContent);assert(dailyNodeTexts.includes('Lyra · 节点已保存日报'));assert(dailyNodeTexts.includes('node-a · 2026-11-16 · 节点已保存日报 · America/Vancouver'));assert(dailyNodeTexts.includes('Daily private <b>name</b>'));assert(dailyNodeTexts.includes('用户显示名为读取时的标签。'));
+  assert(!walk($('models-messages')).some(node=>(node.innerHTML || '').includes('Daily private <b>name</b>')));
+  run.evidence[2].facts={node_id:'node-a',day:'2026-11-17',state:'not_saved',report:null};await surface.open();assert(walk($('models-messages')).some(node=>node.textContent==='该日没有已保存的节点日汇总；这不表示用量为零。'));
+  run.evidence[2]={id:'combined-week',tool:'lyra.reports.weekly.combined.node',read_at:now,facts:{node_ids:['node-a','node-b'],week:'2026-11-16',state:'partially_saved',gap_scope:'saved_subset',session_microseconds:null,report:{timezone:'UTC',coverage:'partial',verified_usage_microseconds:3600000000,total_usage_microseconds:null,verified_retained_gap_microseconds:0,nodes:[{node_id:'node-a',coverage:'partial',verified_usage_microseconds:3600000000,verified_retained_gap_microseconds:0},{node_id:'node-b',coverage:'missing',verified_usage_microseconds:null,verified_retained_gap_microseconds:null}]}}};
+  await surface.open();const combinedTexts=walk($('models-messages')).map(node=>node.textContent);assert(combinedTexts.includes('Lyra · 跨节点已保存周报'));assert(combinedTexts.includes('已保存部分合计 1.000 GPU 小时 · 完整用量 未知'));assert(combinedTexts.includes('核实短空档（部分节点） 0.000 GPU 小时 · 会话占用 未知'));assert(combinedTexts.includes('未保存'));
+  run.evidence[2].facts={node_ids:['node-a','node-b'],week:'2026-11-09',state:'not_saved',gap_scope:'not_assessed',session_microseconds:null,report:null};await surface.open();assert(walk($('models-messages')).some(node=>node.textContent==='所选节点该周还没有已保存的周报；这不表示用量为零。'));
+  canManage=false;run.evidence[2]={id:'own-combined-week',tool:'lyra.reports.weekly.combined.mine',read_at:now,facts:{node_ids:['node-a','node-b'],week:'2026-11-16',state:'partially_saved',timezone:'America/Vancouver',recorded_microseconds:0,total_usage_microseconds:null,retained_gap_microseconds:null,gap_scope:'not_assessed',session_microseconds:null,nodes:[{node_id:'node-a',state:'saved',report:{...savedWeek,recorded_microseconds:0,session_microseconds:null}},{node_id:'node-b',state:'not_saved',report:null}]}};
+  await surface.open();const ownCombinedTexts=walk($('models-messages')).map(node=>node.textContent);assert(ownCombinedTexts.includes('Lyra · 本人跨节点已保存周报'));assert(ownCombinedTexts.includes('本人已保存部分合计 0.000 GPU 小时 · 完整用量 未知'));assert(ownCombinedTexts.includes('各节点保存版本'));assert(ownCombinedTexts.includes('未保存'));assert(!ownCombinedTexts.includes('用户显示名为读取时的标签。'));
+  run.evidence[2].facts={node_ids:['node-a','node-b'],week:'2026-11-09',state:'not_saved',recorded_microseconds:null,nodes:[]};await surface.open();assert(walk($('models-messages')).some(node=>node.textContent==='所选节点该周没有适用的本人保存周报；这不表示用量为零。'));
+  canManage=false;run.evidence[2]=originalQuota;await surface.open();
   const button=walk($('models-messages')).find(node=>node.textContent==='核对修改提醒');assert(button);
   blocked=true;let before=calls.length;button.listeners.click();await settle();
   assert.equal(calls.length,before);assert.equal(reviews.length,0,'Another pending confirmation blocks handoff');

@@ -3,12 +3,14 @@
 import hashlib
 import json
 import re
+from datetime import date
 from string import Formatter
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
 from aris.core.access.schemas import AccessContract
+from aris.intelligence.read_conditions import FALLBACK_QUERY_TOOLS, DependencyMode
 from aris.intelligence.read_references import RESERVED_TARGETS, ReadReference
 
 RESERVED = frozenset(
@@ -28,6 +30,13 @@ RESERVED = frozenset(
 )
 
 
+def is_iso_calendar_date(value: str) -> bool:
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
 def canonical(value: Any) -> str:
     return json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
@@ -40,9 +49,9 @@ class WorkflowParameter(AccessContract):
     max_length: int = Field(default=128, ge=1, le=128, strict=True)
     choices: tuple[str, ...] = Field(default=(), max_length=16)
     default: str | None = Field(default=None, max_length=128)
-    input_type: Literal["text", "datetime-local", "reservation-device"] | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    input_type: (
+        Literal["text", "date", "datetime-local", "reservation-device", "own-reminder"] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
     choice_labels: dict[str, str] = Field(
         default_factory=dict, max_length=16, exclude_if=lambda value: not value
     )
@@ -57,16 +66,23 @@ class WorkflowParameter(AccessContract):
             not label or len(label) > 96 for label in self.choice_labels.values()
         ):
             raise ValueError("Workflow labels must describe its declared choices")
-        if self.input_type == "datetime-local" and self.choices:
+        if self.input_type in {"date", "datetime-local"} and self.choices:
             raise ValueError("Local date inputs cannot declare enumerated choices")
         if self.input_type == "reservation-device" and (self.choices or self.default is not None):
             raise ValueError("Reservation devices must come from the current authorized catalog")
+        if self.input_type == "own-reminder" and (self.choices or self.default is not None):
+            raise ValueError("Reminder choices must come from the current member's pending list")
         if self.default is not None and (
             not self.default
             or len(self.default) > self.max_length
             or (self.choices and self.default not in self.choices)
         ):
             raise ValueError("Workflow default differs from its parameter")
+        if self.input_type == "date" and (
+            self.max_length < 10
+            or (self.default is not None and not is_iso_calendar_date(self.default))
+        ):
+            raise ValueError("Calendar dates require YYYY-MM-DD and enough input space")
         return self
 
 
@@ -101,6 +117,12 @@ class LocalTimeArgument(AccessContract):
     timezone: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
 
 
+class RepeatRuleArgument(AccessContract):
+    source: Literal["repeat_rule"]
+    frequency: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    timezone: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+
+
 class TaskResultArgument(ReadReference):
     source: Literal["task_result"]
 
@@ -131,6 +153,7 @@ Argument = Annotated[
     | AfterMinutesArgument
     | BeforeDeadlineArgument
     | LocalTimeArgument
+    | RepeatRuleArgument
     | TaskResultArgument
     | TextTemplateArgument,
     Field(discriminator="source"),
@@ -149,6 +172,8 @@ def argument_parameters(value: Argument) -> frozenset[str]:
         )
     if isinstance(value, LocalTimeArgument):
         return frozenset((value.name, value.timezone))
+    if isinstance(value, RepeatRuleArgument):
+        return frozenset((value.frequency, value.timezone))
     return frozenset((value.name,))
 
 
@@ -157,9 +182,16 @@ class WorkflowStep(AccessContract):
     capability: str = Field(pattern=r"^[a-z][a-z0-9_.-]{0,95}$")
     arguments: dict[str, Argument] = Field(default_factory=dict, max_length=16, repr=False)
     depends_on: tuple[str, ...] = Field(default=(), max_length=8)
+    run_when: DependencyMode = Field(
+        default="all_available", exclude_if=lambda value: value == "all_available"
+    )
 
     @model_validator(mode="after")
     def no_identity_override(self) -> "WorkflowStep":
+        if self.run_when != "all_available" and (
+            not self.depends_on or self.capability not in FALLBACK_QUERY_TOOLS
+        ):
+            raise ValueError("A fallback needs declared dependencies and a pure query capability")
         if any(
             key in RESERVED or (isinstance(value, TaskResultArgument) and key in RESERVED_TARGETS)
             for key, value in self.arguments.items()
@@ -167,25 +199,43 @@ class WorkflowStep(AccessContract):
             raise ValueError("Workflow arguments cannot override the gateway identity")
         if any(
             isinstance(value, AfterMinutesArgument | BeforeDeadlineArgument)
-            and (self.capability != "nova.reminders.create_preview" or key != "due_at")
-            for key, value in self.arguments.items()
-        ):
-            raise ValueError("Relative time is only available for a reminder creation preview")
-        if any(
-            isinstance(value, TextTemplateArgument)
-            and (self.capability != "nova.reminders.create_preview" or key != "text")
-            for key, value in self.arguments.items()
-        ):
-            raise ValueError("Text templates are only available for reminder creation previews")
-        if any(
-            isinstance(value, LocalTimeArgument)
             and (
-                self.capability != "nova.reservations.create_preview"
-                or key not in {"start_at", "end_at"}
+                self.capability
+                not in {"nova.reminders.create_preview", "nova.reminders.replace_preview"}
+                or key != "due_at"
             )
             for key, value in self.arguments.items()
         ):
-            raise ValueError("Local booking times are only available for reservation previews")
+            raise ValueError("Relative time requires a reminder creation or replacement preview")
+        if any(
+            isinstance(value, TextTemplateArgument)
+            and (
+                self.capability
+                not in {"nova.reminders.create_preview", "nova.reminders.replace_preview"}
+                or key != "text"
+            )
+            for key, value in self.arguments.items()
+        ):
+            raise ValueError("Text templates require a reminder creation or replacement preview")
+        if any(
+            isinstance(value, LocalTimeArgument)
+            and (
+                (self.capability, key)
+                not in {
+                    ("nova.reservations.create_preview", "start_at"),
+                    ("nova.reservations.create_preview", "end_at"),
+                    ("nova.reminders.create_preview", "due_at"),
+                }
+            )
+            for key, value in self.arguments.items()
+        ):
+            raise ValueError("Local dates require a declared creation preview time")
+        if any(
+            isinstance(value, RepeatRuleArgument)
+            and (self.capability != "nova.reminders.create_preview" or key != "repeat")
+            for key, value in self.arguments.items()
+        ):
+            raise ValueError("Repeat rules require a reminder creation preview")
         return self
 
 
@@ -194,8 +244,8 @@ class ReadWorkflowManifest(AccessContract):
     name: str = Field(min_length=1, max_length=96)
     description: str = Field(min_length=1, max_length=1024)
     version: str = Field(pattern=r"^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$")
-    compatible_sdk: Literal[1] = 1
-    entry: Literal["declarative_read_v1"] = "declarative_read_v1"
+    compatible_sdk: Literal[1, 2] = 1
+    entry: Literal["declarative_read_v1", "declarative_read_v2"] = "declarative_read_v1"
     permissions: tuple[str, ...] = Field(min_length=1, max_length=8)
     provided_tools: tuple[str, ...] = Field(min_length=1, max_length=1)
     parameters: tuple[WorkflowParameter, ...] = Field(default=(), max_length=8)
@@ -209,6 +259,17 @@ class ReadWorkflowManifest(AccessContract):
 
     @model_validator(mode="after")
     def coherent(self) -> "ReadWorkflowManifest":
+        if self.entry != "declarative_read_v" + str(self.compatible_sdk) or (
+            self.compatible_sdk == 1
+            and any(
+                step.run_when != "all_available"
+                or any(isinstance(value, RepeatRuleArgument) for value in step.arguments.values())
+                for step in self.steps
+            )
+        ):
+            raise ValueError(
+                "New data transforms and conditions require the SDK2 declaration entry"
+            )
         names = {p.name for p in self.parameters}
         ids = {step.id for step in self.steps}
         if (
@@ -222,6 +283,13 @@ class ReadWorkflowManifest(AccessContract):
             "nova.reservations.create_preview",
         } <= set(self.permissions):
             raise ValueError("Device selectors require declared reservation read capabilities")
+        if any(p.input_type == "own-reminder" for p in self.parameters) and (
+            "nova.reminders.mine" not in self.permissions
+            or not {"nova.reminders.cancel_preview", "nova.reminders.replace_preview"}.intersection(
+                self.permissions
+            )
+        ):
+            raise ValueError("Reminder selectors require declared own reads and a change preview")
         if self.provided_tools != (self.plugin_id + ".run",) or set(self.permissions) != {
             step.capability for step in self.steps
         }:
@@ -277,6 +345,8 @@ class ReadWorkflowManifest(AccessContract):
                 value["default"] = item.default
             if item.input_type is not None:
                 value["x-aris-input"] = item.input_type
+            if item.input_type == "date":
+                value["format"] = "date"
             if item.choice_labels:
                 value["x-aris-choice-labels"] = dict(item.choice_labels)
             properties[item.name] = value

@@ -1,7 +1,6 @@
 """Bounded provider HTTP transport. No automatic retries or business-tool execution."""
 
 import asyncio
-import json
 import logging
 import re
 from typing import Any
@@ -9,7 +8,12 @@ from typing import Any
 import httpx
 from pydantic import SecretStr, ValidationError
 
-from aris.intelligence.model_decode import decode_result, object_value, usage_value
+from aris.intelligence.model_decode import (
+    decode_json_object,
+    decode_result,
+    object_value,
+    usage_value,
+)
 from aris.intelligence.model_schemas import (
     ModelConnection,
     ModelRequest,
@@ -25,12 +29,8 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_FRAME_BYTES = 1024 * 1024
 
 
-def _invalid_constant(value: str) -> None:
-    raise ValueError("Non-finite JSON number")
-
-
 def _json(value: str | bytes) -> dict[str, Any]:
-    return object_value(json.loads(value, parse_constant=_invalid_constant))
+    return decode_json_object(value)
 
 
 def _request_id(response: httpx.Response) -> str | None:

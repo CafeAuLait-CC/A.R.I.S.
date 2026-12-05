@@ -1,8 +1,10 @@
 import argparse
+import json
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -10,6 +12,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
@@ -152,7 +155,7 @@ def create_app(
                 config.read_token,
                 slack_config.bot_token,
                 slack_config.signing_secret,
-                *(credential.token for credential in config.agent_credentials.values()),
+                *config.agent_tokens(),
             ]
         )
     if policy_sources is not None:
@@ -168,7 +171,7 @@ def create_app(
                 config.read_token,
                 slack_config.bot_token,
                 slack_config.signing_secret,
-                *(credential.token for credential in config.agent_credentials.values()),
+                *config.agent_tokens(),
             ]
         )
     if m2_config is not None:
@@ -207,7 +210,7 @@ def create_app(
             config.environment,
             [
                 config.read_token,
-                *(credential.token for credential in config.agent_credentials.values()),
+                *config.agent_tokens(),
             ],
         )
     if notification_admin is not None:
@@ -219,7 +222,7 @@ def create_app(
             config.environment,
             [
                 config.read_token,
-                *(credential.token for credential in config.agent_credentials.values()),
+                *config.agent_tokens(),
                 slack_config.bot_token,
                 slack_config.signing_secret,
             ],
@@ -424,6 +427,11 @@ def main() -> None:
         description="Run the API; M2 requires explicit private configuration"
     )
     parser.add_argument("--m2-config", type=Path)
+    parser.add_argument(
+        "--check-config",
+        action="store_true",
+        help="Validate configuration without database access or starting a listener",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
@@ -431,6 +439,50 @@ def main() -> None:
         parser.error("port must be between 1 and 65535")
     if not args.host or any(char.isspace() for char in args.host) or "/" in args.host:
         parser.error("host must be a bind address or hostname")
+    if args.check_config:
+        try:
+            config, slack = Settings(), SlackSettings()
+            make_url(config.database_url)
+            m2 = load_m2_config(args.m2_config) if args.m2_config is not None else None
+            if m2 is not None:
+                validate_m2_configuration(config, slack, m2)
+            now = datetime.now(UTC)
+            overlaps = tuple(
+                credential.previous_token
+                for credential in config.agent_credentials.values()
+                if credential.previous_token is not None
+            )
+            print(
+                json.dumps(
+                    {
+                        "result": "valid",
+                        "scope": "configuration_only",
+                        "required_schema": SCHEMA_REVISION,
+                        "database_accessed": False,
+                        "listener_started": False,
+                        "agent_count": len(config.agent_credentials),
+                        "token_overlap_count": len(overlaps),
+                        "expired_token_overlap_count": sum(
+                            item.expires_at <= now for item in overlaps
+                        ),
+                        "m2_configured": m2 is not None,
+                    }
+                )
+            )
+        except (ValueError, OSError, SQLAlchemyError):
+            print(
+                json.dumps(
+                    {
+                        "result": "invalid",
+                        "scope": "configuration_only",
+                        "code": "CONFIGURATION_INVALID",
+                        "database_accessed": False,
+                        "listener_started": False,
+                    }
+                )
+            )
+            raise SystemExit(2) from None
+        return
     if args.m2_config is not None:
         uvicorn.run(
             create_app(m2_config=load_m2_config(args.m2_config)),

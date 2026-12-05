@@ -16,6 +16,11 @@ from aris.intelligence.model_evidence import (
 from aris.intelligence.model_pricing import ModelPricing
 from aris.intelligence.model_schemas import ModelConnection, ModelContract, Protocol
 from aris.intelligence.model_usage import ModelBudget, ModelUsageGroup, ModelUsageTotals
+from aris.intelligence.role_dialogue import (
+    RoleDialogueProgress,
+    RoleDialogueSettings,
+    RoleInvocationUsage,
+)
 
 
 class SaveModelConnection(ModelContract):
@@ -87,9 +92,21 @@ class AskModel(ModelContract):
     dialogue_limits: DialogueLimits | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    role_dialogue: RoleDialogueSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def conversation_version(self) -> "AskModel":
+        if self.role_dialogue is not None and (
+            self.purpose not in (None, "resources")
+            or self.conversation_id is not None
+            or self.parent_conversation_id is not None
+            or self.recover_run_id is not None
+            or self.confirm_model_change
+            or (self.dialogue_limits is not None and self.dialogue_limits.max_turns != 1)
+        ):
+            raise ValueError("A finite role explanation requires a new single-question session")
         if (self.conversation_id is None) != (self.expected_version is None):
             raise ValueError("Continuing a conversation requires its current version")
         if (self.parent_conversation_id is None) != (self.parent_turn is None):
@@ -123,6 +140,9 @@ class AskModel(ModelContract):
 
 
 class ModelRunView(ModelContract):
+    source_access: Literal["restricted"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     id: UUID
     connection_id: UUID
     state: Literal["pending", "running", "completed", "failed", "interrupted", "cancelled"]
@@ -139,6 +159,12 @@ class ModelRunView(ModelContract):
     evidence: tuple[ModelReadEvidence, ...] = Field(default=(), max_length=8, repr=False)
     purpose: ConversationPurpose = "resources"
     parent: ModelParentReference | None = None
+    role_dialogue: RoleDialogueProgress | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    role_usage: tuple[RoleInvocationUsage, ...] = Field(
+        default=(), max_length=2, exclude_if=lambda value: not value
+    )
 
 
 class ModelRunSummary(ModelContract):
@@ -180,6 +206,9 @@ class ModelConversationPage(ModelContract):
 
 
 class ModelConversationView(ModelContract):
+    source_access: Literal["restricted"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     conversation: ModelConversationSummary
     runs: tuple[ModelRunView, ...] = Field(max_length=4)
     before_turn: int | None = Field(default=None, ge=1)

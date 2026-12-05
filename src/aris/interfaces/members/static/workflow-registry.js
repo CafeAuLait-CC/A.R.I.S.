@@ -1,17 +1,33 @@
 "use strict";
+window.ARISWorkflowDateError = (manifest,parameters) => {
+  const dates=new Map();
+  for(const parameter of (Array.isArray(manifest?.parameters)?manifest.parameters:[])){
+    if(parameter.input_type!=='date')continue;
+    const value=parameters[parameter.name] ?? parameter.default;if(value===null || value===undefined || value==='')continue;
+    const date=new Date(value+'T00:00:00Z');
+    if(typeof value!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(date.getTime()) || date.toISOString().slice(0,10)!==value)return '请为“'+parameter.title+'”选择有效日期（年-月-日）。';
+    dates.set(parameter.name,date);
+  }
+  for(const step of (Array.isArray(manifest?.steps)?manifest.steps:[])){
+    const argument=step.arguments?.week;
+    if(step.capability==='lyra.reports.weekly.mine' && argument?.source==='parameter' && dates.has(argument.name) && dates.get(argument.name).getUTCDay()!==1)return '周报起始日期请选择周一。';
+  }
+  return '';
+};
 window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery}) => {
   const media='application/vnd.aris.workspace+json';
   const labels={enabled:'已启用',disabled:'已停用',removed:'已移除'};
-  const capabilities={'vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约','nova.reminders.create_preview':'提醒建议','nova.reservations.choices':'可预约设备','nova.reservations.create_preview':'预约建议','nova.quota.mine':'本人额度','nova.reminders.mine':'本人提醒'};
+  const capabilities={'lyra.reports.daily.mine':'本人已保存日报','lyra.reports.weekly.mine':'本人已保存周报','vega.hardware.general':'GPU 状态','lyra.usage.mine':'我的用量','nova.reservations.mine':'我的预约','nova.reminders.create_preview':'提醒建议','nova.reminders.cancel_preview':'取消提醒建议','nova.reminders.replace_preview':'修改提醒建议','nova.reservations.choices':'可预约设备','nova.reservations.create_preview':'预约建议','nova.quota.mine':'本人额度','nova.reminders.mine':'本人提醒'};
   const queries=['hardware','usage','reservations'];
   const queryLabels={hardware:'GPU 状态',usage:'本人用量',reservations:'本人预约'};
-  const trialCapabilities=new Set(['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.quota.mine','nova.reminders.mine']);
-  const templates={quota:'plugin.aris.own_quota',reminders:'plugin.aris.own_reminders',reminder:'plugin.aris.quick_reminder',conference:'plugin.aris.conference_deadline',conference_bundle:'plugin.aris.conference_bundle',booking:'plugin.aris.quick_booking'};
+  const trialCapabilities=new Set(['vega.hardware.general','lyra.usage.mine','lyra.reports.daily.mine','lyra.reports.weekly.mine','nova.reservations.mine','nova.quota.mine','nova.reminders.mine']);
+  const templates={saved_day:'plugin.aris.personal_saved_day',saved_week:'plugin.aris.personal_saved_week',quota:'plugin.aris.own_quota',reminders:'plugin.aris.own_reminders',reminder:'plugin.aris.quick_reminder',recurring_reminder:'plugin.aris.recurring_reminder',reminder_delay:'plugin.aris.delay_reminder',reminder_cancel:'plugin.aris.cancel_reminder',conference:'plugin.aris.conference_deadline',conference_bundle:'plugin.aris.conference_bundle',booking:'plugin.aris.quick_booking'};
   const fields=['name','id','version','description'];
   const defaults=new Map();
   const defaultRows=new Map();
   let generation=0,busy=false,data=null,selected=null,historyVersion=0,historyNext=null,checkVersion=0,checking=false;
   let trialVersion=0,trialRunning=false,trialDraft=null;
+  let transferVersion=0,transferring=false;
   const trialInputs=new Map();
   const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
   const message=(text,error=false)=>{const item=$('extensions-message');item.textContent=text;item.hidden=!text;item.classList.toggle('error',error);};
@@ -19,6 +35,16 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
   const valid=(token,epoch)=>token===generation && epoch===session().epoch && permitted();
   const call=payload=>request('/internal/members/general',payload,'POST',null,media);
   const permissionText=manifest=>(manifest.permissions || []).map(value=>capabilities[value] || value).join(' · ');
+  function permissionReview(next,previous=null){
+    const lines=['所需能力：'+permissionText(next)];
+    if(!previous)return lines;
+    const before=new Set(previous.permissions || []),after=new Set(next.permissions || []);
+    const added=[...after].filter(value=>!before.has(value)),removed=[...before].filter(value=>!after.has(value));
+    if(added.length)lines.push('新增能力：'+permissionText({permissions:added}));
+    if(removed.length)lines.push('不再申请的能力：'+permissionText({permissions:removed}));
+    if(!added.length && !removed.length)lines.push('能力范围与当前版本相同。');
+    return lines;
+  }
   const stable=value=>JSON.stringify(value,(_,item)=>item && typeof item==='object' && !Array.isArray(item)?Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b))):item);
   const nextVersion=value=>{
     if(!/^(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$/.test(value))return null;
@@ -26,7 +52,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     for(let index=2;index>=0;index--){if(parts[index]<9999){parts[index]++;for(let tail=index+1;tail<3;tail++)parts[tail]=0;return parts.join('.');}}
     return null;
   };
-  const editableDefaults=value=>(value.parameters || []).filter(param=>!['datetime-local','reservation-device'].includes(param.input_type));
+  const editableDefaults=value=>(value.parameters || []).filter(param=>!['date','datetime-local','reservation-device','own-reminder'].includes(param.input_type));
   function originalTemplate(kind){
     const value=data?.builtins.find(item=>item.plugin_id===templates[kind]);
     if(!value)throw Error('模板暂时不可用，请刷新重试。');
@@ -50,6 +76,8 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
   function queryOptions(value=null){
     const chosen=value?.steps.map(step=>step.id) || queries.filter(id=>$('extensions-query-'+id).checked);
     const dependencies=Object.fromEntries(chosen.map(id=>[id,value?value.steps.find(step=>step.id===id).depends_on:chosen.filter(other=>other!==id && $('extensions-dep-'+id+'-'+other).checked)]));
+    const conditions=Object.fromEntries(chosen.map(id=>[id,value?(value.steps.find(step=>step.id===id).run_when || 'all_available'):($('extensions-when-'+id).value || 'all_available')]));
+    for(const id of chosen)if(!['all_available','any_unavailable'].includes(conditions[id]) || (conditions[id]==='any_unavailable' && !dependencies[id].length))throw Error('备用查询需要先选择至少一项前置查询。');
     const number=(id,fallback,min,max)=>{
       const raw=$('extensions-'+id).value.trim(),result=raw?Number(raw):fallback;
       if(!Number.isSafeInteger(result) || result<min || result>max)throw Error('请核对查询次数、执行时间和结果大小上限。');
@@ -58,11 +86,12 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     const options=value?{max_calls:value.max_calls,timeout_seconds:value.timeout_seconds,max_fact_bytes:value.max_fact_bytes}:{max_calls:number('max-calls',chosen.length,Math.max(1,chosen.length),8),timeout_seconds:number('timeout',8,1,8),max_fact_bytes:number('max-fact-bytes',131072,1,131072)};
     const done=new Set();
     while(done.size<chosen.length){const ready=chosen.filter(id=>!done.has(id) && dependencies[id].every(other=>done.has(other)));if(!ready.length)throw Error('查询依赖形成循环，请取消其中一项依赖。');for(const id of ready)done.add(id);}
-    return {...options,dependencies};
+    return {...options,dependencies,conditions};
   }
   function fillQueryOptions(value=null){
     const chosen=value?.steps.map(step=>step.id) || [];
     for(const id of queries)for(const other of queries.filter(other=>other!==id))$('extensions-dep-'+id+'-'+other).checked=Boolean(value?.steps.find(step=>step.id===id)?.depends_on.includes(other));
+    for(const id of queries)$('extensions-when-'+id).value=value?.steps.find(step=>step.id===id)?.run_when || 'all_available';
     $('extensions-max-calls').value=value && value.max_calls!==chosen.length?String(value.max_calls):'';
     $('extensions-timeout').value=String(value?.timeout_seconds ?? 8);$('extensions-max-fact-bytes').value=String(value?.max_fact_bytes ?? 131072);$('extensions-query-options').open=false;
   }
@@ -90,6 +119,8 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
       if(![options.max_calls,options.timeout_seconds,options.max_fact_bytes].every(Number.isSafeInteger) || options.max_calls<chosen.length || options.max_calls>8 || options.timeout_seconds<1 || options.timeout_seconds>8 || options.max_fact_bytes<1 || options.max_fact_bytes>131072)throw Error('此查询预算需要使用高级 JSON 编辑。');
       value.max_calls=options.max_calls;value.timeout_seconds=options.timeout_seconds;value.max_fact_bytes=options.max_fact_bytes;
       for(const step of value.steps)step.depends_on=queries.filter(other=>(options.dependencies[step.id] || []).includes(other));
+      for(const step of value.steps)if(options.conditions[step.id]==='any_unavailable')step.run_when='any_unavailable';
+      if(value.steps.some(step=>step.run_when==='any_unavailable')){value.compatible_sdk=2;value.entry='declarative_read_v2';}
     }
     return value;
   }
@@ -132,7 +163,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     controls();
   }
   function controls(){
-    const blocked=busy || trialRunning || held() || !data || !permitted();
+    const blocked=busy || trialRunning || transferring || held() || !data || !permitted();
     for(const item of document.querySelectorAll('#extensions-panel input,#extensions-panel select,#extensions-panel textarea,#extensions-panel button'))item.disabled=blocked;
     const advanced=$('extensions-mode').value==='json';
     $('extensions-builder').hidden=advanced;$('extensions-json-field').hidden=!advanced;
@@ -142,11 +173,13 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     for(const [name,input] of defaults){input.disabled=blocked || advanced || !needed.has(name);defaultRows.get(name).hidden=!needed.has(name);}
     $('extensions-query-fields').hidden=!query;$('extensions-query-options').hidden=!query;$('extensions-defaults').hidden=![...defaults.keys()].some(name=>needed.has(name));
     for(const id of queries){$('extensions-deps-'+id).hidden=!chosen.includes(id);for(const other of queries.filter(other=>other!==id))$('extensions-dep-'+id+'-'+other).disabled=blocked || advanced || !query || !chosen.includes(id) || !chosen.includes(other);}
+    for(const id of queries)$('extensions-when-'+id).disabled=blocked || advanced || !query || !chosen.includes(id);
     for(const id of ['max-calls','timeout','max-fact-bytes'])$('extensions-'+id).disabled=blocked || advanced || !query;
-    $('extensions-kind-note').textContent=query || ['quota','reminders'].includes($('extensions-kind').value)?'默认值可在使用时修改，仅查看本人有权读取的信息。':'默认值可在使用时修改。此扩展只准备建议，成员核对确认后才会保存；不会自动执行。';
+    $('extensions-kind-note').textContent=query || ['quota','reminders','saved_day','saved_week'].includes($('extensions-kind').value)?'默认值可在使用时修改，仅查看本人有权读取的信息。':'默认值可在使用时修改。此扩展只准备建议，成员核对确认后才会保存；不会自动执行。';
     $('extensions-json').disabled=blocked || !advanced;$('extensions-json').required=advanced;
-    $('extensions-refresh').disabled=busy || trialRunning || held() || !permitted();
-    $('extensions-new').disabled=busy || trialRunning || held() || !permitted() || !data;
+    $('extensions-refresh').disabled=busy || trialRunning || transferring || held() || !permitted();
+    $('extensions-new').disabled=blocked;
+    $('extensions-import').disabled=blocked;$('extensions-import-file').disabled=blocked;
     $('extensions-copy').hidden=!selected;
     $('extensions-copy').disabled=blocked || !selected;
     $('extensions-validate').disabled=blocked || checking;
@@ -161,6 +194,37 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     trialVersion++;trialRunning=false;trialDraft=null;trialInputs.clear();
     $('extensions-trial').hidden=true;$('extensions-trial-parameters').replaceChildren();$('extensions-trial-results').replaceChildren();$('extensions-trial-results').setAttribute('aria-busy','false');$('extensions-trial-status').textContent='';
   }
+  function resetTransfer(){
+    transferVersion++;transferring=false;$('extensions-import-file').value='';$('extensions-panel').setAttribute('aria-busy','false');
+  }
+  async function transfer(file=null){
+    if(!data || busy || trialRunning || transferring || held() || !permitted())return;
+    const token=generation,epoch=session().epoch,version=++transferVersion;
+    const current=()=>valid(token,epoch) && version===transferVersion && !held() && !$('extensions-panel').hidden;
+    transferring=true;resetCheck();resetTrial();message(file?'正在检查导入配置…':'正在准备配置文件…');$('extensions-panel').setAttribute('aria-busy','true');controls();
+    try{
+      if(file && (!Number.isSafeInteger(file.size) || file.size<1 || file.size>16384))throw Error('请选择最多 16 KB 的 JSON 配置文件；当前草稿已保留。');
+      const raw=file?new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()):draft();
+      if(!current())return;
+      if(new TextEncoder().encode(raw).length>16384)throw Error('配置文件不能超过 16 KB；当前草稿已保留。');
+      const result=await call({intent:'read_workflow_validation',request:{manifest_json:raw}});
+      if(!current())return;
+      const summary=result.summary;
+      if(result.kind!=='declaration_check' || result.valid!==true || !summary || typeof summary.plugin_id!=='string' || typeof summary.version!=='string' || !/^[a-f0-9]{64}$/.test(summary.fingerprint))throw Error('配置未通过结构或能力检查；当前草稿已保留。');
+      if(file){
+        const value=JSON.parse(raw),exists=data.builtins.some(item=>item.plugin_id===value.plugin_id) || data.workflows.some(item=>item.manifest.plugin_id===value.plugin_id);
+        select();editor(value);$('extensions-enabled').checked=false;
+        $('extensions-editor-title').textContent='导入扩展配置';$('extensions-current').textContent='未保存的新草稿 · '+summary.plugin_id;
+        message(exists?'已导入为停用草稿。此标识已存在，请修改标识后保存；原扩展保持。':'已导入为停用草稿。核对配置后，点击保存更改。');
+      }else{
+        const blob=new Blob([raw],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob),link=node('a');
+        link.href=url;link.download=(summary.plugin_id+'-'+summary.version).replace(/[^a-zA-Z0-9_.-]/g,'_').slice(0,120)+'.json';
+        try{document.body.append(link);link.click();message('配置文件已准备好。仅导出当前配置，未保存更改。');}
+        finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+      }
+    }catch(error){if(current())message(error.status===403?'当前账号没有扩展管理权限。':error instanceof TypeError?'无法读取文件，请选择 UTF-8 编码的 JSON 配置；当前草稿已保留。':error.status?'暂时无法检查配置，请稍后重试；当前草稿已保留。':error.message,true);}
+    finally{if(valid(token,epoch) && version===transferVersion){transferring=false;$('extensions-import-file').value='';$('extensions-panel').setAttribute('aria-busy','false');}controls();}
+  }
   function prepareTrial(){
     if(!data || busy || trialRunning || held() || !permitted())return;
     try{
@@ -172,7 +236,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
         if(typeof param.name!=='string' || trialInputs.has(param.name) || typeof param.title!=='string' || !Number.isSafeInteger(param.max_length) || param.max_length<1 || param.max_length>128 || !Array.isArray(param.choices) || param.choices.some(choice=>typeof choice!=='string'))throw Error('请先检查配置中的参数。');
         const label=node('label',param.title),input=node(param.choices.length?'select':'input');input.id='extensions-trial-param-'+param.name;label.setAttribute('for',input.id);
         if(param.choices.length){for(const choice of param.choices){const option=node('option',param.choice_labels?.[choice] || choice);option.value=choice;input.append(option);}}
-        else{input.type='text';input.maxLength=param.max_length;}
+        else{input.type=param.input_type==='date'?'date':'text';input.maxLength=param.max_length;}
         input.value=param.default || '';input.required=!param.default;
         input.addEventListener('input',()=>{trialVersion++;$('extensions-trial-results').replaceChildren();$('extensions-trial-status').textContent='参数已更改，请重新运行查询。';});
         label.append(input);trialInputs.set(param.name,input);$('extensions-trial-parameters').append(label);
@@ -186,12 +250,13 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     if(draft()!==raw){resetTrial();controls();return;}
     const parameters=Object.fromEntries([...trialInputs].map(([name,input])=>[name,input.value.trim()]).filter(([,value])=>value));
     if([...trialInputs].some(([name,input])=>input.required && !parameters[name])){$('extensions-trial-status').textContent='请填写查询参数。';return;}
+    const dateError=window.ARISWorkflowDateError(JSON.parse(raw),parameters);if(dateError){$('extensions-trial-status').textContent=dateError;return;}
     const token=generation,epoch=session().epoch,version=++trialVersion,box=$('extensions-trial-results');trialRunning=true;box.replaceChildren();box.setAttribute('aria-busy','true');$('extensions-trial-status').textContent='正在查询…';controls();
     try{
       const reply=await call({intent:'read_workflow_trial',request:{manifest_json:raw,parameters}});
       if(!valid(token,epoch) || version!==trialVersion || held())return;
       const result=reply.result,value=JSON.parse(raw);
-      if(reply.kind!=='declaration_trial' || !result || result.plugin_id!==value.plugin_id || result.version!==value.version || !/^[a-f0-9]{64}$/.test(result.fingerprint) || !['completed','partial','unavailable'].includes(result.state) || !Array.isArray(result.tasks) || result.tasks.length>8 || result.tasks.some(task=>!trialCapabilities.has(task.tool)) || (result.proposals || []).length || (result.reservation_proposals || []).length)throw Error('试运行结果暂时不可用。');
+      if(reply.kind!=='declaration_trial' || !result || result.plugin_id!==value.plugin_id || result.version!==value.version || !/^[a-f0-9]{64}$/.test(result.fingerprint) || !['completed','partial','unavailable'].includes(result.state) || !Array.isArray(result.tasks) || result.tasks.length>8 || result.tasks.some(task=>!trialCapabilities.has(task.tool)) || (result.proposals || []).length || (result.reservation_proposals || []).length || (result.reminder_change_proposals || []).length)throw Error('试运行结果暂时不可用。');
       box.replaceChildren(...result.tasks.map(task=>renderQuery?.(task) || node('p',(capabilities[task.tool] || task.task_id)+' · '+(task.state==='available'?'查询完成':'暂不可用'),'small')));
       $('extensions-trial-status').textContent=(result.state==='completed'?'试运行完成':'部分查询暂不可用')+' · 未保存或启用扩展 · '+new Date(result.read_at).toLocaleString('zh-CN');
     }catch(error){if(valid(token,epoch) && version===trialVersion)$('extensions-trial-status').textContent=error.status===403?'当前账号没有扩展管理权限。':error.status===422?'请核对配置、查询能力和参数。':'暂时无法完成试运行，请稍后重试。';}
@@ -229,6 +294,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     generation++;historyVersion++;busy=false;data=null;selected=null;historyNext=null;
     resetCheck();
     resetTrial();
+    resetTransfer();
     $('extensions-list').replaceChildren();$('extensions-builtins').replaceChildren();$('extensions-history-content').replaceChildren();
     editor();$('extensions-current').textContent='';$('extensions-editor-title').textContent='添加扩展';$('extensions-enabled').checked=true;$('extensions-editor').hidden=true;$('extensions-history').hidden=true;message('');controls();
   }
@@ -236,6 +302,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     historyVersion++;historyNext=null;selected=item;
     resetCheck();
     resetTrial();
+    resetTransfer();
     $('extensions-editor').hidden=false;$('extensions-editor-title').textContent=item?item.manifest.name:'添加扩展';
     $('extensions-current').textContent=item?item.manifest.plugin_id+' · '+item.manifest.version+' · '+labels[item.state]+' · 修订 '+item.revision:'新的快捷查询或待确认建议';
     editor(item?.manifest || null);
@@ -307,9 +374,12 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
       const enabled=$('extensions-enabled').checked;
       begin('plugin.save_read_workflow',{manifest_json:raw,expected_revision:selected?.revision || 0,approved_permissions:value.permissions,enabled},new Set(),null,{
         title:selected?.state==='removed'?'重新安装扩展':selected?'更新扩展':'安装扩展',
-        lines:[value.name+' · '+value.version,value.plugin_id,'所需能力：'+permissionText(value),...(value.steps?.every(step=>queries.includes(step.id))?['依赖：'+value.steps.map(step=>queryLabels[step.id]+(step.depends_on.length?' 等待 '+step.depends_on.map(id=>queryLabels[id] || id).join('、'):' 独立查询')).join('；'),'预算：最多 '+value.max_calls+' 次查询 / '+value.timeout_seconds+' 秒 / '+value.max_fact_bytes+' 字节。','默认值：'+(value.parameters.filter(param=>param.default!==null && param.default!==undefined).map(param=>param.title+'：'+param.default).join('；') || '使用时填写')]:[]),enabled?'保存后启用，已登录成员可按本人权限使用。':'保存后停用。',value.permissions.some(item=>item.endsWith('_preview'))?'只准备建议；成员另行核对确认后才会保存提醒或预约，不自动执行。':'只执行声明的只读查询，不加载脚本或修改预约。'],onSaved:()=>saved(value.plugin_id),
+        lines:[value.name+' · '+value.version,value.plugin_id,...permissionReview(value,selected?.manifest),...(value.steps?.every(step=>queries.includes(step.id))?['依赖：'+value.steps.map(step=>queryLabels[step.id]+(step.depends_on.length?' 等待 '+step.depends_on.map(id=>queryLabels[id] || id).join('、'):' 独立查询')).join('；'),'预算：最多 '+value.max_calls+' 次查询 / '+value.timeout_seconds+' 秒 / '+value.max_fact_bytes+' 字节。','默认值：'+(value.parameters.filter(param=>param.default!==null && param.default!==undefined).map(param=>param.title+'：'+param.default).join('；') || '使用时填写')]:[]),...fallbackReview(value),enabled?'保存后启用，已登录成员可按本人权限使用。':'保存后停用。',value.permissions.some(item=>item.endsWith('_preview'))?'只准备建议；成员另行核对确认后才会保存提醒或预约，不自动执行。':'只执行声明的只读查询，不加载脚本或修改预约。'],onSaved:()=>saved(value.plugin_id),
       });
     }catch(error){message(error instanceof SyntaxError?'JSON 格式有误，请检查清单。':error.message,true);}
+  }
+  function fallbackReview(manifest){
+    return (manifest.steps || []).filter(step=>step.run_when==='any_unavailable').map(step=>'备用查询 '+step.id+'：仅当 '+(step.depends_on || []).join('、')+' 中有查询暂不可用时执行；无权限、取消或达到计划限额时不执行。');
   }
   function state(next){
     if(!selected || busy || held() || !permitted())return;
@@ -328,7 +398,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     const defaults=manifest.parameters.filter(param=>param.default!==null && param.default!==undefined).map(param=>param.title+'：'+param.default);
     begin('plugin.restore_read_workflow',{plugin_id:manifest.plugin_id,expected_revision:item.revision,source_revision:source.revision,source_fingerprint:source.fingerprint,version,approved_permissions:manifest.permissions,enabled},new Set(),null,{
       title:'恢复扩展历史版本',
-      lines:[manifest.name+' · '+manifest.plugin_id,'从修订 '+source.revision+'（版本 '+manifest.version+'）恢复内容；保存为版本 '+version+'、新修订 '+(item.revision+1)+'。','当前版本 '+item.manifest.version+' 及全部历史记录保留。','所需能力：'+permissionText(manifest),'步骤：'+manifest.steps.map(step=>step.id+' · '+(capabilities[step.capability] || step.capability)+(step.depends_on.length?'（依赖 '+step.depends_on.join('、')+'）':'')).join('；'),'默认值：'+(defaults.join('；') || '无')+'。预算：最多 '+manifest.max_calls+' 次调用 / '+manifest.timeout_seconds+' 秒。',enabled?'保存后保持启用；成员仍按本人权限使用。':'保存后保持停用，需要时可再明确启用。'],
+      lines:[manifest.name+' · '+manifest.plugin_id,'从修订 '+source.revision+'（版本 '+manifest.version+'）恢复内容；保存为版本 '+version+'、新修订 '+(item.revision+1)+'。','当前版本 '+item.manifest.version+' 及全部历史记录保留。',...permissionReview(manifest,item.manifest),'步骤：'+manifest.steps.map(step=>step.id+' · '+(capabilities[step.capability] || step.capability)+(step.depends_on.length?'（依赖 '+step.depends_on.join('、')+'）':'')).join('；'),...fallbackReview(manifest),'默认值：'+(defaults.join('；') || '无')+'。预算：最多 '+manifest.max_calls+' 次调用 / '+manifest.timeout_seconds+' 秒。',enabled?'保存后保持启用；成员仍按本人权限使用。':'保存后保持停用，需要时可再明确启用。'],
       onSaved:()=>saved(manifest.plugin_id),
     });
   }
@@ -354,6 +424,9 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
   }
   $('extensions-refresh').addEventListener('click',()=>load());$('extensions-new').addEventListener('click',()=>select());
   $('extensions-copy').addEventListener('click',duplicate);
+  $('extensions-import').addEventListener('click',()=>{if(!busy && !trialRunning && !transferring && !held() && data && permitted())$('extensions-import-file').click();});
+  $('extensions-import-file').addEventListener('change',()=>{const file=$('extensions-import-file').files?.[0];if(file)void transfer(file);});
+  $('extensions-export').addEventListener('click',()=>void transfer());
   $('extensions-try').addEventListener('click',prepareTrial);$('extensions-trial-run').addEventListener('click',runTrial);$('extensions-trial-close').addEventListener('click',()=>{resetTrial();controls();});
   $('extensions-mode').addEventListener('change',changeMode);
   $('extensions-kind').addEventListener('change',()=>{if(busy || held() || !permitted())return;resetCheck();try{renderDefaults();message('');}catch(error){message(error.message,true);}controls();});

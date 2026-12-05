@@ -31,6 +31,14 @@ Use an unambiguous target from authorized facts; ask the user when several targe
 Never reference identity or credential inputs. Values do not transfer authority; all tools recheck
 the current member's permission. Cancellation or modification previews still require confirmation.
 """
+CONDITION_INSTRUCTIONS = """
+Dependencies normally require all previous reads to be available. For an explicitly requested
+alternative query, set run_when to any_unavailable: it runs only after a declared dependency is
+unavailable, not_enabled or input_unavailable, and no dependency was denied, cancelled, skipped
+or stopped by the plan's budget/deadline. This is not a condition on busy/idle or unknown metrics.
+Fallback steps may only use pure query tools, never change or reminder/reservation preview tools.
+The same whole-plan step, fact-byte, identity and cancellation limits still apply.
+"""
 
 
 def plan_tool(registered: frozenset[ToolName]) -> ModelTool:
@@ -93,6 +101,7 @@ def run_model_plan(
                 state=task.state,
                 references=requests[task.task_id].references,
                 workflow=workflow,
+                run_when=requests[task.task_id].run_when,
             ),
         )
         for task in result.tasks

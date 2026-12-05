@@ -1,13 +1,25 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class PreviousAgentToken(BaseModel):
+    model_config = {"extra": "forbid", "hide_input_in_errors": True}
+    token: SecretStr = Field(min_length=16, repr=False)
+    expires_at: AwareDatetime
 
 
 class AgentCredential(BaseModel):
     model_config = {"extra": "forbid", "hide_input_in_errors": True}
     node_id: str = Field(min_length=1, max_length=128)
     token: SecretStr = Field(min_length=16)
+    previous_token: PreviousAgentToken | None = Field(
+        default=None, repr=False, exclude_if=lambda value: value is None
+    )
+
+    def tokens(self) -> tuple[SecretStr, ...]:
+        return (self.token, self.previous_token.token) if self.previous_token else (self.token,)
 
 
 class Settings(BaseSettings):
@@ -29,9 +41,7 @@ class Settings(BaseSettings):
         node_ids = [credential.node_id for credential in self.agent_credentials.values()]
         if len(node_ids) != len(set(node_ids)):
             raise ValueError("each node must have a unique agent identity")
-        tokens = [
-            credential.token.get_secret_value() for credential in self.agent_credentials.values()
-        ]
+        tokens = [token.get_secret_value() for token in self.agent_tokens()]
         if len(tokens) != len(set(tokens)):
             raise ValueError("each agent must have an independent token")
         if self.read_token.get_secret_value() and self.read_token.get_secret_value() in tokens:
@@ -42,3 +52,6 @@ class Settings(BaseSettings):
             if len(self.read_token.get_secret_value()) < 16 or not self.agent_credentials:
                 raise ValueError("production requires read and node credentials")
         return self
+
+    def agent_tokens(self) -> tuple[SecretStr, ...]:
+        return tuple(token for value in self.agent_credentials.values() for token in value.tokens())

@@ -12,6 +12,8 @@ from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
 from aris.intelligence.conversation_purpose import ConversationPurpose
 from aris.intelligence.dialogue_lifecycle import CloseModelConversation
+from aris.intelligence.model_catalog import ModelCatalogService
+from aris.intelligence.model_catalog_schemas import ReadModelCatalog
 from aris.intelligence.model_executor import ModelExecutor
 from aris.intelligence.model_schemas import ModelContract
 from aris.intelligence.model_service import ModelWorkspaceService
@@ -41,6 +43,11 @@ class ReadConnections(ModelContract):
 class SaveConnection(ModelContract):
     action: Literal["save_connection"]
     request: SaveModelConnection
+
+
+class ReadConnectionCatalog(ModelContract):
+    action: Literal["connection_catalog"]
+    request: ReadModelCatalog
 
 
 class ReadDailyBudget(ModelContract):
@@ -134,6 +141,7 @@ class ChatGPTSelect(ModelContract):
 type ModelInput = Annotated[
     ReadConnections
     | SaveConnection
+    | ReadConnectionCatalog
     | ReadDailyBudget
     | SaveDailyBudget
     | ReadModelUsage
@@ -157,15 +165,22 @@ MODEL_INPUT: TypeAdapter[ModelInput] = TypeAdapter(ModelInput)
 
 class ModelPortal:
     def __init__(
-        self, login: LoginSessionService, service: ModelWorkspaceService, executor: ModelExecutor
+        self,
+        login: LoginSessionService,
+        service: ModelWorkspaceService,
+        executor: ModelExecutor,
+        *,
+        catalogs: ModelCatalogService | None = None,
     ) -> None:
         if (
             login.sessions is not service.sessions
             or login.namespace != service.namespace
             or executor.service is not service
+            or (catalogs is not None and catalogs.workspace is not service)
         ):
             raise ValueError("Model workspace must share this portal identity and database")
         self.login, self.service, self.executor = login, service, executor
+        self.catalogs = catalogs or ModelCatalogService(service)
 
     async def close(self) -> None:
         local = self.service.chatgpt
@@ -190,6 +205,8 @@ class ModelPortal:
             result = await asyncio.to_thread(self.service.workspace, actor)
         elif isinstance(query, SaveConnection):
             result = await asyncio.to_thread(self.service.save_connection, actor, query.request)
+        elif isinstance(query, ReadConnectionCatalog):
+            result = await self.catalogs.read(actor, query.request)
         elif isinstance(query, ReadDailyBudget):
             result = await asyncio.to_thread(self.service.daily_budget, actor)
         elif isinstance(query, SaveDailyBudget):

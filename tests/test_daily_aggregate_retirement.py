@@ -159,6 +159,14 @@ def test_explicit_successor_sums_by_day_owner_gpu_without_retaining_interval_ide
             DailyAggregateSuccessor.model_validate(
                 {**result.model_dump(), "fingerprint": value.fingerprint}
             )
+        reader = SavedDailySummaryReader(SimpleNamespace(clock=lambda: start + timedelta(days=2)))
+        original_owners = reader._view(value, None, "node", include_owner_usage=True)
+        successor_owners = reader._view(result, None, "node", include_owner_usage=True)
+        assert original_owners == successor_owners
+        if session is not None:
+            assert sum(row.retained_gap_microseconds for row in successor_owners.owner_usage) == (
+                session.retained_microseconds
+            )
 
 
 def ready(state):
@@ -263,6 +271,10 @@ def test_successors_keep_old_weekly_and_personal_summary_outputs_without_ledger_
                 for owner in (None, definition.calendar.owner_id):
                     mode = "mine" if owner else "node"
                     assert reader._view(value, owner, mode) == reader._view(old[id], owner, mode)
+                    if mode == "node":
+                        assert reader._view(
+                            value, owner, mode, include_owner_usage=True
+                        ) == reader._view(old[id], owner, mode, include_owner_usage=True)
     finally:
         event.remove(engine, "before_cursor_execute", only_daily)
     with schedules.sessions() as db:

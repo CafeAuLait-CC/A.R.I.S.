@@ -10,16 +10,19 @@ class Element {
   replaceChildren(...values){this.children=values;}
   addEventListener(event,callback){this.listeners[event]=callback;}
   setAttribute(){}
+  click(){this.listeners.click?.();}
+  remove(){}
 }
 const settle=async()=>{for(let n=0;n<4;n++)await new Promise(setImmediate);};
 const copy=value=>JSON.parse(JSON.stringify(value));
 // Use the exact server templates, including their explicit default budgets.
 for(const layout of layouts){
   const elements=new Map([...layout.html.matchAll(/\bid="([^"]+)"/g)].map(value=>[value[1],new Element()]));
-  const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null,querySelectorAll:()=>[...elements.entries()].filter(([id])=>id.startsWith('extensions-')).map(([,item])=>item)};
-  vm.runInNewContext(layout.workbench,{window,document,TextEncoder,structuredClone,crypto:{randomUUID}});
+  const downloads=[],urls=[],revoked=[];
+  const $=id=>elements.get(id),window={},document={body:{append:element=>downloads.push(element)},createElement:tag=>new Element(tag),getElementById:()=>null,querySelectorAll:()=>[...elements.entries()].filter(([id])=>id.startsWith('extensions-')).map(([,item])=>item)};
+  vm.runInNewContext(layout.workbench,{window,document,TextEncoder,TextDecoder,Blob,URL:{createObjectURL:blob=>{urls.push(blob);return 'blob:fixture-'+urls.length;},revokeObjectURL:url=>revoked.push(url)},setTimeout:callback=>callback(),structuredClone,crypto:{randomUUID}});
   const session={epoch:1,session:{workflow_management_available:false,actor:{role:'member'}}};
-  let response={workflows:[],builtins:layout.workflow_manifests,approved_capabilities:['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.reminders.create_preview','nova.reservations.choices','nova.reservations.create_preview','nova.quota.mine','nova.reminders.mine']},historyResponse={entries:[],next_before_revision:null},defer=null;
+  let response={workflows:[],builtins:layout.workflow_manifests,approved_capabilities:['vega.hardware.general','lyra.usage.mine','lyra.reports.daily.mine','lyra.reports.weekly.mine','nova.reservations.mine','nova.reminders.create_preview','nova.reservations.choices','nova.reservations.create_preview','nova.quota.mine','nova.reminders.mine','nova.reminders.cancel_preview','nova.reminders.replace_preview']},historyResponse={entries:[],next_before_revision:null},defer=null;
   const calls=[],intents=[];let checkResult=null,checkDefer=null,trialResult=null,trialDefer=null;
   const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);if(args[1].intent==='read_workflow_validation')return checkDefer?new Promise(resolve=>{checkDefer=resolve;}):copy(checkResult);if(args[1].intent==='read_workflow_trial')return trialDefer?new Promise(resolve=>{trialDefer=resolve;}):copy(trialResult);return defer?new Promise(resolve=>{defer=resolve;}):copy(args[1].intent==='read_workflow_history'?historyResponse:response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
   surface.open();await settle();assert.equal(calls.length,0,'members do not load administrator configuration');
@@ -35,6 +38,7 @@ for(const layout of layouts){
   assert.equal(created.max_calls,3);assert.deepEqual(created.parameters.map(value=>value.name),['node_id','period']);
   assert.equal(intents[0][1].expected_revision,0);assert.deepEqual(copy(intents[0][1].approved_permissions),created.permissions);
   assert(intents[0][4].lines.some(line=>line.includes('按本人权限')));
+  assert(!intents[0][4].lines.some(line=>/^(新增能力|不再申请的能力)：/.test(line)),'a new installation has no old capability set');
   checkResult={kind:'declaration_check',valid:true,issues:[],summary:{plugin_id:created.plugin_id,name:created.name,version:created.version,fingerprint:'f'.repeat(64),permissions:created.permissions,steps:3,parameters:2,max_calls:3,timeout_seconds:8}};
   $('extensions-validate').listeners.click();await settle();assert(!$('extensions-check-result').hidden);assert($('extensions-check-result').children.some(item=>item.textContent==='结构检查通过。'));assert.equal(intents.length,1,'checking never submits a command');assert.deepEqual(JSON.parse(calls.at(-1)[1].request.manifest_json),created);
   checkResult={kind:'declaration_check',valid:false,issues:[{field:'version',message:'Check the version format'}],summary:null};$('extensions-validate').listeners.click();await settle();assert($('extensions-check-result').children.some(item=>item.tagName==='ul'));assert.equal(intents.length,1);
@@ -66,18 +70,22 @@ for(const layout of layouts){
   assert.equal(intents[2][1].expected_revision,4);
   const onlyReservations=JSON.parse(intents[2][1].manifest_json);
   assert.equal(onlyReservations.version,'1.1.0');assert.equal(onlyReservations.max_calls,1);assert.deepEqual(onlyReservations.parameters,[]);
+  assert(intents[2][4].lines.includes('不再申请的能力：GPU 状态 · 我的用量'));
+  assert(!intents[2][4].lines.some(line=>line.startsWith('新增能力：')));
   $('extensions-query-reservations').checked=false;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,3,'empty query selections are rejected locally');
   response.workflows=[{manifest:advanced,revision:5,state:'enabled'}];surface.open();await settle();$('extensions-list').children[0].listeners.click();assert.equal($('extensions-mode').value,'form');$('extensions-mode').value='json';$('extensions-mode').listeners.change();assert.deepEqual(JSON.parse($('extensions-json').value),advanced);
-  for(const [kind,changes] of [['quota',{node_id:'node-a'}],['reminders',{}],['reminder',{text:'Check experiment',minutes:'30'}],['conference',{conference:'Lab workshop',deadline_timezone:'Asia/Shanghai',days_before:'3'}],['conference_bundle',{conference:'Lab workshop',deadline_timezone:'UTC',days_before:'7'}],['booking',{purpose:'Lab training',timezone:'UTC'}]]){
+  for(const [kind,changes] of [['quota',{node_id:'node-a'}],['reminders',{}],['saved_day',{node_id:'node-a'}],['saved_week',{node_id:'node-a'}],['reminder',{text:'Check experiment',minutes:'30'}],['recurring_reminder',{frequency:'weekly',timezone:'UTC',text:'Weekly experiment'}],['reminder_delay',{minutes:'30'}],['reminder_cancel',{}],['conference',{conference:'Lab workshop',deadline_timezone:'Asia/Shanghai',days_before:'3'}],['conference_bundle',{conference:'Lab workshop',deadline_timezone:'UTC',days_before:'7'}],['booking',{purpose:'Lab training',timezone:'UTC'}]]){
     $('extensions-new').listeners.click();$('extensions-kind').value=kind;$('extensions-kind').listeners.change();
-    assert($('extensions-query-fields').hidden);assert.equal($('extensions-defaults').hidden,kind==='reminders');
+    assert($('extensions-query-fields').hidden);assert.equal($('extensions-defaults').hidden,['reminders','reminder_cancel'].includes(kind));
     $('extensions-name').value='Fixture '+kind;$('extensions-id').value='plugin.fixture.'+kind;$('extensions-version').value='1.0.0';$('extensions-description').value='Member confirms the original preview';
     for(const [name,value] of Object.entries(changes)){assert(defaultInput(name),name+' has an editable default');defaultInput(name).value=value;}
-    assert(!defaultInput('gpu_uuid'));assert(!defaultInput('start'));assert(!defaultInput('end'));assert(!defaultInput('deadline'),'concrete devices and dates are never preset');
+    assert(!defaultInput('gpu_uuid'));assert(!defaultInput('start'));assert(!defaultInput('end'));assert(!defaultInput('deadline'),'concrete devices and dates are never preset');assert(!defaultInput('reminder_id'),'members always select their own current target');
+    assert(!defaultInput('day') && !defaultInput('week'),'saved report dates are chosen when used');
+    if(kind.startsWith('saved_')){const before=calls.length;$('extensions-try').listeners.click();assert(!$('extensions-trial').hidden);const period=kind==='saved_day'?'day':'week',input=$('extensions-trial-parameters').children.flatMap(label=>label.children).find(input=>input.id==='extensions-trial-param-'+period);assert.equal(input.type,'date');assert.equal(input.value,'');assert.equal(calls.length,before);input.value='2026-02-30';await $('extensions-trial-run').listeners.click();assert.match($('extensions-trial-status').textContent,/有效日期/);assert.equal(calls.length,before);if(period==='week'){input.value='2026-11-17';await $('extensions-trial-run').listeners.click();assert.match($('extensions-trial-status').textContent,/周一/);assert.equal(calls.length,before);}assert.equal(window.ARISWorkflowDateError({parameters:[{name:'day',title:'Day',input_type:'date'}]},{day:'2024-02-29'}),'');$('extensions-trial-close').listeners.click();}
     const before=intents.length;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,before+1);assert.equal(intents.at(-1)[1].expected_revision,0);
     const action=JSON.parse(intents.at(-1)[1].manifest_json);
     for(const [name,value] of Object.entries(changes))assert.equal(action.parameters.find(param=>param.name===name).default,value);
-    assert(intents.at(-1)[4].lines.some(line=>line.includes(['quota','reminders'].includes(kind)?'只执行声明的只读查询':'另行核对确认')));
+    assert(intents.at(-1)[4].lines.some(line=>line.includes(['quota','reminders','saved_day','saved_week'].includes(kind)?'只执行声明的只读查询':'另行核对确认')));
     $('extensions-mode').value='json';$('extensions-mode').listeners.change();assert.deepEqual(JSON.parse($('extensions-json').value),action);
     $('extensions-mode').value='form';$('extensions-mode').listeners.change();assert.equal($('extensions-kind').value,kind);assert.equal($('extensions-mode').value,'form');
     const strict=copy(action);strict.timeout_seconds=2;
@@ -109,6 +117,7 @@ for(const layout of layouts){
   const restoration=intents.at(-1);assert.equal(restoration[0],'plugin.restore_read_workflow');
   assert.equal(restoration[1].version,'3.0.0');assert.equal(restoration[1].source_revision,1);assert.equal(restoration[1].expected_revision,4);assert.equal(restoration[1].source_fingerprint,past.fingerprint);assert.equal(restoration[1].enabled,true);assert.deepEqual(copy(restoration[1].approved_permissions),advanced.permissions);
   assert(restoration[4].lines.some(line=>line.includes('依赖')));assert(restoration[4].lines.some(line=>line.includes('预算')));assert(restoration[4].lines.some(line=>line.includes('历史记录保留')));
+  assert(restoration[4].lines.includes('能力范围与当前版本相同。'));
   response.workflows=[{...copy(past),manifest:{...copy(advanced),version:'3.0.0'},revision:5,state:'disabled',fingerprint:'d'.repeat(64)}];await restoration[4].onSaved();assert($('extensions-current').textContent.includes('修订 5'));
   response.workflows[0].manifest.version='9999.9999.9999';surface.open();await settle();$('extensions-history').open=true;$('extensions-history').listeners.toggle();await settle();
   const exhausted=$('extensions-history-content').children[0].children.find(item=>item.tagName==='button'),beforeExhausted=intents.length;exhausted.listeners.click();assert.equal(intents.length,beforeExhausted);assert($('extensions-message').textContent.includes('上限'));
@@ -137,5 +146,43 @@ for(const layout of layouts){
   $('extensions-try').listeners.click();assert($('extensions-trial').hidden);
   session.session.actor.role='admin';session.epoch++;surface.open();await settle();$('extensions-mode').value='json';$('extensions-json').value=JSON.stringify(layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.quick_reminder'));
   const noPreviewReads=calls.length;$('extensions-try').listeners.click();assert($('extensions-trial').hidden);assert.equal(calls.length,noPreviewReads);assert($('extensions-message').textContent.includes('仅支持查询'));
+  const portable=copy(advanced);portable.plugin_id='plugin.fixture.portable';portable.provided_tools=[portable.plugin_id+'.run'];portable.parameters[0].default='node-b';
+  const portableRaw=JSON.stringify(portable),file=raw=>({size:new TextEncoder().encode(raw).length,arrayBuffer:async()=>new TextEncoder().encode(raw).buffer});
+  const validPortable={kind:'declaration_check',valid:true,issues:[],summary:{plugin_id:portable.plugin_id,version:portable.version,fingerprint:'e'.repeat(64)}};
+  checkResult=validPortable;const portableCommands=intents.length,sourceRegistration=JSON.stringify(response.workflows);
+  $('extensions-import-file').files=[file(portableRaw)];$('extensions-import-file').listeners.change();await settle();
+  assert.equal($('extensions-id').value,portable.plugin_id);assert(!$('extensions-enabled').checked);assert.equal($('extensions-import-file').value,'');
+  $('extensions-mode').value='json';$('extensions-mode').listeners.change();assert.deepEqual(JSON.parse($('extensions-json').value),portable);
+  assert.equal(intents.length,portableCommands,'importing never installs or starts a workflow');assert.equal(JSON.stringify(response.workflows),sourceRegistration);
+  $('extensions-export').listeners.click();await settle();assert.equal(downloads.length,1);assert.equal(downloads[0].download,'plugin.fixture.portable-1.0.0.json');assert.deepEqual(JSON.parse(await urls[0].text()),portable);assert.equal(revoked.length,1);
+  const preserved=$('extensions-json').value,readsBeforeOversize=calls.length;
+  $('extensions-import-file').files=[{size:16385,arrayBuffer:()=>{throw Error('oversized file must not be read');}}];$('extensions-import-file').listeners.change();await settle();assert.equal(calls.length,readsBeforeOversize);assert.equal($('extensions-json').value,preserved);
+  $('extensions-import-file').files=[{size:2,arrayBuffer:async()=>new Uint8Array([255,254]).buffer}];$('extensions-import-file').listeners.change();await settle();assert.equal(calls.length,readsBeforeOversize);assert.equal($('extensions-json').value,preserved);
+  checkResult={kind:'declaration_check',valid:false,issues:[{field:'manifest_json',message:'Invalid declaration'}],summary:null};
+  $('extensions-import-file').files=[file('{"plugin_id":"a","plugin_id":"b"}')];$('extensions-import-file').listeners.change();await settle();assert.equal($('extensions-json').value,preserved);assert($('extensions-message').textContent.includes('未通过'));assert.equal(intents.length,portableCommands);
+  checkDefer=true;$('extensions-import-file').files=[file(portableRaw)];$('extensions-import-file').listeners.change();await settle();assert($('extensions-name').disabled);assert($('extensions-new').disabled);assert($('extensions-import').disabled);
+  surface.clear();session.epoch++;session.session.actor.role='member';checkDefer(copy(validPortable));checkDefer=null;await settle();assert.equal($('extensions-json').value,'');assert($('extensions-editor').hidden);assert.equal(downloads.length,1,'late imports cannot restore private drafts');
+  $('extensions-export').listeners.click();await settle();assert.equal(downloads.length,1,'members cannot export administrator drafts');
+  session.session.actor.role='admin';session.epoch++;surface.open();await settle();$('extensions-mode').value='json';$('extensions-json').value=portableRaw;checkDefer=true;$('extensions-export').listeners.click();await settle();$('extensions-panel').hidden=true;checkDefer(copy(validPortable));checkDefer=null;await settle();assert.equal(downloads.length,1,'leaving the page discards a late download');$('extensions-panel').hidden=false;
+  checkResult=validPortable;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,portableCommands+1);assert.equal(intents.at(-1)[1].expected_revision,0);assert.equal(intents.at(-1)[0],'plugin.save_read_workflow');assert.equal(JSON.stringify(response.workflows),sourceRegistration);
+  const conditional=copy(portable);conditional.compatible_sdk=2;conditional.entry='declarative_read_v2';conditional.steps[1].run_when='any_unavailable';
+  $('extensions-mode').value='json';$('extensions-json').value=JSON.stringify(conditional);const conditionalRaw=$('extensions-json').value;
+  $('extensions-mode').value='form';$('extensions-mode').listeners.change();assert.equal($('extensions-mode').value,'form');assert.equal($('extensions-when-usage').value,'any_unavailable');assert($('extensions-dep-usage-hardware').checked);
+  const conditionalReads=calls.length;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(calls.length,conditionalReads,'conditional review is immediate and local');
+  assert.deepEqual(JSON.parse(intents.at(-1)[1].manifest_json),conditional);assert(intents.at(-1)[4].lines.some(line=>line.includes('备用查询 usage') && line.includes('hardware') && line.includes('无权限')));
+  const conditionalIntents=intents.length;$('extensions-dep-usage-hardware').checked=false;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,conditionalIntents);assert($('extensions-message').textContent.includes('前置查询'));$('extensions-dep-usage-hardware').checked=true;
+  $('extensions-mode').value='json';$('extensions-mode').listeners.change();assert.deepEqual(JSON.parse($('extensions-json').value),JSON.parse(conditionalRaw),'visual form preserves conditions, SDK and original parameters');
+  $('extensions-export').listeners.click();await settle();assert.deepEqual(JSON.parse(await urls.at(-1).text()),conditional,'portable JSON retains the condition and SDK version');
+  $('extensions-mode').value='form';$('extensions-mode').listeners.change();$('extensions-when-usage').value='all_available';$('extensions-form').listeners.submit({preventDefault(){}});const unconditional=JSON.parse(intents.at(-1)[1].manifest_json);assert.equal(unconditional.compatible_sdk,1);assert.equal(unconditional.entry,'declarative_read_v1');assert(!Object.hasOwn(unconditional.steps[1],'run_when'));
+  response.workflows=[{manifest:onlyReservations,revision:8,state:'enabled'}];surface.open();await settle();$('extensions-list').children[0].listeners.click();
+  $('extensions-version').value='1.2.0';for(const id of ['hardware','usage','reservations'])$('extensions-query-'+id).checked=true;
+  const readsBeforePermissionReview=calls.length;$('extensions-form').listeners.submit({preventDefault(){}});
+  const expanded=intents.at(-1);assert.equal(calls.length,readsBeforePermissionReview,'capability changes are reviewed without a preparation request');
+  assert(expanded[4].lines.includes('新增能力：GPU 状态 · 我的用量'));assert(!expanded[4].lines.some(line=>line.startsWith('不再申请的能力：')));
+  assert.equal(expanded[1].expected_revision,8);assert.deepEqual(copy(expanded[1].approved_permissions),JSON.parse(expanded[1].manifest_json).permissions);
+  assert.deepEqual(response.workflows[0].manifest,onlyReservations,'review never grants or saves the added capabilities');
+  historyResponse={entries:[{workflow:past}],next_before_revision:null};$('extensions-history').open=true;$('extensions-history').listeners.toggle();await settle();
+  $('extensions-history-content').children[0].children.find(item=>item.tagName==='button').listeners.click();
+  assert(intents.at(-1)[4].lines.includes('新增能力：GPU 状态 · 我的用量'),'restoring an older broader version calls out the capabilities being reintroduced');
 }
-console.log('Workflow editor: server templates, local confirmation, exact advanced settings, versioned edits, member scope and stale-session cleanup passed');
+console.log('Workflow editor: server templates, local confirmation, explicit capability changes, exact advanced settings, versioned edits, member scope and stale-session cleanup passed');

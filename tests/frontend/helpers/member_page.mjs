@@ -30,10 +30,22 @@ export async function page(layout,options={}) {
       return response(value.body,value.status || 200);
     }
     if(path===layout.account+'/session')return control.signedOut?response({error:{message:'Please sign in to continue'}},401):response(session());
+    if(path===layout.account+'/session?view=logins'){
+      if(control.holdLogins)await new Promise(resolve=>control.releaseLogins=resolve);
+      return response({sessions:[{current:true,issued_at:'2026-11-19T01:00:00Z',expires_at:'2099-11-19T01:00:00Z'},{current:false,issued_at:'2026-11-18T01:00:00Z',expires_at:'2099-11-18T01:00:00Z'}],has_more:Boolean(control.moreLogins)});
+    }
+    if(path===layout.account+'/logout' && JSON.parse(request.body).others===true){
+      control.logoutOthers=(control.logoutOthers || 0)+1;
+      if(control.holdLogout)await new Promise(resolve=>control.releaseLogout=resolve);
+      if(control.logoutDenied)return response({error:{message:'Please sign in to continue'}},401);
+      if(control.logoutLost)throw new Error('Synthetic lost acknowledgement');
+      return response({signed_out_other_sessions:true,revoked_count:1});
+    }
     if(path===layout.account+'/login')return response({error:{message:'Please sign in to continue'}},401);
     if(path===layout.account+'/invitation')return response({challenge_id:'fixture-challenge',expires_in:600,message:'Check Slack for your invitation code.'});
     if(path===layout.account+'/directory')return response({directory:{namespace:{namespace:'TDEMO'},revision:2,next_cursor:JSON.parse(request.body).after?null:'second-page',members:[]},access:[]});
     if(path===layout.account+'/slack-members')return response({roster:{revision:2,next_cursor:'slack-page',members:[]},access:[]});
+    if(path===layout.account+'/general' && control.workflowReminders){if(control.holdReminderList)await new Promise(resolve=>control.releaseReminders=resolve);return response({tasks:[{tool:'nova.reminders.mine',state:'available',fact:{facts:{reminders:control.workflowReminders,next_cursor:control.moreReminders?'next':null}}}]});}
     if(path===layout.commands){
       control.submitted++;const payload=JSON.parse(request.body);control.command=payload.command;control.parameters=structuredClone(payload.parameters);
       if(control.blockSubmit)await new Promise(resolve=>control.release=resolve);
@@ -69,7 +81,7 @@ export async function page(layout,options={}) {
   }
   const context=vm.createContext({document,window,URL,fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,Intl,Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
   vm.runInContext(layout.workbench,context);
-  const exposed=options.overviewOnly?'state,readOverviewNode,refreshOverview,renderOverview':"state,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceQuota,workspaceReminders,workflowBatch:proposals=>workspaceReminderBatch(proposals,state.epoch,workspaceVersion),workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,\"UTC\")";
+  const exposed=options.overviewOnly?'state,readOverviewNode,refreshOverview,renderOverview':"state,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceQuota,workspaceReminders,workspaceSavedReport,workflowFields,refreshPersonalWorkspace,setWorkflowCatalog:items=>workspaceCatalog=items,workflowChange:proposal=>workspaceReminderChange({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBatch:proposals=>workspaceReminderBatch(proposals,state.epoch,workspaceVersion),workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,\"UTC\")";
   vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={'+exposed+'};\n})();'),context);
   await settle();const hooks=context.testHooks,$=id=>elements.get(id);
   const begin=()=>hooks.begin('identity.edit_own_profile',{expected_revision:2,profile:{display_name:'Updated',timezone:'UTC',email:'draft@example.test'}},new Set());

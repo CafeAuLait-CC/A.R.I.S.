@@ -9,12 +9,14 @@ from pydantic import SecretStr, ValidationError
 
 from aris.intelligence.model_decode import usage_value
 from aris.intelligence.model_schemas import (
+    MAX_TOOL_DEFINITIONS,
     ModelConnection,
     ModelMessage,
     ModelRequest,
     ModelTool,
     ModelToolCall,
     ModelToolResult,
+    ModelUsage,
     Protocol,
 )
 from aris.intelligence.model_transport import ModelTransport
@@ -128,21 +130,37 @@ def test_protocol_requests_preserve_tools_and_explicit_chatgpt_constraints():
     assert "previous_response_id" not in body
     assert body["tools"][0]["type"] == "namespace"
     assert body["input"][1]["namespace"] == "aris"
-    # The full hardware/usage/booking/reminder catalog has eleven definitions;
-    # this does not raise the per-response or executor invocation budgets.
-    definitions = tuple(req.tools[0].model_copy(update={"name": f"read_{i}"}) for i in range(11))
-    expanded = ModelRequest(instructions=req.instructions, messages=req.messages, tools=definitions)
-    for protocol in (
-        "chat_completions",
-        "openai_responses",
-        "anthropic_messages",
-        "chatgpt_responses",
-    ):
-        encoded = encode_request(connection(protocol), expanded)
-        catalog = (
-            encoded["tools"][0]["tools"] if protocol == "chatgpt_responses" else encoded["tools"]
+    # The complete saved-report catalogue and approved query adapter fit together.
+    # Per-response and per-question execution budgets remain independent.
+    for size in (21, MAX_TOOL_DEFINITIONS):
+        definitions = tuple(
+            req.tools[0].model_copy(update={"name": f"read_{i}"}) for i in range(size)
         )
-        assert len(catalog) == 11
+        expanded = ModelRequest(
+            instructions=req.instructions, messages=req.messages, tools=definitions
+        )
+        for protocol in (
+            "chat_completions",
+            "openai_responses",
+            "anthropic_messages",
+            "chatgpt_responses",
+        ):
+            encoded = encode_request(connection(protocol), expanded)
+            catalog = (
+                encoded["tools"][0]["tools"]
+                if protocol == "chatgpt_responses"
+                else encoded["tools"]
+            )
+            assert len(catalog) == size
+    with pytest.raises(ValidationError):
+        ModelRequest(
+            instructions=req.instructions,
+            messages=req.messages,
+            tools=(
+                *definitions,
+                definitions[0].model_copy(update={"name": "one_too_many"}),
+            ),
+        )
     with pytest.raises(ValidationError):
         ModelMessage(
             role="assistant",
@@ -177,6 +195,53 @@ def test_usage_missing_and_bad_counts_are_unknown_and_anthropic_cache_is_added_o
         },
     )
     assert value.input_tokens == 90 and value.cached_input_tokens == 50
+    for invalid in (float("inf"), float("-inf"), float("nan")):
+        reported = {"prompt_tokens": 5, "completion_tokens": 2, "extra": {"value": invalid}}
+        assert usage_value("chat_completions", reported).reported is None
+        with pytest.raises(ValidationError):
+            ModelUsage(reported=reported)
+    for number in ("1e309", "-1e309", "NaN", "Infinity", "1.25e5"):
+        for protocol in (
+            "chat_completions",
+            "openai_responses",
+            "chatgpt_responses",
+            "anthropic_messages",
+        ):
+            counts = (
+                {"prompt_tokens": 5, "completion_tokens": 2}
+                if protocol == "chat_completions"
+                else {"input_tokens": 5, "output_tokens": 2}
+            )
+            report = {**counts, "extra": {"value": "NUMBER"}}
+            if protocol == "chat_completions":
+                body = chat(usage=report)
+            elif protocol == "anthropic_messages":
+                body = {
+                    "content": [{"type": "text", "text": "Available"}],
+                    "stop_reason": "end_turn",
+                    "usage": report,
+                }
+            else:
+                body = response_body(usage=report)
+            response = (
+                sse(body)
+                if protocol in {"openai_responses", "chatgpt_responses"}
+                else httpx.Response(200, content=json.dumps(body))
+            )
+            response = httpx.Response(
+                200,
+                headers=response.headers,
+                content=response.content.replace(b'"NUMBER"', number.encode()),
+            )
+            result, sent = invoke(protocol, response)
+            assert len(sent) == 1 and not result.calls
+            json.dumps(result.usage.reported or {}, allow_nan=False)
+            if number == "1.25e5":
+                assert result.outcome == "completed" and result.usage.complete
+                assert result.usage.reported["extra"]["value"] == 125000.0
+            else:
+                assert result.outcome == "failed" and result.error_code == "invalid_response"
+                assert result.usage.reported is None and not result.usage.complete
 
 
 def test_chat_completion_truncation_keeps_usage_and_never_becomes_success():
@@ -255,6 +320,9 @@ def test_bad_tool_proposals_are_not_exposed_and_reported_usage_survives(caplog):
         {"name": "shell", "arguments": "{}"},
         {"name": "hardware", "arguments": "not-json"},
         {"name": "hardware", "arguments": '{"value": NaN}'},
+        {"name": "hardware", "arguments": '{"node_id":"node-a","node_id":"node-b"}'},
+        {"name": "hardware", "arguments": '{"selected":{"id":"first","id":"second"}}'},
+        {"name": "hardware", "arguments": r'{"node_id":"node-a","node\u005fid":"node-b"}'},
     ]:
         body = chat(
             finish="tool_calls",
@@ -265,8 +333,90 @@ def test_bad_tool_proposals_are_not_exposed_and_reported_usage_survives(caplog):
                 "tool_calls": [{"id": "call-1", "type": "function", "function": tool}],
             },
         )
-        result, _ = invoke("chat_completions", httpx.Response(200, json=body))
+        result, sent = invoke("chat_completions", httpx.Response(200, json=body))
         assert result.outcome == "failed" and not result.calls and result.usage.input_tokens == 5
+        assert result.usage.output_tokens == 2 and len(sent) == 1
+    for protocol in ("openai_responses", "chatgpt_responses"):
+        body = response_body(
+            output=[
+                {
+                    "type": "function_call",
+                    "call_id": "call-1",
+                    "name": "hardware",
+                    **({"namespace": "aris"} if protocol == "chatgpt_responses" else {}),
+                    "arguments": '{"node_id":"node-a","node_id":"node-b"}',
+                }
+            ],
+            usage={"input_tokens": 5, "output_tokens": 2},
+        )
+        result, sent = invoke(protocol, sse(body))
+        assert result.outcome == "failed" and result.error_code == "invalid_response"
+        assert not result.calls and result.usage.input_tokens == 5 and len(sent) == 1
+        assert result.usage.output_tokens == 2
+    # Duplicates in the outer JSON, an SSE frame, or Anthropic's object input
+    # must not be lost before the tool decoder sees them.
+    anthropic = json.dumps(
+        {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "call-1",
+                    "name": "hardware",
+                    "input": {"node_id": "node-a"},
+                }
+            ],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 5, "output_tokens": 2},
+        }
+    ).replace('{"node_id": "node-a"}', '{"node_id":"node-a","node_id":"node-b"}')
+    ambiguous_chat = json.dumps(chat(usage=usage)).replace(
+        '"choices": [', '"choices": [], "choices": ['
+    )
+    raw_cases = [
+        ("chat_completions", httpx.Response(200, content=ambiguous_chat)),
+        ("anthropic_messages", httpx.Response(200, content=anthropic)),
+    ]
+    for protocol in ("openai_responses", "chatgpt_responses"):
+        response = sse(response_body(usage={"input_tokens": 5, "output_tokens": 2}))
+        raw_cases.append(
+            (
+                protocol,
+                httpx.Response(
+                    200,
+                    headers=response.headers,
+                    content=response.content.replace(
+                        b'"status": "completed"',
+                        b'"status": "failed", "status": "completed"',
+                    ),
+                ),
+            )
+        )
+    for protocol, response in raw_cases:
+        result, sent = invoke(protocol, response)
+        assert result.outcome == "failed" and result.error_code == "invalid_response"
+        assert not result.calls and result.usage.input_tokens is None and len(sent) == 1
+        assert result.usage.output_tokens is None
+    body = chat(
+        finish="tool_calls",
+        usage=usage,
+        message={
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {
+                        "name": "hardware",
+                        "arguments": '{"left":{"id":1},"right":{"id":2}}',
+                    },
+                }
+            ],
+        },
+    )
+    valid, _ = invoke("chat_completions", httpx.Response(200, json=body))
+    assert valid.outcome == "tool_calls"
+    assert valid.calls[0].arguments == {"left": {"id": 1}, "right": {"id": 2}}
     body = response_body(
         output=[
             {

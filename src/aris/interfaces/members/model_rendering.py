@@ -6,6 +6,7 @@ from markdown_it import MarkdownIt
 from pydantic import Field
 
 from aris.intelligence.model_workspace_schemas import ModelConversationView, ModelRunView
+from aris.intelligence.role_dialogue import RoleExplanation
 from aris.interfaces.members.model_proposals import ModelReservationSuggestion, captured_proposals
 from aris.interfaces.members.model_reminder_proposals import (
     ModelReminderSuggestion,
@@ -19,12 +20,19 @@ _MARKDOWN = MarkdownIt(
 ).disable(("image", "link", "autolink"))
 
 
+class RenderedRoleExplanation(RoleExplanation):
+    answer_html: str = Field(max_length=1048576, repr=False)
+
+
 class RenderedModelRun(ModelRunView):
     answer_html: str = Field(max_length=1048576, repr=False)
     reservation_suggestions: tuple[ModelReservationSuggestion, ...] = Field(
         default=(), max_length=8
     )
     reminder_suggestions: tuple[ModelReminderSuggestion, ...] = Field(default=(), max_length=8)
+    role_explanations: tuple[RenderedRoleExplanation, ...] = Field(
+        default=(), max_length=2, exclude_if=lambda value: not value
+    )
 
 
 def render_answer(value: str) -> str:
@@ -49,6 +57,12 @@ def render_model_run(value: ModelRunView) -> RenderedModelRun:
         answer_html=render_answer(value.answer),
         reservation_suggestions=tuple(item[0] for item in captured_proposals(value)),
         reminder_suggestions=tuple(item[0] for item in captured_reminders(value)),
+        role_explanations=tuple(
+            RenderedRoleExplanation(**step.model_dump(), answer_html=render_answer(step.answer))
+            for step in value.role_dialogue.responses
+        )
+        if value.role_dialogue is not None
+        else (),
     )
 
 

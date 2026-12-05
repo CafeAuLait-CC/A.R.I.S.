@@ -12,6 +12,7 @@ Protocol = Literal[
     "chat_completions", "openai_responses", "anthropic_messages", "chatgpt_responses"
 ]
 Outcome = Literal["completed", "tool_calls", "incomplete", "refused", "failed", "interrupted"]
+MAX_TOOL_DEFINITIONS = 24
 
 
 class ModelContract(Contract):
@@ -106,7 +107,7 @@ class ModelRequest(ModelContract):
     instructions: str = Field(min_length=1, max_length=16384, repr=False)
     messages: tuple[ModelMessage, ...] = Field(min_length=1, max_length=64, repr=False)
     # Definitions are separate from the executor's unchanged eight-call budget.
-    tools: tuple[ModelTool, ...] = Field(default=(), max_length=16)
+    tools: tuple[ModelTool, ...] = Field(default=(), max_length=MAX_TOOL_DEFINITIONS)
 
     @model_validator(mode="after")
     def bounded_context(self) -> "ModelRequest":
@@ -151,7 +152,10 @@ class ModelUsage(ModelContract):
 
     @model_validator(mode="after")
     def bounded_report(self) -> "ModelUsage":
-        if self.reported is not None and len(json.dumps(self.reported).encode()) > 16384:
+        if (
+            self.reported is not None
+            and len(json.dumps(self.reported, allow_nan=False).encode()) > 16384
+        ):
             raise ValueError("Provider usage exceeds the byte budget")
         return self
 

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from aris.core.access.admin_schemas import IdentityNamespace
@@ -13,7 +13,9 @@ from aris.core.access.models import (
     RolePermission,
     User,
 )
+from aris.core.access.password_models import PasswordAccount
 from aris.core.access.schemas import AccessScope
+from aris.core.access.session_models import LoginCredential
 
 
 class MemberRepository:
@@ -64,6 +66,39 @@ class MemberRepository:
                     Permission.name == "identity.manage",
                 )
             )
+        )
+
+    def has_password_administrator(self, namespace: IdentityNamespace) -> bool:
+        identities = (
+            select(func.count(ExternalIdentity.id))
+            .where(
+                ExternalIdentity.user_id == User.id,
+                ExternalIdentity.provider == namespace.provider,
+                ExternalIdentity.namespace == namespace.namespace,
+            )
+            .correlate(User)
+            .scalar_subquery()
+        )
+        return (
+            self.session.scalar(
+                select(User.id)
+                .join(PasswordAccount, PasswordAccount.user_id == User.id)
+                .join(LoginCredential, LoginCredential.user_id == User.id)
+                .join(RoleBinding, RoleBinding.user_id == User.id)
+                .join(RolePermission, RolePermission.role_id == RoleBinding.role_id)
+                .join(Permission, Permission.id == RolePermission.permission_id)
+                .where(
+                    User.status == "active",
+                    PasswordAccount.password_hash.is_not(None),
+                    LoginCredential.disabled_at.is_(None),
+                    RoleBinding.scope_type == "global",
+                    RoleBinding.scope_id == "*",
+                    Permission.name == "identity.manage",
+                    identities == 1,
+                )
+                .limit(1)
+            )
+            is not None
         )
 
     def in_namespace(self, user_id: UUID, namespace: IdentityNamespace) -> bool:

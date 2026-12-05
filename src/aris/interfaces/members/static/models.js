@@ -6,6 +6,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   let connections = [], editId = null, editVersion = 0, proposed = null, saving = false;
   let pendingAsk = null, branchDraft = null, endingDraft = null;
   let searchQuery = '', purposeQuery = '', conversationCursor = null, renameDraft = null;
+  let explanationTurns = null;
+  let sourceRestricted = false;
+  const explanationPairs={'vega,nova':['vega','nova'],'lyra,nova':['lyra','nova'],'vega,lyra':['vega','lyra']};
+  const roleLabels={vega:'Vega',lyra:'Lyra',nova:'Nova'};
+  const roleDescriptions={vega:'解释当前硬件状态',lyra:'解释本人已记录用量及覆盖情况',nova:'解释本人预约和额度'};
   let recent = [];
   let conversation = null, conversations = [], turns = [], olderTurn = null, moreChats = false, canContinue = true;
   const active = value => value && ['pending', 'running'].includes(value.state);
@@ -15,7 +20,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   const conversationUsage = window.ARISConversationUsage({$,call,session});
   const chatgpt = window.ARISChatGPT({ $, call, session, reload: () => open() });
   const current = epoch => epoch === session().epoch && Boolean(session().session);
+  const catalog = window.ARISModelCatalog({$,call,session,editor:()=>({connection:connections.find(item=>item.id===editId),id:editId,version:editVersion,blocked:busy || saving || held()})});
   const dailyErrors={MODEL_DAILY_TOKEN_LIMIT:'工作区今日 Token 已达到阈值，请下一自然日再试或联系管理员。',MODEL_DAILY_COST_LIMIT:'工作区今日估算费用已达到阈值，请下一自然日再试或联系管理员。',MODEL_DAILY_USAGE_UNVERIFIED:'今日部分 Token 用量缺报，暂时无法核对预算，请联系管理员。',MODEL_DAILY_COST_UNVERIFIED:'今日部分费用未知，暂时无法核对预算，请联系管理员。'};
+  const explanationErrors={MODEL_DIALOGUE_TOKEN_LIMIT:'本次说明已达到 Token 阈值，未继续下一步。',MODEL_DIALOGUE_USAGE_UNVERIFIED:'此前调用未返回完整 Token 用量，无法按所选阈值继续下一步。',MODEL_DIALOGUE_COST_LIMIT:'本次说明已达到估算费用阈值，未继续下一步。',MODEL_DIALOGUE_COST_UNVERIFIED:'此前调用的费用未知，无法按所选费用阈值继续下一步。',MODEL_STEP_LIMIT:'本次说明已达到执行次数或时间上限。',TOOL_BUDGET_EXHAUSTED:'本次说明已达到共用的查询次数上限。',timeout:'本次说明等待超时。',process_restarted:'服务重启后已停止本次说明，没有重新发送模型调用。'};
   const element = (tag, text, css) => {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -35,11 +42,16 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     return Boolean($('models-model-change-confirm').checked && target && saved && target.enabled && (target.owned || target.shared) && saved.id === target.id && saved.version === target.version);
   }
   function controls() {
+    catalog.controls();
     dailyBudget.controls();
     $('models-send').disabled = busy || active(run) || !canContinue || !connections.some(item => item.enabled) || !modelChangeConfirmed();
     $('models-connection').disabled = busy || active(run) || Boolean(conversation) || Boolean(branchDraft && !branchDraft.changeModel) || Boolean(branchDraft?.changeModel && pendingAsk);
     $('models-model-change-confirm').disabled = busy || active(run) || Boolean(pendingAsk);
     $('models-purpose').disabled = busy || active(run) || Boolean(conversation || branchDraft);
+    $('models-explanation-field').hidden = $('models-purpose').value !== 'resources' || Boolean(branchDraft);
+    $('models-explanation').disabled = busy || active(run) || Boolean(conversation || branchDraft);
+    $('models-explanation-pair-field').hidden = !$('models-explanation').checked;
+    $('models-explanation-pair').disabled = busy || active(run) || Boolean(conversation || branchDraft) || !$('models-explanation').checked;
     $('models-question').disabled = busy || active(run) || !canContinue || Boolean(branchDraft?.changeModel && pendingAsk);
     for (const id of ['models-conversation', 'models-new-chat', 'models-more-chats', 'models-older-turns']) $(id).disabled = busy || active(run);
     for (const id of ['models-search', 'models-history-purpose', 'models-search-submit', 'models-search-clear', 'models-title-input', 'models-rename-save', 'models-rename-cancel']) $(id).disabled = busy || active(run);
@@ -48,6 +60,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-end').disabled = busy || active(run) || held();
     $('models-dialogue-settings').hidden = Boolean(conversation);
     for (const id of ['models-max-turns', 'models-max-tokens', 'models-max-cost', 'models-accept-until', 'models-end-confirm', 'models-end-cancel']) $(id).disabled = busy || active(run) || Boolean(branchDraft?.changeModel && pendingAsk);
+    if ($('models-explanation').checked) $('models-max-turns').disabled = true;
     document.querySelectorAll('[data-model-proposal], [data-model-fork], [data-model-switch]').forEach(node => node.disabled = busy || active(run) || held());
     document.querySelectorAll('[data-model-retry]').forEach(node => node.disabled = busy || active(run) || held() || !canContinue || Boolean(pendingAsk));
     document.querySelectorAll('[data-model-recover]').forEach(node => node.disabled = busy || active(run) || held() || Boolean(pendingAsk));
@@ -60,12 +73,13 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function clearTimer() { clearTimeout(timer); timer = null; }
   function clear() {
+    catalog.clear();
     usage.clear();
     dailyBudget.clear();
     conversationUsage.clear();
     version++; visible = false; busy = saving = false; run = null; connections = [];
     editId = null; proposed = null; pendingAsk = null; branchDraft = null; recent = []; clearTimer(); chatgpt.clear();
-    conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
+    sourceRestricted=false; conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
     searchQuery = ''; purposeQuery = ''; conversationCursor = null; $('models-search').value = ''; $('models-history-purpose').value = ''; closeRename(); closeEnding(); resetLimits();
     $('models-purpose').value = 'resources';
     renderConversationList(); renderThread();
@@ -78,6 +92,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-usage').replaceChildren(); $('models-usage-rows').replaceChildren(); $('models-usage-breakdown').hidden = true; $('models-confirm').close(); message(''); controls();
   }
   function configureConnection(value = null) {
+    catalog.clear();
     editId = value?.id || crypto.randomUUID(); editVersion = value?.version || 0;
     $('models-label').value = value?.label || '';
     $('models-protocol').value = value?.configuration?.protocol || 'chat_completions';
@@ -94,6 +109,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-input-price').value = value?.pricing?.input_usd_per_million ?? '';
     $('models-output-price').value = value?.pricing?.output_usd_per_million ?? '';
     pricingControls();
+    catalog.controls();
   }
   function pricingControls() {
     for (const id of ['models-input-price','models-output-price']) $(id).disabled = !$('models-pricing-enabled').checked || saving;
@@ -108,6 +124,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-connection').value = usable.some(item => item.id === previous) ? previous : branchDraft?.changeModel ? '' : usable[0]?.id || '';
   }
   function renderConnections(value) {
+    catalog.clear();
     connections = value.connections;
     $('models-fixed-links').hidden = connections.some(item => item.enabled);
     chatgpt.render(value.chatgpt, connections);
@@ -144,11 +161,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     endingDraft = null; $('models-end-dialog').close(); $('models-end-status').textContent = '';
   }
   function resetLimits() {
+    explanationTurns = null; $('models-explanation').checked = false; $('models-explanation-pair').value = 'vega,nova';
     $('models-model-change-confirm').checked = false;
     $('models-max-turns').value = ''; $('models-max-tokens').value = ''; $('models-max-cost').value = ''; $('models-accept-until').value = ''; $('models-dialogue-settings').open = false;
   }
   function requestedLimits() {
-    const count = $('models-max-turns').value, until = $('models-accept-until').value, tokens = Number($('models-max-tokens').value || 0);
+    const count = $('models-explanation').checked ? '1' : $('models-max-turns').value, until = $('models-accept-until').value, tokens = Number($('models-max-tokens').value || 0);
     if (!Number.isInteger(tokens) || tokens < 0 || tokens > 1000000000000) throw Error('累计 Token 阈值须为 0 至 1,000,000,000,000 的整数；0 表示不限。');
     const cost = $('models-max-cost').value.trim() || '0';
     if (!/^\d{1,7}(?:\.\d{1,6})?$/.test(cost) || Number(cost) > 1000000) throw Error('费用阈值须为 0 至 1,000,000 USD，最多六位小数；0 表示不限。');
@@ -170,7 +188,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const epoch = session().epoch, id = conversation.id;
     const value = await call({action:'conversation',conversation_id:id});
     if (!current(epoch) || conversation?.id !== id) return;
-    conversation = value.conversation; canContinue = value.can_continue; keepConversation(conversation);
+    conversation = value.conversation; sourceRestricted=value.source_access==='restricted'; canContinue = value.can_continue; keepConversation(conversation);
+    if(sourceRestricted){turns=value.runs;run=turns.at(-1) || null;}
     renderConversationList(); renderThread(); controls();
     await conversationUsage.refreshVisible();
   }
@@ -197,11 +216,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function newChat() {
     if (busy || active(run)) return;
     closeRename(); closeEnding(); resetLimits();
-    clearTimer(); conversation = null; turns = []; olderTurn = null; canContinue = true; run = null; pendingAsk = null; branchDraft = null; renderModelChoices();
+    clearTimer(); sourceRestricted=false; conversation = null; turns = []; olderTurn = null; canContinue = true; run = null; pendingAsk = null; branchDraft = null; renderModelChoices();
     $('models-question').value = ''; $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     renderConversationList(); renderThread(); message(''); controls();
   }
   function forkFrom(item, changeModel = false) {
+    if(item.source_access==='restricted')return;
     if (busy || active(run) || held()) return;
     if (changeModel && $('models-question').value.trim()) { message('请先发送或清空输入框中的问题，再选择换模型继续。', true); return; }
     if (!changeModel && !connections.some(value => value.id === item.connection_id && value.enabled)) {
@@ -264,9 +284,13 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
     $('models-model-change-target').textContent = branchDraft?.changeModel ? (selectedModel ? '所选模型：'+selectedModel.label+' · '+selectedModel.model+'。' : '请先选择要使用的模型。')+(branchDraft.recover_run_id ? '只带入失败前已完成的问答文字和本次问题；原失败记录及用量保留。' : '只带入选定回答及之前的问答文字；原对话和之后的内容保持。') : '';
     const general = $('models-purpose').value === 'chat';
+    const explanation = turns.some(item => item.role_dialogue) || (!conversation && !branchDraft && $('models-explanation').checked);
+    if (conversation) { $('models-explanation').checked = explanation; const saved=turns.find(item=>item.role_dialogue)?.role_dialogue.settings.roles || ['vega','nova'];$('models-explanation-pair').value=saved.join(','); }
+    const explanationRoles=explanationPairs[$('models-explanation-pair').value || 'vega,nova'] || ['vega','nova'];
     const focused = {vega:'GPU 状态（Vega）· 仅查询硬件状态，不查询用量或预约。',lyra:'本人用量（Lyra）· 仅查询本人已记录用量。',nova:'预约与提醒（Nova）· 查询本人记录并准备操作建议，保存仍需你确认。'}[$('models-purpose').value];
     const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。',token_limit:'已达到本对话的累计 Token 阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',usage_unverified:'此前调用未返回完整 Token 用量，无法按所选阈值继续本对话。已知用量与历史保留，可以新建对话。',cost_limit:'已达到本对话的已记录费用阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',cost_unverified:'此前调用的费用未知，无法按所选费用阈值继续本对话。已知用量与历史保留，可以新建对话。'}[conversation?.ending?.reason];
-    $('models-conversation-note').textContent = endText || (branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，'+(branchDraft.changeModel ? '保持原用途，使用你选择的模型。' : '保留原模型和用途。') : !canContinue ? '此对话无法继续，请开始新对话。' : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
+    $('models-conversation-note').textContent = (sourceRestricted ? '此对话含节点统计，当前权限不足；请新建对话继续。' : endText) || (branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，'+(branchDraft.changeModel ? '保持原用途，使用你选择的模型。' : '保留原模型和用途。') : !canContinue ? '此对话无法继续，请开始新对话。' : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
+    if (explanation) $('models-conversation-note').textContent = explanationRoles.map(role=>roleLabels[role]+' '+roleDescriptions[role]).join('，再由 ')+'。共用最多 6 次模型调用、8 次工具读取和 3 分钟；两个角色分别查询当前事实，不准备预约变更。'+(conversation ? '本次只受理一个问题；结束后可新建对话，已完成步骤保留。' : '发送后开始两步说明。');
     const limits = conversation?.limits;
     $('models-dialogue-note').hidden = !limits;
     $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(Number(limits.max_cost_usd || 0) ? ' · 已记录费用阈值 '+limits.max_cost_usd+' USD' : '')+(limits.accept_until ? ' · 提问截止 '+sourceTime(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
@@ -275,10 +299,34 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       node.append(element('h3', '你'), element('div', item.prompt, 'model-prompt'));
       node.append(element('h3', 'Aris'));
       const answer = element('div', undefined, 'model-answer-text');
-      if (item.answer_html !== undefined) answer.innerHTML = item.answer_html;
+      if (item.source_access === 'restricted') answer.textContent='当前权限已变更，无法查看这条节点统计回答。请新建对话继续。';
+      else if (item.answer_html !== undefined) answer.innerHTML = item.answer_html;
       else answer.textContent = item.answer;
-      if (!item.answer) answer.textContent = active(item) ? '正在思考…' : dailyErrors[item.error_code] || (item.state === 'cancelled' ? '已停止回答。' : '这次回答未完成。可继续提问。');
+      if (!item.answer && item.source_access!=='restricted') answer.textContent = active(item) ? '正在思考…' : dailyErrors[item.error_code] || (item.state === 'cancelled' ? '已停止回答。' : '这次回答未完成。可继续提问。');
+      if (item.role_dialogue && !item.answer && !active(item)) answer.textContent = dailyErrors[item.error_code] || (item.state === 'cancelled' ? '本次说明已停止。' : explanationErrors[item.error_code] || '本次联合说明未完成。');
       node.append(answer);
+      if (item.role_dialogue && item.source_access!=='restricted') {
+        const done = item.role_dialogue.responses.length;
+        const roles=item.role_dialogue.settings.roles || ['vega','nova'];
+        node.append(element('p','联合说明 · '+roles.map(role=>roleLabels[role]).join(' → ')+' · 已完成 '+done+' / 2 个角色'+(active(item) ? ' · 正在处理 '+(roleLabels[roles[done]] || '') : done === 2 && item.state === 'completed' ? ' · 已完成' : ' · 已停止，已完成步骤保留'),'muted small'));
+        if (!item.answer) for (const step of item.role_explanations || []) {
+          node.append(element('h3',roleLabels[step.role]));
+          const partial=element('div',undefined,'model-answer-text');partial.innerHTML=step.answer_html;node.append(partial);
+        }
+        if(item.role_usage?.length){
+          const details=element('details',undefined,'model-sources'),wrap=element('div',undefined,'model-usage-table'),table=element('table'),head=element('tr');
+          details.append(element('summary','角色调用用量'));
+          for(const title of ['角色','调用','状态','已知输入 Token','已知输出 Token','已记录估算费用'])head.append(element('th',title));table.append(head);
+          for(const value of item.role_usage.slice(0,2)){
+            const row=element('tr'),totals=value.totals || {},started=Number(totals.attempts || 0)>0;
+            const tokens=(known,missing)=>Number(known || 0).toLocaleString('zh-CN')+(missing?' · '+missing+' 次缺报':'');
+            const status=!started?'未调用':value.in_progress?(active(item)?'执行中 · ':'结果未确认 · ')+value.in_progress+' 次':('已记录 · '+(totals.completed || 0)+' 成功'+(totals.failed?' / '+totals.failed+' 失败':'')+(totals.interrupted?' / '+totals.interrupted+' 中断':''));
+            const cost=!started?'—':String(totals.known_cost_usd || '0')+' USD'+(totals.missing_cost_reports?' · 总费用未知':'');
+            for(const text of [roleLabels[value.role] || value.role,String(totals.attempts || 0),status,started?tokens(totals.known_input_tokens,totals.missing_input_reports):'—',started?tokens(totals.known_output_tokens,totals.missing_output_reports):'—',cost])row.append(element('td',text));table.append(row);
+          }
+          wrap.append(table);details.append(wrap,element('p','两个角色共享本次说明的原预算；缺报和未定价部分保持未知。','muted small'));node.append(details);
+        }
+      }
       appendSources(node, item);
       appendSuggestions(node, item);
       if (canContinue && conversation?.id === item.conversation_id && conversation?.version === item.turn_index && run?.id === item.id && !item.answer && ['failed','interrupted'].includes(item.state)) {
@@ -286,12 +334,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         retry.type = 'button'; retry.dataset.modelRetry = item.id;
         retry.addEventListener('click', () => retryQuestion(item, epoch)); node.append(retry);
       }
-      if (conversation?.id === item.conversation_id && conversation?.version === item.turn_index && run?.id === item.id && !item.answer && ['failed','interrupted'].includes(item.state) && (item.parent?.depth || 0) < 8) {
+      if (!item.role_dialogue && conversation?.id === item.conversation_id && conversation?.version === item.turn_index && run?.id === item.id && !item.answer && ['failed','interrupted'].includes(item.state) && (item.parent?.depth || 0) < 8) {
         const recover = element('button','换模型重新提问','quiet'), epoch = session().epoch;
         recover.type = 'button'; recover.dataset.modelRecover = item.id;
         recover.addEventListener('click', () => recoverQuestion(item, epoch)); node.append(recover);
       }
-      if (item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
+      if (item.source_access !== 'restricted' && !item.role_dialogue && item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
         const branchEpoch = session().epoch;
         const fork = element('button','从这里新建对话','quiet'); fork.type = 'button'; fork.dataset.modelFork = item.id;
         fork.addEventListener('click', () => { if (current(branchEpoch) && conversation?.id === item.conversation_id) forkFrom(item); }); node.append(fork);
@@ -302,17 +350,17 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       return node;
     }));
   }
-  const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览','nova.reminders.mine':'Nova · 本人提醒','nova.reminders.create_preview':'Nova · 新建提醒预览','nova.reminders.cancel_preview':'Nova · 取消提醒预览'};
+  const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','lyra.reports.daily.mine':'Lyra · 本人已保存日报','lyra.reports.daily.node':'Lyra · 节点已保存日报','lyra.reports.weekly.mine':'Lyra · 本人已保存周报','lyra.reports.weekly.node':'Lyra · 节点已保存周报','lyra.reports.weekly.combined.node':'Lyra · 跨节点已保存周报','lyra.reports.weekly.combined.mine':'Lyra · 本人跨节点已保存周报','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览','nova.reminders.mine':'Nova · 本人提醒','nova.reminders.create_preview':'Nova · 新建提醒预览','nova.reminders.cancel_preview':'Nova · 取消提醒预览'};
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
   sourceTitles['nova.reminders.replace_preview']='Nova · 修改提醒预览';
   sourceTitles['nova.quota.mine']='Nova · 本人额度';
   function appendSources(node, item) {
-    if (item.purpose === 'chat') return;
+    if (item.purpose === 'chat' || item.source_access === 'restricted') return;
     const sources = element('details', undefined, 'model-sources');
     sources.append(element('summary', '读取来源 · ' + (item.evidence?.length || 0)));
     const plans=new Map();
     for(const source of item.evidence || [])if(source.task){const rows=plans.get(source.task.plan_id)||[];rows.push(source);plans.set(source.task.plan_id,rows);}
-    const taskStates={available:'已完成',access_denied:'无权读取',unavailable:'暂不可用',not_enabled:'未开放',deadline:'已超时',budget:'达到预算',dependency:'依赖未完成，已跳过',input_unavailable:'所需参数不可用，已跳过',cancelled:'已取消'};
+    const taskStates={available:'已完成',access_denied:'无权读取',unavailable:'暂不可用',not_enabled:'未开放',deadline:'已超时',budget:'达到预算',dependency:'条件未满足，已跳过',input_unavailable:'所需参数不可用，已跳过',cancelled:'已取消'};
     for(const rows of plans.values()){
       const section=element('section'),list=element('ol');section.append(element('h4','组合查询 · '+rows.length+' 步'));
       const workflow=rows[0].task.workflow;
@@ -320,6 +368,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       for(const source of rows){
         const parents=source.task.depends_on.map(id=>rows.findIndex(row=>row.task.task_id===id)+1).filter(value=>value>0);
         const item=element('li',(sourceTitles[source.tool]||'已授权查询')+' · '+(taskStates[source.task.state]||'状态未知')+(parents.length?' · 依赖第 '+parents.join('、')+' 步':''));
+        if(source.task.run_when==='any_unavailable')item.append(element('p','备用查询：仅在依赖的查询暂不可用时执行。','muted small'));
         for(const [name,reference] of Object.entries(source.task.references || {})){
           const index=rows.findIndex(row=>row.task.task_id===reference.task_id)+1;
           if(index>0 && Array.isArray(reference.path))item.append(element('p',name+' 参数来自第 '+index+' 步：'+reference.path.map(part=>typeof part==='number'?'['+part+']':part).join(' → '),'muted small'));
@@ -337,6 +386,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       sources.append(entry);
     }
     node.append(sources);
+  }
+  function appendReportOwners(node,report,hours) {
+    const users=element('table'),head=element('tr');
+    for(const title of ['用户','已记录用量','核实短空档','会话占用'])head.append(element('th',title));users.append(head);
+    for(const user of (report.users || []).slice(0,128)){const row=element('tr');for(const value of [user.display_name || 'Unknown',hours(user.recorded_microseconds),hours(user.retained_gap_microseconds),hours(user.session_microseconds)])row.append(element('td',value));users.append(row);}
+    node.append(users,element('p','用户显示名为读取时的标签。','muted small'));
   }
   function renderCapturedFact(node, source) {
     const facts = source.facts;
@@ -394,6 +449,47 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } else if (source.tool === 'lyra.usage.mine') {
       node.append(element('p', facts.node_id + ' · ' + (facts.period === 'today' ? '今天' : '本周') + ' · 已记录 ' + (facts.recorded_microseconds/3600000000).toFixed(3) + ' GPU 小时'));
       node.append(element('p','这是已记录部分，不代表完整用量或当前预约资格。','muted small'));
+    } else if (['lyra.reports.daily.mine','lyra.reports.daily.node'].includes(source.tool)) {
+      const nodeReport=source.tool==='lyra.reports.daily.node',report=facts.report,hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
+      node.append(element('p',facts.node_id+' · '+facts.day+' · '+(nodeReport?'节点':'本人')+'已保存日报'+(facts.timezone?' · '+facts.timezone:'')));
+      if(facts.state!=='saved' || !report){node.append(element('p','该日没有已保存的'+(nodeReport?'节点':'本人')+'日汇总；这不表示用量为零。','muted small'));return;}
+      node.append(element('p','已记录 '+hours(report.recorded_microseconds)+' · 核实短空档 '+hours(report.retained_gap_microseconds)+' · 会话占用 '+hours(report.session_microseconds)));
+      node.append(element('p',({complete:'完整覆盖',partial:'部分覆盖',unknown:'覆盖未知'}[report.coverage] || '覆盖未知')+' · 完整用量 '+hours(report.total_usage_microseconds),'muted small'));
+      const dayTime=value=>new Intl.DateTimeFormat('zh-CN',{timeZone:facts.timezone,dateStyle:'short',timeStyle:'medium',hour12:false}).format(new Date(value));
+      node.append(element('p','日界 '+dayTime(report.start_at)+' – '+dayTime(report.end_at)+' · '+facts.timezone,'muted small'));
+      node.append(element('p',(facts.source==='saved_weekly_report'?(facts.version?.source==='published'?'已发布周报修订中的日汇总':'原保存周报中的日汇总'):'周报生成前的已保存日汇总')+'；这是保存的统计，不代表当前预约资格。','muted small'));
+      if(nodeReport)appendReportOwners(node,report,hours);
+    } else if (source.tool === 'lyra.reports.weekly.combined.mine') {
+      const hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
+      node.append(element('p',(facts.node_ids || []).join(' + ')+' · '+facts.week+' 当周 · 本人跨节点已保存周报'));
+      if(facts.state==='not_saved'){node.append(element('p','所选节点该周没有适用的本人保存周报；这不表示用量为零。','muted small'));return;}
+      node.append(element('p',(facts.state==='partially_saved'?'本人已保存部分合计 ':'本人已记录合计 ')+hours(facts.recorded_microseconds)+' · 完整用量 '+hours(facts.total_usage_microseconds)));
+      node.append(element('p',(facts.gap_scope==='saved_subset'?'核实短空档（部分节点） ':'核实短空档 ')+hours(facts.retained_gap_microseconds)+' · 会话占用 '+hours(facts.session_microseconds)));
+      const table=element('table'),head=element('tr');for(const title of ['节点','覆盖','本人已记录用量','会话占用'])head.append(element('th',title));table.append(head);
+      for(const item of (facts.nodes || []).slice(0,8)){const report=item.report,row=element('tr');for(const value of [item.node_id,report?({complete:'完整覆盖',partial:'部分覆盖',unknown:'覆盖未知'}[report.coverage] || '未知'):'未保存',hours(report?.recorded_microseconds),hours(report?.session_microseconds)])row.append(element('td',value));table.append(row);}node.append(table);
+      const details=element('details'),title=element('summary','各节点保存版本');details.append(title);
+      for(const item of (facts.nodes || []).slice(0,8))if(item.report)details.append(element('p',item.node_id+' · '+(item.report.version?.source==='published'?'已发布修订':'原始保存版本')+' · 保存于 '+sourceTime(item.report.saved_at),'muted small'));
+      node.append(details,element('p',(facts.timezone || '')+' · 仅本人已保存部分，缺报不计作零，不代表完整实际用量或当前预约资格。','muted small'));
+    } else if (source.tool === 'lyra.reports.weekly.combined.node') {
+      const report=facts.report,hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
+      node.append(element('p',(facts.node_ids || []).join(' + ')+' · '+facts.week+' 当周 · 跨节点已保存周报'));
+      if(facts.state==='not_saved' || !report){node.append(element('p','所选节点该周还没有已保存的周报；这不表示用量为零。','muted small'));return;}
+      node.append(element('p',(facts.state==='partially_saved'?'已保存部分合计 ':'已记录合计 ')+hours(report.verified_usage_microseconds)+' · 完整用量 '+hours(report.total_usage_microseconds)));
+      node.append(element('p',(facts.gap_scope==='saved_subset'?'核实短空档（部分节点） ':'核实短空档 ')+hours(report.verified_retained_gap_microseconds)+' · 会话占用 '+hours(facts.session_microseconds)));
+      node.append(element('p',({complete:'完整覆盖',partial:'部分覆盖',unknown:'覆盖未知'}[report.coverage] || '覆盖未知')+' · '+report.timezone+'；缺报节点不计作零，部分覆盖不代表完整实际用量。','muted small'));
+      const table=element('table'),head=element('tr');for(const title of ['节点','覆盖','已记录用量','核实短空档'])head.append(element('th',title));table.append(head);
+      for(const item of (report.nodes || []).slice(0,8)){const row=element('tr');for(const value of [item.node_id,({complete:'完整覆盖',partial:'部分覆盖',unknown:'覆盖未知',missing:'未保存'}[item.coverage] || '未知'),hours(item.verified_usage_microseconds),hours(item.verified_retained_gap_microseconds)])row.append(element('td',value));table.append(row);}node.append(table);
+      node.append(element('p','来源保留读取时各节点的保存版本，不代表当前用量或预约资格。','muted small'));
+    } else if (['lyra.reports.weekly.mine','lyra.reports.weekly.node'].includes(source.tool)) {
+      const report=facts.report, nodeReport=source.tool==='lyra.reports.weekly.node', hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
+      node.append(element('p',facts.node_id+' · '+facts.week+' 当周 · '+(nodeReport?'节点':'本人')+'已保存周报'));
+      if(facts.state!=='saved' || !report){node.append(element('p','该周没有已保存的'+(nodeReport?'节点':'本人')+'周报；这不表示用量为零。','muted small'));return;}
+      node.append(element('p','已记录 '+hours(report.recorded_microseconds)+' · 核实短空档 '+hours(report.retained_gap_microseconds)+' · 会话占用 '+hours(report.session_microseconds)));
+      node.append(element('p',({complete:'完整覆盖',partial:'部分覆盖',unknown:'覆盖未知'}[report.coverage] || '覆盖未知')+' · 完整用量 '+hours(report.total_usage_microseconds)+' · '+report.timezone,'muted small'));
+      const table=element('table'),head=element('tr');for(const title of ['日期','已记录用量','会话占用'])head.append(element('th',title));table.append(head);
+      for(const day of (report.days || []).slice(0,7)){const row=element('tr');for(const value of [day.day,day.available?hours(day.recorded_microseconds):'未保存',day.available?hours(day.session_microseconds):'未知'])row.append(element('td',value));table.append(row);}
+      node.append(table,element('p','保存于 '+sourceTime(report.saved_at)+' · '+(report.version?.source==='published'?'已发布修订':'原始保存版本')+'；这是保存的统计，不代表当前预约资格。','muted small'));
+      if(nodeReport)appendReportOwners(node,report,hours);
     } else if (source.tool === 'nova.reservations.mine') {
       const labels = new Map((facts.labels || []).map(label => [label.gpu_uuid,label])), list = element('ul');
       for (const row of facts.page.reservations.slice(0,10)) {
@@ -414,6 +510,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } else node.append(element('p','已读取当时的预约查询结果。实际预约仍需在确认界面核对。','muted small'));
   }
   function appendSuggestions(node, item) {
+    if(item.source_access==='restricted')return;
     for(const suggestion of item.reminder_suggestions || []) {
       if(Date.now()>=new Date(suggestion.expires_at).getTime()){node.append(element('p','该提醒建议已过期，可以重新询问。','muted small'));continue;}
       const repeat=item.evidence?.find(source=>source.id===suggestion.evidence_id)?.facts?.reminder?.repeat;
@@ -453,6 +550,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function acceptTurn(value) {
     run = value; branchDraft = null;
+    sourceRestricted=value.source_access==='restricted';
+    if(sourceRestricted){turns=[];canContinue=false;}
     if (!value.conversation_id) return;
     conversation = conversation?.id === value.conversation_id ? {...conversation, version:Math.max(conversation.version,value.turn_index)} : {id:value.conversation_id,connection_id:value.connection_id,title:[...value.prompt].slice(0,96).join(''),version:value.turn_index,updated_at:value.created_at};
     turns = [...turns.filter(item => item.id !== value.id), value].sort((a,b) => a.turn_index-b.turn_index);
@@ -465,9 +564,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const epoch = session().epoch;
     const value = await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})});
     if (!current(epoch)) return;
-    conversation = value.conversation; branchDraft = null; canContinue = value.can_continue;
+    conversation = value.conversation; branchDraft = null; sourceRestricted=value.source_access==='restricted'; canContinue = value.can_continue;
     $('models-purpose').value = value.purpose;
-    turns = older ? [...value.runs, ...turns] : value.runs;
+    turns = older && !sourceRestricted ? [...value.runs, ...turns] : value.runs;
     olderTurn = value.before_turn; run = turns.at(-1) || null; pendingAsk = null;
     $('models-question').value = ''; $('models-connection').value = conversation.connection_id;
     $('models-answer').hidden = true; renderConversationList(); renderThread();
@@ -566,11 +665,15 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (!prompt || !id) return;
     closeRename();
     const purpose = $('models-purpose').value;
+    const explanation = !conversation && !branchDraft && purpose === 'resources' && $('models-explanation').checked;
+    const pair=$('models-explanation-pair').value || 'vega,nova';
+    if(explanation && !Object.hasOwn(explanationPairs,pair)){message('请选择一种参与角色组合。',true);return;}
+    const roleSettings=explanation ? (pair==='vega,nova'?{}:{roles:explanationPairs[pair]}) : null;
     let limits;
     try { limits = conversation ? null : branchDraft?.changeModel && pendingAsk ? pendingAsk.dialogue_limits || null : requestedLimits(); }
     catch(error) { message(error.message,true); return; }
     const source = !branchDraft ? {} : {...(branchDraft.recover_run_id ? {recover_run_id:branchDraft.recover_run_id} : {parent_conversation_id:branchDraft.conversation_id,parent_turn:branchDraft.turn}),...(branchDraft.changeModel ? {confirm_model_change:true,expected_connection_version:branchDraft.confirmedTarget.version} : {})};
-    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose || JSON.stringify(pendingAsk.dialogue_limits || null) !== JSON.stringify(limits)) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {...(limits ? {dialogue_limits:limits} : {}),...source}) };
+    if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose || JSON.stringify(pendingAsk.role_dialogue || null) !== JSON.stringify(roleSettings) || JSON.stringify(pendingAsk.dialogue_limits || null) !== JSON.stringify(limits)) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(explanation ? {role_dialogue:roleSettings} : {}), ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {...(limits ? {dialogue_limits:limits} : {}),...source}) };
     busy = true; controls(); message('正在思考…', false, true);
     $('models-answer').hidden = true;
     try {
@@ -651,7 +754,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
     controls();
   });
-  $('models-purpose').addEventListener('change', () => { pendingAsk = null; renderThread(); });
+  $('models-purpose').addEventListener('change', () => { if ($('models-purpose').value !== 'resources' && $('models-explanation').checked) { $('models-explanation').checked=false; $('models-max-turns').value=explanationTurns ?? ''; explanationTurns=null; } pendingAsk = null; renderThread(); controls(); });
+  $('models-explanation').addEventListener('change', () => { if (busy || active(run) || conversation || branchDraft) return; if ($('models-explanation').checked) { explanationTurns=$('models-max-turns').value; $('models-max-turns').value='1'; } else { $('models-max-turns').value=explanationTurns ?? ''; explanationTurns=null; } pendingAsk=null; renderThread(); controls(); });
+  $('models-explanation-pair').addEventListener('change', () => { if (busy || active(run) || conversation || branchDraft) return; pendingAsk=null;renderThread();controls(); });
   $('models-conversation').addEventListener('change', () => chooseConversation($('models-conversation').value));
   $('models-older-turns').addEventListener('click', () => chooseConversation(conversation.id, true));
   $('models-more-chats').addEventListener('click', async () => {

@@ -24,7 +24,28 @@ from aris.interfaces.reservations.schemas import (
     LabeledReservationChangePreview,
 )
 from aris.interfaces.reservations.service import PersonalReservationQueries
+from aris.interfaces.usage.combined_weekly import (
+    CombinedWeeklyQueries,
+    CombinedWeeklyQuery,
+    CombinedWeeklySummary,
+)
+from aris.interfaces.usage.node_daily import NodeDailyQueries, NodeDailySummary
+from aris.interfaces.usage.node_weekly import NodeWeeklyQueries, NodeWeeklySummary
 from aris.interfaces.usage.personal import PersonalUsageQueries, PersonalUsageSummary, ReportPeriod
+from aris.interfaces.usage.personal_combined_weekly import (
+    PersonalCombinedWeeklyQueries,
+    PersonalCombinedWeeklySummary,
+)
+from aris.interfaces.usage.personal_daily import (
+    PersonalDailyQueries,
+    PersonalDailyQuery,
+    PersonalDailySummary,
+)
+from aris.interfaces.usage.personal_weekly import (
+    PersonalWeeklyQueries,
+    PersonalWeeklyQuery,
+    PersonalWeeklySummary,
+)
 from aris.modules.nova.availability_schemas import AvailabilityQuery, AvailabilityResult
 from aris.modules.nova.booking_preview_schemas import PreviewReservationExtension
 from aris.modules.nova.own_policy_usage import OwnPolicyUsage, OwnPolicyUsageService
@@ -71,6 +92,30 @@ class UsageIntent(MineUsageInput):
     intent: Literal["personal_usage"]
 
 
+class PersonalWeeklyIntent(PersonalWeeklyQuery):
+    intent: Literal["personal_weekly_report"]
+
+
+class PersonalDailyIntent(PersonalDailyQuery):
+    intent: Literal["personal_daily_report"]
+
+
+class NodeWeeklyIntent(PersonalWeeklyQuery):
+    intent: Literal["node_weekly_report"]
+
+
+class NodeDailyIntent(PersonalDailyQuery):
+    intent: Literal["node_daily_report"]
+
+
+class CombinedWeeklyIntent(CombinedWeeklyQuery):
+    intent: Literal["combined_weekly_report"]
+
+
+class PersonalCombinedWeeklyIntent(CombinedWeeklyQuery):
+    intent: Literal["personal_combined_weekly_report"]
+
+
 class ReservationsIntent(MineQuery):
     intent: Literal["personal_reservations"]
 
@@ -94,6 +139,12 @@ class WorkspaceBriefIntent(MineUsageInput):
 FunctionalReadIntent = Annotated[
     HardwareIntent
     | UsageIntent
+    | PersonalWeeklyIntent
+    | PersonalDailyIntent
+    | NodeWeeklyIntent
+    | NodeDailyIntent
+    | CombinedWeeklyIntent
+    | PersonalCombinedWeeklyIntent
     | ReservationsIntent
     | WorkspaceBriefIntent
     | ReservationChangeIntent
@@ -122,6 +173,18 @@ def dispatch_functional_read(
         tool = "vega.hardware.general"
     elif isinstance(request, UsageIntent):
         tool = "lyra.usage.mine"
+    elif isinstance(request, PersonalWeeklyIntent):
+        tool = "lyra.reports.weekly.mine"
+    elif isinstance(request, PersonalDailyIntent):
+        tool = "lyra.reports.daily.mine"
+    elif isinstance(request, NodeWeeklyIntent):
+        tool = "lyra.reports.weekly.node"
+    elif isinstance(request, NodeDailyIntent):
+        tool = "lyra.reports.daily.node"
+    elif isinstance(request, CombinedWeeklyIntent):
+        tool = "lyra.reports.weekly.combined.node"
+    elif isinstance(request, PersonalCombinedWeeklyIntent):
+        tool = "lyra.reports.weekly.combined.mine"
     elif isinstance(request, ReservationsIntent):
         tool = "nova.reservations.mine"
     elif isinstance(request, ReservationChoicesIntent):
@@ -194,12 +257,30 @@ def build_functional_reads(
     booking: bool = False,
     reminders: ReminderService | None = None,
     quota: OwnPolicyUsageService | None = None,
+    weekly_reports: PersonalWeeklyQueries | None = None,
+    daily_reports: PersonalDailyQueries | None = None,
+    node_weekly_reports: NodeWeeklyQueries | None = None,
+    node_daily_reports: NodeDailyQueries | None = None,
+    combined_weekly_reports: CombinedWeeklyQueries | None = None,
+    personal_combined_weekly_reports: PersonalCombinedWeeklyQueries | None = None,
 ) -> FunctionalReadRuntime:
     if (reservation_changes or booking) and reservations is None:
         raise ValueError("Reservation proposals require the original personal query service")
     bindings = [
         (service.namespace, service.sessions.kw.get("bind"))
-        for service in (usage, reservations, hardware, reminders, quota)
+        for service in (
+            usage,
+            reservations,
+            hardware,
+            reminders,
+            quota,
+            weekly_reports,
+            daily_reports,
+            node_weekly_reports,
+            node_daily_reports,
+            combined_weekly_reports,
+            personal_combined_weekly_reports,
+        )
         if service is not None
     ]
     if bindings and any(
@@ -208,6 +289,60 @@ def build_functional_reads(
     ):
         raise ValueError("Functional tools require one configured identity namespace and database")
     tools = []
+    if personal_combined_weekly_reports is not None:
+        tools.append(
+            bind_read_tool(
+                "lyra.reports.weekly.combined.mine",
+                CombinedWeeklyQuery,
+                PersonalCombinedWeeklySummary,
+                personal_combined_weekly_reports.mine,
+            )
+        )
+    if combined_weekly_reports is not None:
+        tools.append(
+            bind_read_tool(
+                "lyra.reports.weekly.combined.node",
+                CombinedWeeklyQuery,
+                CombinedWeeklySummary,
+                combined_weekly_reports.read,
+            )
+        )
+    if daily_reports is not None:
+        tools.append(
+            bind_read_tool(
+                "lyra.reports.daily.mine",
+                PersonalDailyQuery,
+                PersonalDailySummary,
+                daily_reports.mine,
+            )
+        )
+    if node_daily_reports is not None:
+        tools.append(
+            bind_read_tool(
+                "lyra.reports.daily.node",
+                PersonalDailyQuery,
+                NodeDailySummary,
+                node_daily_reports.read,
+            )
+        )
+    if node_weekly_reports is not None:
+        tools.append(
+            bind_read_tool(
+                "lyra.reports.weekly.node",
+                PersonalWeeklyQuery,
+                NodeWeeklySummary,
+                node_weekly_reports.read,
+            )
+        )
+    if weekly_reports is not None:
+        tools.append(
+            bind_read_tool(
+                "lyra.reports.weekly.mine",
+                PersonalWeeklyQuery,
+                PersonalWeeklySummary,
+                weekly_reports.mine,
+            )
+        )
     if quota is not None:
 
         def own_quota(actor: ExternalCommandActor, query: NodeReadInput) -> OwnPolicyUsage:

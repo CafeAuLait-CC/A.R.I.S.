@@ -23,6 +23,7 @@ from aris.plugins.handoff_schemas import (
 from aris.plugins.handoff_signer import WorkflowHandoffSigner
 from aris.plugins.host import ReadWorkflowResult, RunReadWorkflow
 from aris.plugins.registry_service import ReadWorkflowRegistry
+from aris.plugins.reminder_change_handoffs import WorkflowReminderChangeHandoffs
 
 
 class WorkflowReminderHandoffs:
@@ -41,6 +42,7 @@ class WorkflowReminderHandoffs:
         self.registry, self.reminders = registry, reminders
         self.signer = WorkflowHandoffSigner(key)
         self.clock = clock or reminders.clock
+        self.changes = WorkflowReminderChangeHandoffs(registry, reminders, key, clock=clock)
 
     def attach(
         self,
@@ -48,6 +50,7 @@ class WorkflowReminderHandoffs:
         request: RunReadWorkflow,
         result: ReadWorkflowResult,
     ) -> ReadWorkflowResult:
+        result = self.changes.attach(actor, request, result)
         tasks = tuple(
             t
             for t in result.tasks
@@ -86,10 +89,8 @@ class WorkflowReminderHandoffs:
                 )
                 self.registry.require_handoff_manifest(db, source)
                 preview = ReminderPreview.model_validate(task.fact.facts)
-                if (
-                    preview.operation != "create"
-                    or not isinstance(preview.parameters, CreateReminder)
-                    or preview.parameters.repeat is not None
+                if preview.operation != "create" or not isinstance(
+                    preview.parameters, CreateReminder
                 ):
                     continue
                 expires = min(

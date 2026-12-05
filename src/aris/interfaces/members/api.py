@@ -79,6 +79,10 @@ class PageInput(AccessContract):
     limit: int = Field(default=20, ge=1, le=50, strict=True)
 
 
+class LogoutInput(AccessContract):
+    others: bool = Field(default=False, strict=True)
+
+
 def cookie(request: Request) -> str | None:
     headers = request.headers.getlist("cookie")
     if (
@@ -254,6 +258,9 @@ def build_router(
 
     @router.get(paths.account + "/session")
     async def session(request: Request) -> JSONResponse:
+        if list(request.query_params.multi_items()) == [("view", "logins")]:
+            logins = await run_in_threadpool(surface.login.browser_logins, cookie(request))
+            return JSONResponse(logins.model_dump(mode="json"), headers=PAGE_HEADERS)
         if request.query_params:
             raise DomainError("VALIDATION_ERROR", "Unexpected session query parameters", 422)
         raw = cookie(request)
@@ -373,7 +380,14 @@ def build_router(
 
     @router.post(paths.account + "/logout")
     async def logout(request: Request) -> JSONResponse:
-        await bounded_input(request, AccessContract)
+        data = await bounded_input(request, LogoutInput)
+        if data.others:
+            count = await run_in_threadpool(
+                surface.login.logout_others, cookie(request), request_id=request.state.request_id
+            )
+            return JSONResponse(
+                {"signed_out_other_sessions": True, "revoked_count": count}, headers=PAGE_HEADERS
+            )
         await run_in_threadpool(
             surface.login.logout, cookie(request), request_id=request.state.request_id
         )

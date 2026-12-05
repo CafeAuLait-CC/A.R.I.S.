@@ -1,5 +1,6 @@
 """Read configured plan identities only; no scheduling or worker-health authority."""
 
+from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from time import monotonic
@@ -164,7 +165,17 @@ class WeeklyCoverageDate(AccessContract):
     coverage: Literal["complete", "partial", "unknown"]
 
 
+class WeeklyOwnerUsage(AccessContract):
+    owner_id: UUID
+    recorded_microseconds: int = Field(ge=0)
+    retained_gap_microseconds: int | None = Field(ge=0)
+    session_microseconds: int | None = Field(ge=0)
+
+
 class WeeklyCoverageReportView(AccessContract):
+    owner_usage: tuple[WeeklyOwnerUsage, ...] | None = Field(
+        default=None, max_length=128, exclude_if=lambda value: value is None
+    )
     sampling_coverage: NodeSamplingCoverage | None = None
     plan_id: UUID | None = None
     original: ReportVersionReference | None = None
@@ -277,7 +288,10 @@ class CoverageScheduleReader:
         node_id: str,
         mode: Literal["mine", "node"],
         version: ReportVersionRead | None = None,
+        include_owner_usage: bool = False,
     ) -> WeeklyCoverageReportView:
+        if type(include_owner_usage) is not bool or (include_owner_usage and mode != "node"):
+            raise DomainError("VALIDATION_ERROR", "Owner summaries require a node report", 422)
         result = self._published_report(session, actor, id, node_id=node_id, mode=mode)
         selected = select_report(session, result, now=self.clock(), version=version)
         report = selected.report
@@ -294,8 +308,33 @@ class CoverageScheduleReader:
             if report.session_evidence is not None
             else None
         )
+        owner_usage = None
+        if include_owner_usage:
+            recorded: dict[UUID, int] = defaultdict(int)
+            retained: dict[UUID, int] = defaultdict(int)
+            for row in durations:
+                if row.state == "recorded" and row.owner_id is not None:
+                    recorded[row.owner_id] += row.microseconds
+            if report.session_evidence is not None:
+                for gap in report.session_evidence.retained:
+                    retained[gap.owner_id] += gap.microseconds
+            owners = recorded.keys() | retained.keys()
+            if len(owners) > 128:
+                raise DomainError("USAGE_REPORT_TOO_LARGE", "Saved report has too many owners", 503)
+            owner_usage = tuple(
+                WeeklyOwnerUsage(
+                    owner_id=owner,
+                    recorded_microseconds=recorded.get(owner, 0),
+                    retained_gap_microseconds=retained.get(owner, 0) if gaps is not None else None,
+                    session_microseconds=recorded.get(owner, 0) + retained.get(owner, 0)
+                    if gaps is not None
+                    else None,
+                )
+                for owner in sorted(owners, key=str)
+            )
         self.require_report_in_transaction(session, actor, node_id, mode)
         return WeeklyCoverageReportView(
+            owner_usage=owner_usage,
             sampling_coverage=sampling_coverage(report.durations),
             plan_id=result.schedule_id,
             original=ReportVersionReference(id=result.id, fingerprint=result.fingerprint),

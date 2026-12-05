@@ -104,6 +104,16 @@ def test_manifest_is_data_only_bounded_and_rejects_ambiguous_or_identity_inputs(
         {"configuration_schema": {"type": "object"}},
         {"parameters": [{"name": "owner_id", "title": "Owner"}]},
         {"parameters": [{"name": "node_id", "title": "Node", "choices": ["a"], "default": "b"}]},
+        {
+            "parameters": [
+                {"name": "node_id", "title": "Date", "input_type": "date", "default": "2026-02-30"}
+            ]
+        },
+        {
+            "parameters": [
+                {"name": "node_id", "title": "Date", "input_type": "date", "max_length": 9}
+            ]
+        },
         {"steps": [{**original["steps"][0], "depends_on": ["usage"]}]},
         {
             "steps": [
