@@ -9,6 +9,7 @@ from aris.apps.composition.daily_coverage import verify_daily_coverage
 from aris.apps.composition.day_detail_retention import retire_verified_day_detail
 from aris.apps.composition.derived_log_retention import DerivedLogRetention
 from aris.apps.composition.enqueued_log_retention import EnqueuedLogRetention
+from aris.apps.composition.prepared_log_retention import PreparedLogRetention
 from aris.apps.composition.progress_log_retention import ProgressLogRetention
 from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
 from aris.apps.composition.verified_week_retention import (
@@ -72,6 +73,7 @@ class WeeklyRetentionWorkflow:
         normal_progress_logs_enabled: bool = False,
         trace_capsule_details_enabled: bool = False,
         pipeline_batch_rows_enabled: bool = False,
+        prepared_progress_logs_enabled: bool = False,
         derivation_progress_logs_enabled: bool = False,
         enqueued_progress_logs_enabled: bool = False,
         enqueued_progress_layout_method: StableResidencyLayoutMethod | None = None,
@@ -223,6 +225,14 @@ class WeeklyRetentionWorkflow:
         )
         self.pipeline_batches = PipelineBatchRowMaintenance(
             work.sessions, self.trace_capsules, enabled=pipeline_batch_rows_enabled
+        )
+        if prepared_progress_logs_enabled and not pipeline_batch_rows_enabled:
+            raise ValueError("Prepared progress requires actual pipeline row retirement")
+        self.prepared_logs = PreparedLogRetention(
+            work.sessions,
+            tuple(self.trace_artifacts.plans.values()),
+            enabled=prepared_progress_logs_enabled,
+            clock=schedules.clock,
         )
         if derivation_progress_logs_enabled and not (
             ledger_prefix_rows_enabled and segment_artifacts_enabled

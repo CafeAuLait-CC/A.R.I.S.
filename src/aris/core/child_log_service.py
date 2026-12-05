@@ -69,9 +69,11 @@ class ChildLogMaintenance:
         self, db: Session, scope: ProgressLogScope, *, ids: tuple[str, ...] | None = None
     ) -> tuple[tuple[ChildLogFact, ...], frozenset[str]]:
         self._policy(scope)
+        if ids is None and self.policy.anchor_type is None:
+            raise ValueError("An anchor-free policy requires explicit bounded original IDs")
         types = (
             (self.policy.anchor_type,)
-            if ids is None
+            if ids is None and self.policy.anchor_type is not None
             else (self.policy.primary_type, *self.policy.parent_types, *self.policy.exception_types)
         )
         return original_pairs(*ChildLogRepository(db).inventory(scope, types, ids))
@@ -80,6 +82,8 @@ class ChildLogMaintenance:
         self, db: Session, scope: ProgressLogScope
     ) -> tuple[ChildLogVersionRange, ...]:
         self._policy(scope)
+        if not self.policy.version_receipts:
+            raise ValueError("This policy retains only compact batch receipts")
         rows = list(
             db.scalars(
                 select(AuditEntry)
@@ -297,14 +301,32 @@ class ChildLogMaintenance:
                     "groups": len(groups),
                     "aggregate_id": scope.aggregate_id,
                     "policy_fingerprint": self.policy.fingerprint,
-                    "version_receipt": json.dumps(
-                        {"original_scope": scope.model_dump(mode="json"), "ranges": range_json},
-                        sort_keys=True,
-                        separators=(",", ":"),
+                    **(
+                        {
+                            "version_receipt": json.dumps(
+                                {
+                                    "original_scope": scope.model_dump(mode="json"),
+                                    "ranges": range_json,
+                                },
+                                sort_keys=True,
+                                separators=(",", ":"),
+                            ),
+                            "version_ranges_fingerprint": hashlib.sha256(
+                                json.dumps(
+                                    range_json, sort_keys=True, separators=(",", ":")
+                                ).encode()
+                            ).hexdigest(),
+                        }
+                        if self.policy.version_receipts
+                        else {
+                            "receipt_mode": "compact_normal_pairs",
+                            "parent_fingerprint": hashlib.sha256(
+                                ",".join(
+                                    digest(parent_targets[k]) for k in sorted(parent_targets)
+                                ).encode()
+                            ).hexdigest(),
+                        }
                     ),
-                    "version_ranges_fingerprint": hashlib.sha256(
-                        json.dumps(range_json, sort_keys=True, separators=(",", ":")).encode()
-                    ).hexdigest(),
                     "events": len(groups),
                     "audits": len(groups),
                     "outboxes": len(groups),

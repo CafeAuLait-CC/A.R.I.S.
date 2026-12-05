@@ -196,3 +196,52 @@ class PipelineRetirementRepository:
             }
             for row in rows
         )
+
+    def log_work_ids(self, plans: tuple[str, ...]) -> tuple[UUID, ...]:
+        w, p = PipelineRetirementWorkRow, WeekRetentionWorkRow
+        ids = tuple(
+            self.db.scalars(
+                select(w.work_id)
+                .join(p, p.id == w.work_id)
+                .where(p.plan_id.in_(plans))
+                .order_by(p.week, w.work_id)
+                .limit(65)
+            )
+        )
+        if len(ids) > 64:
+            raise DomainError(
+                "USAGE_SOURCE_TOO_LARGE", "Pipeline log owner inventory is bounded", 503
+            )
+        return tuple(UUID(id) for id in ids)
+
+    def log_source_ids(self, work_id: UUID) -> tuple[UUID, ...]:
+        r, s = TraceRetirementRow, UsageTraceRecordRow
+        ids = tuple(
+            self.db.scalars(
+                select(r.record_id)
+                .join(s, s.id == r.record_id)
+                .where(
+                    r.work_id == str(work_id),
+                    r.canonical_receipt.like('{"assessment_scope":"retired_trace_capsule_detail"%'),
+                )
+                .order_by(s.revision)
+                .limit(65537)
+            )
+        )
+        if len(ids) > 65536:
+            raise DomainError(
+                "USAGE_SOURCE_TOO_LARGE", "Pipeline log source inventory is bounded", 503
+            )
+        return tuple(UUID(id) for id in ids)
+
+    def log_present(self, ids: tuple[UUID, ...]) -> frozenset[UUID]:
+        if not 1 <= len(ids) <= 32:
+            raise ValueError("Pipeline log closure requires at most32 sources")
+        return frozenset(
+            UUID(id)
+            for id in self.db.scalars(
+                select(UsageRecordingPipelineBatchRow.id).where(
+                    UsageRecordingPipelineBatchRow.id.in_(tuple(str(id) for id in ids))
+                )
+            )
+        )

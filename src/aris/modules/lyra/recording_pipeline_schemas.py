@@ -46,12 +46,17 @@ class RecordingPipelineLimits(IntervalContract):
     timeout_ms: int = Field(default=30000, ge=100, le=30000, strict=True)
 
 
+def recording_pipeline_child_id(source_id: UUID, kind: str) -> UUID:
+    """The original producer identity, independent of a discarded preparation body."""
+    return uuid5(_CHILD_NAMESPACE, str(source_id) + ":" + kind)
+
+
 class RecordingPipelineRequest(IntervalContract):
     source: UsageTraceConsumeRequest
     expected_configuration_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
     def child_id(self, kind: str) -> UUID:
-        return uuid5(_CHILD_NAMESPACE, str(self.source.id) + ":" + kind)
+        return recording_pipeline_child_id(self.source.id, kind)
 
 
 class ClosedRunPreparation(IntervalContract):

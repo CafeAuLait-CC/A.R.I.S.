@@ -76,6 +76,10 @@ class WeeklyRetentionConfig(AccessContract):
         default=False, strict=True, exclude_if=lambda value: value is False
     )
 
+    prepared_progress_logs_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
+
     @model_validator(mode="after")
     def explicit_maintenance_scope(self) -> "WeeklyRetentionConfig":
         try:
@@ -114,6 +118,7 @@ class WeeklyRetentionConfig(AccessContract):
                 and not (self.ledger_prefix_rows_enabled and self.segment_artifacts_enabled)
             )
             or (self.pipeline_batch_rows_enabled and not self.trace_capsule_details_enabled)
+            or (self.prepared_progress_logs_enabled and not self.pipeline_batch_rows_enabled)
             or (
                 self.enqueued_progress_logs_enabled
                 and not (
@@ -519,6 +524,33 @@ class WeeklyRetentionRunner:
             if enqueued_logs.enabled
             else {}
         )
+        prepared_logs = self.workflow.prepared_logs
+        prepared_discovered = prepared_logs.discover()
+        prepared_rows = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            prepared_current = prepared_logs.run_once()
+            if prepared_current["state"] == "idle":
+                break
+            value = prepared_current.get("rows", 0)
+            prepared_rows += value if type(value) is int else 0
+            if prepared_current["state"] in {"waiting", "failed"}:
+                reason = prepared_current.get("reason")
+                if isinstance(reason, str):
+                    waiting.add(reason)
+                break
+        else:
+            more = True
+        prepared_stats: dict[str, JsonValue] = (
+            {
+                "retired_prepared_progress_rows": prepared_rows,
+                "discovered_prepared_log_scopes": prepared_discovered,
+                "failed_prepared_log_scopes": prepared_logs.failed_count(),
+            }
+            if prepared_logs.enabled
+            else {}
+        )
         legacy_windows = self.workflow.legacy_window_details
         legacy_window_discovered = legacy_windows.discover()
         legacy_window_retired = legacy_window_removed = legacy_window_failed = 0
@@ -551,6 +583,7 @@ class WeeklyRetentionRunner:
                 progress_logs.next_due_at(),
                 derived_logs.next_due_at(),
                 enqueued_logs.next_due_at(),
+                prepared_logs.next_due_at(),
                 acceptances.next_due_at(),
                 traces.next_due_at(),
                 segments.next_due_at(),
@@ -570,6 +603,7 @@ class WeeklyRetentionRunner:
             **progress_stats,
             **derived_stats,
             **enqueued_stats,
+            **prepared_stats,
             **entry_stats,
             **aggregate_stats,
             **capsule_stats,
@@ -620,6 +654,7 @@ class WeeklyRetentionRunner:
                 or progress_logs.failed_count()
                 or derived_logs.failed_count()
                 or enqueued_logs.failed_count()
+                or prepared_logs.failed_count()
             ),
             "next_due_at": due.isoformat() if due is not None else None,
         }, due
@@ -704,6 +739,8 @@ class WeeklyRetentionRunner:
                 or result.get("retired_pipeline_batch_rows")
                 or result.get("discovered_pipeline_batch_weeks")
                 or result.get("retired_derivation_progress_rows")
+                or result.get("retired_prepared_progress_rows")
+                or result.get("discovered_prepared_log_scopes")
                 or result.get("discovered_trace_capsule_weeks")
                 or result.get("discovered_segment_weeks")
                 or result.get("retired_legacy_window_details")
@@ -752,6 +789,7 @@ def automatic_retention_runner(
         normal_progress_logs_enabled=config.normal_progress_logs_enabled,
         trace_capsule_details_enabled=config.trace_capsule_details_enabled,
         pipeline_batch_rows_enabled=config.pipeline_batch_rows_enabled,
+        prepared_progress_logs_enabled=config.prepared_progress_logs_enabled,
         derivation_progress_logs_enabled=config.derivation_progress_logs_enabled,
         enqueued_progress_logs_enabled=config.enqueued_progress_logs_enabled,
         enqueued_progress_layout_method=config.enqueued_progress_layout_method,
@@ -901,6 +939,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.progress_logs.next_due_at(),
                     runner.workflow.derived_logs.next_due_at(),
                     runner.workflow.enqueued_logs.next_due_at(),
+                    runner.workflow.prepared_logs.next_due_at(),
                     runner.workflow.acceptance_artifacts.next_due_at(),
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),

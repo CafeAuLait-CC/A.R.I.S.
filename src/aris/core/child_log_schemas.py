@@ -14,12 +14,18 @@ class ChildLogPolicy(Contract):
     primary_type: str
     context_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     parent_types: tuple[str, ...] = Field(min_length=1, max_length=4)
-    anchor_type: str
-    exception_types: tuple[str, ...] = Field(min_length=1, max_length=4)
+    anchor_type: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    exception_types: tuple[str, ...] = Field(default=(), max_length=4)
+    version_receipts: bool = Field(default=True, strict=True, exclude_if=lambda v: v is True)
 
     @property
     def types(self) -> tuple[str, ...]:
-        return (self.primary_type, *self.parent_types, self.anchor_type, *self.exception_types)
+        return (
+            self.primary_type,
+            *self.parent_types,
+            *((self.anchor_type,) if self.anchor_type else ()),
+            *self.exception_types,
+        )
 
     @property
     def fingerprint(self) -> str:
