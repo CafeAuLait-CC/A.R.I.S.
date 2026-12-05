@@ -1,5 +1,6 @@
 """Explicit aggregate successors; never reconstruct the original detailed day."""
 
+from datetime import date
 from typing import Literal
 from uuid import UUID
 
@@ -7,6 +8,7 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from aris.modules.lyra.coverage_rollup import CoverageBucket, SavedCoverageRollup
 from aris.modules.lyra.daily_session_occupancy import DailyRetainedGapTotal
+from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
 from aris.modules.lyra.session_occupancy import SessionOccupancyRule
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
 from aris.modules.lyra.usage_intervals import IntervalContract
@@ -33,7 +35,11 @@ class DailySessionAggregate(IntervalContract):
             or len({(v.gpu_uuid, v.owner_id) for v in self.retained_totals})
             != len(self.retained_totals)
             or self.evidence_state
-            != ("partial" if self.unverified_gap_microseconds or not self.adjacent_context_loaded else "assessed")
+            != (
+                "partial"
+                if self.unverified_gap_microseconds or not self.adjacent_context_loaded
+                else "assessed"
+            )
         ):
             raise ValueError("Daily session aggregate has inconsistent scope or evidence")
         return self
@@ -96,7 +102,11 @@ DailyRollup = SavedCoverageRollup | DailyAggregateSuccessor
 
 
 def source_summary_fingerprint(value: DailyRollup) -> str:
-    return value.source_summary_fingerprint if isinstance(value, DailyAggregateSuccessor) else value.fingerprint
+    return (
+        value.source_summary_fingerprint
+        if isinstance(value, DailyAggregateSuccessor)
+        else value.fingerprint
+    )
 
 
 def aggregate_daily_rollup(value: SavedCoverageRollup) -> DailyAggregateSuccessor:
@@ -110,14 +120,23 @@ def aggregate_daily_rollup(value: SavedCoverageRollup) -> DailyAggregateSuccesso
     ):
         raise ValueError("Only an exact fixed node day can become an aggregate")
     session = value.daily_session
-    aggregate = None if session is None else DailySessionAggregate(
-        **session.model_dump(exclude={"retained_gaps"}),
-        retained_totals=session.retained_totals,
-        evidence_state="partial" if session.unverified_gap_microseconds or not session.adjacent_context_loaded else "assessed",
+    aggregate = (
+        None
+        if session is None
+        else DailySessionAggregate(
+            **session.model_dump(exclude={"retained_gaps"}),
+            retained_totals=session.retained_totals,
+            evidence_state="partial"
+            if session.unverified_gap_microseconds or not session.adjacent_context_loaded
+            else "assessed",
+        )
     )
     data = value.model_dump(exclude={"assessment_scope", "daily_session", "fingerprint"})
+    data.update(query=value.query, buckets=value.buckets)
     draft = DailyAggregateSuccessor.model_construct(
-        **data, source_summary_fingerprint=value.fingerprint, daily_session=aggregate,
+        **data,
+        source_summary_fingerprint=value.fingerprint,
+        daily_session=aggregate,
         fingerprint="0" * 64,
     )
     return DailyAggregateSuccessor.model_validate(
@@ -137,6 +156,7 @@ class DailyAggregateRetirement(IntervalContract):
     aggregate_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     original_body_bytes: int = Field(gt=0, le=262144, strict=True)
     aggregate_body_bytes: int = Field(gt=0, le=262144, strict=True)
+    eligible_at: AwareDatetime
     retired_at: AwareDatetime
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
@@ -147,7 +167,7 @@ class DailyAggregateRetirement(IntervalContract):
 
     @model_validator(mode="after")
     def exact_fingerprint(self) -> "DailyAggregateRetirement":
-        if self.fingerprint != self.content_fingerprint():
+        if self.retired_at < self.eligible_at or self.fingerprint != self.content_fingerprint():
             raise ValueError("Daily aggregate retirement fingerprint differs")
         return self
 
@@ -161,15 +181,57 @@ class DailyAggregateMarker(IntervalContract):
 
 
 def aggregate_marker(value: DailyAggregateRetirement) -> str:
-    return canonical_trace(DailyAggregateMarker(
-        snapshot_id=value.snapshot_id,
-        source_summary_fingerprint=value.source_summary_fingerprint,
-        aggregate_fingerprint=value.aggregate_fingerprint,
-        retirement_fingerprint=value.fingerprint,
-    ))
+    return canonical_trace(
+        DailyAggregateMarker(
+            snapshot_id=value.snapshot_id,
+            source_summary_fingerprint=value.source_summary_fingerprint,
+            aggregate_fingerprint=value.aggregate_fingerprint,
+            retirement_fingerprint=value.fingerprint,
+        )
+    )
 
 
 def aggregate_net_removed_bytes(value: DailyAggregateRetirement) -> int:
     # Negative is possible for a very small original day. Report that truthfully;
     # retiring identifiers is a grain change, not a guaranteed physical saving.
-    return value.original_body_bytes - value.aggregate_body_bytes - len(canonical_trace(value).encode()) - len(aggregate_marker(value).encode())
+    return (
+        value.original_body_bytes
+        - value.aggregate_body_bytes
+        - len(canonical_trace(value).encode())
+        - len(aggregate_marker(value).encode())
+    )
+
+
+class DailyAggregateDayReference(IntervalContract):
+    day: date
+    snapshot_id: UUID
+    snapshot_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    source_summary_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    aggregate_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class VerifiedDailyAggregateWeek(IntervalContract):
+    assessment_scope: Literal["verified_daily_aggregate_week"] = "verified_daily_aggregate_week"
+    work_id: UUID
+    work_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    report_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    plan: DerivationRetentionPlan
+    week: date
+    days: tuple[DailyAggregateDayReference, ...] = Field(min_length=7, max_length=32)
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    def content_fingerprint(self) -> str:
+        return trace_fingerprint(
+            "verified_daily_aggregate_week", canonical_trace(self, exclude={"fingerprint"})
+        )
+
+    @model_validator(mode="after")
+    def complete_week(self) -> "VerifiedDailyAggregateWeek":
+        if (
+            self.week.weekday() != 0
+            or len({day.snapshot_id for day in self.days}) != len(self.days)
+            or {((day.day - self.week).days) for day in self.days} != set(range(7))
+            or self.fingerprint != self.content_fingerprint()
+        ):
+            raise ValueError("Verified aggregate sources must cover all seven dates exactly")
+        return self

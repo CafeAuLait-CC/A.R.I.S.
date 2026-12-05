@@ -20,7 +20,9 @@ class DailyAggregateRetirementRow(Base):
             name="ck_daily_aggregate_retirement_content",
         ),
     )
-    snapshot_id: Mapped[str] = mapped_column(ForeignKey("usage_daily_rollups.snapshot_id"), primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("usage_daily_rollups.snapshot_id"), primary_key=True
+    )
     work_id: Mapped[str] = mapped_column(ForeignKey("usage_week_retention_work.id"))
     source_summary_fingerprint: Mapped[str] = mapped_column(String(64))
     aggregate_fingerprint: Mapped[str] = mapped_column(String(64))
@@ -46,7 +48,9 @@ class DailyAggregateWorkRow(Base):
             name="ck_daily_aggregate_work_state",
         ),
     )
-    work_id: Mapped[str] = mapped_column(ForeignKey("usage_week_retention_work.id"), primary_key=True)
+    work_id: Mapped[str] = mapped_column(
+        ForeignKey("usage_week_retention_work.id"), primary_key=True
+    )
     scope_fingerprint: Mapped[str] = mapped_column(String(64))
     canonical_scope: Mapped[str] = mapped_column(Text)
     state: Mapped[str] = mapped_column(String(16))

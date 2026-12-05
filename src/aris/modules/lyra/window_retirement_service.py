@@ -17,6 +17,7 @@ from aris.core.time import utc
 from aris.modules.lyra.build_seal_repo import BuildSealRepository, checked_build_seal
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_rollup import roll_up_saved_coverage
+from aris.modules.lyra.daily_aggregate_schemas import source_summary_fingerprint
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaintenance
 from aris.modules.lyra.segment_retirement_work_repo import SegmentSetRetirementWorkRepository
@@ -220,7 +221,7 @@ class WindowDetailMaintenance:
         summary = roll_up_saved_coverage(view, "day")
         rollups = DailyUsageRollupRepository(db)
         existing = rollups.get(plan.source.node_id, (id,)).get(id)
-        if existing is not None and existing != summary:
+        if existing is not None and source_summary_fingerprint(existing) != summary.fingerprint:
             raise DomainError("CONFLICT", "Historical window has a different original summary", 409)
         fields: dict[str, Any] = dict(
             work_id=work.request.id,

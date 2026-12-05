@@ -16,6 +16,7 @@ from aris.core.db_wakeup import notify_database_work
 from aris.modules.lyra.acceptance_retirement_service import AcceptanceArtifactMaintenance
 from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext, SealCompletedBuild
 from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
+from aris.modules.lyra.daily_aggregate_service import DailyAggregateArtifactMaintenance
 from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, DayDetailTarget
 from aris.modules.lyra.day_detail_service import DayDetailMaintenance
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
@@ -57,6 +58,7 @@ class WeeklyRetentionWorkflow:
         legacy_window_details_enabled: bool = False,
         ledger_operation_artifacts_enabled: bool = False,
         ledger_entry_artifacts_enabled: bool = False,
+        daily_aggregate_artifacts_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -101,6 +103,15 @@ class WeeklyRetentionWorkflow:
                 for plan in plans
             ),
             enabled=derivation_artifacts_enabled,
+            clock=schedules.clock,
+            wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
+        )
+        if daily_aggregate_artifacts_enabled and not day_details_enabled:
+            raise ValueError("Daily aggregates require verified day detail retirement")
+        self.daily_aggregate_artifacts = DailyAggregateArtifactMaintenance(
+            work.sessions,
+            tuple(self.derivation_artifacts.plans.values()),
+            enabled=daily_aggregate_artifacts_enabled,
             clock=schedules.clock,
             wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
         )

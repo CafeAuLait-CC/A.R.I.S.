@@ -12,7 +12,9 @@ from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_rollup import SavedCoverageRollup
 from aris.modules.lyra.daily_aggregate_repo import DailyAggregateRepository
 from aris.modules.lyra.daily_aggregate_schemas import (
-    DailyAggregateMarker, DailyRollup, source_summary_fingerprint,
+    DailyAggregateMarker,
+    DailyRollup,
+    source_summary_fingerprint,
 )
 from aris.modules.lyra.daily_rollup_models import DailyUsageRollupRow
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
@@ -72,7 +74,11 @@ class DailyUsageRollupRepository:
                 raw = match.canonical_rollup
                 if len(raw.encode()) > MAX_DAILY_ROLLUP_BYTES:
                     raise ValueError("Daily rollup is too large")
-                if json.loads(raw).get("assessment_scope") == "retired_daily_rollup_detail":
+                decoded = json.loads(raw)
+                if (
+                    isinstance(decoded, dict)
+                    and decoded.get("assessment_scope") == "retired_daily_rollup_detail"
+                ):
                     marker = DailyAggregateMarker.model_validate_json(raw)
                     if (
                         str(marker.snapshot_id) != match.snapshot_id

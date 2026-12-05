@@ -31,6 +31,7 @@ from aris.modules.lyra.current_session_service import (
     CurrentCapturedSessionService,
     captured_session_fingerprint,
 )
+from aris.modules.lyra.daily_aggregate_schemas import DailyAggregateSuccessor
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.daily_session_occupancy import DailySessionOccupancy
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
@@ -213,6 +214,10 @@ class CurrentPeriodCoverageService:
         days = DailyUsageRollupRepository(db).get(query.node_id, request.daily_snapshot_ids)
         for (start, end), id in zip(periods, request.daily_snapshot_ids, strict=False):
             saved = days.get(id)
+            if isinstance(saved, DailyAggregateSuccessor):
+                raise DomainError(
+                    "CONFLICT", "Archived daily aggregates cannot be current-period detail", 409
+                )
             snapshot = snapshots.get(id) if saved is not None else None
             if saved is None:
                 parts.append(_part(start, end, "saved_day", count))

@@ -30,8 +30,12 @@ from aris.modules.lyra.coverage_rollup import (
     SavedCoverageRollup,
     roll_up_saved_coverage,
 )
+from aris.modules.lyra.daily_aggregate_schemas import (
+    DailyAggregateSuccessor,
+    DailyRollup,
+    source_summary_fingerprint,
+)
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
-from aris.modules.lyra.daily_aggregate_schemas import DailyAggregateSuccessor, DailyRollup, source_summary_fingerprint
 from aris.modules.lyra.daily_session_occupancy import RetainedSessionGap
 from aris.modules.lyra.daily_session_occupancy_service import DailySessionOccupancyService
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
@@ -321,7 +325,9 @@ class WeeklyFromDailyReader:
         ):
             raise DomainError("CONFLICT", "Daily timeline differs from the report", 409)
         if isinstance(value, DailyAggregateSuccessor):
-            raise DomainError("GONE", "Daily interval detail has expired; read the daily summary", 410)
+            raise DomainError(
+                "GONE", "Daily interval detail has expired; read the daily summary", 410
+            )
         intervals = self.daily_windows.read_in_transaction(
             db, actor, source.snapshot_id, node_id=query.node_id, mode="node"
         )

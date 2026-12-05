@@ -9,6 +9,7 @@ from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.modules.lyra.build_seal_repo import BuildSealRepository, checked_build_seal
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
+from aris.modules.lyra.daily_aggregate_schemas import source_summary_fingerprint
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.models import UsageWindowSnapshotRow
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
@@ -105,7 +106,7 @@ class WindowDetailRetirementRepository:
             )
             if (
                 summary is None
-                or summary.fingerprint != value.rollup_fingerprint
+                or source_summary_fingerprint(summary) != value.rollup_fingerprint
                 or summary.snapshot_fingerprint != header.snapshot_fingerprint
                 or summary.query != header.query
                 or summary.grain != "day"

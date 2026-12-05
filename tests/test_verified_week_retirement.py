@@ -170,7 +170,11 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
         for _ in range(32):
             assert not graph.run_once()["failures"]
     definition = CoverageScheduleDefinition.model_validate(
-        {**legacy.model_dump(mode="json"), "daily_rollups": True}
+        {
+            **legacy.model_dump(mode="json"),
+            "daily_rollups": True,
+            "session_occupancy": options.get("session_occupancy", legacy.session_occupancy),
+        }
     )
     if options.get("legacy_window", False):
         from aris.apps.composition.lyra_coverage import build_lyra_coverage_components
