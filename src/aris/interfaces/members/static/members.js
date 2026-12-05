@@ -1637,12 +1637,13 @@
     const partial=results.some(({hardware})=>hardware.telemetry_status!=='CURRENT') || gpus.some(gpu=>gpu.state==='unknown');
     const stateNote=partial?'仅含已观测设备':'设备忙闲观测';
     const usageAvailable=results.every(result=>result.recorded_usage!==null);
+    const usageExpired=results.some(result=>result.usage_detail_expired);
     const recorded=usageAvailable?results.reduce((total,result)=>total+result.recorded_usage.recorded_microseconds,0):null;
     $('overview-stats').replaceChildren(
       stat('授权节点',String(results.length),'可访问 '+results.map(({hardware})=>hardware.node_id).join(' / '),'server'),
       stat('观测空闲 GPU',count('idle'),gpus.length?gpus.length+' 张设备 · '+stateNote:'暂无 GPU 采样','cpu'),
       stat('使用中',count('busy'),stateNote,'activity'),
-      stat('已记录用量',recorded===null?'暂不可用':gpuHours(recorded),usageAvailable?'所选节点 · 匿名合计':'部分用量统计未能读取','clock',usageAvailable?'GPU h':undefined),
+      stat('已记录用量',recorded===null?(usageExpired?'明细已过期':'暂不可用'):gpuHours(recorded),usageAvailable?'所选节点 · 匿名合计':usageExpired?'可查看保存的日、周汇总':'部分用量统计未能读取','clock',usageAvailable?'GPU h':undefined),
     );
     $('welcome-note').textContent=(known?'所选节点观测到 '+count('idle')+' 张 GPU 空闲。':'所选节点暂无可判断忙闲的 GPU 采样。')+'点击设备查看显存和利用率。';
     const timeZone=state.session.actor.timezone;
@@ -1750,7 +1751,7 @@
   });
   function renderOverviewTrend(results) {
     if(results.some(result=>result.recorded_usage===null)) {
-      $('overview-trend').replaceChildren(el('p','用量统计暂不可用；不影响上方 GPU 状态。','overview-report-empty muted'));
+      $('overview-trend').replaceChildren(el('p',results.some(result=>result.usage_detail_expired)?'所选时段的用量明细已过保留期，请在「快照与周报」查看日汇总或周报；不影响上方 GPU 状态。':'用量统计暂不可用；不影响上方 GPU 状态。','overview-report-empty muted'));
       return;
     }
     const days=new Map();
@@ -1961,10 +1962,11 @@
         include_retention:Boolean(state.session.retention_status_available && !$('retention-detail').hidden),
       });
     } catch(error) {
-      if(error.status!==503 || !state.session?.workspace_overview_available || epoch!==state.epoch || version!==overviewVersion)throw error;
+      const expired=error.status===410 && error.code==='USAGE_DETAIL_EXPIRED';
+      if((error.status!==503 && !expired) || !state.session?.workspace_overview_available || epoch!==state.epoch || version!==overviewVersion)throw error;
       const fact=await request('/internal/members/general',{intent:'hardware',node_id},'POST',null,'application/vnd.aris.workspace+json');
       if(fact.tool!=='vega.hardware.general' || fact.role_id!=='vega' || fact.facts?.node_id!==node_id)throw Error('无法核对节点硬件状态。');
-      return {hardware:fact.facts,recorded_usage:null,retention:null};
+      return {hardware:fact.facts,recorded_usage:null,retention:null,usage_detail_expired:expired};
     }
   }
   async function refreshOverview() {
@@ -1995,10 +1997,12 @@
       if(!results.length)throw settled[0].reason;
       renderOverview(results);
       const missing=nodes.length-results.length;
-      const usageMissing=results.filter(result=>result.recorded_usage===null).map(result=>result.hardware.node_id);
+      const usageMissing=results.filter(result=>result.recorded_usage===null && !result.usage_detail_expired).map(result=>result.hardware.node_id);
+      const usageExpired=results.filter(result=>result.usage_detail_expired).map(result=>result.hardware.node_id);
       const warnings=[];
       if(missing)warnings.push(missing+' 个节点未能读取。汇总仅含成功返回的节点。');
       if(usageMissing.length)warnings.push(usageMissing.join('、')+' 的用量统计暂不可用；硬件状态已单独读取。');
+      if(usageExpired.length)warnings.push(usageExpired.join('、')+' 的用量明细已过保留期，请在「快照与周报」查看日汇总或周报；硬件状态已单独读取。');
       overviewMessage(warnings.join(' '),Boolean(warnings.length));
       renderSnapshotPlan(plans,results);
     } catch(error) {
