@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 ARIS_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# Shared environments may have an editable install pointing at another checkout.
+export PYTHONPATH="$ARIS_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 cd "$ARIS_ROOT"
 ./scripts/uv run --locked --extra server ruff check src tests migrations scripts
 ./scripts/uv run --locked --extra server ruff format --check src tests migrations scripts
