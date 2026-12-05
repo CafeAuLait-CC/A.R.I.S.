@@ -191,11 +191,10 @@ def original_chain(
             sorted((*[f for f, _ in plans], *anchors), key=lambda f: str(f.event.event_id))
         )
         primary_ids = {str(f.event.event_id) for f, _ in attempts}
-        if any(
-            identifier in json.dumps(parent.event.payload, sort_keys=True)
-            for parent in parents
-            for identifier in primary_ids
-        ):
+        parent_payloads = tuple(
+            json.dumps(parent.event.payload, sort_keys=True) for parent in parents
+        )
+        if any(identifier in body for body in parent_payloads for identifier in primary_ids):
             return ()
         groups = tuple(ChildLogGroup(primary=f, parents=parents) for f, _ in attempts)
         parent_fp = groups[0].parent_fingerprint

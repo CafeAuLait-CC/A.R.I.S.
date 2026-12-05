@@ -375,7 +375,29 @@ def test_wrong_chain_reference_scope_and_atomic_failures_keep_originals(
         )
         assert candidate.reference.layout_key in ambiguous
         anchors = tuple(f for f in group.parents if f.event.event_type == owner.policy.anchor_type)
-        assert original_chain(candidate.reference.layout_key, facts, anchors, (), scope)
+        from collections import Counter
+
+        import aris.apps.composition.enqueued_log_retention as concrete
+
+        payload_ids = {
+            id(f.event.payload)
+            for f in (*facts, *anchors)
+            if f.event.event_type in (*owner.policy.parent_types, owner.policy.anchor_type)
+        }
+        encoded_parent_counts = Counter()
+        original_dumps = concrete.json.dumps
+
+        def counted_parent_json(value, *args, **kwargs):
+            if id(value) in payload_ids:
+                encoded_parent_counts[id(value)] += 1
+            return original_dumps(value, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(concrete.json, "dumps", counted_parent_json)
+            assert original_chain(candidate.reference.layout_key, facts, anchors, (), scope)
+        assert set(encoded_parent_counts) == payload_ids
+        assert all(n == 1 for n in encoded_parent_counts.values())
+
         # Removing an unretired middle attempt or parent version must pin, even
         # though all domain leaf rows have genuinely exited.
         middle = next(
@@ -400,12 +422,21 @@ def test_wrong_chain_reference_scope_and_atomic_failures_keep_originals(
             (),
             scope,
         )
-        first = next(f for f in facts if f.event.event_type == PRIMARY)
+        first = min(
+            (f for f in facts if f.event.event_type == PRIMARY),
+            key=lambda f: f.event.aggregate_version,
+        )
+        wrong_plan_version = max(
+            f.event.aggregate_version
+            for f in facts
+            if f.event.event_type == "lyra.usage.stable_plan.dispatched"
+        )
+        assert wrong_plan_version != first.event.payload["plan_version"]
         forged = first.model_copy(
             update={
                 "event": first.event.model_copy(
                     update={
-                        "payload": dict(first.event.payload, plan_version=2),
+                        "payload": dict(first.event.payload, plan_version=wrong_plan_version),
                     }
                 )
             }
@@ -434,6 +465,19 @@ def test_wrong_chain_reference_scope_and_atomic_failures_keep_originals(
                 for model in (DomainEvent, AuditEntry, OutboxEntry)
             )
 
+    same_parents = tuple(
+        c.group for c in candidates if c.reference.layout_key == candidate.reference.layout_key
+    )[:2]
+    assert len(same_parents) == 2
+    payload_ids = {id(f.event.payload) for f in group.parents}
+    encoded_parent_counts.clear()
+    with schedules.sessions() as db:
+        with monkeypatch.context() as patch:
+            patch.setattr(concrete.json, "dumps", counted_parent_json)
+            assert owner.core.expire(db, scope, same_parents) == 2
+        assert set(encoded_parent_counts) == payload_ids
+        assert all(n == 1 for n in encoded_parent_counts.values())
+        db.rollback()
     before = counts()
     with pytest.raises(DomainError):
         with schedules.sessions.begin() as db:
@@ -801,7 +845,16 @@ def test_native_real_publisher_race_then_32_pair_original_transaction_budget(
         originals = tuple(c.group for c in refreshed if c.reference.layout_key in approved)
         approved_groups = []
         for offset in range(0, len(originals), 32):
-            approved_groups.extend(owner.core.removable_groups(db, originals[offset : offset + 32]))
+            page = originals[offset : offset + 32]
+            batch = owner.core.removable_groups(db, page)
+            if batch:
+                approved_groups.extend(batch)
+            else:
+                # A publisher win legitimately pins its original. The current
+                # owner is conservative for a mixed page; choose the separate
+                # budget sample through the same public checks one by one.
+                for group in page:
+                    approved_groups.extend(owner.core.removable_groups(db, (group,)))
             if len(approved_groups) >= 32:
                 break
         approved_groups = tuple(approved_groups[:32])

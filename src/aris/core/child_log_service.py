@@ -218,12 +218,12 @@ class ChildLogMaintenance:
             raise DomainError("USAGE_SOURCE_TOO_LARGE", "Normal child parent set is bounded", 503)
         if set(primary) & {str(f.event.event_id) for g in groups for f in g.parents}:
             raise DomainError("CONFLICT", "A retained parent cannot also be removed", 409)
-        if any(
-            id in json.dumps(f.event.payload, sort_keys=True)
-            for g in groups
-            for f in g.parents
-            for id in primary
-        ):
+        parent_payloads = tuple(
+            json.dumps(f.event.payload, sort_keys=True)
+            for key, f in expected.items()
+            if key not in primary
+        )
+        if any(id in body for body in parent_payloads for id in primary):
             raise DomainError("CONFLICT", "Retained parent payload still names its child", 409)
         # The composition may cheaply filter pins first. Authority is the
         # fresh check below after the publisher's Outbox-first locks, not a
