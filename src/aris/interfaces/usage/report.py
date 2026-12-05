@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from aris.modules.lyra.session_occupancy import SessionOccupancySummary
 from aris.modules.lyra.usage_history import UsageHistory, UsageHistoryDay, usage_gpu_summary
+from aris.modules.lyra.weekly_report_schemas import WeeklyRecordedSummary
 
 
 def hours(value: int) -> str:
@@ -49,7 +50,7 @@ def daily_chart(days: tuple[UsageHistoryDay, ...]) -> str:
 
 
 def history_report(
-    report: UsageHistory,
+    report: UsageHistory | WeeklyRecordedSummary,
     labels: dict[str, str],
     *,
     continuous_interval_count: int | None = None,
@@ -58,6 +59,10 @@ def history_report(
     session_occupancy: SessionOccupancySummary | None = None,
     gpu_indices: dict[str, int] | None = None,
 ) -> bytes:
+    weekly = isinstance(report, WeeklyRecordedSummary)
+    gpus = (
+        report.gpus if isinstance(report, WeeklyRecordedSummary) else usage_gpu_summary(report.rows)
+    )
     zone = ZoneInfo(report.timezone)
     start = report.start_at.astimezone(zone).strftime("%Y/%m/%d %H:%M:%S")
     end = report.end_at.astimezone(zone).strftime("%Y/%m/%d %H:%M:%S")
@@ -83,15 +88,31 @@ def history_report(
         )
         + f"</small></td><td>{hours(gpu.recorded_microseconds)}</td>"
         + f"<td>{gpu.owner_count}</td><td>{gpu.segment_count}</td></tr>"
-        for gpu in usage_gpu_summary(report.rows)
+        for gpu in gpus
     )
     empty = (
         '<p class="empty">这个时段没有已记录用量。没有记录不代表 GPU 未被使用。</p>'
-        if not report.rows
+        if not report.recorded_microseconds
         else ""
+    )
+    records_note = (
+        "仅保留分段数量，不包含逐段明细"
+        if weekly
+        else (
+            f"来自 {report.segment_count} 个原始记账分段"
+            + (
+                f" · {continuous_interruption_count} 次短中断，"
+                f"{hours(continuous_gap_microseconds)} 小时未计入原始驻留"
+                if continuous_interruption_count
+                else ""
+            )
+            if continuous_interval_count is not None
+            else "分段数量不是任务数量"
+        )
     )
     template = Template((Path(__file__).with_name("static") / "report.html").read_text())
     return template.substitute(
+        title="GPU 用量周报（已保存汇总）" if weekly else "GPU 使用报告",
         node=escape(report.node_id),
         subject=escape(subject),
         start=start,
@@ -117,21 +138,15 @@ def history_report(
         ),
         gpu_count=report.gpu_count,
         segment_count=report.segment_count,
-        records_label="连续使用时段" if continuous_interval_count is not None else "原始记账分段",
+        records_label="原记账分段数"
+        if weekly
+        else "连续使用时段"
+        if continuous_interval_count is not None
+        else "原始记账分段",
         records_count=continuous_interval_count
         if continuous_interval_count is not None
         else report.segment_count,
-        records_note=(
-            f"来自 {report.segment_count} 个原始记账分段"
-            + (
-                f" · {continuous_interruption_count} 次短中断，"
-                f"{hours(continuous_gap_microseconds)} 小时未计入原始驻留"
-                if continuous_interruption_count
-                else ""
-            )
-        )
-        if continuous_interval_count is not None
-        else "分段数量不是任务数量",
+        records_note=records_note,
         empty=empty,
         chart=daily_chart(report.days),
         owner_rows=owner_rows,
@@ -139,4 +154,10 @@ def history_report(
         read_at=read_at,
         revision=report.snapshot.revision,
         fingerprint=escape(report.fingerprint),
+        detail_note=(
+            "这是保存时的每日、用户和 GPU 汇总，不包含逐段起止时间。明细到期后仍可下载汇总。"
+            if weekly
+            else "按查询时段求交汇总；同一 GPU 可包含多个计量区间，记录段数不是任务数量。"
+            "逐段明细可在使用记录页以同一快照导出 CSV。"
+        ),
     ).encode("utf-8")

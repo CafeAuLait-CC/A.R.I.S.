@@ -20,10 +20,10 @@ from aris.interfaces.usage.service import (
     CalendarWindow,
     UsageHistorySurface,
     UTCWindow,
-    history_csv,
 )
 from aris.interfaces.usage.weekly_daily_export import weekly_daily_csv, weekly_daily_html
 from aris.interfaces.usage.weekly_daily_usage_export import weekly_daily_usage_csv
+from aris.interfaces.usage.weekly_recorded_export import weekly_recorded_csv
 from aris.modules.lyra.day_retention_preview import DayRetentionPreview
 from aris.modules.lyra.ledger_window_read import MAX_LEDGER_WINDOW_INDEX_BYTES
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
@@ -393,13 +393,13 @@ def weekly_usage(
                         session, actor, query.id, node_id=query.node_id, mode=query.mode
                     )
                 else:
-                    report, details = reader.materialize_in_transaction(
+                    report = reader.read_in_transaction(
                         session, actor, query.id, node_id=query.node_id, mode=query.mode
                     )
                     result = (
-                        history_report(details, report.labels)
+                        history_report(report.history, report.labels)
                         if output == "html"
-                        else history_csv(details, report.labels)
+                        else weekly_recorded_csv(report)
                     )
                     if len(result) > MAX_LEDGER_WINDOW_INDEX_BYTES:
                         raise DomainError(
