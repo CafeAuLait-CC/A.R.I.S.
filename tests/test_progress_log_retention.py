@@ -294,6 +294,13 @@ def test_progress_keeps_whole_uncertain_group_and_all_original_context(verified_
                     payload={"attempts": 2, "code": "TEMPORARY"},
                 )
             )
+    if pin in {"published", "publication", "notification"}:
+        # One referenced target must not hide other removable targets in the
+        # same bounded public maintenance lookup. The service still keeps the
+        # whole four-event group when any one target remains referenced.
+        with schedules.sessions() as db:
+            targets = tuple(str(t.event_id) for t in group.targets)
+            assert ProgressLogRepository(db, POLICY).removable(targets) == set(targets[1:])
     if pin == "subscriber":
         progress.core.subscribers = lambda: (
             EventSelector(event_type=POLICY.primary_type, event_version=1),

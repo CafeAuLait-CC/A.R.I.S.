@@ -25,6 +25,15 @@ from aris.core.notifications.schemas import (
 from aris.core.time import utc
 
 
+def referenced_event_ids_in_transaction(
+    session: Session, event_ids: tuple[str, ...]
+) -> frozenset[str]:
+    """Bounded source-maintenance facts; no delivery or removal is authorized."""
+    if not 1 <= len(event_ids) <= 256 or len(set(event_ids)) != len(event_ids):
+        raise ValueError("reference lookup requires up to 256 unique event IDs")
+    return NotificationRepository(session).referenced_event_ids(event_ids)
+
+
 def fingerprint(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()

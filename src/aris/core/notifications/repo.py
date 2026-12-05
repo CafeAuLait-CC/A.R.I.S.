@@ -15,6 +15,15 @@ class NotificationRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def referenced_event_ids(self, event_ids: tuple[str, ...]) -> frozenset[str]:
+        return frozenset(
+            self.session.scalars(
+                select(NotificationOutbox.event_id)
+                .where(NotificationOutbox.event_id.in_(event_ids))
+                .distinct()
+            )
+        )
+
     def delivery_states(
         self,
         event_ids: tuple[str, ...],
