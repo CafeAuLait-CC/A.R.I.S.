@@ -1636,12 +1636,13 @@
     const count=state=>known?String(gpus.filter(gpu=>gpu.state===state).length):'—';
     const partial=results.some(({hardware})=>hardware.telemetry_status!=='CURRENT') || gpus.some(gpu=>gpu.state==='unknown');
     const stateNote=partial?'仅含已观测设备':'设备忙闲观测';
-    const recorded=results.reduce((total,result)=>total+result.recorded_usage.recorded_microseconds,0);
+    const usageAvailable=results.every(result=>result.recorded_usage!==null);
+    const recorded=usageAvailable?results.reduce((total,result)=>total+result.recorded_usage.recorded_microseconds,0):null;
     $('overview-stats').replaceChildren(
       stat('授权节点',String(results.length),'可访问 '+results.map(({hardware})=>hardware.node_id).join(' / '),'server'),
       stat('观测空闲 GPU',count('idle'),gpus.length?gpus.length+' 张设备 · '+stateNote:'暂无 GPU 采样','cpu'),
       stat('使用中',count('busy'),stateNote,'activity'),
-      stat('已记录用量',gpuHours(recorded),'所选节点 · 匿名合计','clock','GPU h'),
+      stat('已记录用量',recorded===null?'暂不可用':gpuHours(recorded),usageAvailable?'所选节点 · 匿名合计':'部分用量统计未能读取','clock',usageAvailable?'GPU h':undefined),
     );
     $('welcome-note').textContent=(known?'所选节点观测到 '+count('idle')+' 张 GPU 空闲。':'所选节点暂无可判断忙闲的 GPU 采样。')+'点击设备查看显存和利用率。';
     const timeZone=state.session.actor.timezone;
@@ -1748,6 +1749,10 @@
     else $('retention-jobs').replaceChildren();
   });
   function renderOverviewTrend(results) {
+    if(results.some(result=>result.recorded_usage===null)) {
+      $('overview-trend').replaceChildren(el('p','用量统计暂不可用；不影响上方 GPU 状态。','overview-report-empty muted'));
+      return;
+    }
     const days=new Map();
     for(const {recorded_usage} of results) {
       for(const {date,recorded_microseconds} of recorded_usage.days) {
@@ -1949,6 +1954,19 @@
     readLivePreview(livePreview);
   });
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stopLivePreview();});
+  async function readOverviewNode(node_id,windowRange,epoch,version) {
+    try {
+      return await request('/internal/members/general',{
+        node_id,window:windowRange,include_days:true,
+        include_retention:Boolean(state.session.retention_status_available && !$('retention-detail').hidden),
+      });
+    } catch(error) {
+      if(error.status!==503 || !state.session?.workspace_overview_available || epoch!==state.epoch || version!==overviewVersion)throw error;
+      const fact=await request('/internal/members/general',{intent:'hardware',node_id},'POST',null,'application/vnd.aris.workspace+json');
+      if(fact.tool!=='vega.hardware.general' || fact.role_id!=='vega' || fact.facts?.node_id!==node_id)throw Error('无法核对节点硬件状态。');
+      return {hardware:fact.facts,recorded_usage:null,retention:null};
+    }
+  }
   async function refreshOverview() {
     if(overviewBusy)return;
     const node=$('general-node').value,start=$('general-start'),end=$('general-end');
@@ -1969,9 +1987,7 @@
     try {
       const windowRange={kind:'calendar',start_date:startDate,end_date:endDate,timezone:state.session.actor.timezone};
       const [settled,plans]=await Promise.all([
-        Promise.allSettled(nodes.map(node_id=>request(
-          '/internal/members/general',{node_id,window:windowRange,include_days:true,include_retention:Boolean(state.session.retention_status_available && !$('retention-detail').hidden)},
-        ))),
+        Promise.allSettled(nodes.map(node_id=>readOverviewNode(node_id,windowRange,epoch,version))),
         snapshotPlans(nodes),
       ]);
       if(epoch!==state.epoch || version!==overviewVersion)return;
@@ -1979,7 +1995,11 @@
       if(!results.length)throw settled[0].reason;
       renderOverview(results);
       const missing=nodes.length-results.length;
-      overviewMessage(missing?missing+' 个节点未能读取。汇总仅含成功返回的节点。':'',Boolean(missing));
+      const usageMissing=results.filter(result=>result.recorded_usage===null).map(result=>result.hardware.node_id);
+      const warnings=[];
+      if(missing)warnings.push(missing+' 个节点未能读取。汇总仅含成功返回的节点。');
+      if(usageMissing.length)warnings.push(usageMissing.join('、')+' 的用量统计暂不可用；硬件状态已单独读取。');
+      overviewMessage(warnings.join(' '),Boolean(warnings.length));
       renderSnapshotPlan(plans,results);
     } catch(error) {
       if(epoch===state.epoch){

@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from aris.apps.api.main import create_app
 from aris.apps.composition.members import MemberRuntimeConfig, build_member_components
@@ -358,7 +359,8 @@ def test_member_can_edit_only_their_profile_through_the_confirmed_command(portal
         assert post(client, "/internal/members/directory", {}).status_code == 403
 
 
-def test_general_response_is_anonymous_while_own_queries_exclude_other_users(portal):
+@pytest.mark.parametrize("portal", [True], indirect=True)
+def test_general_response_is_anonymous_while_own_queries_exclude_other_users(portal, monkeypatch):
     app, components, manager, admin = portal
     user = register(manager, admin)
     issue(manager, admin, user)
@@ -412,6 +414,30 @@ def test_general_response_is_anonymous_while_own_queries_exclude_other_users(por
         assert own.status_code == 200, own.text
         assert own.json()["report"]["recorded_microseconds"] == 30000000
         assert str(admin) not in own.text
+        with monkeypatch.context() as patch:
+
+            def unavailable(*args, **kwargs):
+                raise OperationalError("fixture statement", {}, Exception("private driver details"))
+
+            patch.setattr(components.portal.general_usage, "total", unavailable)
+            failed = post(
+                client,
+                "/internal/members/general",
+                {"node_id": "node-a", "window": window(), "include_days": True},
+            )
+            assert failed.status_code == 503
+            assert failed.json()["error"]["code"] == "DEPENDENCY_UNAVAILABLE"
+            assert "private driver details" not in failed.text
+            separate = post(
+                client,
+                "/internal/members/general",
+                {"intent": "hardware", "node_id": "node-a"},
+                accept=WORKSPACE_MEDIA_TYPE,
+            )
+            assert separate.status_code == 200, separate.text
+            assert separate.json()["tool"] == "vega.hardware.general"
+            assert separate.json()["role_id"] == "vega"
+            assert separate.json()["facts"] == hardware
 
 
 def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_health(
