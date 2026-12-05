@@ -1,6 +1,6 @@
 """Public proof of removed prefixes; historical receipts do not invent old head hashes."""
 
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,7 @@ from aris.modules.lyra.closed_ledger_schemas import (
 )
 from aris.modules.lyra.daily_aggregate_schemas import VerifiedDailyAggregateWeek
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
+from aris.modules.lyra.ledger_schemas import canonical_ledger
 from aris.modules.lyra.usage_intervals import IntervalContract
 
 
@@ -69,6 +70,16 @@ class ClosedLedgerRetentionReader:
             or source.work_id != proof.work_id
             or source.daily_proof_fingerprint != proof.fingerprint
             or receipt.fingerprint != work.receipt_fingerprint
+            or canonical_ledger(proof) != work.canonical_proof
+            or canonical_ledger(source) != work.canonical_source_proof
+            or receipt.sealed_before
+            != utc(
+                datetime.combine(
+                    proof.week + timedelta(days=7), time.min, ZoneInfo(proof.plan.timezone)
+                )
+            )
+            or receipt.covered_since
+            > utc(datetime.combine(proof.week, time.min, ZoneInfo(proof.plan.timezone)))
         ):
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Closed prefix receipt is inconsistent", 503
@@ -97,7 +108,7 @@ class ClosedLedgerRetentionReader:
             or receipt.source_proof_fingerprint != boundary.source_proof_fingerprint
         ):
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Closed prefix head differs", 503)
-        if proof.plan != plan:
+        if work_id is None and proof.plan != plan:
             # Multiple configured schedules may share a node. A valid prefix for
             # another schedule is absent for this implicit discovery request.
             if (
@@ -121,10 +132,12 @@ class ClosedLedgerRetentionReader:
                 )
             old_proof, old_receipt = self._receipt(previous)
             if (
-                old_proof.plan != plan
+                old_proof.plan.source != proof.plan.source
+                or old_proof.plan.timezone != proof.plan.timezone
                 or old_receipt.fingerprint != current.prior_receipt_fingerprint
+                or old_proof.week + timedelta(days=7) != proof.week
                 or old_receipt.sealed_before
-                != utc(datetime.combine(proof.week, time.min, ZoneInfo(plan.timezone)))
+                != utc(datetime.combine(proof.week, time.min, ZoneInfo(proof.plan.timezone)))
                 or old_receipt.covered_since != receipt.covered_since
                 or old_receipt.through_revision > receipt.through_revision
             ):
@@ -134,6 +147,8 @@ class ClosedLedgerRetentionReader:
             raise DomainError(
                 "USAGE_SOURCE_TOO_LARGE", "Closed receipt ancestry exceeds its budget", 503
             )
+        if proof.plan != plan:
+            raise DomainError("CONFLICT", "Requested closed prefix plan differs", 409)
         if (
             expected_receipt_fingerprint is not None
             and receipt.fingerprint != expected_receipt_fingerprint
