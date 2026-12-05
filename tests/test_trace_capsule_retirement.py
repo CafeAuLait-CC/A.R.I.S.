@@ -219,8 +219,10 @@ def test_trace_capsule_empty_migration_roundtrip(database_url, monkeypatch):
     monkeypatch.setenv("ARIS_DATABASE_URL", database_url)
     monkeypatch.setenv("ARIS_ENVIRONMENT", "test")
     command.upgrade(Config("alembic.ini"), "0089")
+    command.check(Config("alembic.ini"))
     command.downgrade(Config("alembic.ini"), "0088")
     command.upgrade(Config("alembic.ini"), "0089")
+    command.check(Config("alembic.ini"))
 
 
 def test_sql_authority_source_pins_and_atomic_failure_are_enforced(

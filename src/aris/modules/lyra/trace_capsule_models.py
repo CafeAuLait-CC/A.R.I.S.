@@ -88,6 +88,12 @@ Index(
     text(_original_first),
     text(_original_last),
 ).ddl_if(dialect="postgresql")
+_sqlite_request = (
+    "CASE WHEN input_in_result THEN json_extract(canonical_result, '$.request') "
+    "ELSE canonical_request END"
+)
+_sqlite_first = f"CAST(json_extract({_sqlite_request}, '$.sources[0].expected_seq') AS BIGINT)"
+_sqlite_last = f"CAST(json_extract({_sqlite_request}, '$.sources[#-1].expected_seq') AS BIGINT)"
 Index(
     "ix_trace_capsule_unknown_derivation_source",
     UsageDerivation.agent_id,
@@ -97,7 +103,11 @@ Index(
         f"{_original_first} IS NULL OR {_original_last} IS NULL "
         f"OR {_original_first}<1 OR {_original_last}<{_original_first}"
     ),
-).ddl_if(dialect="postgresql")
+    sqlite_where=text(
+        f"{_sqlite_first} IS NULL OR {_sqlite_last} IS NULL "
+        f"OR {_sqlite_first}<1 OR {_sqlite_last}<{_sqlite_first}"
+    ),
+)
 Index(
     "ix_trace_capsule_retired_derivation_source",
     DerivationRetirementRow.node_id,

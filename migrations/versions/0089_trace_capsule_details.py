@@ -445,6 +445,14 @@ def upgrade():
             "CREATE INDEX ix_trace_capsule_unknown_derivation_source ON usage_derivations "
             f"(agent_id,node_id,id) WHERE {lo} IS NULL OR {hi} IS NULL OR {lo}<1 OR {hi}<{lo}"
         )
+    else:
+        lo, hi = original_bound("usage_derivations"), original_bound("usage_derivations", True)
+        op.create_index(
+            "ix_trace_capsule_unknown_derivation_source",
+            "usage_derivations",
+            ["agent_id", "node_id", "id"],
+            sqlite_where=sa.text(f"{lo} IS NULL OR {hi} IS NULL OR {lo}<1 OR {hi}<{lo}"),
+        )
     scope = scope_binding()
     checked(
         WORK,
@@ -496,8 +504,8 @@ def downgrade():
         raise RuntimeError("trace capsule detail retirement requires forward repair")
     install_capsule_guard("false" if pg() else "0")
     op.drop_index("ix_trace_capsule_original_work", table_name=CAP)
+    op.drop_index("ix_trace_capsule_unknown_derivation_source", table_name="usage_derivations")
     if pg():
-        op.drop_index("ix_trace_capsule_unknown_derivation_source", table_name="usage_derivations")
         op.drop_index("ix_trace_capsule_derivation_source", table_name="usage_derivations")
         op.drop_index(
             "ix_trace_capsule_retired_derivation_source", table_name="usage_derivation_retirements"
