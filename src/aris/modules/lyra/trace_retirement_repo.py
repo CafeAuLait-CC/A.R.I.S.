@@ -56,10 +56,36 @@ class TraceRetirementRepository:
         if not ids:
             return {}
         cap, original = TraceRetirementRow, UsageTraceRecordRow
-        rows = self.db.execute(
-            select(cap, *original.__table__.c)
-            .join(original, original.id == cap.record_id)
-            .where(cap.record_id.in_(tuple(str(id) for id in ids)))
+        rows = list(
+            self.db.execute(
+                select(cap, *original.__table__.c)
+                .join(original, original.id == cap.record_id)
+                .where(cap.record_id.in_(tuple(str(id) for id in ids)))
+            )
+        )
+        # Keep exact work rows strongly for this one bounded decode call. The
+        # ORM identity map is weak; alternating work IDs must not turn a header
+        # page into one SELECT per row. All original scope checks below remain.
+        from aris.modules.lyra.trace_capsule_models import TraceCapsuleWorkRow
+
+        capsule_work_ids = {
+            row[0].work_id
+            for row in rows
+            if row[0].canonical_receipt.startswith(
+                '{"assessment_scope":"retired_trace_capsule_detail"'
+            )
+        }
+        capsule_works = (
+            {
+                work.work_id: work
+                for work in self.db.scalars(
+                    select(TraceCapsuleWorkRow)
+                    .where(TraceCapsuleWorkRow.work_id.in_(tuple(capsule_work_ids)))
+                    .execution_options(populate_existing=True)
+                )
+            }
+            if capsule_work_ids
+            else {}
         )
         output: dict[UUID, TraceRetirement | TraceCapsuleHeader] = {}
         try:
@@ -73,10 +99,9 @@ class TraceRetirementRepository:
                     capsule = TraceCapsuleHeader.model_validate_json(saved.canonical_receipt)
                     ref = capsule.source
                     source = ref.source
-                    from aris.modules.lyra.trace_capsule_models import TraceCapsuleWorkRow
                     from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 
-                    work = self.db.get(TraceCapsuleWorkRow, str(ref.work_id))
+                    work = capsule_works.get(str(ref.work_id))
                     if work is None:
                         raise ValueError("Trace capsule retirement authority is missing")
                     scope = TraceRetentionPlan.model_validate_json(work.canonical_scope)

@@ -114,7 +114,12 @@ class ClosedDerivedLogReader:
         sources = {}
         for index in range(0, len(source_ids), 16):
             sources.update(TraceRetirementRepository(db).references(source_ids[index : index + 16]))
-        retired_work = {}
+        # The current work was just fully revalidated under the node gate.
+        # Reuse that same positive proof instead of rereading its parent/source
+        # successors once more for every source record in this batch.
+        retired_work: dict[UUID, ClosedLedgerPrefixProof | None] = {
+            current.receipt.work_id: current
+        }
         for retired_source in sources.values():
             if retired_source.work_id in retired_work:
                 continue

@@ -153,7 +153,7 @@ class DerivedLogRetention:
                         )
                     candidates = self.candidates(db, scope)
                 self.pending[key] = (plan, scope, candidates)
-            batch, remaining = candidates[:64], candidates[64:]
+            batch, remaining = candidates[:32], candidates[32:]
             with self.sessions() as db:
                 transaction_budget(db, 100, 5000, 10000)
                 if self._scope(db, plan) != scope:
