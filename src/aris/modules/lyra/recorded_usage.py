@@ -119,19 +119,26 @@ class RecordedUsageMetrics(IntervalContract):
 
 
 def _active_prefix(
-    head: UsageLedgerHead, entries: tuple[UsageLedgerEntry, ...], at: datetime
+    head: UsageLedgerHead,
+    entries: tuple[UsageLedgerEntry, ...],
+    at: datetime,
+    *,
+    anchor: UsageLedgerHead | None = None,
 ) -> tuple[UsageLedgerEntry, ...]:
     """Verify the entire bounded logical prefix, including past adjustments."""
-    if len(entries) != head.revision or len(entries) > MAX_REPORT_ENTRIES:
+    before = anchor.revision if anchor is not None else 0
+    if anchor is not None and (anchor.node_id != head.node_id or before > head.revision):
+        raise ValueError("ledger prefix has a different retained boundary")
+    if len(entries) != head.revision - before or len(entries) > MAX_REPORT_ENTRIES:
         raise ValueError("ledger prefix is incomplete or exceeds the report budget")
-    previous: str | None = None
+    previous: str | None = anchor.fingerprint if anchor is not None else None
     last_at: datetime | None = None
     by_id: dict[UUID, UsageLedgerEntry] = {}
     active: dict[UUID, UsageLedgerEntry] = {}
     keys: set[str] = set()
     windows: dict[str, list[tuple[datetime, str]]] = {}
     encoded_size = 0
-    for revision, entry in enumerate(entries, start=1):
+    for revision, entry in enumerate(entries, start=before + 1):
         entry = UsageLedgerEntry.model_validate(entry.model_dump(mode="json"))
         encoded_size += len(canonical_ledger(entry).encode())
         if (
@@ -186,6 +193,7 @@ def recorded_usage_metrics(
     head: UsageLedgerHead,
     entries: tuple[UsageLedgerEntry, ...],
     read_at: datetime,
+    anchor: UsageLedgerHead | None = None,
 ) -> RecordedUsageMetrics:
     """Pure reduction. The service must authenticate and load the fixed prefix."""
     query = RecordedUsageQuery.model_validate(query.model_dump(mode="json"))
@@ -196,7 +204,7 @@ def recorded_usage_metrics(
     if head.node_id != query.node_id or (query.snapshot is not None and query.snapshot != head):
         raise ValueError("recorded usage does not match the requested ledger prefix")
     contributions = []
-    for entry in _active_prefix(head, entries, read_at):
+    for entry in _active_prefix(head, entries, read_at, anchor=anchor):
         assert isinstance(entry.details, PostedMeasurement)
         value = entry.details.measurement
         start, end = max(value.start_at, query.start_at), min(value.end_at, query.end_at)

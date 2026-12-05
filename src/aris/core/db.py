@@ -6,7 +6,9 @@ from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-SCHEMA_REVISION = "0086"
+from aris.core.time import natural_week_start_utc
+
+SCHEMA_REVISION = "0087"
 
 
 class Base(DeclarativeBase):
@@ -24,6 +26,9 @@ def build_engine(url: str, *, pool_size: int = 1) -> Engine:
         def sqlite_foreign_keys(connection: object, _: object) -> None:
             assert isinstance(connection, sqlite3.Connection)
             connection.execute("PRAGMA foreign_keys=ON")
+            connection.create_function(
+                "aris_week_start", 3, natural_week_start_utc, deterministic=True
+            )
 
         return engine
     return create_engine(

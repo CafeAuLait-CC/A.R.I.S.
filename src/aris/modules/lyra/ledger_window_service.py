@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
+from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository, inconsistent
 from aris.modules.lyra.ledger_schemas import UsageLedgerEntry, canonical_ledger
 from aris.modules.lyra.ledger_segment_repo import LedgerSegmentRepository
@@ -146,41 +147,46 @@ class LedgerWindowReader:
         transaction_budget(db, min(100, remaining), min(1000, remaining), remaining)
         ledger = UsageLedgerRepository(db)
         repo = LedgerSegmentRepository(db)
+        closed = ClosedLedgerRepository(db).boundary(query.node_id)
+        ClosedLedgerRepository(db).require_retained(query.node_id, query.start_at)
         current = ledger.head(query.node_id)
         head = query.snapshot or current
         if head.revision > current.revision:
             raise DomainError("CONFLICT", "Ledger snapshot is not committed", 409)
         if head.revision:
-            point = ledger.revision(head.node_id, head.revision)
-            if point is None or point.fingerprint != head.fingerprint:
-                raise DomainError("CONFLICT", "Ledger snapshot has different original content", 409)
+            point_at = ledger.require_head(head)
             if read_at is None:
                 now = self._now()
                 at = now
-            if point.recorded_at > at:
+            if point_at is not None and point_at > at:
                 raise DomainError("VALIDATION_ERROR", "Ledger snapshot exceeds its data time", 422)
         query = query.model_copy(update={"snapshot": head})
         latest = repo.latest(head.node_id)
-        anchor = (
+        anchor_source = (
             latest
             if latest is not None and latest.request.target.revision <= head.revision
             else repo.covering(head.node_id, head.revision)
             if head.revision
             else None
         )
-        if anchor is not None:
-            if anchor.configuration != self.configuration:
+        if anchor_source is not None:
+            if anchor_source.configuration != self.configuration:
                 raise DomainError(
                     "CONFLICT", "Ledger index configuration or verification time differs", 409
                 )
-            if anchor.request.target.revision >= head.revision:
-                offset = head.revision - anchor.entries[0].revision
+            if anchor_source.request.target.revision >= head.revision:
+                offset = head.revision - anchor_source.entries[0].revision
                 if (
-                    not 0 <= offset < len(anchor.entries)
-                    or anchor.entries[offset].fingerprint != head.fingerprint
+                    not 0 <= offset < len(anchor_source.entries)
+                    or anchor_source.entries[offset].fingerprint != head.fingerprint
                 ):
                     raise inconsistent()
-        before = anchor.request.target.revision if anchor else 0
+        anchor = (
+            anchor_source.reference()
+            if anchor_source is not None
+            else (closed.segment if closed is not None else None)
+        )
+        before = anchor.head.revision if anchor else 0
         selected: list[LedgerEntryIndex] = []
         refs: list[LedgerSegmentReference] = []
         size = 0
@@ -205,7 +211,7 @@ class LedgerWindowReader:
             original = self.segments.verify_tail_in_transaction(
                 db,
                 head,
-                anchor.reference() if anchor else None,
+                anchor,
                 self.configuration,
                 at=at,
                 deadline=deadline,
@@ -229,7 +235,7 @@ class LedgerWindowReader:
             head=head,
             read_at=at,
             verified_at=verified_at,
-            anchor=anchor.reference() if anchor else None,
+            anchor=anchor,
             segments=tuple(refs),
             entries=entries,
             active=active,

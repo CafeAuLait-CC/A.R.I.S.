@@ -3,10 +3,11 @@
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import SQLColumnExpression, select
+from sqlalchemy import SQLColumnExpression, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import Exists
 
+from aris.modules.lyra.closed_ledger_models import ClosedLedgerWorkRow
 from aris.modules.lyra.models import RecordingReceiptOrderRow
 
 
@@ -21,7 +22,12 @@ class RecordingReceiptOrderRepository:
             .order_by(RecordingReceiptOrderRow.revision.desc())
             .limit(1)
         )
-        return value if value is not None else 0
+        closed = self.session.scalar(
+            select(func.max(ClosedLedgerWorkRow.recording_revision)).where(
+                ClosedLedgerWorkRow.node_id == node_id,
+            )
+        )
+        return max(value or 0, closed or 0)
 
     def append(self, kind: Literal["closed", "stable"], id: UUID, node_id: str) -> None:
         # Same node lock as the ledger, held until transaction commit; no timestamp watermark.

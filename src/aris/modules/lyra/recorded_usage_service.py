@@ -14,6 +14,7 @@ from aris.core.access.service import AccessService
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
+from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository, inconsistent
 from aris.modules.lyra.recorded_usage import (
     RecordedUsageMetrics,
@@ -86,13 +87,19 @@ class RecordedUsageService:
                 if query.end_at > self._now():
                     raise DomainError("VALIDATION_ERROR", "Usage window has not ended", 422)
                 repo = UsageLedgerRepository(session)
+                ClosedLedgerRepository(session).require_retained(query.node_id, query.start_at)
                 current = repo.head(query.node_id)
                 head = query.snapshot or current
                 if head.revision > current.revision:
                     raise DomainError("CONFLICT", "Usage snapshot has not been committed", 409)
                 entries = repo.prefix(head)
                 result = recorded_usage_metrics(
-                    query, owner_id=owner_id, head=head, entries=entries, read_at=self._now()
+                    query,
+                    owner_id=owner_id,
+                    head=head,
+                    entries=entries,
+                    read_at=self._now(),
+                    anchor=repo.retained_anchor(query.node_id),
                 )
                 self.access.require_in_transaction(session, access)
                 if monotonic() >= deadline:

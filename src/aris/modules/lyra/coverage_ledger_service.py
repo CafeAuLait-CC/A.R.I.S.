@@ -67,13 +67,7 @@ class CoverageLedgerReader:
         if request.ledger.revision > current.revision or read_at > self.reader._now():
             raise DomainError("CONFLICT", "Coverage ledger boundary is not committed", 409)
         if request.ledger.revision:
-            point = ledger.revision(request.ledger.node_id, request.ledger.revision)
-            if (
-                point is None
-                or point.fingerprint != request.ledger.fingerprint
-                or point.recorded_at > read_at
-            ):
-                raise DomainError("CONFLICT", "Coverage ledger boundary differs", 409)
+            ledger.require_head(request.ledger, read_at=read_at)
         self.reader._within(deadline)
         return CoverageLedger(request.ledger, read_at, (), (), (), indexed=True), None
 

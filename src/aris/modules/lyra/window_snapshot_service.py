@@ -21,6 +21,7 @@ from aris.core.events import DomainEvent, OutboxEntry
 from aris.modules.lyra import window_source_verification
 from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
 from aris.modules.lyra.build_seal_repo import BuildSealRepository
+from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_build_schemas import CreateUnrecordedCoverageBuild
 from aris.modules.lyra.coverage_ledger import indexed_coverage_ledger
@@ -205,6 +206,9 @@ class UsageWindowSnapshotService:
                 tuple(value.analysis.request.ledger for value in manifests),
                 deadline=deadline,
             )
+        ClosedLedgerRepository(session).require_retained(
+            request.query.node_id, request.query.start_at
+        )
         entries = (
             ()
             if ledger_context is not None
@@ -225,6 +229,7 @@ class UsageWindowSnapshotService:
             read_at=read_at,
             prefix_checkpoint=request.prefix_checkpoint,
             ledger_context=ledger_context,
+            ledger_anchor=UsageLedgerRepository(session).retained_anchor(request.query.node_id),
             sampled_boundaries=sampled_boundaries,
         )
         self._deadline(deadline)

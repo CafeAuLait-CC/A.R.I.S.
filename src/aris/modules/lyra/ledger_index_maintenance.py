@@ -147,8 +147,10 @@ class LedgerIndexMaintenance:
                         batch_entries=batch,
                         generated_at=self._now(),
                     )
-                previous = segments.get(position[0]) if position else None
-                if position and (previous is None or previous.configuration != config):
+                previous = segments.reference(position[0]) if position else None
+                if position and (
+                    previous is None or previous.configuration_fingerprint != config.fingerprint
+                ):
                     raise inconsistent()
                 point = ledger.revision(node, before + batch)
                 if point is None:
@@ -161,7 +163,7 @@ class LedgerIndexMaintenance:
                 CaptureLedgerSegment(
                     id=uuid5(_NAMESPACE, config.fingerprint + ":" + point.fingerprint),
                     target=target,
-                    previous=previous.reference() if previous else None,
+                    previous=previous,
                     expected_configuration_fingerprint=config.fingerprint,
                 ),
             )

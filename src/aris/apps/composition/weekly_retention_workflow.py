@@ -4,6 +4,7 @@ from datetime import datetime, time, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
+from aris.apps.composition.closed_ledger_retention import authoritative_closed_days
 from aris.apps.composition.daily_coverage import verify_daily_coverage
 from aris.apps.composition.day_detail_retention import retire_verified_day_detail
 from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
@@ -11,11 +12,13 @@ from aris.apps.composition.verified_week_retention import (
     PREFIX_LIMITS,
     retire_next_verified_week_batch,
 )
+from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.db_wakeup import notify_database_work
 from aris.modules.lyra.acceptance_retirement_service import AcceptanceArtifactMaintenance
 from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext, SealCompletedBuild
 from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
+from aris.modules.lyra.closed_ledger_service import ClosedLedgerMaintenance
 from aris.modules.lyra.daily_aggregate_service import DailyAggregateArtifactMaintenance
 from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, DayDetailTarget
 from aris.modules.lyra.day_detail_service import DayDetailMaintenance
@@ -59,6 +62,7 @@ class WeeklyRetentionWorkflow:
         ledger_operation_artifacts_enabled: bool = False,
         ledger_entry_artifacts_enabled: bool = False,
         daily_aggregate_artifacts_enabled: bool = False,
+        ledger_prefix_rows_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -105,6 +109,27 @@ class WeeklyRetentionWorkflow:
             enabled=derivation_artifacts_enabled,
             clock=schedules.clock,
             wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
+        )
+        if ledger_prefix_rows_enabled and not (
+            daily_aggregate_artifacts_enabled
+            and ledger_entry_artifacts_enabled
+            and ledger_operation_artifacts_enabled
+        ):
+            raise ValueError("Ledger row retirement requires the verified body and day successors")
+        self.closed_ledger = ClosedLedgerMaintenance(
+            work.sessions,
+            tuple(self.derivation_artifacts.plans.values()),
+            {
+                p.id: ActorContext(
+                    actor_id=p.calendar.owner_id, request_id="closed-ledger-maintenance"
+                )
+                for p in plans
+            },
+            enabled=ledger_prefix_rows_enabled,
+            clock=schedules.clock,
+            authoritative_days=lambda db, proof: authoritative_closed_days(
+                db, schedules, self.plans[proof.plan.plan_id], proof
+            ),
         )
         if daily_aggregate_artifacts_enabled and not day_details_enabled:
             raise ValueError("Daily aggregates require verified day detail retirement")

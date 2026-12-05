@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
+from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
+from aris.modules.lyra.closed_ledger_schemas import expired_ledger_detail
 from aris.modules.lyra.ledger_repo import inconsistent
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead, canonical_ledger, ledger_fingerprint
 from aris.modules.lyra.ledger_segment_repo import LedgerSegmentRepository
@@ -99,6 +101,15 @@ class LedgerHeadVerifier:
                 raise DomainError("CONFLICT", "Receipt heads disagree at one revision", 409)
             by_revision[head.revision] = head
         ordered = tuple(by_revision[revision] for revision in sorted(by_revision))
+        closed = ClosedLedgerRepository(db).boundary(view.head.node_id)
+        if closed is not None:
+            for head in ordered:
+                if head.revision <= closed.segment.head.revision:
+                    if head != closed.segment.head:
+                        raise expired_ledger_detail()
+                    if closed.segment.last_recorded_at > view.read_at:
+                        raise DomainError("CONFLICT", "Closed head exceeds source time", 409)
+                    by_revision.pop(head.revision)
         deadline = min(
             deadline if deadline is not None else float("inf"),
             monotonic() + self.reader.timeout_ms / 1000,
@@ -144,6 +155,8 @@ class LedgerHeadVerifier:
                         )
                     )
         for head in ordered:
+            if closed is not None and head == closed.segment.head:
+                continue
             point = points.get(head.revision)
             if (
                 point is None

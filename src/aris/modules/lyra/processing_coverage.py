@@ -20,7 +20,7 @@ from aris.modules.lyra.coverage_schemas import (
     coverage_identity_key,
     processing_coverage_fingerprint,
 )
-from aris.modules.lyra.ledger_schemas import UsageLedgerEntry
+from aris.modules.lyra.ledger_schemas import UsageLedgerEntry, UsageLedgerHead
 from aris.modules.lyra.partition_recording_schemas import StoredPartitionRecording
 from aris.modules.lyra.residency_state import ResidencyRun
 from aris.modules.lyra.run_recording_schemas import StoredClosedRunRecording
@@ -148,11 +148,14 @@ def processing_coverage(
     *,
     read_at: datetime,
     ledger_context: CoverageLedger | None = None,
+    ledger_anchor: UsageLedgerHead | None = None,
 ) -> ProcessingCoverageAnalysis:
     indexed = configuration.method == "indexed_sampled_residency_edges"
-    if indexed != (ledger_context is not None):
+    if indexed and ledger_context is None:
         raise ValueError("processing coverage requires its configured ledger evidence method")
-    ledger = ledger_context or original_coverage_ledger(request.ledger, entries, read_at)
+    ledger = ledger_context or original_coverage_ledger(
+        request.ledger, entries, read_at, anchor=ledger_anchor
+    )
     if ledger.head != request.ledger or ledger.read_at != read_at or ledger.indexed != indexed:
         raise ValueError("processing coverage ledger boundary differs")
     if indexed:

@@ -14,6 +14,7 @@ from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction, transaction_savepoint
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
 from aris.modules.lyra.coverage_build_schemas import StoredCoverageBuild
 from aris.modules.lyra.coverage_inputs import (
     coverage_parents,
@@ -22,7 +23,7 @@ from aris.modules.lyra.coverage_inputs import (
     get_coverage_recording,
     resolve_coverage_identities,
 )
-from aris.modules.lyra.coverage_ledger import CoverageLedgerEntry
+from aris.modules.lyra.coverage_ledger import CoverageLedgerEntry, original_coverage_ledger
 from aris.modules.lyra.coverage_ledger_service import CoverageLedgerReader
 from aris.modules.lyra.coverage_replay import CoverageReplay, replay_coverage
 from aris.modules.lyra.coverage_repo import ProcessingCoverageRepository
@@ -122,7 +123,13 @@ class ProcessingCoverageService:
             ledger_context, view = reader.local(
                 session, request, config, replay, read_at, deadline=deadline
             )
+        ClosedLedgerRepository(session).require_retained(config.trace.node_id, request.start_at)
         entries = () if indexed else UsageLedgerRepository(session).prefix(request.ledger)
+        anchor = UsageLedgerRepository(session).retained_anchor(config.trace.node_id)
+        if not indexed and anchor is not None:
+            ledger_context = original_coverage_ledger(
+                request.ledger, entries, read_at, anchor=anchor
+            )
         recordings: tuple[CoverageRecording, ...]
         candidates: tuple[tuple[CoverageLedgerEntry, CoverageRecording], ...] = ()
         if previous is None and ledger_context is not None:
@@ -204,6 +211,7 @@ class ProcessingCoverageService:
             identities,
             read_at=read_at,
             ledger_context=ledger_context,
+            ledger_anchor=UsageLedgerRepository(session).retained_anchor(config.trace.node_id),
         )
 
     def record_build_step_in_transaction(

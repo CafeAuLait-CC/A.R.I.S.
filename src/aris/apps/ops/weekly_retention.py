@@ -51,6 +51,9 @@ class WeeklyRetentionConfig(AccessContract):
     daily_aggregate_artifacts_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
+    ledger_prefix_rows_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
 
     @model_validator(mode="after")
     def explicit_maintenance_scope(self) -> "WeeklyRetentionConfig":
@@ -72,6 +75,14 @@ class WeeklyRetentionConfig(AccessContract):
             or (self.legacy_window_details_enabled and not self.segment_artifacts_enabled)
             or (self.ledger_operation_artifacts_enabled and not self.derivation_artifacts_enabled)
             or (self.ledger_entry_artifacts_enabled and not self.derivation_artifacts_enabled)
+            or (
+                self.ledger_prefix_rows_enabled
+                and not (
+                    self.daily_aggregate_artifacts_enabled
+                    and self.ledger_entry_artifacts_enabled
+                    and self.ledger_operation_artifacts_enabled
+                )
+            )
             or (self.daily_aggregate_artifacts_enabled and not self.day_details_enabled)
         ):
             raise ValueError("Weekly retention requires bounded explicit published-day plans")
@@ -234,6 +245,34 @@ class WeeklyRetentionRunner:
             if aggregates.enabled
             else {}
         )
+        closed = self.workflow.closed_ledger
+        closed_discovered = closed.discover()
+        closed_entries = closed_operations = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            current = closed.step()
+            if current["state"] in {"idle", "disabled"}:
+                break
+            value = current.get("retired_entries", 0)
+            closed_entries += value if type(value) is int else 0
+            value = current.get("retired_operations", 0)
+            closed_operations += value if type(value) is int else 0
+            if current["state"] == "waiting" and isinstance(current.get("reason"), str):
+                waiting.add(str(current["reason"]))
+        else:
+            more = True
+        more |= closed_discovered == 8
+        closed_stats: dict[str, JsonValue] = (
+            {
+                "discovered_closed_ledger_weeks": closed_discovered,
+                "retired_ledger_entry_rows": closed_entries,
+                "retired_ledger_operation_rows": closed_operations,
+                "failed_closed_ledger_weeks": closed.failed_count(),
+            }
+            if closed.enabled
+            else {}
+        )
         acceptances = self.workflow.acceptance_artifacts
         acceptance_discovered = acceptances.discover()
         acceptance_retired = acceptance_removed = acceptance_failed = 0
@@ -322,6 +361,7 @@ class WeeklyRetentionRunner:
                 operations.next_due_at(),
                 entries.next_due_at(),
                 aggregates.next_due_at(),
+                closed.next_due_at(),
                 acceptances.next_due_at(),
                 traces.next_due_at(),
                 segments.next_due_at(),
@@ -335,6 +375,7 @@ class WeeklyRetentionRunner:
         return {
             "state": "weekly_retention_processed",
             **operation_stats,
+            **closed_stats,
             **entry_stats,
             **aggregate_stats,
             "discovered": discovered,
@@ -377,6 +418,7 @@ class WeeklyRetentionRunner:
                 or operation_failed
                 or entry_failed
                 or aggregate_failed
+                or closed.failed_count()
             ),
             "next_due_at": due.isoformat() if due is not None else None,
         }, due
@@ -444,6 +486,8 @@ class WeeklyRetentionRunner:
                 or result.get("discovered_derivation_weeks")
                 or result.get("retired_daily_rollup_details")
                 or result.get("discovered_daily_aggregate_weeks")
+                or result.get("retired_ledger_entry_rows")
+                or result.get("discovered_closed_ledger_weeks")
                 or result.get("retired_acceptance_artifacts")
                 or result.get("discovered_acceptance_weeks")
                 or result.get("retired_ledger_operation_bodies")
@@ -496,6 +540,7 @@ def automatic_retention_runner(
         ledger_operation_artifacts_enabled=config.ledger_operation_artifacts_enabled,
         ledger_entry_artifacts_enabled=config.ledger_entry_artifacts_enabled,
         daily_aggregate_artifacts_enabled=config.daily_aggregate_artifacts_enabled,
+        ledger_prefix_rows_enabled=config.ledger_prefix_rows_enabled,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
     if sessions.kw["bind"].dialect.name == "postgresql":
@@ -521,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     operation.add_argument("--retry-ledger-operation-work", type=UUID)
     operation.add_argument("--retry-ledger-entry-work", type=UUID)
     operation.add_argument("--retry-daily-aggregate-work", type=UUID)
+    operation.add_argument("--retry-closed-ledger-work", type=UUID)
     operation.add_argument("--retry-trace-work", type=UUID)
     operation.add_argument("--retry-segment-work", type=UUID)
     operation.add_argument("--retry-window-detail-work", type=UUID)
@@ -532,6 +578,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.retry_ledger_operation_work
         or args.retry_ledger_entry_work
         or args.retry_daily_aggregate_work
+        or args.retry_closed_ledger_work
         or args.retry_trace_work
         or args.retry_segment_work
         or args.retry_window_detail_work
@@ -586,6 +633,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps({"state": "ready", "work_id": str(args.retry_daily_aggregate_work)}))
             return 0
+        if args.retry_closed_ledger_work:
+            runner.workflow.closed_ledger.retry(
+                args.retry_closed_ledger_work, args.expected_updated_at
+            )
+            print(json.dumps({"state": "ready", "work_id": str(args.retry_closed_ledger_work)}))
+            return 0
         if args.retry_trace_work:
             runner.workflow.trace_artifacts.retry(args.retry_trace_work, args.expected_updated_at)
             print(json.dumps({"state": "ready", "work_id": str(args.retry_trace_work)}))
@@ -614,6 +667,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.ledger_operation_artifacts.next_due_at(),
                     runner.workflow.ledger_entry_artifacts.next_due_at(),
                     aggregate_status.next_due_at(),
+                    runner.workflow.closed_ledger.next_due_at(),
                     runner.workflow.acceptance_artifacts.next_due_at(),
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),
@@ -642,6 +696,11 @@ def main(argv: list[str] | None = None) -> int:
                         **(
                             {"daily_aggregate_artifacts": aggregate_status.recent()}
                             if aggregate_status.enabled
+                            else {}
+                        ),
+                        **(
+                            {"closed_ledger_rows": runner.workflow.closed_ledger.recent()}
+                            if runner.workflow.closed_ledger.enabled
                             else {}
                         ),
                         "trace_artifacts": runner.workflow.trace_artifacts.recent(),

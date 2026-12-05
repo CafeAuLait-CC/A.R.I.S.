@@ -37,6 +37,7 @@ class StableRecordingLinkRow(Base):
 class StableWindowPlanRow(Base):
     __tablename__ = "usage_stable_window_plans"
     __table_args__ = (
+        Index("ix_closed_stable_plan_run", "node_id", "run_id"),
         Index(
             "ix_stable_plan_pending",
             "configuration_fingerprint",
@@ -520,6 +521,14 @@ class UsageLedgerClaim(Base):
 class UsageLedgerOperationRow(Base):
     __tablename__ = "usage_ledger_operations"
     __table_args__ = (
+        Index(
+            "ix_closed_operation_entries",
+            text("(canonical_result::jsonb -> 'entries')"),
+            postgresql_using="gin",
+        ).ddl_if(dialect="postgresql"),
+        Index(
+            "ix_closed_operation_derivation", text("(canonical_request::jsonb ->> 'derivation_id')")
+        ).ddl_if(dialect="postgresql"),
         CheckConstraint(
             "length(request_fingerprint) = 64 AND length(result_fingerprint) = 64",
             name="ck_usage_operation_fingerprints",
@@ -738,7 +747,9 @@ class LedgerSegmentRow(Base):
     configuration_fingerprint: Mapped[str] = mapped_column(String(64))
     first_revision: Mapped[int] = mapped_column(BigInteger)
     last_revision: Mapped[int] = mapped_column(BigInteger)
-    tail_entry_id: Mapped[str] = mapped_column(ForeignKey("usage_ledger_entries.id"))
+    tail_entry_id: Mapped[str | None] = mapped_column(
+        ForeignKey("usage_ledger_entries.id"), nullable=True
+    )
     minimum_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     maximum_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     fingerprint: Mapped[str] = mapped_column(String(64))

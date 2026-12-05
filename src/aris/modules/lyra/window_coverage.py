@@ -312,6 +312,7 @@ def sampled_usage_window(
     prefix_checkpoint: SourcePrefixReference | None = None,
     ledger_context: CoverageLedger | None = None,
     sampled_boundaries: bool = False,
+    ledger_anchor: UsageLedgerHead | None = None,
 ) -> SampledUsageWindow:
     if read_at.tzinfo is None or read_at.utcoffset() is None:
         raise ValueError("usage window requires an aware read time")
@@ -340,7 +341,9 @@ def sampled_usage_window(
     indexed = configuration.method == "indexed_sampled_residency_edges"
     if indexed != (ledger_context is not None):
         raise ValueError("window coverage requires its configured ledger evidence method")
-    comparison = ledger_context or original_coverage_ledger(ledger, entries, read_at)
+    comparison = ledger_context or original_coverage_ledger(
+        ledger, entries, read_at, anchor=ledger_anchor
+    )
     if comparison.head != ledger or comparison.read_at != read_at or comparison.indexed != indexed:
         raise ValueError("window coverage ledger boundary differs")
     if indexed:

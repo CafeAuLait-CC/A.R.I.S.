@@ -106,12 +106,12 @@ class LedgerSegmentService:
         repo: LedgerSegmentRepository,
         request: LedgerRangeBoundary,
         config: LedgerSegmentConfiguration,
-    ) -> StoredLedgerSegment | None:
+    ) -> LedgerSegmentReference | None:
         ref = request.previous
         if ref is None:
             return None
-        value = repo.get(ref.id)
-        if value is None or value.reference() != ref or value.configuration != config:
+        value = repo.reference(ref.id)
+        if value is None or value != ref or value.configuration_fingerprint != config.fingerprint:
             raise DomainError("CONFLICT", "Previous ledger segment differs", 409)
         return value
 
@@ -235,7 +235,7 @@ class LedgerSegmentService:
                         )
                     return existing
                 previous = self._previous(repo, request, config)
-                latest = repo.latest(config.node_id)
+                latest = repo.latest_reference(config.node_id)
                 if latest != previous:
                     raise DomainError("CONFLICT", "Ledger segment frontier has changed", 409)
                 head = ledger.head(config.node_id)

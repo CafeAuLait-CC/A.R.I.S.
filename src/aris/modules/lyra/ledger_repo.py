@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session, aliased
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
+from aris.modules.lyra.closed_ledger_schemas import expired_ledger_detail
 from aris.modules.lyra.entry_retirement_repo import LedgerEntryRetirementRepository
 from aris.modules.lyra.ledger_entry_decode import decode_ledger_entry
 from aris.modules.lyra.ledger_plan import ActiveUsageMeasurement, LedgerCoverage, MeasuredWindow
@@ -51,6 +53,29 @@ def inconsistent() -> DomainError:
 class UsageLedgerRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def retained_anchor(self, node_id: str) -> UsageLedgerHead | None:
+        boundary = ClosedLedgerRepository(self.session).boundary(node_id)
+        return boundary.segment.head if boundary is not None else None
+
+    def require_head(
+        self, head: UsageLedgerHead, *, read_at: datetime | None = None
+    ) -> datetime | None:
+        boundary = ClosedLedgerRepository(self.session).boundary(head.node_id)
+        if boundary is not None and head.revision <= boundary.segment.head.revision:
+            if head != boundary.segment.head:
+                raise expired_ledger_detail()
+            at = boundary.segment.last_recorded_at
+        elif head.revision:
+            point = self.revision(head.node_id, head.revision)
+            if point is None or point.fingerprint != head.fingerprint:
+                raise DomainError("CONFLICT", "Ledger snapshot has different content", 409)
+            at = point.recorded_at
+        else:
+            return None
+        if read_at is not None and at > read_at:
+            raise DomainError("VALIDATION_ERROR", "Ledger snapshot exceeds its data time", 422)
+        return at
 
     def lock(self, kind: str, key: str, *, timeout_ms: int | None = 1000) -> None:
         if timeout_ms is not None and (type(timeout_ms) is not int or not 1 <= timeout_ms <= 10000):
@@ -219,7 +244,16 @@ class UsageLedgerRepository:
             else None
         )
         if row["_state_node"] is None and tail is None:
+            if ClosedLedgerRepository(self.session).boundary(node_id) is not None:
+                raise inconsistent()
             return UsageLedgerHead(node_id=node_id, revision=0)
+        if tail is None:
+            boundary = ClosedLedgerRepository(self.session).boundary(node_id)
+            if boundary is not None and (row["_state_revision"], row["_state_fingerprint"]) == (
+                boundary.segment.head.revision,
+                boundary.segment.head.fingerprint,
+            ):
+                return boundary.segment.head
         if (
             row["_state_node"] is None
             or tail is None
@@ -233,12 +267,19 @@ class UsageLedgerRepository:
 
     def prefix(self, head: UsageLedgerHead) -> tuple[UsageLedgerEntry, ...]:
         """Load a bounded immutable prefix, never today's mutable claim projection."""
-        if head.revision > MAX_REPORT_ENTRIES:
+        anchor = self.retained_anchor(head.node_id)
+        before = anchor.revision if anchor is not None else 0
+        if head.revision < before or (
+            anchor is not None and head.revision == before and anchor != head
+        ):
+            raise expired_ledger_detail()
+        if head.revision - before > MAX_REPORT_ENTRIES:
             raise DomainError(
                 "USAGE_REPORT_TOO_LARGE", "Usage snapshot exceeds the report budget", 503
             )
         scope = (
             UsageLedgerEntryRow.node_id == head.node_id,
+            UsageLedgerEntryRow.revision > before,
             UsageLedgerEntryRow.revision <= head.revision,
         )
         size = self.session.execute(
@@ -247,7 +288,7 @@ class UsageLedgerRepository:
                 func.coalesce(func.sum(func.length(UsageLedgerEntryRow.canonical_entry)), 0),
             ).where(*scope)
         ).one()
-        if size[0] != head.revision:
+        if size[0] != head.revision - before:
             raise inconsistent()
         if size[1] > MAX_REPORT_BYTES:
             raise DomainError(
@@ -263,7 +304,7 @@ class UsageLedgerRepository:
             .mappings()
             .all()
         )
-        if len(rows) != head.revision:
+        if len(rows) != head.revision - before:
             raise inconsistent()
         return self._decoded_entries(tuple(dict(row) for row in rows), max_bytes=MAX_REPORT_BYTES)
 
@@ -556,8 +597,8 @@ class UsageLedgerRepository:
         ):
             raise DomainError("CONFLICT", "Ledger prefix changed before append", 409)
         if previous.revision:
-            prior = self.revision(previous.node_id, previous.revision)
-            if prior is None or entry.recorded_at < prior.recorded_at:
+            prior_at = self.require_head(previous)
+            if prior_at is None or entry.recorded_at < prior_at:
                 raise DomainError("CONFLICT", "Ledger clock moved before its prefix", 409)
         window = entry.details.measurement
         self.session.add(

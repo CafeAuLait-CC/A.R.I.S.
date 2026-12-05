@@ -58,9 +58,13 @@ class CoverageLedger:
 
 
 def original_coverage_ledger(
-    head: UsageLedgerHead, entries: tuple[UsageLedgerEntry, ...], read_at: datetime
+    head: UsageLedgerHead,
+    entries: tuple[UsageLedgerEntry, ...],
+    read_at: datetime,
+    *,
+    anchor: UsageLedgerHead | None = None,
 ) -> CoverageLedger:
-    active = _active_prefix(head, entries, read_at)
+    active = _active_prefix(head, entries, read_at, anchor=anchor)
     return CoverageLedger(
         head,
         read_at,
@@ -70,7 +74,8 @@ def original_coverage_ledger(
             for entry in entries
             if isinstance(entry.details, ReversedMeasurement)
         ),
-        tuple(
+        ((anchor,) if anchor is not None else ())
+        + tuple(
             UsageLedgerHead(
                 node_id=entry.node_id, revision=entry.revision, fingerprint=entry.fingerprint
             )

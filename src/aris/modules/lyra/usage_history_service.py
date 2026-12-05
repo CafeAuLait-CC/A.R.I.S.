@@ -13,6 +13,7 @@ from aris.core.access.schemas import AccessRequest, AccessScope
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
+from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
 from aris.modules.lyra.continuous_usage import (
     ContinuousUsageHistory,
     UsageRowContext,
@@ -63,8 +64,8 @@ class UsageHistoryService(RecordedUsageService):
             query,
             mode=mode,
             owner_id=owner_id,
-            reduce=lambda owner, head, entries, at: usage_history(
-                query, owner_id=owner, head=head, entries=entries, read_at=at
+            reduce=lambda owner, head, entries, at, anchor: usage_history(
+                query, owner_id=owner, head=head, entries=entries, read_at=at, anchor=anchor
             ),
         )
 
@@ -85,8 +86,10 @@ class UsageHistoryService(RecordedUsageService):
             mode=mode,
             owner_id=owner_id,
             data_time=read_at,
-            reduce=lambda owner, head, entries, at: continuous_usage_history(
-                usage_history(query, owner_id=owner, head=head, entries=entries, read_at=at),
+            reduce=lambda owner, head, entries, at, anchor: continuous_usage_history(
+                usage_history(
+                    query, owner_id=owner, head=head, entries=entries, read_at=at, anchor=anchor
+                ),
                 tuple(
                     UsageRowContext(
                         entry.id, entry.fingerprint, entry.details.measurement.timing_fingerprint
@@ -116,8 +119,8 @@ class UsageHistoryService(RecordedUsageService):
             mode=mode,
             owner_id=owner_id,
             data_time=read_at,
-            reduce=lambda owner, head, entries, at: usage_history(
-                query, owner_id=owner, head=head, entries=entries, read_at=at
+            reduce=lambda owner, head, entries, at, anchor: usage_history(
+                query, owner_id=owner, head=head, entries=entries, read_at=at, anchor=anchor
             ),
         )
 
@@ -130,7 +133,14 @@ class UsageHistoryService(RecordedUsageService):
         mode: Literal["mine", "node"],
         owner_id: UUID | None,
         reduce: Callable[
-            [UUID | None, UsageLedgerHead, tuple[UsageLedgerEntry, ...], datetime], _Result
+            [
+                UUID | None,
+                UsageLedgerHead,
+                tuple[UsageLedgerEntry, ...],
+                datetime,
+                UsageLedgerHead | None,
+            ],
+            _Result,
         ],
         data_time: datetime | None = None,
     ) -> _Result:
@@ -155,21 +165,20 @@ class UsageHistoryService(RecordedUsageService):
                 if query.end_at > at or at > now:
                     raise DomainError("VALIDATION_ERROR", "Usage window has not ended", 422)
                 repo = UsageLedgerRepository(session)
+                ClosedLedgerRepository(session).require_retained(query.node_id, query.start_at)
                 current = repo.head(query.node_id)
                 head = query.snapshot or current
                 if head.revision > current.revision:
                     raise DomainError("CONFLICT", "Usage snapshot has not been committed", 409)
                 if data_time is not None and head.revision:
-                    point = repo.revision(query.node_id, head.revision)
-                    if point is None or point.fingerprint != head.fingerprint:
-                        raise DomainError("CONFLICT", "History snapshot differs", 409)
-                    if point.recorded_at > at:
-                        raise DomainError(
-                            "VALIDATION_ERROR", "History head exceeds its data time", 422
-                        )
+                    repo.require_head(head, read_at=at)
                 entries = repo.prefix(head)
                 result = reduce(
-                    owner_id, head, entries, at if data_time is not None else self._now()
+                    owner_id,
+                    head,
+                    entries,
+                    at if data_time is not None else self._now(),
+                    repo.retained_anchor(query.node_id),
                 )
                 self.access.require_in_transaction(session, access)
                 if monotonic() >= deadline:

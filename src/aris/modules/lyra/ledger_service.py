@@ -17,6 +17,7 @@ from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction, transaction_savepoint
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.core.time import utc
+from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
 from aris.modules.lyra.derivation_schemas import StoredUsageDerivation
 from aris.modules.lyra.ledger_plan import (
     MeasuredWindow,
@@ -171,6 +172,9 @@ class UsageLedgerService:
                     raise DomainError("CONFLICT", "Usage recording configuration changed", 409)
                 now = self._now()
                 candidate = self._candidate(source, request, configuration, now)
+                ClosedLedgerRepository(session).require_retained(
+                    candidate.node_id, candidate.start_at
+                )
                 if repo.overlapping_reversal(candidate) is not None:
                     raise DomainError(
                         "USAGE_NEEDS_REVIEW",
@@ -402,6 +406,9 @@ class UsageLedgerService:
                     return prior.receipt
                 repo.lock("node", target.node_id)
                 repo.lock("gpu", target.details.measurement.gpu_uuid)
+                ClosedLedgerRepository(session).require_retained(
+                    target.node_id, target.details.measurement.start_at
+                )
                 current = repo.entry(request.target_id)
                 if current != target:
                     raise DomainError("CONFLICT", "Usage target changed while waiting", 409)

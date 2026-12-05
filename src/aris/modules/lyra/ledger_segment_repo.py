@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session, aliased
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
+from aris.modules.lyra.closed_ledger_schemas import expired_ledger_detail
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_schemas import UsageLedgerEntry, canonical_ledger
 from aris.modules.lyra.ledger_segment_decode import (
@@ -20,6 +22,7 @@ from aris.modules.lyra.ledger_segment_decode import (
 from aris.modules.lyra.ledger_segment_schemas import (
     MAX_LEDGER_SEGMENT_BYTES,
     MAX_LEDGER_SEGMENT_SOURCE_BYTES,
+    LedgerSegmentReference,
     StoredLedgerSegment,
 )
 from aris.modules.lyra.models import LedgerSegmentRow, UsageLedgerEntryRow
@@ -46,7 +49,25 @@ class LedgerSegmentRepository:
         )
         if row is None:
             return None
+        if row["canonical_segment"].startswith('{"assessment_scope":"closed_ledger_segment",'):
+            if ClosedLedgerRepository(self.session).for_segment(id) is None:
+                raise segment_inconsistent()
+            raise expired_ledger_detail()
         return decode_segment_row(self.session, dict(row), self._stored)
+
+    def reference(self, id: UUID) -> LedgerSegmentReference | None:
+        boundary = ClosedLedgerRepository(self.session).for_segment(id)
+        if boundary is not None:
+            return boundary.segment
+        value = self.get(id)
+        return value.reference() if value is not None else None
+
+    def latest_reference(self, node_id: str) -> LedgerSegmentReference | None:
+        value = self.latest(node_id)
+        if value is not None:
+            return value.reference()
+        boundary = ClosedLedgerRepository(self.session).boundary(node_id)
+        return boundary.segment if boundary is not None else None
 
     @staticmethod
     def _stored(row: dict[str, Any]) -> StoredLedgerSegment:
@@ -95,7 +116,7 @@ class LedgerSegmentRepository:
     def _latest(self, node_id: str) -> StoredLedgerSegment | None:
         id = self.session.scalar(
             select(LedgerSegmentRow.id)
-            .where(LedgerSegmentRow.node_id == node_id)
+            .where(LedgerSegmentRow.node_id == node_id, LedgerSegmentRow.tail_entry_id.is_not(None))
             .order_by(LedgerSegmentRow.last_revision.desc())
             .limit(1)
         )
@@ -255,6 +276,7 @@ class LedgerSegmentRepository:
             select(LedgerSegmentRow.id)
             .where(
                 LedgerSegmentRow.node_id == node_id,
+                LedgerSegmentRow.tail_entry_id.is_not(None),
                 LedgerSegmentRow.first_revision <= revision,
                 LedgerSegmentRow.last_revision >= revision,
             )
@@ -275,6 +297,7 @@ class LedgerSegmentRepository:
             select(LedgerSegmentRow.id)
             .where(
                 LedgerSegmentRow.node_id == node_id,
+                LedgerSegmentRow.tail_entry_id.is_not(None),
                 LedgerSegmentRow.first_revision <= revision,
                 LedgerSegmentRow.last_revision >= revision,
             )
@@ -327,6 +350,7 @@ class LedgerSegmentRepository:
     ) -> Iterator[StoredLedgerSegment]:
         scope = (
             LedgerSegmentRow.node_id == node_id,
+            LedgerSegmentRow.tail_entry_id.is_not(None),
             LedgerSegmentRow.configuration_fingerprint == configuration_fingerprint,
             LedgerSegmentRow.first_revision <= through_revision,
             LedgerSegmentRow.minimum_start < end_at,

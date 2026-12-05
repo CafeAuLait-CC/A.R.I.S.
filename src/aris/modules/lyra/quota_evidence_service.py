@@ -269,6 +269,7 @@ class HistoricalQuotaEvidenceService:
                 head=window.ledger,
                 entries=entries,
                 read_at=window.read_at,
+                anchor=UsageLedgerRepository(session).retained_anchor(selection.node_id),
             )
             total = sum(
                 cell.microseconds

@@ -49,18 +49,14 @@ def check_captured_ledger(
     ):
         raise DomainError("CONFLICT", "Captured ledger boundary is not committed", 409)
     if 0 < head.revision < committed.revision:
-        original_head = ledger.revision(query.node_id, head.revision)
-        if original_head is None or original_head.fingerprint != head.fingerprint:
-            raise DomainError("CONFLICT", "Captured ledger boundary has different content", 409)
+        ledger.require_head(head)
     if any(
         source.revision > head.revision or (source.revision == head.revision and source != head)
         for source in (anchor, *(window.head for window in windows))
     ):
         raise DomainError("CONFLICT", "Captured ledger heads exceed the committed source", 409)
     if 0 < anchor.revision < head.revision:
-        original = ledger.revision(query.node_id, anchor.revision)
-        if original is None or original.fingerprint != anchor.fingerprint:
-            raise DomainError("CONFLICT", "Captured ledger anchor is not committed", 409)
+        ledger.require_head(anchor)
     repo = CapturedLedgerRepository(db)
     sources_unchanged = not repo.changed(query.node_id, config.gpu_uuids, windows, head.revision)
     anchor_unchanged = not repo.changed(

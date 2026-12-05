@@ -150,6 +150,7 @@ def usage_history(
     head: UsageLedgerHead,
     entries: tuple[UsageLedgerEntry, ...],
     read_at: datetime,
+    anchor: UsageLedgerHead | None = None,
 ) -> UsageHistory:
     query = UsageHistoryQuery.model_validate(query.model_dump(mode="json"))
     if read_at.tzinfo is None or read_at.utcoffset() is None:
@@ -162,7 +163,7 @@ def usage_history(
     ):
         raise ValueError("history differs from its requested window or snapshot")
     rows = []
-    for entry in _active_prefix(head, entries, read_at):
+    for entry in _active_prefix(head, entries, read_at, anchor=anchor):
         assert isinstance(entry.details, PostedMeasurement)
         value = entry.details.measurement
         start, end = max(query.start_at, value.start_at), min(query.end_at, value.end_at)
