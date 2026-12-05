@@ -56,6 +56,15 @@ class EventRelayRepository:
             is not None
         )
 
+    def referenced_event_ids(self, event_ids: tuple[str, ...]) -> frozenset[str]:
+        return frozenset(
+            self.session.scalars(
+                select(EventPublication.event_id)
+                .where(EventPublication.event_id.in_(event_ids))
+                .union(select(ConsumerInbox.event_id).where(ConsumerInbox.event_id.in_(event_ids)))
+            )
+        )
+
     def delivery(self, delivery_id: str, *, lock: bool = False) -> EventDelivery | None:
         statement = select(EventDelivery).where(EventDelivery.id == delivery_id)
         if lock:

@@ -2,21 +2,23 @@
 
 from typing import Any
 
-from sqlalchemy import String, and_, cast, exists, or_, select
+from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.orm import Session
 
 from aris.core.audit import AuditEntry
 from aris.core.contracts import DomainError
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.core.log_expiry_repo import event_snapshot
-from aris.core.notifications.models import NotificationOutbox
+from aris.core.notifications.service import (
+    referenced_event_ids_in_transaction as notification_references,
+)
 from aris.core.progress_log_schemas import (
     ProgressAuditSnapshot,
     ProgressLogPolicy,
     ProgressLogScope,
 )
-from aris.core.relay.models import ConsumerInbox, EventPublication
 from aris.core.relay.schemas import EventEnvelope
+from aris.core.relay.service import referenced_event_ids_in_transaction as relay_references
 from aris.core.time import utc
 
 MAX_GROUPS = 32768
@@ -97,26 +99,18 @@ class ProgressLogRepository:
     def removable(self, ids: tuple[str, ...]) -> set[str]:
         if not 1 <= len(ids) <= 256:
             raise ValueError("At most256 progress targets may be checked")
-        return set(
+        unpublished = set(
             self.db.scalars(
                 select(OutboxEntry.event_id).where(
                     OutboxEntry.event_id.in_(ids),
                     OutboxEntry.published_at.is_(None),
-                    ~exists(
-                        select(EventPublication.event_id).where(
-                            EventPublication.event_id == OutboxEntry.event_id
-                        )
-                    ),
-                    ~exists(
-                        select(ConsumerInbox.event_id).where(
-                            ConsumerInbox.event_id == OutboxEntry.event_id
-                        )
-                    ),
-                    ~exists(
-                        select(NotificationOutbox.id).where(
-                            NotificationOutbox.event_id == OutboxEntry.event_id
-                        )
-                    ),
                 )
             )
+        )
+        if not unpublished:
+            return set()
+        candidates = tuple(sorted(unpublished))
+        return unpublished.difference(
+            relay_references(self.db, candidates),
+            notification_references(self.db, candidates),
         )

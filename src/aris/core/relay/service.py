@@ -43,6 +43,15 @@ def has_event_publications_in_transaction(session: Session, event_ids: tuple[str
     return EventRelayRepository(session).has_publications(event_ids)
 
 
+def referenced_event_ids_in_transaction(
+    session: Session, event_ids: tuple[str, ...]
+) -> frozenset[str]:
+    """Bounded source-maintenance facts; publication and inbox history remain owned here."""
+    if not 1 <= len(event_ids) <= 256 or len(set(event_ids)) != len(event_ids):
+        raise ValueError("reference lookup requires up to 256 unique event IDs")
+    return EventRelayRepository(session).referenced_event_ids(event_ids)
+
+
 def fingerprint(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=True).encode()
