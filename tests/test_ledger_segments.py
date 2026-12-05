@@ -229,16 +229,41 @@ def test_wrong_fixed_head_or_frontier_is_rejected_without_writes(ledger):
     assert segment_count(service) == 1 and service.reverify(one.request.id) == one
 
 
-def test_original_active_overlap_is_rejected_even_without_mutable_claims(ledger):
+@pytest.mark.parametrize(
+    "mode", ["active", "adjacent", "separate", "reversed_before", "reversed_after", "other_gpu"]
+)
+def test_original_active_overlap_is_rejected_even_without_mutable_claims(ledger, mode):
+    from tests.test_ledger_window_reading import reverse
+
     service, first, now = fixture(ledger)
     head = UsageLedgerHead(node_id=first.node_id, revision=1, fingerprint=first.fingerprint)
     one = service.capture(CONTEXT, request(service, head))
-    _, head = measurement(
-        service, first, head, now, start=first.details.measurement.start_at + timedelta(seconds=10)
-    )
-    with pytest.raises(DomainError):
-        service.capture(CONTEXT, request(service, head, one))
-    assert segment_count(service) == 1 and service.reverify(one.request.id) == one
+    if mode == "reversed_before":
+        _, head = reverse(service, first, head, now)
+    original = first.details.measurement
+    start = original.start_at + timedelta(seconds=10)
+    if mode in {"adjacent", "separate"}:
+        start = original.end_at + timedelta(seconds=60 if mode == "separate" else 0)
+    source = first
+    if mode == "other_gpu":
+        source = first.model_copy(
+            update={
+                "details": first.details.model_copy(
+                    update={"measurement": original.model_copy(update={"gpu_uuid": "other-gpu"})}
+                )
+            }
+        )
+    _, head = measurement(service, source, head, now, start=start)
+    if mode == "reversed_after":
+        _, head = reverse(service, first, head, now)
+    if mode in {"active", "reversed_after"}:
+        with pytest.raises(DomainError):
+            service.capture(CONTEXT, request(service, head, one))
+        assert segment_count(service) == 1
+    else:
+        two = service.capture(CONTEXT, request(service, head, one))
+        assert segment_count(service) == 2 and service.reverify(two.request.id) == two
+    assert service.reverify(one.request.id) == one
 
 
 def test_write_failure_rolls_back_and_lost_commit_response_reuses_original(ledger, monkeypatch):

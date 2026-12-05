@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import LargeBinary, and_, cast, exists, func, select
+from sqlalchemy import LargeBinary, cast, exists, func, select
 from sqlalchemy.orm import Session, aliased
 
 from aris.core.contracts import DomainError
@@ -208,25 +208,30 @@ class LedgerSegmentRepository:
                 reversal.revision < incoming.revision,
             )
         ).correlate(incoming, old)
+        # One indexed witness per incoming measurement avoids a join plan that
+        # repeatedly scans lifetime history when recent revision estimates lag.
+        witness = (
+            select(old.id)
+            .where(
+                old.node_id == incoming.node_id,
+                old.kind == "measurement",
+                old.gpu_uuid == incoming.gpu_uuid,
+                old.revision < incoming.revision,
+                old.start_at < incoming.end_at,
+                old.end_at > incoming.start_at,
+                ~already_reversed,
+            )
+            .correlate(incoming)
+            .limit(1)
+            .scalar_subquery()
+        )
         query = (
             select(incoming.id)
-            .select_from(incoming)
-            .join(
-                old,
-                and_(
-                    old.node_id == incoming.node_id,
-                    old.kind == "measurement",
-                    old.gpu_uuid == incoming.gpu_uuid,
-                    old.revision < incoming.revision,
-                    old.start_at < incoming.end_at,
-                    old.end_at > incoming.start_at,
-                ),
-            )
             .where(
                 incoming.node_id == node_id,
                 incoming.kind == "measurement",
                 incoming.revision.between(first, last),
-                ~already_reversed,
+                witness.is_not(None),
             )
             .limit(1)
         )
