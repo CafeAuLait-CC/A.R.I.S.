@@ -1,5 +1,6 @@
 """Bounded reads and idempotent inserts of immutable daily usage rollups."""
 
+import json
 from uuid import UUID
 
 from sqlalchemy import LargeBinary, cast, func, select
@@ -9,6 +10,10 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_rollup import SavedCoverageRollup
+from aris.modules.lyra.daily_aggregate_repo import DailyAggregateRepository
+from aris.modules.lyra.daily_aggregate_schemas import (
+    DailyAggregateMarker, DailyRollup, source_summary_fingerprint,
+)
 from aris.modules.lyra.daily_rollup_models import DailyUsageRollupRow
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 
@@ -55,17 +60,28 @@ class DailyUsageRollupRepository:
         )
         return {UUID(id): (snapshot, rollup) for id, snapshot, rollup in matches}
 
-    def get(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, SavedCoverageRollup]:
+    def get(self, node_id: str, ids: tuple[UUID, ...]) -> dict[UUID, DailyRollup]:
         row = DailyUsageRollupRow
         matches = self.db.scalars(
             select(row).where(row.node_id == node_id, row.snapshot_id.in_([str(id) for id in ids]))
         )
-        result = {}
+        result: dict[UUID, DailyRollup] = {}
+        retired = []
         try:
             for match in matches:
                 raw = match.canonical_rollup
                 if len(raw.encode()) > MAX_DAILY_ROLLUP_BYTES:
                     raise ValueError("Daily rollup is too large")
+                if json.loads(raw).get("assessment_scope") == "retired_daily_rollup_detail":
+                    marker = DailyAggregateMarker.model_validate_json(raw)
+                    if (
+                        str(marker.snapshot_id) != match.snapshot_id
+                        or marker.source_summary_fingerprint != match.fingerprint
+                        or canonical_trace(marker) != raw
+                    ):
+                        raise ValueError("Daily aggregate marker differs")
+                    retired.append(marker.snapshot_id)
+                    continue
                 value = SavedCoverageRollup.model_validate_json(raw)
                 if (
                     str(value.snapshot_id) != match.snapshot_id
@@ -77,6 +93,11 @@ class DailyUsageRollupRepository:
                 ):
                     raise ValueError("Daily rollup fingerprint or source differs")
                 result[value.snapshot_id] = value
+            if retired:
+                successors = DailyAggregateRepository(self.db).get(node_id, tuple(retired))
+                if set(successors) != set(retired):
+                    raise ValueError("Daily aggregate successor is missing")
+                result.update(successors)
         except (ValueError, TypeError):
             raise DomainError(
                 "CONFLICT", "Stored daily usage rollup is inconsistent", 409
@@ -103,8 +124,7 @@ class DailyUsageRollupRepository:
             .on_conflict_do_nothing(index_elements=[row.snapshot_id])
             .returning(row.snapshot_id)
         )
-        if (
-            added is None
-            and self.get(value.query.node_id, (value.snapshot_id,)).get(value.snapshot_id) != value
-        ):
-            raise DomainError("CONFLICT", "Daily usage rollup has different fixed input", 409)
+        if added is None:
+            prior = self.get(value.query.node_id, (value.snapshot_id,)).get(value.snapshot_id)
+            if prior is None or source_summary_fingerprint(prior) != value.fingerprint:
+                raise DomainError("CONFLICT", "Daily usage rollup has different fixed input", 409)

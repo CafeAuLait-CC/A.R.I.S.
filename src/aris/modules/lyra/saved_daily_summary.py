@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
-from aris.modules.lyra.coverage_rollup import CoverageDuration, SavedCoverageRollup
+from aris.modules.lyra.coverage_rollup import CoverageDuration
+from aris.modules.lyra.daily_aggregate_schemas import DailyRollup, source_summary_fingerprint
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
 from aris.modules.lyra.usage_history import calendar_boundaries
@@ -109,7 +110,7 @@ class SavedDailySummaryReader:
         return result
 
     def _view(
-        self, value: SavedCoverageRollup, owner: UUID | None, mode: Literal["mine", "node"]
+        self, value: DailyRollup, owner: UUID | None, mode: Literal["mine", "node"]
     ) -> SavedDailySummary:
         id = value.snapshot_id
         if (
@@ -145,7 +146,7 @@ class SavedDailySummaryReader:
         gaps = (
             sum(
                 gap.microseconds
-                for gap in session.retained_gaps
+                for gap in session.retained_totals
                 if owner is None or gap.owner_id == owner
             )
             if session
@@ -153,7 +154,7 @@ class SavedDailySummaryReader:
         )
         draft = SavedDailySummary.model_construct(
             snapshot_id=id,
-            source_summary_fingerprint=value.fingerprint,
+            source_summary_fingerprint=source_summary_fingerprint(value),
             snapshot_fingerprint=value.snapshot_fingerprint,
             scope=mode,
             query=value.query.model_copy(update={"owner_id": owner}),

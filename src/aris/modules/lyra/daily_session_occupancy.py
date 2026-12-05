@@ -1,5 +1,6 @@
 """Keep confirmed session gaps and their clipping at a fixed reporting window."""
 
+from collections import defaultdict
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -35,6 +36,12 @@ class RetainedSessionGap(IntervalContract):
         return (self.end_at - self.start_at) // MICROSECOND
 
 
+class DailyRetainedGapTotal(IntervalContract):
+    owner_id: UUID
+    gpu_uuid: str = Field(min_length=1, max_length=128)
+    microseconds: int = Field(gt=0, strict=True)
+
+
 class DailySessionOccupancy(IntervalContract):
     start_at: AwareDatetime
     end_at: AwareDatetime
@@ -63,6 +70,16 @@ class DailySessionOccupancy(IntervalContract):
     @property
     def retained_microseconds(self) -> int:
         return sum(gap.microseconds for gap in self.retained_gaps)
+
+    @property
+    def retained_totals(self) -> tuple[DailyRetainedGapTotal, ...]:
+        amounts: dict[tuple[str, UUID], int] = defaultdict(int)
+        for gap in self.retained_gaps:
+            amounts[gap.gpu_uuid, gap.owner_id] += gap.microseconds
+        return tuple(
+            DailyRetainedGapTotal(gpu_uuid=gpu, owner_id=owner, microseconds=amount)
+            for (gpu, owner), amount in sorted(amounts.items())
+        )
 
 
 def clip_session_occupancy(

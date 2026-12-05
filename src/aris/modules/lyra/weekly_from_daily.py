@@ -31,6 +31,7 @@ from aris.modules.lyra.coverage_rollup import (
     roll_up_saved_coverage,
 )
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
+from aris.modules.lyra.daily_aggregate_schemas import DailyAggregateSuccessor, DailyRollup, source_summary_fingerprint
 from aris.modules.lyra.daily_session_occupancy import RetainedSessionGap
 from aris.modules.lyra.daily_session_occupancy_service import DailySessionOccupancyService
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
@@ -147,14 +148,14 @@ class WeeklyFromDaily(IntervalContract):
 
 
 def weekly_from_daily(
-    query: WeeklyFromDailyQuery, days: tuple[SavedCoverageRollup, ...]
+    query: WeeklyFromDailyQuery, days: tuple[DailyRollup, ...]
 ) -> WeeklyFromDaily:
     query = WeeklyFromDailyQuery.model_validate(query.model_dump())
     if len(days) > 7:
         raise ValueError("A week can reference at most seven daily results")
     boundaries = calendar_boundaries(query.week, query.week + timedelta(days=6), query.timezone)
     dates = {query.week + timedelta(days=i): (boundaries[i], boundaries[i + 1]) for i in range(7)}
-    seen: dict[date, SavedCoverageRollup] = {}
+    seen: dict[date, DailyRollup] = {}
     totals: dict[tuple[str, CoverageState, UUID | None], int] = defaultdict(int)
     for day in days:
         if (
@@ -208,7 +209,7 @@ def weekly_from_daily(
     )
     by_gpu_owner: dict[tuple[str, UUID], int] = defaultdict(int)
     for daily_session in daily_sessions:
-        for gap in daily_session.retained_gaps:
+        for gap in daily_session.retained_totals:
             by_gpu_owner[(gap.gpu_uuid, gap.owner_id)] += gap.microseconds
     retained = sum(by_gpu_owner.values())
     sessions = (
@@ -237,7 +238,7 @@ def weekly_from_daily(
                 day=key,
                 snapshot_id=day.snapshot_id,
                 snapshot_fingerprint=day.snapshot_fingerprint,
-                rollup_fingerprint=day.fingerprint,
+                rollup_fingerprint=source_summary_fingerprint(day),
                 coverage=day.coverage,
             )
             for key, day in sorted(seen.items())
@@ -315,10 +316,12 @@ class WeeklyFromDailyReader:
         if (
             value.query != query
             or value.snapshot_fingerprint != source.snapshot_fingerprint
-            or value.fingerprint != source.rollup_fingerprint
+            or source_summary_fingerprint(value) != source.rollup_fingerprint
             or value.coverage != source.coverage
         ):
             raise DomainError("CONFLICT", "Daily timeline differs from the report", 409)
+        if isinstance(value, DailyAggregateSuccessor):
+            raise DomainError("GONE", "Daily interval detail has expired; read the daily summary", 410)
         intervals = self.daily_windows.read_in_transaction(
             db, actor, source.snapshot_id, node_id=query.node_id, mode="node"
         )
@@ -339,7 +342,7 @@ class WeeklyFromDailyReader:
 
     def save_day(
         self, actor: ActorContext, query: UsageWindowQuery, source: DailyWindowReference
-    ) -> SavedCoverageRollup:
+    ) -> DailyRollup:
         day = query.start_at.astimezone(ZoneInfo(query.timezone)).date()
         if query.owner_id is not None or (query.start_at, query.end_at) != calendar_boundaries(
             day, day, query.timezone
