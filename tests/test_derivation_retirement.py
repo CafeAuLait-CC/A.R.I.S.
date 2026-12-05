@@ -71,22 +71,30 @@ def fixed_source_cutoffs(monkeypatch):
 
 
 @pytest.fixture
-def on_time_weekly_recording(source_weekly_recording):
+def on_time_weekly_recording(source_weekly_recording, request):
     state = source_weekly_recording
-    graph = build_lyra_components(
-        state[0].sessions, stable_config(state), clock=lambda: state[4]["now"]
-    )
+    options = getattr(request, "param", {})
+    options = options if isinstance(options, dict) else {}
+    runtime = stable_config(state)
+    if "source_limit" in options:
+        runtime = runtime.model_copy(update={"source_limit": options["source_limit"]})
+    graph = build_lyra_components(state[0].sessions, runtime, clock=lambda: state[4]["now"])
     ticks = 0
 
     def posting_clock():
         nonlocal ticks
         ticks += 1
+        if options.get("advance_clock", False):
+            # A full real ledger segment must be indexed after its last posting.
+            # Keep the shared pump/index clock consistent with receipt ordering.
+            state[4]["now"] += timedelta(microseconds=1)
+            return state[4]["now"]
         return state[4]["now"] + timedelta(microseconds=ticks)
 
     # Real posting finishes its receipt after stamping its entry. A frozen
     # clock hid that valid ordering in retained-body reconstruction tests.
     graph.pump.jobs.stable_recorder.ledger.clock = posting_clock
-    for _ in range(8):
+    for _ in range(options.get("pump_ticks", 8)):
         assert not graph.run_once()["failures"]
     assert state[4]["now"] < datetime(2026, 11, 23, tzinfo=UTC)
     return state

@@ -230,6 +230,46 @@ class TraceCapsuleDetailMaintenance:
                             stream_floor,
                             stream.position.source.revision if stream.position.source else 0,
                         )
+                named_ids: list[UUID] = []
+                named_ranges: list[tuple[int, int]] = []
+                for id, revision, _ in candidates:
+                    value = originals.get(id)
+                    if value is None or value.plan != plan or value.work_id != selected:
+                        raise DomainError("CONFLICT", "Original trace capsule scope differs", 409)
+                    p = value.provenance
+                    if p.position.revision != revision:
+                        raise DomainError("CONFLICT", "Original source revision differs", 409)
+                    if (
+                        revision <= head - 2
+                        and revision < stream_floor
+                        and (
+                            (p.before.residency and p.before.residency.open_runs)
+                            or (p.position.residency and p.position.residency.open_runs)
+                        )
+                    ):
+                        named_ids.append(id)
+                        named_ranges.append((p.before.after_seq + 1, p.position.after_seq))
+                # False for the full ID set proves every subset unblocked. A
+                # false source result for the covering range likewise proves
+                # every child range free; true never proves any child pinned.
+                pending_sources = bool(named_ids) and TraceRetirementWorkRepository(db).blocked_ids(
+                    tuple(named_ids)
+                )
+                exact_sources = pending_sources or (
+                    bool(named_ranges)
+                    and retained_derivation_source_pin(
+                        db,
+                        agent_id=plan.source.agent_id,
+                        node_id=plan.source.node_id,
+                        first_seq=min(first for first, _ in named_ranges),
+                        last_seq=max(last for _, last in named_ranges),
+                    )
+                )
+                if exact_sources:
+                    # Keep the original exact per-source predicates on a small
+                    # slice when a broad check cannot prove absence. Advance
+                    # only through that slice, including a hit in a range gap.
+                    candidates = candidates[:4]
                 row.state, row.transient_guard, row.reason = "running", 1, None
                 db.flush()
                 after_revision = row.after_revision
@@ -247,13 +287,18 @@ class TraceCapsuleDetailMaintenance:
                     if named and (
                         revision > head - 2
                         or revision >= stream_floor
-                        or TraceRetirementWorkRepository(db).blocked_ids((id,))
-                        or retained_derivation_source_pin(
-                            db,
-                            agent_id=plan.source.agent_id,
-                            node_id=plan.source.node_id,
-                            first_seq=p.before.after_seq + 1,
-                            last_seq=p.position.after_seq,
+                        or (
+                            pending_sources and TraceRetirementWorkRepository(db).blocked_ids((id,))
+                        )
+                        or (
+                            exact_sources
+                            and retained_derivation_source_pin(
+                                db,
+                                agent_id=plan.source.agent_id,
+                                node_id=plan.source.node_id,
+                                first_seq=p.before.after_seq + 1,
+                                last_seq=p.position.after_seq,
+                            )
                         )
                     ):
                         after_revision = revision

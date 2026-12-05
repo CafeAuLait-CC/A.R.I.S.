@@ -77,7 +77,9 @@ __all__ = [
 @pytest.fixture
 def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     state = on_time_weekly_recording
-    seed_received = NOW + timedelta(seconds=180)
+    option = getattr(request, "param", 0)
+    options = option if isinstance(option, dict) else {"extra": option}
+    seed_received = NOW + timedelta(seconds=options.get("seed_received_seconds", 180))
 
     class SeedClock(datetime):
         @classmethod
@@ -96,13 +98,11 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
                 heartbeat(
                     seq=seq,
                     observed_at=observed,
-                    sent_at=(NOW + timedelta(seconds=180)).isoformat(),
+                    sent_at=seed_received.isoformat(),
                 ),
             )
             assert response.status_code == 200, response.json()
     schedules, config, legacy, clock, graph = setup(state, settings)
-    option = getattr(request, "param", 0)
-    options = option if isinstance(option, dict) else {"extra": option}
     extra = options.get("extra", 0)
     interleaved = options.get("interleaved", False)
     edge = weekly_report_period(legacy.calendar, legacy.calendar.first_week).end_at
@@ -195,8 +195,15 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
                     break
             else:
                 pytest.fail("Additional legacy window did not finish")
-    config = config.model_copy(update={"plans": (definition,)})
-    for _ in range(64):
+    config = config.model_copy(
+        update={
+            "plans": (definition,),
+            "prefix_proofs_per_tick": options.get(
+                "prefix_proofs_per_tick", config.prefix_proofs_per_tick
+            ),
+        }
+    )
+    for _ in range(options.get("weekly_ticks", 64)):
         result = run_tick(config, schedules, clock=schedules.clock)
         assert not result["needs_attention"], result
         if result["plans"][0]["state"] == "daily_report_saved":
@@ -280,7 +287,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     history = ReportingGapHistoryService(
         ActivityPreviewService(schedules.sessions, archive), clock=schedules.clock
     )
-    for _ in range(4):
+    for _ in range(options.get("health_scan_ticks", 4)):
         if history.scan_next(actor, source, first_seq=1).state == "caught_up":
             break
     else:
