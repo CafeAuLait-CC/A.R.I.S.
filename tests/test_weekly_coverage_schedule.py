@@ -97,10 +97,13 @@ def on_time_weekly_recording(monkeypatch, request):
     from tests import test_usage_derivations as derivation_fixtures
     from tests import test_usage_ledger as ledger_fixtures
 
+    options = getattr(request, "param", {})
+    receipt_seconds = options.get("receipt_seconds", 180) if isinstance(options, dict) else 180
+
     class FixtureClock(datetime):
         @classmethod
         def now(cls, tz=None):
-            receipt = NOW + timedelta(seconds=180)
+            receipt = NOW + timedelta(seconds=receipt_seconds)
             return receipt.astimezone(tz) if tz is not None else receipt.replace(tzinfo=None)
 
     with monkeypatch.context() as clock:

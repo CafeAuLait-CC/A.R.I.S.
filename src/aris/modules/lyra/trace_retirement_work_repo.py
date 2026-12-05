@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import JSON, LargeBinary, cast, func, or_, select
+from sqlalchemy import JSON, LargeBinary, cast, func, literal_column, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -202,7 +202,10 @@ class TraceRetirementWorkRepository:
             select(j.id)
             .join(a, a.key == field(j.canonical_request, "key"))
             .where(
-                j.state != "completed",
+                # This is a fixed terminal state, not a caller parameter. A
+                # generic prepared plan otherwise estimates most jobs unfinished
+                # and repeatedly scans acceptance JSON instead of using its PK.
+                j.state != literal_column("'completed'"),
                 field(a.canonical_record, "request", "window", "reference", "record_id").in_(keys),
             ),
         )
