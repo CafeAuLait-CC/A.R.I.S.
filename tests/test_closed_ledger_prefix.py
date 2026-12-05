@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import func, select, text, update
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from aris.apps.composition.closed_ledger_retention import authoritative_closed_days
@@ -98,13 +98,28 @@ def test_real_week_full_rows_exit_with_retained_head_and_summary_alternative(
         )
     assert count and receipt_order
     assert service.discover() == 1
-    for _ in range(12):
-        result = service.step()
-        assert result["state"] in {"ready", "completed"}, result
-        if result["state"] == "completed":
-            break
-    else:
-        pytest.fail("Bounded ledger prefix did not finish")
+    statements = []
+    engine = schedules.sessions.kw["bind"]
+
+    def record_sql(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record_sql)
+    try:
+        for _ in range(12):
+            result = service.step()
+            assert result["state"] in {"ready", "completed"}, result
+            if result["state"] == "completed":
+                break
+        else:
+            pytest.fail("Bounded ledger prefix did not finish")
+    finally:
+        event.remove(engine, "before_cursor_execute", record_sql)
+    entry_deletes = [s for s in statements if s.startswith("DELETE FROM usage_ledger_entries ")]
+    assert count > 1 and len(entry_deletes) == 1 and " IN (" in entry_deletes[0]
+    if engine.dialect.name == "postgresql":
+        operation_gates = [s for s in statements if "pg_advisory_xact_lock(ordered.key)" in s]
+        assert len(operation_gates) == 1
     assert service.next_due_at() is None and service.step()["state"] == "idle"
     with schedules.sessions() as db:
         repo = UsageLedgerRepository(db)
@@ -223,6 +238,9 @@ def test_database_rejects_wrong_source_fake_freeze_future_cutoff_and_atomic_fail
     def fail_after_actual_delete(self, name, members):
         original_delete(self, name, members)
         if name == "usage_ledger_entries":
+            with pytest.raises(DomainError) as mismatch:
+                original_delete(self, name, members)
+            assert mismatch.value.code == "DEPENDENCY_UNAVAILABLE"
             raise DomainError("RETRYABLE_DATABASE_ERROR", "fixture interrupted atomic closure", 503)
 
     with monkeypatch.context() as patch:
@@ -255,6 +273,84 @@ def test_closed_migration_empty_roundtrip(database_url):
     command.upgrade(Config("alembic.ini"), "0087")
     command.downgrade(Config("alembic.ini"), "0086")
     command.upgrade(Config("alembic.ini"), "0087")
+
+
+def test_unlocked_lock_hint_cannot_authorize_a_different_closure(verified_week, monkeypatch):
+    from dataclasses import replace
+
+    schedules, definition, clock, service = prepared_closed(verified_week)
+    assert service.discover() == 1
+    original_hint = service._lock_hint
+    captured = []
+
+    def incomplete_hint(id):
+        hint = original_hint(id)
+        assert hint is not None and hint.operations
+        captured.append(hint)
+        return replace(hint, operations=hint.operations[:-1])
+
+    with schedules.sessions() as db:
+        original_count = db.scalar(select(func.count()).select_from(UsageLedgerEntryRow))
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_lock_hint", incomplete_hint)
+        result = service.step()
+    assert result["state"] == "waiting" and result["reason"] == "RETRYABLE_CONFLICT"
+    with schedules.sessions() as db:
+        assert db.scalar(select(func.count()).select_from(UsageLedgerEntryRow)) == original_count
+        assert db.scalar(select(func.count()).select_from(ClosedLedgerDeletionRow)) == 0
+        assert ClosedLedgerRepository(db).boundary("node-a") is None
+    clock["now"] += timedelta(seconds=30)
+    assert service.step()["state"] == "ready" and len(captured) == 1
+
+
+def test_postgresql_batched_operation_locks_preserve_uuid_order(database_url):
+    import hashlib
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+
+    from aris.core.commands.budgets import transaction_budget
+    from aris.core.db import build_engine, session_factory
+
+    engine = build_engine(database_url)
+    if engine.dialect.name != "postgresql":
+        engine.dispose()
+        pytest.skip("PostgreSQL actual ordered advisory lock evaluation")
+    sessions = session_factory(engine)
+    ids = tuple(UUID(int=i) for i in (1, 2, 3))
+    keys = tuple(
+        int.from_bytes(
+            hashlib.sha256(b"aris.lyra.ledger.lock\x00operation\x00" + str(id).encode()).digest()[
+                :8
+            ],
+            signed=True,
+        )
+        for id in ids
+    )
+
+    def take_operations():
+        with sessions() as db:
+            transaction_budget(db, 1000, 2000, 10000)
+            UsageLedgerRepository(db).lock_operations(tuple(reversed(ids)))
+
+    def available(key):
+        with sessions() as db:
+            return db.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": key})
+
+    try:
+        with sessions() as holder, ThreadPoolExecutor(max_workers=1) as pool:
+            holder.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": keys[1]})
+            waiting = pool.submit(take_operations)
+            try:
+                until = monotonic() + 0.8
+                while available(keys[0]) and monotonic() < until:
+                    sleep(0.005)
+                assert not available(keys[0]) and not waiting.done()
+                assert available(keys[2])
+            finally:
+                holder.rollback()
+            waiting.result(timeout=3)
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize(

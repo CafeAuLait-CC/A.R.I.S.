@@ -1,12 +1,14 @@
 """Close verified old weeks and atomically remove bounded ledger FK closures."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic
 from typing import Any
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -41,6 +43,14 @@ from aris.modules.lyra.ledger_segment_schemas import CaptureLedgerSegment, ledge
 from aris.modules.lyra.ledger_segment_service import LedgerSegmentService
 from aris.modules.lyra.saved_day_sources import SavedDaySourceQuery, SavedDaySourcesService
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
+
+
+@dataclass(frozen=True)
+class _ClosedLockHint:
+    node_id: str
+    boundary_fingerprint: str | None
+    entries: tuple[UUID, ...]
+    operations: tuple[UUID, ...]
 
 
 class ClosedLedgerMaintenance:
@@ -278,8 +288,11 @@ class ClosedLedgerMaintenance:
             return {"state": "idle"}
         try:
             self._index_old_tail(UUID(id))
+            hint = self._lock_hint(UUID(id))
+            if hint is None:
+                return {"state": "lost_work"}
             with self.sessions() as db:
-                result = self._step_in_transaction(db, UUID(id))
+                result = self._step_in_transaction(db, UUID(id), hint)
                 commit_owned_transaction(db)
                 return result
         except (DomainError, DBAPIError, ValueError, TypeError, KeyError, RecursionError) as error:
@@ -303,7 +316,52 @@ class ClosedLedgerMaintenance:
                 commit_owned_transaction(db)
                 return {"state": row.state, "work_id": id, "reason": code}
 
-    def _step_in_transaction(self, db: Session, id: UUID) -> dict[str, Any]:
+    def _protected_since(self, proof: VerifiedDailyAggregateWeek) -> datetime:
+        today = self._now().astimezone(ZoneInfo(proof.plan.timezone)).date()
+        return utc(
+            datetime.combine(
+                today - timedelta(days=today.weekday() + 7 * proof.plan.keep_complete_weeks),
+                time.min,
+                ZoneInfo(proof.plan.timezone),
+            )
+        )
+
+    def _lock_hint(self, id: UUID) -> _ClosedLockHint | None:
+        # This independent read grants no deletion authority. It only identifies
+        # operation gates to acquire before the shared node gate. The owning
+        # transaction revalidates the complete source and closure after locking.
+        with self.sessions() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET TRANSACTION READ ONLY"))
+            transaction_budget(db, 100, 1000, self.timeout_ms)
+            repo = ClosedLedgerRepository(db)
+            work = repo.work(id)
+            if work is None or work.state not in {"ready", "waiting"}:
+                return None
+            proof = VerifiedDailyAggregateWeek.model_validate_json(work.canonical_proof)
+            prior = repo.prior_coverage(proof)
+            covered_since = (
+                utc(prior.covered_since) if prior is not None else utc(work.covered_since)
+            )
+            previous = repo.boundary(work.node_id)
+            protected = self._protected_since(proof)
+            candidates = select_closed_prefix(
+                db,
+                work.node_id,
+                previous.segment.head.revision if previous else 0,
+                utc(work.sealed_before),
+                protected,
+                covered_since,
+            )
+            plan = deletion_plan(db, candidates, protected_since=protected) if candidates else None
+            return _ClosedLockHint(
+                work.node_id,
+                previous.fingerprint if previous else None,
+                plan.entries if plan else (),
+                plan.operations if plan else (),
+            )
+
+    def _step_in_transaction(self, db: Session, id: UUID, hint: _ClosedLockHint) -> dict[str, Any]:
         deadline = monotonic() + self.timeout_ms / 1000
         transaction_budget(db, 100, 1000, self.timeout_ms)
         work = ClosedLedgerRepository(db).work(id, lock=True)
@@ -333,26 +391,26 @@ class ClosedLedgerMaintenance:
             work.prior_receipt_fingerprint = (
                 prior.receipt_fingerprint if prior is not None else None
             )
-        today = self._now().astimezone(ZoneInfo(proof.plan.timezone)).date()
-        protected = utc(
-            datetime.combine(
-                today - timedelta(days=today.weekday() + 7 * proof.plan.keep_complete_weeks),
-                time.min,
-                ZoneInfo(proof.plan.timezone),
-            )
-        )
+        protected = self._protected_since(proof)
         work.protected_since = protected
+        ledger = UsageLedgerRepository(db)
+        if node != hint.node_id:
+            raise inconsistent()
+        ledger.lock_operations(hint.operations)
+        ledger.lock("node", node, timeout_ms=None)
         previous = ClosedLedgerRepository(db).boundary(node)
+        if (previous.fingerprint if previous else None) != hint.boundary_fingerprint:
+            raise DomainError(
+                "RETRYABLE_CONFLICT", "Closed boundary advanced before its batch", 503
+            )
         before = previous.segment.head.revision if previous else 0
         candidates = select_closed_prefix(db, node, before, end, protected, utc(work.covered_since))
         prepared = deletion_plan(db, candidates, protected_since=protected) if candidates else None
-        ledger = UsageLedgerRepository(db)
-        for operation in sorted(prepared.operations if prepared else (), key=str):
-            ledger.lock("operation", str(operation), timeout_ms=None)
-        ledger.lock("node", node, timeout_ms=None)
-        if ClosedLedgerRepository(db).boundary(node) != previous:
+        if (prepared.entries if prepared else ()) != hint.entries or (
+            prepared.operations if prepared else ()
+        ) != hint.operations:
             raise DomainError(
-                "RETRYABLE_CONFLICT", "Closed boundary advanced before its batch", 503
+                "RETRYABLE_CONFLICT", "Closed dependency set changed before its gates", 503
             )
         if work.retired_entries == 0:
             source = self._source_proof(db, proof)
@@ -389,17 +447,6 @@ class ClosedLedgerMaintenance:
                 "work_id": str(id),
                 "deferred_boundary_entries": remaining,
             }
-        # Re-plan after the common writer locks. No new old-time operation can
-        # commit between source verification, the fence and FK closure removal.
-        repeated = deletion_plan(
-            db,
-            select_closed_prefix(db, node, before, end, protected, utc(work.covered_since)),
-            protected_since=protected,
-        )
-        if prepared.entries != repeated.entries or prepared.operations != repeated.operations:
-            raise DomainError(
-                "RETRYABLE_CONFLICT", "Closed dependency set changed while waiting", 503
-            )
         last = prepared.segments[-1]
         work.through_revision = last.request.target.revision
         rows = dict(prepared.rows)
