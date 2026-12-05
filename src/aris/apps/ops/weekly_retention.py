@@ -65,6 +65,10 @@ class WeeklyRetentionConfig(AccessContract):
         default=False, strict=True, exclude_if=lambda value: value is False
     )
 
+    pipeline_batch_rows_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
+
     @model_validator(mode="after")
     def explicit_maintenance_scope(self) -> "WeeklyRetentionConfig":
         try:
@@ -102,6 +106,7 @@ class WeeklyRetentionConfig(AccessContract):
                 self.trace_capsule_details_enabled
                 and not (self.ledger_prefix_rows_enabled and self.segment_artifacts_enabled)
             )
+            or (self.pipeline_batch_rows_enabled and not self.trace_capsule_details_enabled)
             or (self.daily_aggregate_artifacts_enabled and not self.day_details_enabled)
         ):
             raise ValueError("Weekly retention requires bounded explicit published-day plans")
@@ -414,6 +419,37 @@ class WeeklyRetentionRunner:
             if capsules.enabled
             else {}
         )
+        pipelines = self.workflow.pipeline_batches
+        pipeline_discovered = pipelines.discover()
+        pipeline_retired = pipeline_removed = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            current = pipelines.run_once()
+            if current["state"] == "idle":
+                break
+            value = current.get("retired", 0)
+            pipeline_retired += value if type(value) is int else 0
+            value = current.get("removed_bytes", 0)
+            pipeline_removed += value if type(value) is int else 0
+            if current["state"] in {"waiting", "failed"}:
+                if isinstance(current.get("reason"), str):
+                    waiting.add(str(current["reason"]))
+                break
+        else:
+            more = True
+        more |= pipeline_discovered == 8
+        pipeline_failed = pipelines.failed_count()
+        pipeline_stats: dict[str, JsonValue] = (
+            {
+                "discovered_pipeline_batch_weeks": pipeline_discovered,
+                "retired_pipeline_batch_rows": pipeline_retired,
+                "removed_pipeline_batch_bytes": pipeline_removed,
+                "failed_pipeline_batch_weeks": pipeline_failed,
+            }
+            if pipelines.enabled
+            else {}
+        )
         derived_logs = self.workflow.derived_logs
         derived_discovered = derived_logs.discover()
         derived_rows = 0
@@ -476,6 +512,7 @@ class WeeklyRetentionRunner:
                 traces.next_due_at(),
                 segments.next_due_at(),
                 capsules.next_due_at(),
+                pipelines.next_due_at(),
                 legacy_windows.next_due_at(),
             )
             if value is not None
@@ -492,6 +529,7 @@ class WeeklyRetentionRunner:
             **entry_stats,
             **aggregate_stats,
             **capsule_stats,
+            **pipeline_stats,
             "discovered": discovered,
             "progressed_steps": progressed,
             "completed": completed,
@@ -529,6 +567,7 @@ class WeeklyRetentionRunner:
                 or trace_failed
                 or segment_failed
                 or capsule_failed
+                or pipeline_failed
                 or legacy_window_failed
                 or operation_failed
                 or entry_failed
@@ -617,6 +656,8 @@ class WeeklyRetentionRunner:
                 or result.get("discovered_trace_weeks")
                 or result.get("retired_segment_artifacts")
                 or result.get("retired_named_trace_capsules")
+                or result.get("retired_pipeline_batch_rows")
+                or result.get("discovered_pipeline_batch_weeks")
                 or result.get("retired_derivation_progress_rows")
                 or result.get("discovered_trace_capsule_weeks")
                 or result.get("discovered_segment_weeks")
@@ -665,6 +706,7 @@ def automatic_retention_runner(
         ledger_prefix_rows_enabled=config.ledger_prefix_rows_enabled,
         normal_progress_logs_enabled=config.normal_progress_logs_enabled,
         trace_capsule_details_enabled=config.trace_capsule_details_enabled,
+        pipeline_batch_rows_enabled=config.pipeline_batch_rows_enabled,
         derivation_progress_logs_enabled=config.derivation_progress_logs_enabled,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
@@ -695,6 +737,7 @@ def main(argv: list[str] | None = None) -> int:
     operation.add_argument("--retry-trace-work", type=UUID)
     operation.add_argument("--retry-segment-work", type=UUID)
     operation.add_argument("--retry-trace-capsule-work", type=UUID)
+    operation.add_argument("--retry-pipeline-batch-work", type=UUID)
     operation.add_argument("--retry-window-detail-work", type=UUID)
     parser.add_argument("--expected-updated-at", type=datetime.fromisoformat)
     args = parser.parse_args(argv)
@@ -708,6 +751,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.retry_trace_work
         or args.retry_segment_work
         or args.retry_trace_capsule_work
+        or args.retry_pipeline_batch_work
         or args.retry_window_detail_work
     ) != bool(args.expected_updated_at):
         parser.error("Artifact retry requires its exact --expected-updated-at timestamp")
@@ -776,6 +820,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps({"state": "ready", "work_id": str(args.retry_segment_work)}))
             return 0
+        if args.retry_pipeline_batch_work:
+            runner.workflow.pipeline_batches.retry(
+                args.retry_pipeline_batch_work, args.expected_updated_at
+            )
+            print(json.dumps({"state": "ready", "work_id": str(args.retry_pipeline_batch_work)}))
+            return 0
         if args.retry_window_detail_work:
             runner.workflow.legacy_window_details.retry(
                 args.retry_window_detail_work, args.expected_updated_at
@@ -807,6 +857,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),
                     runner.workflow.trace_capsules.next_due_at(),
+                    runner.workflow.pipeline_batches.next_due_at(),
                     runner.workflow.legacy_window_details.next_due_at(),
                 )
                 if value is not None
@@ -842,6 +893,11 @@ def main(argv: list[str] | None = None) -> int:
                         "trace_artifacts": runner.workflow.trace_artifacts.recent(),
                         "segment_artifacts": runner.workflow.segment_artifacts.recent(),
                         "trace_capsules": runner.workflow.trace_capsules.recent(),
+                        **(
+                            {"pipeline_batches": runner.workflow.pipeline_batches.recent()}
+                            if runner.workflow.pipeline_batches.enabled
+                            else {}
+                        ),
                         "legacy_window_details": runner.workflow.legacy_window_details.recent(),
                         "registered_through": {
                             str(plan.id): (

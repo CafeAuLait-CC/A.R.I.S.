@@ -39,6 +39,14 @@ class TraceRetirementRepository:
             )
         return {id: value for id, value in values.items() if isinstance(value, TraceRetirement)}
 
+    def detail_headers(self, ids: tuple[UUID, ...]) -> dict[UUID, TraceCapsuleHeader]:
+        """Only validated expired headers authorize a detail-unavailable result."""
+        return {
+            id: value
+            for id, value in self._decoded(ids).items()
+            if isinstance(value, TraceCapsuleHeader)
+        }
+
     def references(self, ids: tuple[UUID, ...]) -> dict[UUID, TraceRetirementReference]:
         return {
             id: value.source

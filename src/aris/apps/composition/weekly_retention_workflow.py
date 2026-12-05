@@ -28,6 +28,7 @@ from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionP
 from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMaintenance
 from aris.modules.lyra.entry_retirement_service import LedgerEntryArtifactMaintenance
 from aris.modules.lyra.operation_retirement_service import LedgerOperationArtifactMaintenance
+from aris.modules.lyra.pipeline_retirement_service import PipelineBatchRowMaintenance
 from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaintenance
 from aris.modules.lyra.trace_capsule_service import TraceCapsuleDetailMaintenance
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
@@ -68,6 +69,7 @@ class WeeklyRetentionWorkflow:
         ledger_prefix_rows_enabled: bool = False,
         normal_progress_logs_enabled: bool = False,
         trace_capsule_details_enabled: bool = False,
+        pipeline_batch_rows_enabled: bool = False,
         derivation_progress_logs_enabled: bool = False,
     ) -> None:
         if (
@@ -214,6 +216,9 @@ class WeeklyRetentionWorkflow:
             self.trace_artifacts,
             enabled=trace_capsule_details_enabled,
             closed_deadline=self.closed_ledger.next_due_at,
+        )
+        self.pipeline_batches = PipelineBatchRowMaintenance(
+            work.sessions, self.trace_capsules, enabled=pipeline_batch_rows_enabled
         )
         if derivation_progress_logs_enabled and not (
             ledger_prefix_rows_enabled and segment_artifacts_enabled

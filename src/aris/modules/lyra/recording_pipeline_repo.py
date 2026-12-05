@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from typing import Literal, overload
+from typing import Any, Literal, overload
 from uuid import UUID
 
 from sqlalchemy import select, text
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.closed_ledger_reader import ClosedLedgerPrefixProof
 from aris.modules.lyra.models import (
     UsageRecordingPipelineBatchRow,
     UsageResidencySegmentSetRow,
@@ -22,6 +23,8 @@ from aris.modules.lyra.recording_pipeline_schemas import (
 )
 from aris.modules.lyra.stable_pipeline_schemas import StoredStableRecordingPipelineBatch
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
+from aris.modules.lyra.trace_retirement_models import TraceRetirementRow
+from aris.modules.lyra.trace_retirement_repo import TraceRetirementRepository
 
 
 class RecordingPipelineRepository:
@@ -48,10 +51,53 @@ class RecordingPipelineRepository:
     def get(
         self, id: UUID, *, mode: Literal["closed", "stable"] = "closed"
     ) -> StoredRecordingPipelineBatch | StoredStableRecordingPipelineBatch | None:
-        row = (
+        return self._get(id, mode=mode)
+
+    @staticmethod
+    def _expired() -> DomainError:
+        return DomainError(
+            "USAGE_EVIDENCE_EXPIRED",
+            "Original preparation detail has expired; use the saved daily or weekly summary",
+            410,
+        )
+
+    def retirement_bindings(
+        self, ids: tuple[UUID, ...], *, closed: ClosedLedgerPrefixProof
+    ) -> dict[UUID, StoredStableRecordingPipelineBatch]:
+        """A bounded technical binding page under the exact verified closed ancestor."""
+        if not 1 <= len(ids) <= 16 or len(set(ids)) != len(ids):
+            raise ValueError("Pipeline retirement bindings require at most sixteen unique IDs")
+        rows = self._rows(ids)
+        headers = TraceRetirementRepository(self.session).detail_headers(ids)
+        output = {}
+        for id in ids:
+            if id not in rows:
+                raise DomainError("CONFLICT", "Original pipeline batch disappeared", 409)
+            value = self._get(id, mode="stable", allow_expired=True, row=rows[id])
+            header = headers.get(id)
+            if (
+                not isinstance(value, StoredStableRecordingPipelineBatch)
+                or header is None
+                or closed.receipt.work_id != header.source.work_id
+                or closed.receipt.fingerprint != header.closed_receipt_fingerprint
+                or closed.plan.source.agent_id != value.configuration.trace.agent_id
+                or closed.plan.source.node_id != value.configuration.trace.node_id
+                or header.source.source.configuration != value.configuration.trace
+                or header.source.source.record_fingerprint != value.source_record_fingerprint
+                or header.source.source.revision != value.revision
+                or header.source.source.before_after_seq + 1 != value.first_seq
+                or header.source.source.after_seq != value.last_seq
+            ):
+                raise DomainError("CONFLICT", "Pipeline retirement source differs", 409)
+            output[id] = value
+        return output
+
+    def _rows(self, ids: tuple[UUID, ...]) -> dict[UUID, dict[str, Any]]:
+        rows = (
             self.session.execute(
                 select(
                     *UsageRecordingPipelineBatchRow.__table__.c,
+                    TraceRetirementRow.record_id.label("source_retirement_id"),
                     UsageTraceRecordRow.fingerprint.label("source_fingerprint"),
                     UsageTraceRecordRow.source_count.label("source_count"),
                     UsageTraceRecordRow.after_seq.label("last_seq"),
@@ -64,6 +110,10 @@ class RecordingPipelineRepository:
                 .join(
                     UsageTraceRecordRow, UsageTraceRecordRow.id == UsageRecordingPipelineBatchRow.id
                 )
+                .outerjoin(
+                    TraceRetirementRow,
+                    TraceRetirementRow.record_id == UsageRecordingPipelineBatchRow.id,
+                )
                 .join(
                     UsageTraceAttestationRow,
                     UsageTraceAttestationRow.id == UsageRecordingPipelineBatchRow.attestation_id,
@@ -72,11 +122,23 @@ class RecordingPipelineRepository:
                     UsageResidencySegmentSetRow,
                     UsageResidencySegmentSetRow.id == UsageRecordingPipelineBatchRow.segment_set_id,
                 )
-                .where(UsageRecordingPipelineBatchRow.id == str(id))
+                .where(UsageRecordingPipelineBatchRow.id.in_(tuple(str(id) for id in ids)))
             )
             .mappings()
-            .one_or_none()
+            .all()
         )
+        return {UUID(row["id"]): dict(row) for row in rows}
+
+    def _get(
+        self,
+        id: UUID,
+        *,
+        mode: Literal["closed", "stable"],
+        allow_expired: bool = False,
+        row: dict[str, Any] | None = None,
+    ) -> StoredRecordingPipelineBatch | StoredStableRecordingPipelineBatch | None:
+        if row is None:
+            row = self._rows((id,)).get(id)
         if row is None:
             # A broken FK must not look like an operation that never committed.
             if (
@@ -90,7 +152,12 @@ class RecordingPipelineRepository:
                 raise DomainError(
                     "DEPENDENCY_UNAVAILABLE", "Pipeline batch dependency is missing", 503
                 )
+            if TraceRetirementRepository(self.session).detail_headers((id,)):
+                raise self._expired()
             return None
+        if not allow_expired and row["source_retirement_id"] is not None:
+            if TraceRetirementRepository(self.session).detail_headers((id,)):
+                raise self._expired()
         try:
             raw = row["canonical_batch"]
             if len(raw.encode()) > MAX_PIPELINE_BATCH_BYTES:
