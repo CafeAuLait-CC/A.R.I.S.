@@ -45,7 +45,7 @@ class UserCommandGateway:
     ) -> None:
         if (
             not allowed_commands
-            or len(allowed_commands) > 32
+            or len(allowed_commands) > 64
             or len(set(allowed_commands)) != len(allowed_commands)
         ):
             raise ValueError("external command registrations must be explicit and unique")
