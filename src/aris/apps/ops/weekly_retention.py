@@ -526,6 +526,9 @@ class WeeklyRetentionRunner:
         )
         prepared_logs = self.workflow.prepared_logs
         prepared_discovered = prepared_logs.discover()
+        more |= prepared_logs.discovery_more
+        if prepared_logs.discovery_attention_reason:
+            waiting.add(prepared_logs.discovery_attention_reason)
         prepared_rows = 0
         for _ in range(self.max_steps):
             if stopping():
@@ -542,11 +545,14 @@ class WeeklyRetentionRunner:
                 break
         else:
             more = True
+        more |= prepared_logs.discovery_more
         prepared_stats: dict[str, JsonValue] = (
             {
                 "retired_prepared_progress_rows": prepared_rows,
                 "discovered_prepared_log_scopes": prepared_discovered,
                 "failed_prepared_log_scopes": prepared_logs.failed_count(),
+                "blocked_prepared_log_work": prepared_logs.discovery_blocked_count,
+                "prepared_log_attention_reason": prepared_logs.discovery_attention_reason,
             }
             if prepared_logs.enabled
             else {}
@@ -655,6 +661,7 @@ class WeeklyRetentionRunner:
                 or derived_logs.failed_count()
                 or enqueued_logs.failed_count()
                 or prepared_logs.failed_count()
+                or prepared_logs.discovery_blocked_count
             ),
             "next_due_at": due.isoformat() if due is not None else None,
         }, due

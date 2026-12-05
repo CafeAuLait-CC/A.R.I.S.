@@ -1,6 +1,7 @@
 """Positive preparation-row exits; original producer fingerprints remain Core facts."""
 
-from datetime import datetime
+import json
+from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -34,7 +35,20 @@ class PreparedLogSnapshot(IntervalContract):
 
     @property
     def fingerprint(self) -> str:
-        return trace_fingerprint("prepared_log_source_exit", canonical_trace(self))
+        # Stable original exit evidence, not the later advancing physical head.
+        # Full current proof equality is still required inside every write.
+        values = {
+            "plan_fingerprint": self.plan.fingerprint,
+            "work_fingerprint": self.proof.work_fingerprint,
+            "receipt_fingerprint": self.proof.receipt.fingerprint,
+            "original_count": self.original_count,
+            "original_bytes": self.original_bytes,
+            "retired_count": self.retired_count,
+            "removed_bytes": self.removed_bytes,
+        }
+        return trace_fingerprint(
+            "prepared_log_source_exit", json.dumps(values, sort_keys=True, separators=(",", ":"))
+        )
 
 
 class PreparedLogSource(IntervalContract):
@@ -43,8 +57,18 @@ class PreparedLogSource(IntervalContract):
 
 
 class ClosedPreparedLogReader(ClosedDerivedLogReader):
-    def work_ids(self, db: Session) -> tuple[UUID, ...]:
-        return PipelineRetirementRepository(db).log_work_ids(tuple(str(p) for p in self.plans))
+    def work_page(
+        self, db: Session, after: tuple[date, UUID] | None = None
+    ) -> tuple[tuple[date, UUID], ...]:
+        return PipelineRetirementRepository(db).log_work_page(
+            tuple(str(p) for p in self.plans), after
+        )
+
+    def discovery_epoch(self, db: Session, *, now: datetime) -> str:
+        hint = PipelineRetirementRepository(db).log_discovery_epoch(
+            tuple(str(p) for p in self.plans), now
+        )
+        return trace_fingerprint("prepared_discovery_hint", json.dumps(hint, separators=(",", ":")))
 
     def snapshot_in_transaction(
         self, db: Session, work_id: UUID, *, now: datetime

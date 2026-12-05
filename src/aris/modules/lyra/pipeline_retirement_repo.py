@@ -1,10 +1,10 @@
 """Bounded source-week leaf queries; historical provenance stays with its original owner."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import LargeBinary, cast, delete, func, select
+from sqlalchemy import LargeBinary, and_, case, cast, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
@@ -197,22 +197,51 @@ class PipelineRetirementRepository:
             for row in rows
         )
 
-    def log_work_ids(self, plans: tuple[str, ...]) -> tuple[UUID, ...]:
+    def log_work_page(
+        self, plans: tuple[str, ...], after: tuple[date, UUID] | None = None
+    ) -> tuple[tuple[date, UUID], ...]:
+        """Keyset metadata hints only; never a row-disposal authorization."""
         w, p = PipelineRetirementWorkRow, WeekRetentionWorkRow
-        ids = tuple(
-            self.db.scalars(
-                select(w.work_id)
-                .join(p, p.id == w.work_id)
-                .where(p.plan_id.in_(plans))
-                .order_by(p.week, w.work_id)
-                .limit(65)
+        query = select(p.week, w.work_id).join(p, p.id == w.work_id).where(p.plan_id.in_(plans))
+        if after is not None:
+            query = query.where(
+                or_(p.week > after[0], and_(p.week == after[0], w.work_id > str(after[1])))
             )
+        return tuple(
+            (week, UUID(id))
+            for week, id in self.db.execute(query.order_by(p.week, w.work_id).limit(2))
         )
-        if len(ids) > 64:
-            raise DomainError(
-                "USAGE_SOURCE_TOO_LARGE", "Pipeline log owner inventory is bounded", 503
+
+    def log_discovery_epoch(self, plans: tuple[str, ...], now: datetime) -> tuple[Any, ...]:
+        """A cache invalidation hint; complete source authority is checked separately."""
+        w, p = PipelineRetirementWorkRow, WeekRetentionWorkRow
+        stable = or_(
+            w.state == "completed",
+            and_(
+                w.state == "waiting",
+                w.reason == "WAITING_TRACE_CAPSULE_DETAIL",
+                w.available_at > now,
+            ),
+        )
+        count, retired, removed, updated, stable_count = self.db.execute(
+            select(
+                func.count(),
+                func.coalesce(func.sum(w.retired_count), 0),
+                func.coalesce(func.sum(w.removed_bytes), 0),
+                func.max(w.updated_at),
+                func.coalesce(func.sum(case((stable, 1), else_=0)), 0),
             )
-        return tuple(UUID(id) for id in ids)
+            .select_from(w)
+            .join(p, p.id == w.work_id)
+            .where(p.plan_id.in_(plans))
+        ).one()
+        return (
+            int(count),
+            int(retired),
+            int(removed),
+            utc(updated).isoformat() if updated else None,
+            int(stable_count),
+        )
 
     def log_source_ids(self, work_id: UUID) -> tuple[UUID, ...]:
         r, s = TraceRetirementRow, UsageTraceRecordRow

@@ -2,9 +2,9 @@
 
 import json
 import os
-from datetime import timedelta
+from datetime import date, timedelta
 from time import monotonic, sleep
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import pytest
 from sqlalchemy import event, select, text
@@ -90,6 +90,10 @@ def test_prepared_exit_original_pairs_compact_receipts_and_future_scope(
     assert owner.discover() == 0  # Missing actual pipeline retirement is not disposal.
     finish_rows(schedules, capsules)
     with schedules.sessions() as db:
+        page = owner.reader.work_page(db)
+        assert len(page) == 1 and owner.reader.work_page(db, page[0]) == ()
+        assert owner.reader.work_page(db, (page[0][0] - timedelta(days=1), page[0][1])) == page
+    with schedules.sessions() as db:
         before = {
             e.event_id: e.payload
             for e in db.scalars(select(DomainEvent).where(DomainEvent.event_type != PRIMARY))
@@ -99,6 +103,16 @@ def test_prepared_exit_original_pairs_compact_receipts_and_future_scope(
             for e in db.scalars(select(DomainEvent).where(DomainEvent.event_type == PRIMARY))
         }
     saved = schedules.verify_daily_week(CONTEXT, definition, verified_week[2].week)
+    assert owner.discover() == 1
+
+    def advanced(db, work_id, *, now):
+        raise DomainError("PROGRESS_PREFIX_CHANGED", "real source advanced", 409)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner.reader, "snapshot_in_transaction", advanced)
+        assert owner.run_once()["state"] == "superseded"
+    assert owner.scan_epoch is None and owner.discovery_more and not owner.pending
+    # No H metadata change is necessary after explicit authority invalidation.
     assert owner.discover() == 1
     value = owner.run_once()
     assert value["state"] == "completed" and value["groups"] == len(expired), value
@@ -127,10 +141,43 @@ def test_prepared_exit_original_pairs_compact_receipts_and_future_scope(
     with schedules.sessions() as db:
         snapshot = owner.reader.snapshot_in_transaction(
             db,
-            next(iter(capsules.plans.keys())) if False else next(iter(owner.reader.work_ids(db))),
+            owner.reader.work_page(db)[0][1],
             now=clock["now"],
         )
         assert snapshot is not None
+        # Pure cache-token contract: altered head metadata is NOT authority.
+        moved = snapshot.model_copy(
+            update={
+                "proof": snapshot.proof.model_copy(
+                    update={
+                        "boundary": snapshot.proof.boundary.model_copy(
+                            update={"fingerprint": "f" * 64}
+                        )
+                    }
+                )
+            }
+        )
+        assert moved != snapshot and moved.fingerprint == snapshot.fingerprint
+        assert owner._scope(moved) == owner._scope(snapshot)
+        assert (
+            snapshot.model_copy(update={"retired_count": snapshot.retired_count + 1}).fingerprint
+            != snapshot.fingerprint
+        )
+        assert (
+            snapshot.model_copy(update={"removed_bytes": snapshot.removed_bytes + 1}).fingerprint
+            != snapshot.fingerprint
+        )
+        assert (
+            snapshot.model_copy(
+                update={"proof": snapshot.proof.model_copy(update={"work_fingerprint": "f" * 64})}
+            ).fingerprint
+            != snapshot.fingerprint
+        )
+        with pytest.raises(DomainError) as not_authority:
+            owner.reader.disposed_preparations_in_transaction(
+                db, moved, tuple(expired)[:1], now=clock["now"]
+            )
+        assert not_authority.value.code == "PROGRESS_PREFIX_CHANGED"
         assert (
             owner.reader.disposed_preparations_in_transaction(
                 db, snapshot, (UUID("00000000-0000-0000-0000-000000000001"),), now=clock["now"]
@@ -195,21 +242,21 @@ def test_prepared_published_fk_rollback_and_finite_failure(
     not os.environ.get("ARIS_TEST_DATABASE_URL", "").startswith("postgresql"),
     reason="Native publisher race and real32 client budget",
 )
-@pytest.mark.parametrize("partition_recording", [430], indirect=True)
-@pytest.mark.parametrize("source_weekly_recording", [{"receipt_seconds": 7000}], indirect=True)
+@pytest.mark.parametrize("partition_recording", [860], indirect=True)
+@pytest.mark.parametrize("source_weekly_recording", [{"receipt_seconds": 14000}], indirect=True)
 @pytest.mark.parametrize(
     "on_time_weekly_recording",
-    [{"source_limit": 8, "pump_ticks": 192, "advance_clock": True}],
+    [{"source_limit": 8, "pump_ticks": 384, "advance_clock": True}],
     indirect=True,
 )
 @pytest.mark.parametrize(
     "verified_week",
     [
         {
-            "seed_received_seconds": 7000,
-            "health_scan_ticks": 16,
+            "seed_received_seconds": 14000,
+            "health_scan_ticks": 32,
             "prefix_proofs_per_tick": 8,
-            "weekly_ticks": 256,
+            "weekly_ticks": 512,
         }
     ],
     indirect=True,
@@ -240,9 +287,58 @@ def test_postgresql_prepared32_publisher_and_100ms_budget(
     assert owner.discover() == 1
     key = next(iter(owner.pending))
     snapshot, scope, _ = owner.pending[key]
-    with schedules.sessions() as db:
-        groups = owner._candidates(db, snapshot, scope)
-    assert len(groups) >= 64
+    # The first inventory has its own original10s transaction, just like writes.
+    # Exercise real source IDs across128, with real Core reads at100ms/SQL.
+    from aris.core.commands.budgets import transaction_budget
+
+    engine = schedules.sessions.kw["bind"]
+    inventory_calls = []
+    target_pages = []
+    original_facts = owner.core.facts
+
+    def facts(db, scope, *, ids=None):
+        target_pages.append(len(ids))
+        return original_facts(db, scope, ids=ids)
+
+    def inventory_delay(conn, cursor, statement, parameters, context, executemany):
+        inventory_calls.append(statement)
+        sleep(0.1)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner.core, "facts", facts)
+        event.listen(engine, "before_cursor_execute", inventory_delay)
+        began = monotonic()
+        try:
+            with schedules.sessions() as db:
+                transaction_budget(db, 1000, 2000, 10000)
+                assert (
+                    owner.reader.snapshot_in_transaction(
+                        db, snapshot.proof.receipt.work_id, now=clock["now"]
+                    )
+                    == snapshot
+                )
+                groups = owner._candidates(db, snapshot, scope)
+            inventory_seconds = monotonic() - began
+        finally:
+            event.remove(engine, "before_cursor_execute", inventory_delay)
+    assert (
+        len(groups) > 128
+        and len(target_pages) >= 2
+        and max(target_pages) <= 256
+        and inventory_seconds < 10
+    )
+    record_property(
+        "prepared_inventory_100ms",
+        json.dumps(
+            {
+                "sources": len(groups),
+                "target_pages": target_pages,
+                "sql": len(inventory_calls),
+                "seconds": inventory_seconds,
+                "transaction_budget_ms": 10000,
+            }
+        ),
+    )
     owner.pending[key] = (snapshot, scope, groups)
     # The real publisher locks Outbox first; retirement cannot race a publication.
     pinned = groups[0]
@@ -288,3 +384,62 @@ def test_postgresql_prepared32_publisher_and_100ms_budget(
     )
     with schedules.sessions() as db:
         assert db.get(DomainEvent, target) is not None
+
+
+def test_prepared_discovery65_metadata_pages_idle_and_no_starvation(verified_week, monkeypatch):
+    schedules = verified_week[0]
+    owner = PreparedLogRetention(schedules.sessions, (), enabled=True, clock=schedules.clock)
+    hints = tuple(
+        (
+            date(2024, 1, 1) + timedelta(weeks=i),
+            uuid5(NAMESPACE_URL, "prepared-work-hint/" + str(i)),
+        )
+        for i in range(65)
+    )
+    epoch = ["first"]
+    visited = []
+    pages = []
+
+    def page(db, after=None):
+        pages.append(after)
+        return tuple(item for item in hints if after is None or item > after)[:2]
+
+    def unavailable(db, id, *, now):
+        visited.append(id)
+        if id == hints[17][1]:
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "bounded ancestry is unavailable", 503)
+        return None  # Metadata is never positive authority; nothing may be retired.
+
+    monkeypatch.setattr(owner.reader, "discovery_epoch", lambda db, *, now: epoch[0])
+    monkeypatch.setattr(owner.reader, "work_page", page)
+    monkeypatch.setattr(owner.reader, "snapshot_in_transaction", unavailable)
+    for turn in range(33):
+        assert owner.discover() == 0
+        if turn == 3:
+            epoch[0] = "second"  # Do not rewind an active first scan.
+    assert visited == [id for _, id in hints] and owner.discovery_more
+    assert owner.discovery_blocked_count == 1
+    assert owner.discovery_attention_reason == "USAGE_SOURCE_TOO_LARGE"
+    assert owner.run_once()["state"] == "idle" and not owner.pending
+    for _ in range(33):
+        assert owner.discover() == 0
+    assert visited == [id for _, id in hints] * 2 and not owner.discovery_more
+    previous = len(pages)
+    for _ in range(4):
+        assert owner.discover() == 0 and not owner.discovery_more
+    assert len(pages) == previous  # Idle does one scalar epoch hint, no historical scan.
+    assert owner.discovery_blocked_count == 1 and not owner.pending
+    restarted = PreparedLogRetention(schedules.sessions, (), enabled=True, clock=schedules.clock)
+    monkeypatch.setattr(restarted.reader, "discovery_epoch", lambda db, *, now: epoch[0])
+    monkeypatch.setattr(restarted.reader, "work_page", page)
+    monkeypatch.setattr(restarted.reader, "snapshot_in_transaction", unavailable)
+    assert restarted.discover() == 0 and restarted.discovery_more
+    epoch[0] = "third"
+
+    def corrupt(db, id, *, now):
+        raise DomainError("CONFLICT", "actual source differs", 409)
+
+    monkeypatch.setattr(owner.reader, "snapshot_in_transaction", corrupt)
+    with pytest.raises(DomainError) as unexpected:
+        owner.discover()
+    assert unexpected.value.code == "CONFLICT"  # Only the proved size-budget case is pinned.

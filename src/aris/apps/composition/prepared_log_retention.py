@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -112,6 +112,12 @@ class PreparedLogRetention:
         ] = {}
         self.failures: dict[str, int] = {}
         self.available: dict[str, datetime] = {}
+        self.scan_epoch: str | None = None
+        self.scan_cursor: tuple[date, UUID] | None = None
+        self.scan_active = False
+        self.discovery_more = False
+        self.discovery_blocked_count = 0
+        self.discovery_attention_reason: str | None = None
 
     def _scope(self, snapshot: PreparedLogSnapshot) -> ProgressLogScope:
         before = datetime.fromisoformat(
@@ -139,8 +145,27 @@ class PreparedLogRetention:
         count = 0
         with self.sessions() as db:
             transaction_budget(db, 1000, 2000, 10000)
-            for id in self.reader.work_ids(db):
-                snapshot = self.reader.snapshot_in_transaction(db, id, now=utc(self.clock()))
+            epoch = self.reader.discovery_epoch(db, now=utc(self.clock()))
+            self.discovery_more = False
+            if not self.scan_active:
+                if epoch == self.scan_epoch:
+                    return 0
+                self.scan_epoch, self.scan_cursor, self.scan_active = epoch, None, True
+                self.discovery_blocked_count = 0
+                self.discovery_attention_reason = None
+            # An epoch change does not rewind an active scan and starve later weeks.
+            page = self.reader.work_page(db, self.scan_cursor)
+            for _, id in page:
+                try:
+                    snapshot = self.reader.snapshot_in_transaction(db, id, now=utc(self.clock()))
+                except DomainError as error:
+                    if error.code != "USAGE_SOURCE_TOO_LARGE":
+                        raise
+                    # An unproved old source is pinned, never marked completed.
+                    # Advance this finite page; only a real epoch change reopens it.
+                    self.discovery_blocked_count += 1
+                    self.discovery_attention_reason = error.code
+                    continue
                 if snapshot is None:
                     continue
                 scope = self._scope(snapshot)
@@ -157,6 +182,14 @@ class PreparedLogRetention:
                 if self.failures[key] < 3:
                     self.available[key] = utc(self.clock())
                     count += 1
+            if len(page) == 2:
+                self.scan_cursor = page[-1]
+                self.discovery_more = True
+            else:
+                self.scan_active, self.scan_cursor = False, None
+                self.discovery_more = (
+                    self.reader.discovery_epoch(db, now=utc(self.clock())) != self.scan_epoch
+                )
         return count
 
     def next_due_at(self) -> datetime | None:
@@ -170,8 +203,8 @@ class PreparedLogRetention:
     ) -> tuple[ChildLogGroup, ...]:
         ids = self.reader.source_ids(db, snapshot)
         out: list[ChildLogGroup] = []
-        for offset in range(0, len(ids), 32):
-            page = ids[offset : offset + 32]
+        for offset in range(0, len(ids), 128):
+            page = ids[offset : offset + 128]
             targets = tuple(
                 str(v) for id in page for v in (id, recording_pipeline_child_id(id, "segments"))
             )
@@ -191,7 +224,7 @@ class PreparedLogRetention:
         try:
             if candidates is None:
                 with self.sessions() as db:
-                    transaction_budget(db, 1000, 2000, 30000)
+                    transaction_budget(db, 1000, 2000, 10000)
                     if (
                         self.reader.snapshot_in_transaction(
                             db, snapshot.proof.receipt.work_id, now=utc(self.clock())
@@ -262,6 +295,8 @@ class PreparedLogRetention:
             if isinstance(e, DomainError) and e.code == "PROGRESS_PREFIX_CHANGED":
                 self.pending.pop(key, None)
                 self.available.pop(key, None)
+                self.scan_epoch = None
+                self.discovery_more = True
                 return {"state": "superseded"}
             code = e.code if isinstance(e, DomainError) else database_failure(e)
             self.failures[key] = self.failures.get(key, 0) + 1
