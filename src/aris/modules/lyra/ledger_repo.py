@@ -97,6 +97,38 @@ class UsageLedgerRepository:
         elif dialect != "sqlite":
             raise RuntimeError("unsupported usage ledger database")
 
+    def lock_operations(self, operation_ids: tuple[UUID, ...]) -> None:
+        """Acquire the same bounded operation gates in UUID order, in one round trip.
+
+        The caller owns the existing lock/statement/transaction budgets. The
+        ordered, non-flattened subquery precedes volatile lock evaluation; it
+        preserves the order used by the single-operation writer gates.
+        """
+        if len(operation_ids) > 2048 or len(set(operation_ids)) != len(operation_ids):
+            raise ValueError("Operation locking requires a bounded distinct set")
+        dialect = self.session.get_bind().dialect.name
+        if dialect == "postgresql" and operation_ids:
+            keys = [
+                int.from_bytes(
+                    hashlib.sha256(
+                        b"aris.lyra.ledger.lock\x00operation\x00" + str(id).encode()
+                    ).digest()[:8],
+                    signed=True,
+                )
+                for id in sorted(operation_ids, key=str)
+            ]
+            self.session.execute(
+                text(
+                    "SELECT pg_advisory_xact_lock(ordered.key) FROM "
+                    "(SELECT requested.key FROM unnest(CAST(:keys AS bigint[])) "
+                    "WITH ORDINALITY AS requested(key,position) "
+                    "ORDER BY requested.position OFFSET 0) AS ordered"
+                ),
+                {"keys": keys},
+            ).all()
+        elif dialect not in {"postgresql", "sqlite"}:
+            raise RuntimeError("unsupported usage ledger database")
+
     @staticmethod
     def _entry(row: dict[str, Any]) -> UsageLedgerEntry:
         return decode_ledger_entry(row)

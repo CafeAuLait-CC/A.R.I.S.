@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
@@ -374,13 +375,32 @@ class ClosedLedgerRepository:
 
     def delete_members(self, name: str, members: tuple[dict[str, Any], ...]) -> None:
         from aris.modules.lyra.closed_ledger_delete_repo import DELETE_KEYS, table
+        from aris.modules.lyra.ledger_repo import inconsistent
 
-        for row in members:
-            self.db.execute(
-                delete(table(name)).where(
-                    table(name).c[DELETE_KEYS[name]] == row[DELETE_KEYS[name]]
-                )
+        if len({row[DELETE_KEYS[name]] for row in members}) != len(members):
+            raise inconsistent()
+        # Reversal targets must outlive their reversing rows. Segment previous
+        # links similarly retain the caller's descending chain order. Other
+        # same-table members have no inter-member FK and can exit as a set.
+        groups = (
+            tuple(
+                tuple(row for row in members if row["kind"] == kind)
+                for kind in ("reversal", "measurement")
             )
+            if name == "usage_ledger_entries"
+            else (members,)
+        )
+        if sum(map(len, groups)) != len(members):
+            raise inconsistent()
+        chunk = 1 if name == "usage_ledger_segments" else 128
+        for group in groups:
+            for offset in range(0, len(group), chunk):
+                ids = tuple(row[DELETE_KEYS[name]] for row in group[offset : offset + chunk])
+                result = self.db.execute(
+                    delete(table(name)).where(table(name).c[DELETE_KEYS[name]].in_(ids))
+                )
+                if cast(CursorResult[Any], result).rowcount != len(ids):
+                    raise inconsistent()
 
     def clear_authority(self, id: UUID) -> None:
         self.db.execute(
