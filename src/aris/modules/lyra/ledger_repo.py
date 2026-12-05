@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session, aliased
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.entry_retirement_repo import LedgerEntryRetirementRepository
+from aris.modules.lyra.ledger_entry_decode import decode_ledger_entry
 from aris.modules.lyra.ledger_plan import ActiveUsageMeasurement, LedgerCoverage, MeasuredWindow
 from aris.modules.lyra.ledger_schemas import (
     MAX_LEDGER_BYTES,
@@ -36,6 +38,7 @@ from aris.modules.lyra.models import (
     UsageLedgerOperationRow,
     UsageLedgerState,
 )
+from aris.modules.lyra.operation_retirement_repo import LedgerOperationRetirementRepository
 from aris.modules.lyra.recorded_usage import MAX_REPORT_BYTES, MAX_REPORT_ENTRIES
 
 MAX_OPERATION_HEAD_BYTES = 2 * 1024 * 1024
@@ -71,59 +74,40 @@ class UsageLedgerRepository:
 
     @staticmethod
     def _entry(row: dict[str, Any]) -> UsageLedgerEntry:
-        try:
-            raw = row["canonical_entry"]
-            if len(raw.encode()) > MAX_LEDGER_BYTES:
-                raise ValueError("oversized ledger entry")
-            entry = UsageLedgerEntry.model_validate(json.loads(raw))
-            window = entry.details.measurement
-            if (
-                canonical_ledger(entry) != raw
-                or (
-                    str(entry.id),
-                    str(entry.event_id),
-                    entry.node_id,
-                    entry.revision,
-                    entry.details.kind,
-                    entry.fingerprint,
-                    entry.previous_fingerprint,
+        return decode_ledger_entry(row)
+
+    def _decoded_entries(
+        self, rows: tuple[dict[str, Any], ...], *, max_bytes: int
+    ) -> tuple[UsageLedgerEntry, ...]:
+        result, consumed = [], 0
+        for offset in range(0, len(rows), 128):
+            batch = rows[offset : offset + 128]
+            ids = tuple(
+                UUID(row["id"])
+                for row in batch
+                if row["canonical_entry"].startswith(
+                    '{"assessment_scope":"retired_ledger_measurement"'
                 )
-                != (
-                    row["id"],
-                    row["event_id"],
-                    row["node_id"],
-                    row["revision"],
-                    row["kind"],
-                    row["fingerprint"],
-                    row["previous_fingerprint"],
-                )
-                or (window.gpu_uuid, str(window.owner_id), window.observed_microseconds)
-                != (row["gpu_uuid"], row["owner_id"], row["observed_microseconds"])
-                or (window.start_at, window.end_at, entry.recorded_at)
-                != (utc(row["start_at"]), utc(row["end_at"]), utc(row["recorded_at"]))
-                or row["measurement_key"]
-                != (
-                    measurement_key(window)
-                    if isinstance(entry.details, PostedMeasurement)
-                    else None
-                )
-                or row["target_id"]
-                != (
-                    str(entry.details.target_id)
-                    if isinstance(entry.details, ReversedMeasurement)
-                    else None
-                )
-                or row["target_kind"]
-                != ("measurement" if isinstance(entry.details, ReversedMeasurement) else None)
-            ):
-                raise ValueError("ledger metadata differs from its canonical entry")
-            return entry
-        except (ValueError, TypeError, KeyError, RecursionError):
-            raise inconsistent() from None
+            )
+            restored = LedgerEntryRetirementRepository(self.session).get_many(ids) if ids else {}
+            for row in batch:
+                saved = restored.get(UUID(row["id"]))
+                entry = saved.original if saved is not None else self._entry(row)
+                consumed += len(canonical_ledger(entry).encode())
+                if consumed > max_bytes:
+                    raise DomainError(
+                        "USAGE_SOURCE_TOO_LARGE", "Split original ledger entry dependencies", 503
+                    )
+                result.append(entry)
+        return tuple(result)
 
     def _one(self, statement: Any) -> UsageLedgerEntry | None:
         row = self.session.execute(statement).mappings().one_or_none()
-        return self._entry(dict(row)) if row is not None else None
+        return (
+            self._decoded_entries((dict(row),), max_bytes=MAX_LEDGER_BYTES)[0]
+            if row is not None
+            else None
+        )
 
     def entry(self, entry_id: UUID) -> UsageLedgerEntry | None:
         return self._one(
@@ -157,7 +141,12 @@ class UsageLedgerRepository:
                 UsageLedgerEntryRow.id.in_(tuple(r[0] for r in sizes))
             )
         ).mappings()
-        return {UUID(r["id"]): self._entry(dict(r)) for r in rows}
+        return {
+            value.id: value
+            for value in self._decoded_entries(
+                tuple(dict(row) for row in rows), max_bytes=2 * 1024 * 1024
+            )
+        }
 
     def measured(self, key: str) -> UsageLedgerEntry | None:
         return self._one(
@@ -224,7 +213,11 @@ class UsageLedgerRepository:
             .mappings()
             .one()
         )
-        tail = self._entry(dict(row)) if row["id"] is not None else None
+        tail = (
+            self._decoded_entries((dict(row),), max_bytes=MAX_LEDGER_BYTES)[0]
+            if row["id"] is not None
+            else None
+        )
         if row["_state_node"] is None and tail is None:
             return UsageLedgerHead(node_id=node_id, revision=0)
         if (
@@ -272,7 +265,7 @@ class UsageLedgerRepository:
         )
         if len(rows) != head.revision:
             raise inconsistent()
-        return tuple(self._entry(dict(row)) for row in rows)
+        return self._decoded_entries(tuple(dict(row) for row in rows), max_bytes=MAX_REPORT_BYTES)
 
     def operation(
         self, operation_id: UUID, *, duplicate: bool = True
@@ -289,7 +282,11 @@ class UsageLedgerRepository:
         if row is None:
             return None
         return self._verified_operation(
-            self._operation_content(dict(row)), self.head, self.revision, self.entry, duplicate
+            self._operation_contents((dict(row),))[operation_id],
+            self.head,
+            self.revision,
+            self.entry,
+            duplicate,
         )
 
     def operations(self, operation_ids: tuple[UUID, ...]) -> dict[UUID, StoredUsageOperation]:
@@ -309,7 +306,7 @@ class UsageLedgerRepository:
         rows = self.session.execute(
             select(*table.__table__.c).where(table.id.in_(tuple(id for id, _, _ in sizes)))
         ).mappings()
-        fixed = {UUID(row["id"]): self._operation_content(dict(row)) for row in rows}
+        fixed = self._operation_contents(tuple(dict(row) for row in rows))
         ids: set[UUID] = set()
         revisions = set()
         for value in fixed.values():
@@ -361,6 +358,23 @@ class UsageLedgerRepository:
             )
             for id, value in fixed.items()
         }
+
+    def _operation_contents(
+        self, rows: tuple[dict[str, Any], ...]
+    ) -> dict[UUID, StoredUsageOperation]:
+        retired_ids = tuple(UUID(row["id"]) for row in rows if row["canonical_request"] == "null")
+        retired = LedgerOperationRetirementRepository(self.session).get_many(retired_ids)
+        result = {}
+        for row in rows:
+            id = UUID(row["id"])
+            if row["canonical_request"] == "null":
+                old = retired.get(id)
+                if old is None:
+                    raise inconsistent()
+                result[id] = old.original
+            else:
+                result[id] = self._operation_content(row)
+        return result
 
     @staticmethod
     def _operation_content(row: dict[str, Any]) -> StoredUsageOperation:
@@ -485,7 +499,15 @@ class UsageLedgerRepository:
             .all()
         )
         complete = len(rows) <= 1024 and len(claims) <= 1024
-        entries = [self._entry(dict(row)) for row in rows] if complete else []
+        entries = (
+            list(
+                self._decoded_entries(
+                    tuple(dict(row) for row in rows), max_bytes=1024 * MAX_LEDGER_BYTES
+                )
+            )
+            if complete
+            else []
+        )
         if complete:
             if any(entry.node_id != window.node_id for entry in entries):
                 raise DomainError("USAGE_NEEDS_REVIEW", "GPU history spans conflicting nodes", 409)

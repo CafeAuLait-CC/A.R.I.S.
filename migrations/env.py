@@ -22,6 +22,8 @@ from aris.modules.lyra import (
     daily_rollup_models,  # noqa: F401
     day_detail_models,  # noqa: F401
     derivation_retirement_models,  # noqa: F401
+    entry_retirement_models,  # noqa: F401
+    operation_retirement_models,  # noqa: F401
     reporting_gap_history_models,  # noqa: F401
     sampling_history_models,  # noqa: F401
     segment_retirement_models,  # noqa: F401

@@ -174,7 +174,10 @@ class LedgerSegmentRepository:
         )
         if len(rows) != count:
             raise segment_inconsistent()
-        return tuple(UsageLedgerRepository._entry(dict(row)) for row in rows), size
+        values = UsageLedgerRepository(self.session)._decoded_entries(
+            tuple(dict(row) for row in rows), max_bytes=MAX_LEDGER_SEGMENT_SOURCE_BYTES
+        )
+        return values, sum(len(canonical_ledger(value).encode()) for value in values)
 
     def targets(self, ids: tuple[UUID, ...], remaining_bytes: int) -> tuple[UsageLedgerEntry, ...]:
         if not ids:
@@ -196,7 +199,9 @@ class LedgerSegmentRepository:
         )
         if len(rows) != count:
             raise segment_inconsistent()
-        return tuple(UsageLedgerRepository._entry(dict(row)) for row in rows)
+        return UsageLedgerRepository(self.session)._decoded_entries(
+            tuple(dict(row) for row in rows), max_bytes=remaining_bytes
+        )
 
     def has_historical_overlap(self, node_id: str, first: int, last: int) -> bool:
         incoming, old, reversal = (aliased(UsageLedgerEntryRow) for _ in range(3))

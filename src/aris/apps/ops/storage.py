@@ -5,6 +5,13 @@ from datetime import UTC, datetime, timedelta
 from aris.core.config import Settings
 from aris.core.db import build_engine, check_database, session_factory
 from aris.core.storage import inspect_pending_events, inspect_storage
+from aris.modules.lyra.ledger_entry_reuse_schemas import InspectLedgerEntryReuse
+from aris.modules.lyra.ledger_entry_reuse_service import LedgerEntryReuseReader
+from aris.modules.lyra.ledger_reuse_schemas import (
+    InspectLedgerOperationReuse,
+    LedgerReuseCursor,
+)
+from aris.modules.lyra.ledger_reuse_service import LedgerOperationReuseReader
 from aris.modules.lyra.retention_origin_service import preview_pre_recording_retention
 from aris.modules.lyra.retention_service import inspect_retention_dependencies
 from aris.modules.vega.service import VegaService
@@ -28,10 +35,85 @@ def run() -> None:
     )
     parser.add_argument("--retention-before", type=datetime.fromisoformat)
     parser.add_argument("--retention-timezone", help="IANA timezone of the natural-week cutoff")
+    parser.add_argument(
+        "--ledger-operation-reuse",
+        metavar="NODE",
+        help="Verify a bounded page of original ledger receipt reuse; never delete",
+    )
+    parser.add_argument(
+        "--ledger-operation-limit", type=int, help="Page size for receipt reuse (1–16)"
+    )
+    parser.add_argument(
+        "--ledger-operation-after",
+        nargs=2,
+        metavar=("AS_OF", "DERIVATION_ID"),
+        help="Continue the previous receipt reuse page",
+    )
+    parser.add_argument(
+        "--ledger-entry-reuse",
+        metavar="NODE",
+        help="Verify bounded exact original measurement recovery; never delete",
+    )
+    parser.add_argument("--ledger-entry-limit", type=int, help="Entry recovery page size (1–16)")
+    parser.add_argument(
+        "--ledger-entry-after", type=int, help="Continue after the previous entry revision"
+    )
     args = parser.parse_args()
     if args.older_than_days is not None and args.older_than_days < 1:
         parser.error("--older-than-days must be positive")
     origin_args = (args.pre_recording_source, args.retention_before, args.retention_timezone)
+    if args.ledger_operation_reuse is None and (
+        args.ledger_operation_limit is not None or args.ledger_operation_after
+    ):
+        parser.error("ledger-operation paging requires --ledger-operation-reuse NODE")
+    ledger_query = None
+    entry_query = None
+    if args.ledger_entry_reuse is None and (
+        args.ledger_entry_limit is not None or args.ledger_entry_after is not None
+    ):
+        parser.error("ledger-entry paging requires --ledger-entry-reuse NODE")
+    if args.ledger_entry_reuse is not None:
+        if (
+            args.ledger_operation_reuse is not None
+            or args.older_than_days
+            or args.pending_types
+            or args.retention_dependencies
+            or any(value is not None for value in origin_args)
+        ):
+            parser.error("ledger-entry inspection cannot be combined with other storage views")
+        try:
+            entry_query = InspectLedgerEntryReuse(
+                node_id=args.ledger_entry_reuse,
+                limit=args.ledger_entry_limit if args.ledger_entry_limit is not None else 16,
+                after_revision=args.ledger_entry_after,
+            )
+        except (ValueError, TypeError):
+            parser.error("entry reuse requires a node, limit 1–16 and a positive revision cursor")
+    if args.ledger_operation_reuse is not None:
+        if (
+            args.older_than_days
+            or args.pending_types
+            or args.retention_dependencies
+            or any(value is not None for value in origin_args)
+        ):
+            parser.error("ledger-operation inspection cannot be combined with other storage views")
+        try:
+            after = (
+                LedgerReuseCursor.model_validate(
+                    dict(zip(("as_of", "derivation_id"), args.ledger_operation_after, strict=True))
+                )
+                if args.ledger_operation_after
+                else None
+            )
+            ledger_query = InspectLedgerOperationReuse(
+                node_id=args.ledger_operation_reuse,
+                limit=args.ledger_operation_limit
+                if args.ledger_operation_limit is not None
+                else 16,
+                after=after,
+            )
+        except (ValueError, TypeError):
+            parser.error("receipt reuse requires a node, limit 1–16 and an aware time/UUID cursor")
     if any(value is not None for value in origin_args) and not all(
         value is not None for value in origin_args
     ):
@@ -44,6 +126,20 @@ def run() -> None:
     engine = build_engine(settings.database_url)
     try:
         check_database(engine)
+        if entry_query is not None:
+            print(
+                LedgerEntryReuseReader(session_factory(engine))
+                .inspect(entry_query)
+                .model_dump_json()
+            )
+            return
+        if ledger_query is not None:
+            print(
+                LedgerOperationReuseReader(session_factory(engine))
+                .inspect(ledger_query)
+                .model_dump_json()
+            )
+            return
         if args.pre_recording_source:
             agent, node = args.pre_recording_source
             result = preview_pre_recording_retention(

@@ -20,6 +20,8 @@ from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, Da
 from aris.modules.lyra.day_detail_service import DayDetailMaintenance
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
 from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMaintenance
+from aris.modules.lyra.entry_retirement_service import LedgerEntryArtifactMaintenance
+from aris.modules.lyra.operation_retirement_service import LedgerOperationArtifactMaintenance
 from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaintenance
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
@@ -53,6 +55,8 @@ class WeeklyRetentionWorkflow:
         trace_artifacts_enabled: bool = False,
         segment_artifacts_enabled: bool = False,
         legacy_window_details_enabled: bool = False,
+        ledger_operation_artifacts_enabled: bool = False,
+        ledger_entry_artifacts_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -97,6 +101,24 @@ class WeeklyRetentionWorkflow:
                 for plan in plans
             ),
             enabled=derivation_artifacts_enabled,
+            clock=schedules.clock,
+            wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
+        )
+        if ledger_operation_artifacts_enabled and not derivation_artifacts_enabled:
+            raise ValueError("Ledger operation retirement requires completed derivation retirement")
+        self.ledger_operation_artifacts = LedgerOperationArtifactMaintenance(
+            work.sessions,
+            tuple(self.derivation_artifacts.plans.values()),
+            enabled=ledger_operation_artifacts_enabled,
+            clock=schedules.clock,
+            wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
+        )
+        if ledger_entry_artifacts_enabled and not derivation_artifacts_enabled:
+            raise ValueError("Ledger entry retirement requires completed derivation retirement")
+        self.ledger_entry_artifacts = LedgerEntryArtifactMaintenance(
+            work.sessions,
+            tuple(self.derivation_artifacts.plans.values()),
+            enabled=ledger_entry_artifacts_enabled,
             clock=schedules.clock,
             wakeup=lambda db, plan: notify_database_work(db, RETENTION_WAKE_CHANNEL, plan),
         )
