@@ -1,4 +1,3 @@
-import logging
 import random
 import socket
 import threading
@@ -13,14 +12,13 @@ from websockets.exceptions import InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
 from aris.apps.agent.config import AgentSettings
+from aris.apps.agent.reporting import report
 from aris.apps.agent.resource_sampler import ResourceSampler
 from aris.modules.vega.live_schemas import (
     LiveFrame,
     LiveHello,
     PreviewLease,
 )
-
-logger = logging.getLogger(__name__)
 
 
 class PreviewSession:
@@ -118,6 +116,7 @@ class LiveClient:
         while not self.stopped.is_set():
             try:
                 with outbound_connection(self.settings) as websocket:
+                    report({"phase": "preview"})
                     hello = LiveHello(
                         agent_id=self.settings.id,
                         node_id=self.settings.node_id,
@@ -138,10 +137,14 @@ class LiveClient:
                             websocket.send(frame.model_dump_json())
             except Exception as exc:
                 # Neither connection URL, credentials nor external response is logged.
-                logger.warning(
-                    "preview_transport failure_type=%s http_status=%s",
-                    type(exc).__name__,
-                    exc.response.status_code if isinstance(exc, InvalidStatus) else None,
+                report(
+                    {
+                        "phase": "preview",
+                        "error_type": type(exc).__name__,
+                        "http_status": exc.response.status_code
+                        if isinstance(exc, InvalidStatus)
+                        else None,
+                    }
                 )
                 failures = min(failures + 1, 5)
                 self.stopped.wait(min(30, 2**failures) + random.uniform(0, 1))

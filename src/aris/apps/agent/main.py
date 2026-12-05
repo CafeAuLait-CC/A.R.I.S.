@@ -18,10 +18,12 @@ from aris.apps.agent.config import AgentSettings
 from aris.apps.agent.disk_collector import DiskCollector
 from aris.apps.agent.live import LiveClient
 from aris.apps.agent.lock import CollectorAlreadyRunning, collector_lock
+from aris.apps.agent.reporting import configure_reporting
 from aris.apps.agent.resource_sampler import ResourceSampler
 from aris.apps.agent.spool import Spool
 from aris.apps.agent.spool_status import inspect_spool
 from aris.apps.agent.transport import DeliveryWorker, flush, report
+from aris.apps.agent.version import COLLECTOR_VERSION
 from aris.modules.vega.resource_schemas import ResourceInspection
 from aris.modules.vega.schemas import GpuSample
 
@@ -77,9 +79,12 @@ def tick(
     return {**result, "delivered": delivered}
 
 
-def main() -> None:
+def main(argv: list[str] | None = None, *, settings: AgentSettings | None = None) -> None:
     parser = argparse.ArgumentParser(description="Vega Collector: read-only NVIDIA GPU telemetry")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument(
+        "--log-level", choices=("debug", "info", "warning", "error"), default="info"
+    )
     source = parser.add_mutually_exclusive_group()
     source.add_argument(
         "--fixture", type=Path, help="Use explicit fixture GPU samples; no GPU needed"
@@ -94,12 +99,13 @@ def main() -> None:
         action="store_true",
         help="Read existing local backlog without sampling, delivery, initialization or repair",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    configure_reporting(args.log_level)
     if args.spool_status:
         if args.once:
             parser.error("--spool-status cannot be combined with --once")
         try:
-            settings = AgentSettings()
+            settings = settings or AgentSettings()
             status = inspect_spool(
                 settings.spool_path,
                 settings.id,
@@ -126,10 +132,25 @@ def main() -> None:
             raise SystemExit(1)
         return
     os.umask(0o077)
-    settings = AgentSettings()
+    settings = settings or AgentSettings()
     try:
         with collector_lock(settings.spool_path):
-            run_collector(settings, args.fixture, args.once)
+            report(
+                {
+                    "phase": "started",
+                    "version": COLLECTOR_VERSION,
+                    "agent_id": settings.id,
+                    "node_id": settings.node_id,
+                    "state_path": str(settings.spool_path),
+                }
+            )
+            try:
+                run_collector(settings, args.fixture, args.once)
+            except Exception as exc:
+                report({"phase": "collector_failed", "error_type": type(exc).__name__})
+                raise SystemExit(1) from None
+            finally:
+                report({"phase": "stopped"})
     except CollectorAlreadyRunning:
         print(json.dumps({"error_type": "CollectorAlreadyRunning"}), file=sys.stderr, flush=True)
         raise SystemExit(1) from None

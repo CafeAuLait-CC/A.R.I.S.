@@ -1,6 +1,5 @@
 """Bounded delivery that cannot hold the hardware sampling loop in an HTTP retry."""
 
-import json
 import random
 import threading
 import time
@@ -9,10 +8,9 @@ from collections.abc import Callable
 import httpx
 
 from aris.apps.agent.config import AgentSettings
+from aris.apps.agent.reporting import report as report
 from aris.apps.agent.spool import Spool
 from aris.modules.vega.schemas import Heartbeat, IngestResult
-
-_REPORT_LOCK = threading.Lock()
 
 
 def flush(
@@ -43,11 +41,6 @@ def flush(
         if delivered >= 3 and clock() - started >= settings.flush_budget_seconds:
             break
     return delivered
-
-
-def report(value: dict[str, object]) -> None:
-    with _REPORT_LOCK:
-        print(json.dumps(value), flush=True)
 
 
 def retry_delay(failures: int) -> float:

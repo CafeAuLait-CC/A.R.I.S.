@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal, TypedDict
 from uuid import uuid4
 
-from aris import __version__
+from aris.apps.agent.version import COLLECTOR_VERSION
 from aris.modules.vega.reports import AgentReport
 from aris.modules.vega.resource_schemas import ResourceObservation, ResourceTelemetryBatch
 from aris.modules.vega.schemas import Heartbeat
@@ -115,7 +115,7 @@ class Spool:
                 agent_id=self.agent_id,
                 node_id=self.node_id,
                 hostname=hostname,
-                agent_version=__version__,
+                agent_version=COLLECTOR_VERSION,
                 seq=seq,
                 observed_at=observed_at or now,
                 sent_at=now,

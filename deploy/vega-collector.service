@@ -1,0 +1,25 @@
+[Unit]
+Description=Vega Collector
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/vega-collector --config /etc/aris-vega/config.json
+WorkingDirectory=/
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+StateDirectory=aris-vega
+StateDirectoryMode=0700
+CacheDirectory=aris-vega
+CacheDirectoryMode=0700
+Environment=ARIS_VEGA_CACHE_DIR=/var/cache/aris-vega
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

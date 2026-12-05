@@ -174,7 +174,15 @@ def test_actual_daemon_samples_while_server_holds_delivery_and_stops_cleanly(tmp
         "ARIS_AGENT_MAX_BUFFERED_HEARTBEATS": "20",
     }
     process = subprocess.Popen(
-        [sys.executable, "-m", "aris.apps.agent.main", "--fixture", "examples/gpu-idle.json"],
+        [
+            sys.executable,
+            "-m",
+            "aris.apps.agent.main",
+            "--log-level",
+            "debug",
+            "--fixture",
+            "examples/gpu-idle.json",
+        ],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -204,8 +212,8 @@ def test_actual_daemon_samples_while_server_holds_delivery_and_stops_cleanly(tmp
         server.server_close()
         thread.join(timeout=2)
     assert process.returncode == 0
-    stdout, _ = process.communicate(timeout=1)
-    entries = [json.loads(line) for line in stdout.splitlines()]
+    stdout, stderr = process.communicate(timeout=1)
+    entries = [json.loads(line) for line in (stdout + stderr).splitlines()]
     assert sum(entry["phase"] == "sample" for entry in entries) >= 3
     assert any(entry["phase"] == "delivery" for entry in entries)
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as db:
