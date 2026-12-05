@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import Session
 
@@ -82,7 +82,21 @@ class CurrentPeriodCoverageRepository:
 
     def fragments(self, state: CoverageStreamState) -> tuple[StoredCoverageFragment, ...]:
         step, capture = CoverageStreamStepRow.__table__, CoverageFragmentRow.__table__
-        joined = step.outerjoin(capture, capture.c.id == step.c.fragment_id)
+        if self.db.get_bind().dialect.name == "postgresql":
+            # Read only each selected step's primary-key reference. A plain
+            # join can hash/scan the entire lifetime fragment table instead.
+            referenced = (
+                select(*capture.c)
+                .where(capture.c.id == step.c.fragment_id)
+                .correlate(step)
+                .limit(1)
+                .lateral("referenced_fragment")
+            )
+            joined = step.outerjoin(referenced, true())
+            columns = referenced.c
+        else:
+            joined = step.outerjoin(capture, capture.c.id == step.c.fragment_id)
+            columns = capture.c
         clauses = (
             step.c.stream_id == str(state.plan.request.id),
             step.c.revision <= state.position.revision,
@@ -93,7 +107,7 @@ class CurrentPeriodCoverageRepository:
                 func.coalesce(
                     func.sum(
                         func.length(step.c.canonical_step)
-                        + func.coalesce(func.length(capture.c.canonical_fragment), 0)
+                        + func.coalesce(func.length(columns.canonical_fragment), 0)
                     ),
                     0,
                 ),
@@ -112,7 +126,7 @@ class CurrentPeriodCoverageRepository:
                 "DEPENDENCY_UNAVAILABLE", "Current coverage journal exceeds its read budget", 503
             )
         rows = self.db.execute(
-            select(*step.c, *(column.label("capture_" + column.name) for column in capture.c))
+            select(*step.c, *(column.label("capture_" + column.name) for column in columns))
             .select_from(joined)
             .where(*clauses)
             .order_by(step.c.revision)
