@@ -124,6 +124,10 @@ def test_entry_retirement_keeps_original_replay_reverse_next_sampling_and_saved_
         )
         ids = tuple(cap.recording.ledger.entries[0] for cap in caps.values())
         originals = UsageLedgerRepository(db).entries(ids)
+        assert all(
+            cap.recording.ledger.created_at > originals[cap.recording.ledger.entries[0]].recorded_at
+            for cap in caps.values()
+        )
         original_operations = UsageLedgerRepository(db).operations(
             tuple(cap.recording.id for cap in caps.values())
         )
@@ -418,6 +422,10 @@ def test_native_two_entry_workers_keep_unique_retirements_and_progress(verified_
 def test_empty_entry_retirement_migration_roundtrip(database_url, monkeypatch):
     monkeypatch.setenv("ARIS_DATABASE_URL", database_url)
     cfg = Config("alembic.ini")
+    command.upgrade(cfg, "0085")
+    command.upgrade(cfg, "0085")
+    command.downgrade(cfg, "0084")
+    command.upgrade(cfg, "0085")
     command.upgrade(cfg, "0083")
     command.upgrade(cfg, "0084")
     engine = create_engine(database_url)
@@ -425,6 +433,6 @@ def test_empty_entry_retirement_migration_roundtrip(database_url, monkeypatch):
         assert "usage_ledger_entry_retirements" in inspect(engine).get_table_names()
         command.downgrade(cfg, "0083")
         assert "usage_ledger_entry_retirements" not in inspect(engine).get_table_names()
-        command.upgrade(cfg, "0084")
+        command.upgrade(cfg, "0085")
     finally:
         engine.dispose()
