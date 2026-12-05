@@ -8,6 +8,7 @@ from aris.apps.composition.closed_ledger_retention import authoritative_closed_d
 from aris.apps.composition.daily_coverage import verify_daily_coverage
 from aris.apps.composition.day_detail_retention import retire_verified_day_detail
 from aris.apps.composition.derived_log_retention import DerivedLogRetention
+from aris.apps.composition.enqueued_log_retention import EnqueuedLogRetention
 from aris.apps.composition.progress_log_retention import ProgressLogRetention
 from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
 from aris.apps.composition.verified_week_retention import (
@@ -29,6 +30,7 @@ from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMa
 from aris.modules.lyra.entry_retirement_service import LedgerEntryArtifactMaintenance
 from aris.modules.lyra.operation_retirement_service import LedgerOperationArtifactMaintenance
 from aris.modules.lyra.pipeline_retirement_service import PipelineBatchRowMaintenance
+from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
 from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaintenance
 from aris.modules.lyra.trace_capsule_service import TraceCapsuleDetailMaintenance
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
@@ -71,6 +73,8 @@ class WeeklyRetentionWorkflow:
         trace_capsule_details_enabled: bool = False,
         pipeline_batch_rows_enabled: bool = False,
         derivation_progress_logs_enabled: bool = False,
+        enqueued_progress_logs_enabled: bool = False,
+        enqueued_progress_layout_method: StableResidencyLayoutMethod | None = None,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -230,6 +234,19 @@ class WeeklyRetentionWorkflow:
             work.sessions,
             tuple(self.trace_artifacts.plans.values()),
             enabled=derivation_progress_logs_enabled,
+            clock=schedules.clock,
+        )
+        if enqueued_progress_logs_enabled and not (
+            ledger_prefix_rows_enabled
+            and segment_artifacts_enabled
+            and enqueued_progress_layout_method is not None
+        ):
+            raise ValueError("Enqueued progress requires closed source and original layout method")
+        self.enqueued_logs = EnqueuedLogRetention(
+            work.sessions,
+            tuple(self.trace_artifacts.plans.values()),
+            enabled=enqueued_progress_logs_enabled,
+            layout_method=enqueued_progress_layout_method,
             clock=schedules.clock,
         )
         self.legacy_window_details = WindowDetailMaintenance(

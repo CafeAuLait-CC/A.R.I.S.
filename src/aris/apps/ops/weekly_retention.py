@@ -22,6 +22,7 @@ from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
 from aris.core.db_wakeup import DatabaseWorkListener
+from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
@@ -60,6 +61,12 @@ class WeeklyRetentionConfig(AccessContract):
     )
     derivation_progress_logs_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
+    )
+    enqueued_progress_logs_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
+    enqueued_progress_layout_method: StableResidencyLayoutMethod | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     trace_capsule_details_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
@@ -107,6 +114,14 @@ class WeeklyRetentionConfig(AccessContract):
                 and not (self.ledger_prefix_rows_enabled and self.segment_artifacts_enabled)
             )
             or (self.pipeline_batch_rows_enabled and not self.trace_capsule_details_enabled)
+            or (
+                self.enqueued_progress_logs_enabled
+                and not (
+                    self.ledger_prefix_rows_enabled
+                    and self.segment_artifacts_enabled
+                    and self.enqueued_progress_layout_method is not None
+                )
+            )
             or (self.daily_aggregate_artifacts_enabled and not self.day_details_enabled)
         ):
             raise ValueError("Weekly retention requires bounded explicit published-day plans")
@@ -477,6 +492,33 @@ class WeeklyRetentionRunner:
             if derived_logs.enabled
             else {}
         )
+        enqueued_logs = self.workflow.enqueued_logs
+        enqueued_discovered = enqueued_logs.discover()
+        enqueued_rows = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            enqueued_current = enqueued_logs.run_once()
+            if enqueued_current["state"] == "idle":
+                break
+            value = enqueued_current.get("rows", 0)
+            enqueued_rows += value if type(value) is int else 0
+            if enqueued_current["state"] in {"waiting", "failed"}:
+                reason = enqueued_current.get("reason")
+                if isinstance(reason, str):
+                    waiting.add(reason)
+                break
+        else:
+            more = True
+        enqueued_stats: dict[str, JsonValue] = (
+            {
+                "retired_enqueued_progress_rows": enqueued_rows,
+                "discovered_enqueued_log_scopes": enqueued_discovered,
+                "failed_enqueued_log_scopes": enqueued_logs.failed_count(),
+            }
+            if enqueued_logs.enabled
+            else {}
+        )
         legacy_windows = self.workflow.legacy_window_details
         legacy_window_discovered = legacy_windows.discover()
         legacy_window_retired = legacy_window_removed = legacy_window_failed = 0
@@ -508,6 +550,7 @@ class WeeklyRetentionRunner:
                 closed.next_due_at(),
                 progress_logs.next_due_at(),
                 derived_logs.next_due_at(),
+                enqueued_logs.next_due_at(),
                 acceptances.next_due_at(),
                 traces.next_due_at(),
                 segments.next_due_at(),
@@ -526,6 +569,7 @@ class WeeklyRetentionRunner:
             **closed_stats,
             **progress_stats,
             **derived_stats,
+            **enqueued_stats,
             **entry_stats,
             **aggregate_stats,
             **capsule_stats,
@@ -575,6 +619,7 @@ class WeeklyRetentionRunner:
                 or closed.failed_count()
                 or progress_logs.failed_count()
                 or derived_logs.failed_count()
+                or enqueued_logs.failed_count()
             ),
             "next_due_at": due.isoformat() if due is not None else None,
         }, due
@@ -708,6 +753,8 @@ def automatic_retention_runner(
         trace_capsule_details_enabled=config.trace_capsule_details_enabled,
         pipeline_batch_rows_enabled=config.pipeline_batch_rows_enabled,
         derivation_progress_logs_enabled=config.derivation_progress_logs_enabled,
+        enqueued_progress_logs_enabled=config.enqueued_progress_logs_enabled,
+        enqueued_progress_layout_method=config.enqueued_progress_layout_method,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
     if sessions.kw["bind"].dialect.name == "postgresql":
@@ -853,6 +900,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.closed_ledger.next_due_at(),
                     runner.workflow.progress_logs.next_due_at(),
                     runner.workflow.derived_logs.next_due_at(),
+                    runner.workflow.enqueued_logs.next_due_at(),
                     runner.workflow.acceptance_artifacts.next_due_at(),
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),

@@ -74,3 +74,45 @@ class DerivedLogClosureRepository:
             )
         )
         return derives, ops, accepted
+
+
+class StableLogClosureRepository(DerivedLogClosureRepository):
+    """Same real plan gates and exact retained owner keys, never Core metadata SQL."""
+
+    def lock_layouts(self, keys: tuple[str, ...]) -> None:
+        if not 1 <= len(keys) <= 32 or len(set(keys)) != len(keys):
+            raise ValueError("Stable log closure needs one to32 original layout identities")
+        if self.db.get_bind().dialect.name == "postgresql":
+            gates = [
+                int.from_bytes(
+                    hashlib.sha256(b"aris.lyra.stable_plan.lock\x00" + key.encode()).digest()[:8],
+                    signed=True,
+                )
+                for key in sorted(keys)
+            ]
+            self.db.execute(
+                text(
+                    "SELECT pg_advisory_xact_lock(ordered.key) FROM "
+                    "(SELECT requested.key FROM unnest(CAST(:keys AS bigint[])) "
+                    "WITH ORDINALITY AS requested(key,position) "
+                    "ORDER BY requested.position OFFSET 0) AS ordered"
+                ),
+                {"keys": gates},
+            ).all()
+
+    def retained_layouts(self, keys: tuple[str, ...]) -> set[str]:
+        from sqlalchemy import union_all
+
+        from aris.modules.lyra.models import StableDispatchStateRow, StableWindowPlanRow
+
+        return set(
+            self.db.scalars(
+                union_all(
+                    select(StableWindowPlanRow.key).where(StableWindowPlanRow.key.in_(keys)),
+                    select(StableDispatchStateRow.key).where(StableDispatchStateRow.key.in_(keys)),
+                    select(StableWindowAcceptanceRow.layout_key).where(
+                        StableWindowAcceptanceRow.layout_key.in_(keys)
+                    ),
+                )
+            )
+        )

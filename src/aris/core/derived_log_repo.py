@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from sqlalchemy import String, and_, bindparam, cast, func, select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from aris.core.audit import AuditEntry
 from aris.core.contracts import DomainError
@@ -119,3 +120,73 @@ class DerivedLogRepository:
             and a not in blocked
             and p not in causes
         }
+
+
+class ChildLogRepository:
+    """Core-owned bounded metadata reads; concrete parent/version meaning is external."""
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+
+    def inventory(
+        self, scope: ProgressLogScope, types: tuple[str, ...], ids: tuple[str, ...] | None
+    ) -> tuple[list[EventEnvelope], list[ProgressAuditSnapshot]]:
+        e, a = DomainEvent, AuditEntry
+        if not types or len(types) > 12 or (ids is not None and len(ids) > MAX_PAIRS):
+            raise ValueError("Normal parent inventory exceeds explicit selector bounds")
+        condition: ColumnElement[bool] = e.event_type.in_(types)
+        if ids is None:
+            condition = and_(
+                condition,
+                e.payload["node_id"].as_string() == scope.aggregate_id,
+                e.occurred_at < scope.before,
+                e.recorded_at < scope.before,
+            )
+        else:
+            condition = and_(condition, e.aggregate_id.in_(ids))
+        events: list[EventEnvelope] = []
+        audits: list[ProgressAuditSnapshot] = []
+        size = 0
+        for row in self.db.scalars(select(e).where(condition).limit(MAX_PAIRS + 1)):
+            fact = event_snapshot(row)
+            size += len(fact.model_dump_json().encode())
+            if len(events) >= MAX_PAIRS or size > MAX_BYTES:
+                raise DomainError(
+                    "USAGE_SOURCE_TOO_LARGE", "Normal parent inventory is bounded", 503
+                )
+            events.append(fact)
+        aggregates = tuple(sorted({e.aggregate_id for e in events}))
+        for audit_row in self.db.scalars(
+            select(a).where(a.action.in_(types), a.target.in_(aggregates)).limit(MAX_PAIRS + 1)
+        ):
+            audit_fact = audit_snapshot(audit_row)
+            size += len(audit_fact.model_dump_json().encode())
+            if len(audits) >= MAX_PAIRS or size > MAX_BYTES:
+                raise DomainError(
+                    "USAGE_SOURCE_TOO_LARGE", "Normal parent audit inventory is bounded", 503
+                )
+            audits.append(audit_fact)
+        return events, audits
+
+    def removable(self, primary: tuple[str, ...], facts: tuple[str, ...]) -> set[str]:
+        if not 1 <= len(primary) <= 32 or not facts or len(facts) > 8192:
+            raise ValueError("Normal child removal requires a bounded exact parent set")
+        unpublished = set(
+            self.db.scalars(
+                select(OutboxEntry.event_id).where(
+                    OutboxEntry.event_id.in_(facts), OutboxEntry.published_at.is_(None)
+                )
+            )
+        )
+        # Parent rows and their references stay intact. The existing one-query
+        # unpublished-parent guard remains conservative; actual disposal/FK
+        # reference ownership is about the <=32 children we will remove.
+        blocked = relay_refs(self.db, primary) | notice_refs(self.db, primary)
+        if unpublished != set(facts) or blocked:
+            return set()
+        causes = set(
+            self.db.scalars(
+                select(DomainEvent.causation_id).where(DomainEvent.causation_id.in_(primary))
+            )
+        )
+        return set(primary) - causes
