@@ -15,6 +15,10 @@ from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
 from aris.modules.nova.usage_digest_schemas import EnqueueWeeklyDigest, WeeklyDigestSelection
 from aris.modules.nova.usage_digest_service import WeeklyDigestService
 
+WEEKLY_DIGEST_EVENT = EventSelector(
+    event_type="weekly_coverage.daily_report_saved", event_version=1
+)
+
 
 class WeeklyDigestConsumer(DatabaseEventConsumer):
     def __init__(
@@ -43,9 +47,7 @@ class WeeklyDigestConsumer(DatabaseEventConsumer):
                     "after": self.after.isoformat(),
                 }
             ),
-            events=(
-                EventSelector(event_type="weekly_coverage.daily_report_saved", event_version=1),
-            ),
+            events=(WEEKLY_DIGEST_EVENT,),
         )
 
     def consume(self, session: Session, envelope: EventEnvelope) -> None:

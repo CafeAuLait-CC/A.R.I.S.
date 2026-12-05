@@ -55,6 +55,10 @@ class WeeklyRetentionConfig(AccessContract):
         default=False, strict=True, exclude_if=lambda value: value is False
     )
 
+    normal_progress_logs_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
+
     @model_validator(mode="after")
     def explicit_maintenance_scope(self) -> "WeeklyRetentionConfig":
         try:
@@ -83,6 +87,7 @@ class WeeklyRetentionConfig(AccessContract):
                     and self.ledger_operation_artifacts_enabled
                 )
             )
+            or (self.normal_progress_logs_enabled and not self.ledger_prefix_rows_enabled)
             or (self.daily_aggregate_artifacts_enabled and not self.day_details_enabled)
         ):
             raise ValueError("Weekly retention requires bounded explicit published-day plans")
@@ -273,6 +278,33 @@ class WeeklyRetentionRunner:
             if closed.enabled
             else {}
         )
+        progress_logs = self.workflow.progress_logs
+        progress_discovered = progress_logs.discover()
+        progress_rows = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            progress_current = progress_logs.run_once()
+            if progress_current["state"] == "idle":
+                break
+            value = progress_current.get("rows", 0)
+            progress_rows += value if type(value) is int else 0
+            if progress_current["state"] in {"waiting", "failed"}:
+                reason = progress_current.get("reason")
+                if isinstance(reason, str):
+                    waiting.add(reason)
+                break
+        else:
+            more = True
+        progress_stats: dict[str, JsonValue] = (
+            {
+                "retired_normal_progress_rows": progress_rows,
+                "discovered_progress_scopes": progress_discovered,
+                "failed_progress_scopes": progress_logs.failed_count(),
+            }
+            if progress_logs.enabled
+            else {}
+        )
         acceptances = self.workflow.acceptance_artifacts
         acceptance_discovered = acceptances.discover()
         acceptance_retired = acceptance_removed = acceptance_failed = 0
@@ -362,6 +394,7 @@ class WeeklyRetentionRunner:
                 entries.next_due_at(),
                 aggregates.next_due_at(),
                 closed.next_due_at(),
+                progress_logs.next_due_at(),
                 acceptances.next_due_at(),
                 traces.next_due_at(),
                 segments.next_due_at(),
@@ -376,6 +409,7 @@ class WeeklyRetentionRunner:
             "state": "weekly_retention_processed",
             **operation_stats,
             **closed_stats,
+            **progress_stats,
             **entry_stats,
             **aggregate_stats,
             "discovered": discovered,
@@ -419,6 +453,7 @@ class WeeklyRetentionRunner:
                 or entry_failed
                 or aggregate_failed
                 or closed.failed_count()
+                or progress_logs.failed_count()
             ),
             "next_due_at": due.isoformat() if due is not None else None,
         }, due
@@ -486,6 +521,7 @@ class WeeklyRetentionRunner:
                 or result.get("discovered_derivation_weeks")
                 or result.get("retired_daily_rollup_details")
                 or result.get("discovered_daily_aggregate_weeks")
+                or result.get("retired_normal_progress_rows")
                 or result.get("retired_ledger_entry_rows")
                 or result.get("discovered_closed_ledger_weeks")
                 or result.get("retired_acceptance_artifacts")
@@ -541,6 +577,7 @@ def automatic_retention_runner(
         ledger_entry_artifacts_enabled=config.ledger_entry_artifacts_enabled,
         daily_aggregate_artifacts_enabled=config.daily_aggregate_artifacts_enabled,
         ledger_prefix_rows_enabled=config.ledger_prefix_rows_enabled,
+        normal_progress_logs_enabled=config.normal_progress_logs_enabled,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
     if sessions.kw["bind"].dialect.name == "postgresql":
@@ -668,6 +705,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.ledger_entry_artifacts.next_due_at(),
                     aggregate_status.next_due_at(),
                     runner.workflow.closed_ledger.next_due_at(),
+                    runner.workflow.progress_logs.next_due_at(),
                     runner.workflow.acceptance_artifacts.next_due_at(),
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),

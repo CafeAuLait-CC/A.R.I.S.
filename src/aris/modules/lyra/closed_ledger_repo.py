@@ -26,7 +26,12 @@ from aris.modules.lyra.closed_ledger_schemas import (
 )
 from aris.modules.lyra.daily_aggregate_models import DailyAggregateWorkRow
 from aris.modules.lyra.ledger_schemas import canonical_ledger
-from aris.modules.lyra.models import LedgerSegmentRow, UsageLedgerEntryRow
+from aris.modules.lyra.models import (
+    LedgerSegmentRow,
+    UsageLedgerEntryRow,
+    UsageLedgerOperationRow,
+    UsageRecordingJobRow,
+)
 from aris.modules.lyra.week_retention_work_models import WeekRetentionWorkRow
 
 if TYPE_CHECKING:
@@ -380,4 +385,31 @@ class ClosedLedgerRepository:
     def clear_authority(self, id: UUID) -> None:
         self.db.execute(
             delete(ClosedLedgerDeletionRow).where(ClosedLedgerDeletionRow.work_id == str(id))
+        )
+
+    def retained_progress_references(
+        self, entry_ids: tuple[str, ...], operation_ids: tuple[str, ...]
+    ) -> tuple[set[str], set[str], set[str]]:
+        if not 1 <= len(entry_ids) <= 64 or len(operation_ids) != len(entry_ids):
+            raise ValueError("Progress closure reads require at most64 reference pairs")
+        return (
+            set(
+                self.db.scalars(
+                    select(UsageLedgerEntryRow.id).where(UsageLedgerEntryRow.id.in_(entry_ids))
+                )
+            ),
+            set(
+                self.db.scalars(
+                    select(UsageLedgerOperationRow.id).where(
+                        UsageLedgerOperationRow.id.in_(operation_ids)
+                    )
+                )
+            ),
+            set(
+                self.db.scalars(
+                    select(UsageRecordingJobRow.id).where(
+                        UsageRecordingJobRow.id.in_(operation_ids)
+                    )
+                )
+            ),
         )

@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from aris.apps.composition.closed_ledger_retention import authoritative_closed_days
 from aris.apps.composition.daily_coverage import verify_daily_coverage
 from aris.apps.composition.day_detail_retention import retire_verified_day_detail
+from aris.apps.composition.progress_log_retention import ProgressLogRetention
 from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
 from aris.apps.composition.verified_week_retention import (
     PREFIX_LIMITS,
@@ -63,6 +64,7 @@ class WeeklyRetentionWorkflow:
         ledger_entry_artifacts_enabled: bool = False,
         daily_aggregate_artifacts_enabled: bool = False,
         ledger_prefix_rows_enabled: bool = False,
+        normal_progress_logs_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -130,6 +132,16 @@ class WeeklyRetentionWorkflow:
             authoritative_days=lambda db, proof: authoritative_closed_days(
                 db, schedules, self.plans[proof.plan.plan_id], proof
             ),
+        )
+        if normal_progress_logs_enabled and not ledger_prefix_rows_enabled:
+            raise ValueError(
+                "Normal progress retirement requires completed ledger-prefix retention"
+            )
+        self.progress_logs = ProgressLogRetention(
+            work.sessions,
+            tuple(self.derivation_artifacts.plans.values()),
+            enabled=normal_progress_logs_enabled,
+            clock=schedules.clock,
         )
         if daily_aggregate_artifacts_enabled and not day_details_enabled:
             raise ValueError("Daily aggregates require verified day detail retirement")
