@@ -44,7 +44,7 @@ class ClosedLedgerProgressReference(IntervalContract):
 class ClosedLedgerRetentionReader:
     @staticmethod
     def _receipt(
-        work: ClosedLedgerWorkRow, plan: DerivationRetentionPlan
+        work: ClosedLedgerWorkRow,
     ) -> tuple[VerifiedDailyAggregateWeek, ClosedLedgerWeekReceipt]:
         if (
             len(work.canonical_proof.encode()) > 16384
@@ -62,11 +62,10 @@ class ClosedLedgerRetentionReader:
         if (
             proof.work_id != UUID(work.work_id)
             or work.state != "completed"
-            or proof.plan != plan
-            or work.node_id != plan.source.node_id
+            or work.node_id != proof.plan.source.node_id
             or proof.fingerprint != work.proof_fingerprint
             or source.fingerprint != work.source_proof_fingerprint
-            or source.node_id != plan.source.node_id
+            or source.node_id != proof.plan.source.node_id
             or source.work_id != proof.work_id
             or source.daily_proof_fingerprint != proof.fingerprint
             or receipt.fingerprint != work.receipt_fingerprint
@@ -91,13 +90,23 @@ class ClosedLedgerRetentionReader:
         current = repository.work(boundary.work_id)
         if current is None or current.state != "completed":
             return None
-        proof, receipt = self._receipt(current, plan)
+        proof, receipt = self._receipt(current)
         if (
             receipt.through_revision != boundary.segment.head.revision
             or receipt.daily_proof_fingerprint != boundary.daily_proof_fingerprint
             or receipt.source_proof_fingerprint != boundary.source_proof_fingerprint
         ):
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Closed prefix head differs", 503)
+        if proof.plan != plan:
+            # Multiple configured schedules may share a node. A valid prefix for
+            # another schedule is absent for this implicit discovery request.
+            if (
+                proof.plan.plan_id != plan.plan_id
+                and work_id is None
+                and expected_receipt_fingerprint is None
+            ):
+                return None
+            raise DomainError("CONFLICT", "Requested closed prefix plan differs", 409)
         wanted = work_id or boundary.work_id
         # Only a proved ancestor of the current physical prefix may authorize old metadata.
         for _ in range(64):
@@ -110,9 +119,10 @@ class ClosedLedgerRetentionReader:
                 raise DomainError(
                     "DEPENDENCY_UNAVAILABLE", "Closed receipt ancestor is missing", 503
                 )
-            old_proof, old_receipt = self._receipt(previous, plan)
+            old_proof, old_receipt = self._receipt(previous)
             if (
-                old_receipt.fingerprint != current.prior_receipt_fingerprint
+                old_proof.plan != plan
+                or old_receipt.fingerprint != current.prior_receipt_fingerprint
                 or old_receipt.sealed_before
                 != utc(datetime.combine(proof.week, time.min, ZoneInfo(plan.timezone)))
                 or old_receipt.covered_since != receipt.covered_since

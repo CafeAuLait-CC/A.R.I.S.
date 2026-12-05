@@ -79,6 +79,18 @@ def test_real_closed_prefix_removes_exact_four_event_groups_and_replays_without_
     with schedules.sessions() as db:
         proof = ClosedLedgerRetentionReader().read_in_transaction(db, plan)
         assert proof is not None and proof.fingerprint == scope.source_evidence_fingerprint
+        # Current and historical schedules coexist for one node. Discovery skips
+        # a different plan only after validating the actual stored prefix.
+        current_plan = plan.model_copy(
+            update={"plan_id": uuid4(), "definition_fingerprint": "f" * 64}
+        )
+        assert ClosedLedgerRetentionReader().read_in_transaction(db, current_plan) is None
+        for explicit in (
+            {"work_id": proof.receipt.work_id},
+            {"expected_receipt_fingerprint": proof.receipt.fingerprint},
+        ):
+            with pytest.raises(DomainError, match="Requested closed prefix plan differs"):
+                ClosedLedgerRetentionReader().read_in_transaction(db, current_plan, **explicit)
         assert (
             ClosedLedgerRetentionReader().read_in_transaction(
                 db,
@@ -108,6 +120,13 @@ def test_real_closed_prefix_removes_exact_four_event_groups_and_replays_without_
         WeeklyRetentionConfig.model_validate(
             {**config.model_dump(), "normal_progress_logs_enabled": True}
         )
+
+    mixed = ProgressLogRetention(
+        schedules.sessions, (current_plan, plan), enabled=True, clock=schedules.clock
+    )
+    assert mixed.discover() == 1 and len(mixed.pending) == 1
+    assert next(iter(mixed.pending.values()))[:2] == (plan, scope)
+    progress = mixed
 
     def saved_hash():
         with schedules.sessions() as db:
