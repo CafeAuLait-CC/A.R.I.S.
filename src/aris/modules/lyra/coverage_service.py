@@ -14,6 +14,7 @@ from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction, transaction_savepoint
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.build_seal_repo import BuildSealRepository
 from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
 from aris.modules.lyra.coverage_build_schemas import StoredCoverageBuild
 from aris.modules.lyra.coverage_inputs import (
@@ -241,6 +242,12 @@ class ProcessingCoverageService:
         repo = ProcessingCoverageRepository(session)
         repo.lock(request.id)
         existing = repo.get(request.id)
+        if existing is None and BuildSealRepository(session).for_manifest(request.id) is not None:
+            raise DomainError(
+                "USAGE_DETAIL_EXPIRED",
+                "Coverage working proof expired; use the saved daily or weekly summary",
+                410,
+            )
         if existing is not None:
             if (
                 existing.analysis.request != request
@@ -347,6 +354,12 @@ class ProcessingCoverageService:
                 ):
                     raise DomainError("CONFLICT", "Coverage operation has different input", 409)
                 return ProcessingCoverageReceipt(manifest=existing, duplicate=True)
+            if BuildSealRepository(session).for_manifest(request.id) is not None:
+                raise DomainError(
+                    "USAGE_DETAIL_EXPIRED",
+                    "Coverage working proof expired; use the saved daily or weekly summary",
+                    410,
+                )
             now = self._now()
             if request.end_at > now:
                 raise DomainError("VALIDATION_ERROR", "Coverage window has not ended", 422)

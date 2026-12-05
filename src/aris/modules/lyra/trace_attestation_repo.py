@@ -104,3 +104,16 @@ class TraceAttestationRepository:
             .one_or_none()
         )
         return self._decode(value) if value is not None else None
+
+    def at_revisions(
+        self, consumer_id: str, revisions: tuple[int, ...]
+    ) -> dict[int, StoredTraceAttestation]:
+        if not 1 <= len(revisions) <= 32 or len(set(revisions)) != len(revisions):
+            raise ValueError("Source attestation log page is bounded")
+        table = UsageTraceAttestationRow.__table__
+        rows = self.session.execute(
+            select(*table.c).where(
+                table.c.consumer_id == consumer_id, table.c.revision.in_(revisions)
+            )
+        ).mappings()
+        return {value.revision: value for row in rows if (value := self._decode(row)) is not None}

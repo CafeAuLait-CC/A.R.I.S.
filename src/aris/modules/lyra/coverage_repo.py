@@ -28,6 +28,26 @@ class ProcessingCoverageRepository:
             self.session.execute(text("SET LOCAL lock_timeout='1000ms'"))
             self.session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
 
+    def lock_many(self, ids: tuple[UUID, ...]) -> None:
+        if not 1 <= len(ids) <= 32 or len(set(ids)) != len(ids):
+            raise ValueError("Coverage manifest gates require a bounded unique page")
+        if self.session.get_bind().dialect.name == "postgresql":
+            keys = [
+                int.from_bytes(
+                    hashlib.sha256(b"aris.lyra.coverage.lock\x00" + id.bytes).digest()[:8],
+                    signed=True,
+                )
+                for id in sorted(ids, key=str)
+            ]
+            self.session.execute(
+                text(
+                    "SELECT pg_advisory_xact_lock(value) FROM "
+                    "unnest(CAST(:keys AS bigint[])) WITH ORDINALITY "
+                    "AS gates(value,n) ORDER BY n"
+                ),
+                {"keys": keys},
+            ).all()
+
     def get(self, id: UUID) -> StoredProcessingCoverage | None:
         row = (
             self.session.execute(

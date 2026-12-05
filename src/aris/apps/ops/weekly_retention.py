@@ -76,6 +76,10 @@ class WeeklyRetentionConfig(AccessContract):
         default=False, strict=True, exclude_if=lambda value: value is False
     )
 
+    coverage_progress_logs_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
+
     prepared_progress_logs_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
@@ -557,6 +561,37 @@ class WeeklyRetentionRunner:
             if prepared_logs.enabled
             else {}
         )
+        coverage_logs = self.workflow.coverage_logs
+        coverage_discovered = coverage_logs.discover()
+        more |= coverage_logs.discovery_more
+        coverage_rows = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            coverage_current = coverage_logs.run_once()
+            if coverage_current["state"] == "idle":
+                break
+            value = coverage_current.get("rows", 0)
+            coverage_rows += value if type(value) is int else 0
+            if coverage_current["state"] in {"waiting", "failed", "blocked"}:
+                reason = coverage_current.get("reason")
+                if isinstance(reason, str):
+                    waiting.add(reason)
+                break
+        else:
+            more = True
+        more |= coverage_logs.discovery_more
+        coverage_stats: dict[str, JsonValue] = (
+            {
+                "retired_coverage_progress_rows": coverage_rows,
+                "discovered_coverage_log_scopes": coverage_discovered,
+                "failed_coverage_log_scopes": coverage_logs.failed_count(),
+                "blocked_coverage_log_scopes": coverage_logs.blocked_count(),
+                "remaining_coverage_log_proofs": coverage_logs.remaining_count(),
+            }
+            if coverage_logs.enabled
+            else {}
+        )
         legacy_windows = self.workflow.legacy_window_details
         legacy_window_discovered = legacy_windows.discover()
         legacy_window_retired = legacy_window_removed = legacy_window_failed = 0
@@ -590,6 +625,7 @@ class WeeklyRetentionRunner:
                 derived_logs.next_due_at(),
                 enqueued_logs.next_due_at(),
                 prepared_logs.next_due_at(),
+                coverage_logs.next_due_at(),
                 acceptances.next_due_at(),
                 traces.next_due_at(),
                 segments.next_due_at(),
@@ -610,6 +646,7 @@ class WeeklyRetentionRunner:
             **derived_stats,
             **enqueued_stats,
             **prepared_stats,
+            **coverage_stats,
             **entry_stats,
             **aggregate_stats,
             **capsule_stats,
@@ -660,6 +697,8 @@ class WeeklyRetentionRunner:
                 or progress_logs.failed_count()
                 or derived_logs.failed_count()
                 or enqueued_logs.failed_count()
+                or coverage_logs.failed_count()
+                or coverage_logs.blocked_count()
                 or prepared_logs.failed_count()
                 or prepared_logs.discovery_blocked_count
             ),
@@ -797,6 +836,7 @@ def automatic_retention_runner(
         trace_capsule_details_enabled=config.trace_capsule_details_enabled,
         pipeline_batch_rows_enabled=config.pipeline_batch_rows_enabled,
         prepared_progress_logs_enabled=config.prepared_progress_logs_enabled,
+        coverage_progress_logs_enabled=config.coverage_progress_logs_enabled,
         derivation_progress_logs_enabled=config.derivation_progress_logs_enabled,
         enqueued_progress_logs_enabled=config.enqueued_progress_logs_enabled,
         enqueued_progress_layout_method=config.enqueued_progress_layout_method,
@@ -947,6 +987,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.derived_logs.next_due_at(),
                     runner.workflow.enqueued_logs.next_due_at(),
                     runner.workflow.prepared_logs.next_due_at(),
+                    runner.workflow.coverage_logs.next_due_at(),
                     runner.workflow.acceptance_artifacts.next_due_at(),
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),

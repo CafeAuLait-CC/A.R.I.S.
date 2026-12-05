@@ -5,6 +5,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
 from aris.apps.composition.closed_ledger_retention import authoritative_closed_days
+from aris.apps.composition.coverage_log_retention import CoverageLogRetention
 from aris.apps.composition.daily_coverage import verify_daily_coverage
 from aris.apps.composition.day_detail_retention import retire_verified_day_detail
 from aris.apps.composition.derived_log_retention import DerivedLogRetention
@@ -74,6 +75,7 @@ class WeeklyRetentionWorkflow:
         trace_capsule_details_enabled: bool = False,
         pipeline_batch_rows_enabled: bool = False,
         prepared_progress_logs_enabled: bool = False,
+        coverage_progress_logs_enabled: bool = False,
         derivation_progress_logs_enabled: bool = False,
         enqueued_progress_logs_enabled: bool = False,
         enqueued_progress_layout_method: StableResidencyLayoutMethod | None = None,
@@ -222,6 +224,12 @@ class WeeklyRetentionWorkflow:
             self.trace_artifacts,
             enabled=trace_capsule_details_enabled,
             closed_deadline=self.closed_ledger.next_due_at,
+        )
+        self.coverage_logs = CoverageLogRetention(
+            work.sessions,
+            tuple(self.trace_artifacts.plans.values()),
+            enabled=coverage_progress_logs_enabled,
+            clock=schedules.clock,
         )
         self.pipeline_batches = PipelineBatchRowMaintenance(
             work.sessions, self.trace_capsules, enabled=pipeline_batch_rows_enabled

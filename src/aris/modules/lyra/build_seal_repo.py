@@ -3,7 +3,8 @@
 from typing import cast
 from uuid import UUID
 
-from sqlalchemy import Table, delete, select
+from sqlalchemy import Table, bindparam, delete, select, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
@@ -71,6 +72,33 @@ class BuildSealRepository:
             return value
         except (ValueError, TypeError):
             raise inconsistent_seal() from None
+
+    def for_manifest(self, id: UUID) -> CompletedBuildSeal | None:
+        row = CompletedBuildSealRow
+        if self.session.get_bind().dialect.name == "postgresql":
+            condition = row.manifest_ids.op("@>")(
+                bindparam("selected_manifest", [str(id)], type_=JSONB)
+            )
+            ids = tuple(self.session.scalars(select(row.plan_id).where(condition).limit(2)))
+        else:
+            ids = tuple(
+                self.session.scalars(
+                    text(
+                        "SELECT s.plan_id FROM usage_completed_build_seals s "
+                        "WHERE EXISTS(SELECT 1 FROM json_each(s.manifest_ids) m "
+                        "WHERE m.value=:id) LIMIT 2"
+                    ),
+                    {"id": str(id)},
+                )
+            )
+        if not ids:
+            return None
+        if len(ids) != 1:
+            raise inconsistent_seal()
+        seal = self.get(UUID(ids[0]))
+        if seal is None or id not in {p.manifest_id for p in seal.proofs}:
+            raise inconsistent_seal()
+        return seal
 
     def for_snapshot(self, snapshot_id: UUID) -> CompletedBuildSeal | None:
         id = self.session.scalar(
