@@ -185,10 +185,10 @@ def recording_source_requirements_in_transaction(
                 prefix, build.configuration.trace, build.request.query.start_at
             )
             proof = checkpoint.proofs[-1]
-            tail = UsageTraceRepository(db).position_at(proof.request.record_id)
+            tail = UsageTraceRepository(db).source_reference_at(proof.request.record_id)
             if (
                 tail is None
-                or tail.fingerprint != proof.request.expected_record_fingerprint
+                or tail.record_fingerprint != proof.request.expected_record_fingerprint
                 or tail.configuration != build.configuration.trace
                 or (tail.revision, tail.after_seq) != (prefix.through_revision, prefix.last_seq)
             ):

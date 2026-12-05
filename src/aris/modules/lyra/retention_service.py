@@ -27,6 +27,7 @@ from aris.modules.lyra.session_occupancy import SessionOccupancyRule
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConfiguration, UsageTracePosition
+from aris.modules.lyra.trace_progress_reference import TraceProgressReference
 from aris.modules.lyra.window_provenance import WindowSnapshotProvenance
 from aris.modules.lyra.window_schemas import UsageWindowQuery
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
@@ -185,8 +186,11 @@ def trace_retention_boundaries_in_transaction(
         checkpoint_seq = None
         if prefix is not None:
             tail = prefix.proofs[-1]
-            record = traces.position_at(tail.request.record_id)
-            if record is None or record.fingerprint != tail.request.expected_record_fingerprint:
+            record = traces.source_reference_at(tail.request.record_id)
+            if (
+                record is None
+                or record.record_fingerprint != tail.request.expected_record_fingerprint
+            ):
                 raise DomainError("CONFLICT", "Retention checkpoint has no matching trace", 409)
             sealed = record
             if (sealed.configuration, sealed.revision, sealed.after_seq) != (
@@ -213,7 +217,9 @@ def trace_retention_boundaries_in_transaction(
     return tuple(boundaries)
 
 
-def _earliest_replay_source(position: UsageTracePosition) -> int | None:
+def _earliest_replay_source(position: UsageTracePosition | TraceProgressReference) -> int | None:
+    if isinstance(position, TraceProgressReference):
+        return position.earliest_replay_source()
     anchors = [run.first.seq for run in position.residency.open_runs] if position.residency else []
     if position.trace is not None:
         anchors.append(position.trace.anchor.reference.seq)

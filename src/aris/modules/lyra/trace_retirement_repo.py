@@ -8,9 +8,18 @@ from sqlalchemy.orm import Session
 from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.modules.lyra.models import UsageTraceRecordRow
+from aris.modules.lyra.trace_capsule_schemas import TraceCapsuleHeader
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
+from aris.modules.lyra.trace_progress_reference import (
+    TraceRetirementReference,
+    trace_retirement_reference,
+)
 from aris.modules.lyra.trace_retirement_models import TraceRetirementRow
-from aris.modules.lyra.trace_retirement_schemas import TraceRetirement, trace_tombstone
+from aris.modules.lyra.trace_retirement_schemas import (
+    TraceRetirement,
+    TraceTombstone,
+    trace_tombstone,
+)
 
 
 class TraceRetirementRepository:
@@ -21,6 +30,27 @@ class TraceRetirementRepository:
         return self.get_many((id,)).get(id)
 
     def get_many(self, ids: tuple[UUID, ...]) -> dict[UUID, TraceRetirement]:
+        values = self._decoded(ids)
+        if any(isinstance(value, TraceCapsuleHeader) for value in values.values()):
+            raise DomainError(
+                "USAGE_EVIDENCE_EXPIRED",
+                "Original trace position has expired; use the saved daily or weekly summary",
+                410,
+            )
+        return {id: value for id, value in values.items() if isinstance(value, TraceRetirement)}
+
+    def references(self, ids: tuple[UUID, ...]) -> dict[UUID, TraceRetirementReference]:
+        return {
+            id: value.source
+            if isinstance(value, TraceCapsuleHeader)
+            else trace_retirement_reference(value)
+            for id, value in self._decoded(ids).items()
+        }
+
+    def reference(self, id: UUID) -> TraceRetirementReference | None:
+        return self.references((id,)).get(id)
+
+    def _decoded(self, ids: tuple[UUID, ...]) -> dict[UUID, TraceRetirement | TraceCapsuleHeader]:
         if len(ids) > 128 or len(set(ids)) != len(ids):
             raise ValueError("Retired trace reads require at most 128 unique IDs")
         if not ids:
@@ -31,12 +61,85 @@ class TraceRetirementRepository:
             .join(original, original.id == cap.record_id)
             .where(cap.record_id.in_(tuple(str(id) for id in ids)))
         )
-        output = {}
+        output: dict[UUID, TraceRetirement | TraceCapsuleHeader] = {}
         try:
             for row in rows:
                 saved, fields = row[0], row._mapping
                 if len(saved.canonical_receipt.encode()) > 270336:
                     raise ValueError("oversized retained trace progress")
+                if saved.canonical_receipt.startswith(
+                    '{"assessment_scope":"retired_trace_capsule_detail"'
+                ):
+                    capsule = TraceCapsuleHeader.model_validate_json(saved.canonical_receipt)
+                    ref = capsule.source
+                    source = ref.source
+                    from aris.modules.lyra.trace_capsule_models import TraceCapsuleWorkRow
+                    from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
+
+                    work = self.db.get(TraceCapsuleWorkRow, str(ref.work_id))
+                    if work is None:
+                        raise ValueError("Trace capsule retirement authority is missing")
+                    scope = TraceRetentionPlan.model_validate_json(work.canonical_scope)
+                    if (
+                        work.scope_fingerprint != scope.fingerprint
+                        or scope.trace != source.configuration
+                        or work.closed_receipt_fingerprint != capsule.closed_receipt_fingerprint
+                        or work.state not in {"running", "ready", "waiting", "completed", "failed"}
+                    ):
+                        raise ValueError("Trace capsule source authority differs")
+                    if (
+                        canonical_trace(capsule) != saved.canonical_receipt
+                        or (
+                            str(ref.retirement_id),
+                            str(source.record_id),
+                            str(ref.work_id),
+                            ref.retirement_fingerprint,
+                            ref.retired_at,
+                        )
+                        != (
+                            saved.id,
+                            saved.record_id,
+                            saved.work_id,
+                            saved.fingerprint,
+                            utc(saved.retired_at),
+                        )
+                        or (
+                            str(source.record_id),
+                            source.configuration.consumer_id,
+                            source.revision,
+                            source.after_seq,
+                            source.source_count,
+                            source.recorded_at,
+                            source.record_fingerprint,
+                            saved.canonical_tombstone,
+                        )
+                        != tuple(
+                            utc(fields[key]) if key == "created_at" else fields[key]
+                            for key in (
+                                "id",
+                                "consumer_id",
+                                "revision",
+                                "after_seq",
+                                "source_count",
+                                "created_at",
+                                "fingerprint",
+                                "canonical_record",
+                            )
+                        )
+                        or saved.canonical_tombstone
+                        != canonical_trace(
+                            TraceTombstone(
+                                record_id=source.record_id,
+                                retirement_id=ref.retirement_id,
+                                provenance_fingerprint=ref.provenance_fingerprint,
+                            )
+                        )
+                    ):
+                        raise ValueError(
+                            "Expired trace header differs from original source metadata"
+                        )
+                    output[source.record_id] = capsule
+                    continue
                 value = TraceRetirement.model_validate_json(saved.canonical_receipt)
                 p, r = value.provenance, value.provenance.receipt
                 if (

@@ -58,6 +58,9 @@ class WeeklyRetentionConfig(AccessContract):
     normal_progress_logs_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
+    trace_capsule_details_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
 
     @model_validator(mode="after")
     def explicit_maintenance_scope(self) -> "WeeklyRetentionConfig":
@@ -88,6 +91,10 @@ class WeeklyRetentionConfig(AccessContract):
                 )
             )
             or (self.normal_progress_logs_enabled and not self.ledger_prefix_rows_enabled)
+            or (
+                self.trace_capsule_details_enabled
+                and not (self.ledger_prefix_rows_enabled and self.segment_artifacts_enabled)
+            )
             or (self.daily_aggregate_artifacts_enabled and not self.day_details_enabled)
         ):
             raise ValueError("Weekly retention requires bounded explicit published-day plans")
@@ -371,6 +378,35 @@ class WeeklyRetentionRunner:
             more = True
         more |= segment_discovered == 8
         segment_failed = max(segment_failed, segments.failed_count())
+        capsules = self.workflow.trace_capsules
+        capsule_discovered = capsules.discover()
+        capsule_retired = capsule_removed = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            current = capsules.run_once()
+            if current["state"] in {"idle", "disabled"}:
+                break
+            value = current.get("retired", 0)
+            capsule_retired += value if type(value) is int else 0
+            value = current.get("removed_bytes", 0)
+            capsule_removed += value if type(value) is int else 0
+            if current["state"] == "waiting" and isinstance(current.get("reason"), str):
+                waiting.add(str(current["reason"]))
+        else:
+            more = True
+        more |= capsule_discovered == 8
+        capsule_failed = capsules.failed_count()
+        capsule_stats: dict[str, JsonValue] = (
+            {
+                "discovered_trace_capsule_weeks": capsule_discovered,
+                "retired_named_trace_capsules": capsule_retired,
+                "removed_trace_capsule_bytes": capsule_removed,
+                "failed_trace_capsule_weeks": capsule_failed,
+            }
+            if capsules.enabled
+            else {}
+        )
         legacy_windows = self.workflow.legacy_window_details
         legacy_window_discovered = legacy_windows.discover()
         legacy_window_retired = legacy_window_removed = legacy_window_failed = 0
@@ -404,6 +440,7 @@ class WeeklyRetentionRunner:
                 acceptances.next_due_at(),
                 traces.next_due_at(),
                 segments.next_due_at(),
+                capsules.next_due_at(),
                 legacy_windows.next_due_at(),
             )
             if value is not None
@@ -418,6 +455,7 @@ class WeeklyRetentionRunner:
             **progress_stats,
             **entry_stats,
             **aggregate_stats,
+            **capsule_stats,
             "discovered": discovered,
             "progressed_steps": progressed,
             "completed": completed,
@@ -454,6 +492,7 @@ class WeeklyRetentionRunner:
                 or acceptance_failed
                 or trace_failed
                 or segment_failed
+                or capsule_failed
                 or legacy_window_failed
                 or operation_failed
                 or entry_failed
@@ -540,6 +579,8 @@ class WeeklyRetentionRunner:
                 or result.get("retired_trace_artifacts")
                 or result.get("discovered_trace_weeks")
                 or result.get("retired_segment_artifacts")
+                or result.get("retired_named_trace_capsules")
+                or result.get("discovered_trace_capsule_weeks")
                 or result.get("discovered_segment_weeks")
                 or result.get("retired_legacy_window_details")
                 or result.get("discovered_legacy_window_weeks")
@@ -585,6 +626,7 @@ def automatic_retention_runner(
         daily_aggregate_artifacts_enabled=config.daily_aggregate_artifacts_enabled,
         ledger_prefix_rows_enabled=config.ledger_prefix_rows_enabled,
         normal_progress_logs_enabled=config.normal_progress_logs_enabled,
+        trace_capsule_details_enabled=config.trace_capsule_details_enabled,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
     if sessions.kw["bind"].dialect.name == "postgresql":
@@ -613,6 +655,7 @@ def main(argv: list[str] | None = None) -> int:
     operation.add_argument("--retry-closed-ledger-work", type=UUID)
     operation.add_argument("--retry-trace-work", type=UUID)
     operation.add_argument("--retry-segment-work", type=UUID)
+    operation.add_argument("--retry-trace-capsule-work", type=UUID)
     operation.add_argument("--retry-window-detail-work", type=UUID)
     parser.add_argument("--expected-updated-at", type=datetime.fromisoformat)
     args = parser.parse_args(argv)
@@ -625,6 +668,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.retry_closed_ledger_work
         or args.retry_trace_work
         or args.retry_segment_work
+        or args.retry_trace_capsule_work
         or args.retry_window_detail_work
     ) != bool(args.expected_updated_at):
         parser.error("Artifact retry requires its exact --expected-updated-at timestamp")
@@ -699,6 +743,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps({"state": "ready", "work_id": str(args.retry_window_detail_work)}))
             return 0
+        if args.retry_trace_capsule_work:
+            runner.workflow.trace_capsules.retry(
+                args.retry_trace_capsule_work, args.expected_updated_at
+            )
+            print(json.dumps({"state": "ready", "work_id": str(args.retry_trace_capsule_work)}))
+            return 0
         if args.status:
             operation_status = runner.workflow.ledger_operation_artifacts
             entry_status = runner.workflow.ledger_entry_artifacts
@@ -716,6 +766,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.acceptance_artifacts.next_due_at(),
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),
+                    runner.workflow.trace_capsules.next_due_at(),
                     runner.workflow.legacy_window_details.next_due_at(),
                 )
                 if value is not None
@@ -750,6 +801,7 @@ def main(argv: list[str] | None = None) -> int:
                         ),
                         "trace_artifacts": runner.workflow.trace_artifacts.recent(),
                         "segment_artifacts": runner.workflow.segment_artifacts.recent(),
+                        "trace_capsules": runner.workflow.trace_capsules.recent(),
                         "legacy_window_details": runner.workflow.legacy_window_details.recent(),
                         "registered_through": {
                             str(plan.id): (

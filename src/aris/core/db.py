@@ -8,7 +8,7 @@ from sqlalchemy.pool import StaticPool
 
 from aris.core.time import natural_week_start_utc
 
-SCHEMA_REVISION = "0088"
+SCHEMA_REVISION = "0089"
 
 
 class Base(DeclarativeBase):

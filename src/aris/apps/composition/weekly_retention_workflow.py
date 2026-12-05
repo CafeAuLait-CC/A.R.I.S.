@@ -28,6 +28,7 @@ from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMa
 from aris.modules.lyra.entry_retirement_service import LedgerEntryArtifactMaintenance
 from aris.modules.lyra.operation_retirement_service import LedgerOperationArtifactMaintenance
 from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaintenance
+from aris.modules.lyra.trace_capsule_service import TraceCapsuleDetailMaintenance
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
@@ -65,6 +66,7 @@ class WeeklyRetentionWorkflow:
         daily_aggregate_artifacts_enabled: bool = False,
         ledger_prefix_rows_enabled: bool = False,
         normal_progress_logs_enabled: bool = False,
+        trace_capsule_details_enabled: bool = False,
     ) -> None:
         if (
             {plan.id for plan in plans} != set(work.plan_ids)
@@ -198,6 +200,18 @@ class WeeklyRetentionWorkflow:
         )
         self.segment_artifacts = SegmentSetArtifactMaintenance(
             work.sessions, self.trace_artifacts, enabled=segment_artifacts_enabled
+        )
+        if trace_capsule_details_enabled and not (
+            ledger_prefix_rows_enabled and segment_artifacts_enabled
+        ):
+            raise ValueError(
+                "Trace capsule detail exit requires completed ledger and segment exits"
+            )
+        self.trace_capsules = TraceCapsuleDetailMaintenance(
+            work.sessions,
+            self.trace_artifacts,
+            enabled=trace_capsule_details_enabled,
+            closed_deadline=self.closed_ledger.next_due_at,
         )
         self.legacy_window_details = WindowDetailMaintenance(
             work.sessions, self.segment_artifacts, enabled=legacy_window_details_enabled

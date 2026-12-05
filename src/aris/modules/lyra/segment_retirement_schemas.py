@@ -7,6 +7,10 @@ from pydantic import AwareDatetime, Field, model_validator
 
 from aris.modules.lyra.segment_provenance import SegmentSetProvenance
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
+from aris.modules.lyra.trace_progress_reference import (
+    TraceRetirementReference,
+    trace_retirement_reference,
+)
 from aris.modules.lyra.trace_retirement_schemas import TraceRetirement
 from aris.modules.lyra.usage_intervals import IntervalContract
 
@@ -40,21 +44,25 @@ class SegmentSetRetirement(IntervalContract):
             raise ValueError("Retired segment metadata differs from its original artifact")
         return self
 
-    def require_source(self, original: TraceRetirement) -> None:
-        header, source = self.provenance, original.provenance
+    def require_source(self, original: TraceRetirement | TraceRetirementReference) -> None:
+        ref = (
+            trace_retirement_reference(original)
+            if isinstance(original, TraceRetirement)
+            else original
+        )
+        header, source = self.provenance, ref.source
         if (
-            self.work_id != original.work_id
-            or self.trace_retirement_id != original.id
-            or self.trace_retirement_fingerprint != original.fingerprint
-            or self.retired_at < original.retired_at
-            or header.source_record_id != source.receipt.id
-            or header.consumer_id != source.position.configuration.consumer_id
-            or header.configuration_fingerprint != source.position.configuration.fingerprint
-            or header.source_revision != source.position.revision
-            or header.source_first_seq != source.before.after_seq + 1
-            or header.source_last_seq != source.position.after_seq
-            or source.position.recorded_at is None
-            or header.analyzed_at < source.position.recorded_at
+            self.work_id != ref.work_id
+            or self.trace_retirement_id != ref.retirement_id
+            or self.trace_retirement_fingerprint != ref.retirement_fingerprint
+            or self.retired_at < ref.retired_at
+            or header.source_record_id != source.record_id
+            or header.consumer_id != source.configuration.consumer_id
+            or header.configuration_fingerprint != source.configuration.fingerprint
+            or header.source_revision != source.revision
+            or header.source_first_seq != source.before_after_seq + 1
+            or header.source_last_seq != source.after_seq
+            or header.analyzed_at < source.recorded_at
         ):
             raise ValueError("Retired segments differ from the verified original trace")
 

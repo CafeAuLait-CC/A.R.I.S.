@@ -18,6 +18,10 @@ from aris.modules.lyra.trace_consumer_schemas import (
     UsageTracePosition,
     canonical_trace,
 )
+from aris.modules.lyra.trace_progress_reference import (
+    TraceProgressReference,
+    trace_progress_reference,
+)
 from aris.modules.lyra.trace_provenance import TraceProvenance
 from aris.modules.lyra.trace_retirement_repo import TraceRetirementRepository
 
@@ -105,6 +109,17 @@ class UsageTraceRepository:
                 raise inconsistent_trace()
             return saved.provenance
         return self._record(row)
+
+    def source_reference_at(self, record_id: UUID) -> TraceProgressReference | None:
+        row = self._row(record_id)
+        if row is None:
+            return None
+        if self._retired(row):
+            reference = TraceRetirementRepository(self.session).reference(record_id)
+            if reference is None:
+                raise inconsistent_trace()
+            return reference.source
+        return trace_progress_reference(self._record(row))
 
     def position_at(self, record_id: UUID) -> UsageTracePosition | None:
         progress = self.progress(record_id)

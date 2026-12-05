@@ -60,7 +60,7 @@ class SegmentSetRetirementRepository:
             .join(source, source.id == cap.trace_retirement_id)
             .where(cap.set_id.in_(tuple(str(id) for id in ids)))
         ).all()
-        parents = TraceRetirementRepository(self.db).get_many(
+        parents = TraceRetirementRepository(self.db).references(
             tuple(UUID(row._mapping["retired_source_id"]) for row in rows)
         )
         result = {}
