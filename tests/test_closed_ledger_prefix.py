@@ -235,19 +235,41 @@ def test_database_rejects_wrong_source_fake_freeze_future_cutoff_and_atomic_fail
 
     original_delete = ClosedLedgerRepository.delete_members
 
+    class FixtureQueryCanceled(Exception):
+        sqlstate = "57014"
+
     def fail_after_actual_delete(self, name, members):
         original_delete(self, name, members)
         if name == "usage_ledger_entries":
             with pytest.raises(DomainError) as mismatch:
                 original_delete(self, name, members)
             assert mismatch.value.code == "DEPENDENCY_UNAVAILABLE"
-            raise DomainError("RETRYABLE_DATABASE_ERROR", "fixture interrupted atomic closure", 503)
+            raise DBAPIError(
+                "DELETE FROM private_fixture WHERE credential=:credential",
+                {"credential": "private-fixture-credential"},
+                FixtureQueryCanceled("private-fixture-exception-message"),
+            )
 
     with monkeypatch.context() as patch:
         patch.setattr(ClosedLedgerRepository, "delete_members", fail_after_actual_delete)
         for attempt in range(3):
             result = service.step()
             assert result["state"] == ("failed" if attempt == 2 else "waiting"), result
+            import hashlib
+
+            diagnostic = result["diagnostic"]
+            assert diagnostic["stage"] == "delete:usage_ledger_entries"
+            assert diagnostic["sqlstate"] == "57014"
+            assert diagnostic["error_class"] == "FixtureQueryCanceled"
+            assert (
+                diagnostic["statement_sha256"]
+                == hashlib.sha256(
+                    b"DELETE FROM private_fixture WHERE credential=:credential"
+                ).hexdigest()
+            )
+            assert diagnostic["elapsed_ms"] >= diagnostic["stage_elapsed_ms"] >= 0
+            assert "private_fixture" not in json.dumps(result)
+            assert "private-fixture" not in json.dumps(result)
             with schedules.sessions() as db:
                 assert (
                     db.scalar(select(func.count()).select_from(UsageLedgerEntryRow))

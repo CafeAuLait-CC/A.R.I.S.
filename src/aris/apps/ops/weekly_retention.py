@@ -253,12 +253,16 @@ class WeeklyRetentionRunner:
         closed = self.workflow.closed_ledger
         closed_discovered = closed.discover()
         closed_entries = closed_operations = 0
+        closed_diagnostics: list[JsonValue] = []
         for _ in range(self.max_steps):
             if stopping():
                 break
             current = closed.step()
             if current["state"] in {"idle", "disabled"}:
                 break
+            closed_diagnostic = current.get("diagnostic")
+            if isinstance(closed_diagnostic, dict):
+                closed_diagnostics.append(closed_diagnostic)
             value = current.get("retired_entries", 0)
             closed_entries += value if type(value) is int else 0
             value = current.get("retired_operations", 0)
@@ -278,6 +282,8 @@ class WeeklyRetentionRunner:
             if closed.enabled
             else {}
         )
+        if closed.enabled and closed_diagnostics:
+            closed_stats["closed_ledger_diagnostics"] = closed_diagnostics
         progress_logs = self.workflow.progress_logs
         progress_discovered = progress_logs.discover()
         progress_rows = 0
@@ -523,6 +529,7 @@ class WeeklyRetentionRunner:
                 or result.get("discovered_daily_aggregate_weeks")
                 or result.get("retired_normal_progress_rows")
                 or result.get("retired_ledger_entry_rows")
+                or result.get("closed_ledger_diagnostics")
                 or result.get("discovered_closed_ledger_weeks")
                 or result.get("retired_acceptance_artifacts")
                 or result.get("discovered_acceptance_weeks")

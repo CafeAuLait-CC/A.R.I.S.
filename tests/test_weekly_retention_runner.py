@@ -85,3 +85,37 @@ def test_retention_listener_failure_wakes_an_indefinitely_waiting_runner():
     runner.listener = BrokenListener()
     with pytest.raises(RuntimeError, match="Fixture listener failed"):
         runner.run(lambda: False, lambda _: None)
+
+
+def test_each_new_closed_failure_is_emitted_once_without_repeating_idle_status():
+    now = datetime(2026, 12, 5, tzinfo=UTC)
+    stop, emitted = [False], []
+    runner = WeeklyRetentionRunner(
+        SimpleNamespace(work=None, schedules=SimpleNamespace(clock=lambda: now))
+    )
+    attempts = iter((None, "first", None, "second"))
+    waits = []
+
+    def drain(stopping):
+        attempt = next(attempts)
+        value = {"state": "weekly_retention_processed", "needs_attention": True}
+        if attempt is not None:
+            value["closed_ledger_diagnostics"] = [{"stage": attempt, "sqlstate": "57014"}]
+        return value, None
+
+    class Wake:
+        def clear(self):
+            pass
+
+        def wait(self, timeout):
+            waits.append(timeout)
+            stop[0] = len(waits) == 4
+
+    runner.drain, runner.wakeup = drain, Wake()
+    runner.run(lambda: stop[0], emitted.append)
+    assert len(emitted) == 3
+    assert [v["closed_ledger_diagnostics"][0]["stage"] for v in emitted[1:]] == [
+        "first",
+        "second",
+    ]
+    assert waits == [None] * 4

@@ -1,7 +1,9 @@
 """Close verified old weeks and atomically remove bounded ledger FK closures."""
 
+import hashlib
+import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic
 from typing import Any
@@ -51,6 +53,35 @@ class _ClosedLockHint:
     boundary_fingerprint: str | None
     entries: tuple[UUID, ...]
     operations: tuple[UUID, ...]
+
+
+@dataclass
+class _ClosedStepDiagnostic:
+    started: float = field(default_factory=monotonic)
+    stage_started: float = field(default_factory=monotonic)
+    stage: str = "index_old_tail"
+
+    def enter(self, stage: str) -> None:
+        self.stage, self.stage_started = stage, monotonic()
+
+    def failure(self, error: Exception) -> dict[str, Any]:
+        original = error.orig if isinstance(error, DBAPIError) else error
+        state = getattr(original, "sqlstate", None)
+        state = state if isinstance(state, str) and re.fullmatch(r"[A-Z0-9]{5}", state) else None
+        name = type(original).__name__
+        name = name if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", name) else "UnknownError"
+        statement = error.statement if isinstance(error, DBAPIError) else None
+        now = monotonic()
+        return {
+            "stage": self.stage,
+            "sqlstate": state,
+            "error_class": name,
+            "statement_sha256": hashlib.sha256(statement.encode()).hexdigest()
+            if statement is not None
+            else None,
+            "elapsed_ms": round((now - self.started) * 1000, 3),
+            "stage_elapsed_ms": round((now - self.stage_started) * 1000, 3),
+        }
 
 
 class ClosedLedgerMaintenance:
@@ -286,16 +317,20 @@ class ClosedLedgerMaintenance:
             )
         if id is None:
             return {"state": "idle"}
+        diagnostic = _ClosedStepDiagnostic()
         try:
             self._index_old_tail(UUID(id))
+            diagnostic.enter("prepare_lock_hint")
             hint = self._lock_hint(UUID(id))
             if hint is None:
                 return {"state": "lost_work"}
             with self.sessions() as db:
-                result = self._step_in_transaction(db, UUID(id), hint)
+                result = self._step_in_transaction(db, UUID(id), hint, diagnostic)
+                diagnostic.enter("commit")
                 commit_owned_transaction(db)
                 return result
         except (DomainError, DBAPIError, ValueError, TypeError, KeyError, RecursionError) as error:
+            failure = diagnostic.failure(error)
             code = (
                 error.code
                 if isinstance(error, DomainError)
@@ -314,7 +349,12 @@ class ClosedLedgerMaintenance:
                 )
                 row.reason, row.updated_at = code, self._now()
                 commit_owned_transaction(db)
-                return {"state": row.state, "work_id": id, "reason": code}
+                return {
+                    "state": row.state,
+                    "work_id": id,
+                    "reason": code,
+                    "diagnostic": failure,
+                }
 
     def _protected_since(self, proof: VerifiedDailyAggregateWeek) -> datetime:
         today = self._now().astimezone(ZoneInfo(proof.plan.timezone)).date()
@@ -361,12 +401,16 @@ class ClosedLedgerMaintenance:
                 plan.operations if plan else (),
             )
 
-    def _step_in_transaction(self, db: Session, id: UUID, hint: _ClosedLockHint) -> dict[str, Any]:
+    def _step_in_transaction(
+        self, db: Session, id: UUID, hint: _ClosedLockHint, diagnostic: _ClosedStepDiagnostic
+    ) -> dict[str, Any]:
+        diagnostic.enter("claim_work")
         deadline = monotonic() + self.timeout_ms / 1000
         transaction_budget(db, 100, 1000, self.timeout_ms)
         work = ClosedLedgerRepository(db).work(id, lock=True)
         if work is None or work.state not in {"ready", "waiting"}:
             return {"state": "lost_work"}
+        diagnostic.enter("verify_daily_aggregates")
         proof = self.verifier.verify_in_transaction(db, id)
         if proof.fingerprint != work.proof_fingerprint:
             raise DomainError("CONFLICT", "Closed week aggregate sources changed", 409)
@@ -396,8 +440,11 @@ class ClosedLedgerMaintenance:
         ledger = UsageLedgerRepository(db)
         if node != hint.node_id:
             raise inconsistent()
+        diagnostic.enter("operation_gates")
         ledger.lock_operations(hint.operations)
+        diagnostic.enter("node_gate")
         ledger.lock("node", node, timeout_ms=None)
+        diagnostic.enter("verify_locked_closure")
         previous = ClosedLedgerRepository(db).boundary(node)
         if (previous.fingerprint if previous else None) != hint.boundary_fingerprint:
             raise DomainError(
@@ -413,6 +460,7 @@ class ClosedLedgerMaintenance:
                 "RETRYABLE_CONFLICT", "Closed dependency set changed before its gates", 503
             )
         if work.retired_entries == 0:
+            diagnostic.enter("freeze_saved_day_sources")
             source = self._source_proof(db, proof)
             work.canonical_source_proof = canonical_ledger(source)
             work.source_proof_fingerprint = source.fingerprint
@@ -420,6 +468,7 @@ class ClosedLedgerMaintenance:
             source = ClosedLedgerSourceProof.model_validate_json(work.canonical_source_proof)
             if source.fingerprint != work.source_proof_fingerprint:
                 raise inconsistent()
+        diagnostic.enter("seal_source")
         work.state, work.reason, work.transient_guard = "running", None, 1
         db.flush()
         if prepared is None:
@@ -479,6 +528,7 @@ class ClosedLedgerMaintenance:
             "usage_ledger_segments",
         )
         for name in authorization_order:
+            diagnostic.enter("authorize:" + name)
             members = rows.get(name, ())
             key = DELETE_KEYS[name]
             for row in members:
@@ -495,12 +545,14 @@ class ClosedLedgerMaintenance:
                 )
             if members:
                 db.flush()
+        diagnostic.enter("advance_boundary")
         boundary = ClosedLedgerRepository(db).advance_boundary(
             work, proof, source, previous, last, closed_at=self._now()
         )
         work.through_revision = boundary.segment.head.revision
         db.flush()
         for name in DELETE_KEYS:
+            diagnostic.enter("delete:" + name)
             members = rows.get(name, ())
             if name == "usage_ledger_segments":
                 members = tuple(sorted(members, key=lambda r: r["last_revision"], reverse=True))
@@ -516,6 +568,7 @@ class ClosedLedgerMaintenance:
         work.retired_entries += len(prepared.entries)
         work.retired_operations += len(prepared.operations)
         work.retired_segments += len(rows["usage_ledger_segments"])
+        diagnostic.enter("finish_counts")
         db.flush()
         ClosedLedgerRepository(db).clear_authority(id)
         work.state, work.available_at, work.updated_at, work.transient_guard = (
