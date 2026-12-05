@@ -5,12 +5,14 @@ from typing import Literal
 
 from pydantic import AwareDatetime, Field, model_validator
 
+from aris.modules.lyra.gpu_presence_schemas import GpuPresenceFrame, GpuPresencePosition
 from aris.modules.lyra.hardware_preview import SamplingIncidentPoint
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
 from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.vega.usage_archive_schemas import MAX_ARCHIVE_SEQ, UsageArchiveHeadQuery
 
 MAX_SAMPLING_RECORD_CHARACTERS = 8192
+MAX_SAMPLING_POSITION_CHARACTERS = 1048576
 
 
 class SamplingIncident(IntervalContract):
@@ -64,6 +66,12 @@ class SamplingScanPosition(IntervalContract):
     conflicted: bool = False
     last_independent_at: AwareDatetime | None = None
     open_incident: SamplingIncident | None = None
+    presence: GpuPresencePosition | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    presence_pending: GpuPresenceFrame | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
     def content_fingerprint(self) -> str:
@@ -116,6 +124,28 @@ class SamplingScanPosition(IntervalContract):
                 )
             )
             or self.fingerprint != self.content_fingerprint()
+            or (self.presence is None and self.presence_pending is not None)
+            or len(canonical_trace(self)) > MAX_SAMPLING_POSITION_CHARACTERS
+            or (
+                self.presence is not None
+                and (
+                    self.presence.source != self.source
+                    or not self.first_seq <= self.presence.first_seq <= self.through_seq + 1
+                    or self.presence.max_gap_seconds != self.max_gap_seconds
+                    or (
+                        self.presence.last_point is not None
+                        and int(self.presence.last_point.source_seq) > self.through_seq
+                    )
+                    or (
+                        self.presence_pending is not None
+                        and (
+                            self.presence_pending.source != self.source
+                            or self.presence_pending.point != self.pending_point
+                            or int(self.presence_pending.point.source_seq) < self.presence.first_seq
+                        )
+                    )
+                )
+            )
         ):
             raise ValueError("Sampling scan position is inconsistent")
         return self
@@ -133,3 +163,6 @@ class SamplingScanResult(IntervalContract):
     state: Literal["caught_up", "more", "missing"]
     missing_seq: int | None
     incidents_changed: int
+    presence_incidents_changed: int = Field(
+        default=0, ge=0, strict=True, exclude_if=lambda value: value == 0
+    )

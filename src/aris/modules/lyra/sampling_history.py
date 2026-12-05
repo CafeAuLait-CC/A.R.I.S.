@@ -4,6 +4,12 @@ import json
 from datetime import datetime
 from typing import Any
 
+from aris.modules.lyra.gpu_presence_history import advance_gpu_presence, initial_presence_position
+from aris.modules.lyra.gpu_presence_schemas import (
+    GpuPresenceFrame,
+    GpuPresenceIncident,
+    GpuPresenceLabel,
+)
 from aris.modules.lyra.hardware_preview import SamplingIncidentPoint
 from aris.modules.lyra.sampling_history_schemas import SamplingIncident, SamplingScanPosition
 from aris.modules.lyra.trace_consumer_schemas import trace_fingerprint
@@ -36,13 +42,14 @@ def initial_sampling_position(
     )
 
 
-def advance_sampling_history(
+def _advance_sampling_history(
     position: SamplingScanPosition,
     references: tuple[ArchivedUsageReference, ...],
     hardware: tuple[GpuHardwareObservation, ...],
     *,
     now: datetime,
-) -> tuple[SamplingScanPosition, tuple[SamplingIncident, ...]]:
+    track_presence: bool,
+) -> tuple[SamplingScanPosition, tuple[SamplingIncident, ...], tuple[GpuPresenceIncident, ...]]:
     if (
         len(references) > 128
         or tuple(item.seq for item in references)
@@ -56,10 +63,20 @@ def advance_sampling_history(
         or now.utcoffset() is None
     ):
         raise ValueError("Sampling history requires a consecutive original hardware page")
+    if type(track_presence) is not bool or (position.presence is not None and not track_presence):
+        raise ValueError("An enabled GPU presence cursor requires its matching scanner")
+    presence = position.presence
+    if track_presence and presence is None:
+        presence = initial_presence_position(
+            position.source, position.through_seq + 1, position.max_gap_seconds
+        )
+    presence_pending = position.presence_pending
+    presence_changed: dict[tuple[str, str], GpuPresenceIncident] = {}
     state = {
         name: getattr(position, name)
         for name in SamplingScanPosition.model_fields
-        if name not in {"fingerprint", "open_incident", "pending_point"}
+        if name
+        not in {"fingerprint", "open_incident", "pending_point", "presence", "presence_pending"}
     }
     opened = position.open_incident
     pending = position.pending_point
@@ -88,9 +105,17 @@ def advance_sampling_history(
         state["last_independent_at"] = None
 
     def finalize_pending() -> None:
-        nonlocal opened
+        nonlocal opened, presence
         if pending is None:
             return
+        if presence is not None and presence_pending is not None:
+            frame = presence_pending
+            if state["quarantined"] or state["conflicted"] or state["pending_quality"] != "ok":
+                frame = frame.model_copy(update={"quality": "unavailable", "inventory": None})
+            presence, updated = advance_gpu_presence(presence, frame, now=now)
+            presence_changed.update(
+                ((value.gpu.gpu_uuid, value.first_missing.source_seq), value) for value in updated
+            )
         if state["quarantined"] or state["conflicted"] or state["pending_quality"] == "unavailable":
             finish()
             return
@@ -176,9 +201,55 @@ def advance_sampling_history(
                 if value.gpu_quality in {"ok", "error"} and envelope - component <= position.gap
                 else "unavailable"
             )
+            if presence is not None:
+                presence_pending = GpuPresenceFrame(
+                    source=position.source,
+                    point=pending,
+                    quality="ok" if state["pending_quality"] == "ok" else "unavailable",
+                    inventory=tuple(
+                        GpuPresenceLabel(gpu_uuid=gpu.gpu_uuid, index=gpu.index)
+                        for gpu in value.gpus
+                    )
+                    if state["pending_quality"] == "ok"
+                    else None,
+                )
         if high_envelope is None or envelope > high_envelope:
             state["high_envelope_at"] = envelope
     state["through_seq"] = references[-1].seq if references else position.through_seq
-    return sampling_position(**state, open_incident=opened, pending_point=pending), tuple(
-        changed[key] for key in sorted(changed, key=int)
+    return (
+        sampling_position(
+            **state,
+            open_incident=opened,
+            pending_point=pending,
+            presence=presence,
+            presence_pending=presence_pending,
+        ),
+        tuple(changed[key] for key in sorted(changed, key=int)),
+        tuple(
+            presence_changed[key]
+            for key in sorted(presence_changed, key=lambda value: (int(value[1]), value[0]))
+        ),
     )
+
+
+def advance_sampling_history(
+    position: SamplingScanPosition,
+    references: tuple[ArchivedUsageReference, ...],
+    hardware: tuple[GpuHardwareObservation, ...],
+    *,
+    now: datetime,
+) -> tuple[SamplingScanPosition, tuple[SamplingIncident, ...]]:
+    current, incidents, _ = _advance_sampling_history(
+        position, references, hardware, now=now, track_presence=False
+    )
+    return current, incidents
+
+
+def advance_sampling_with_presence(
+    position: SamplingScanPosition,
+    references: tuple[ArchivedUsageReference, ...],
+    hardware: tuple[GpuHardwareObservation, ...],
+    *,
+    now: datetime,
+) -> tuple[SamplingScanPosition, tuple[SamplingIncident, ...], tuple[GpuPresenceIncident, ...]]:
+    return _advance_sampling_history(position, references, hardware, now=now, track_presence=True)

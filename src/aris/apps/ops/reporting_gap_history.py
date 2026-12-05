@@ -54,6 +54,9 @@ class GapHistoryWorkerConfig(GapHistoryDatabaseConfig):
     sources: tuple[ReportingScanBinding, ...] = Field(min_length=1, max_length=8)
     poll_seconds: int = Field(default=60, ge=1, le=300, strict=True)
     sampling_sources: tuple[ReportingScanBinding, ...] = Field(default=(), max_length=8)
+    track_gpu_presence: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
     detect_report_silence: bool = Field(default=False, strict=True)
     notice_config: Path | None = None
 
@@ -61,6 +64,8 @@ class GapHistoryWorkerConfig(GapHistoryDatabaseConfig):
     def distinct_nodes(self) -> "GapHistoryWorkerConfig":
         if self.notice_config is not None and not self.detect_report_silence:
             raise ValueError("Reception notices require explicit silence detection")
+        if self.track_gpu_presence and not self.sampling_sources:
+            raise ValueError("GPU presence history requires explicit GPU sampling sources")
         if len({binding.source.node_id for binding in self.sources}) != len(self.sources):
             raise ValueError("Choose one reporting source for each node")
         if len({binding.source.node_id for binding in self.sampling_sources}) != len(
@@ -195,7 +200,11 @@ def _run_scans(
                 gpu_next[node] = (
                     monotonic() if gpu_status.state == "more" else monotonic() + config.poll_seconds
                 )
-                if gpu_status.incidents_changed or gpu_previous.get(node) != gpu_state:
+                if (
+                    gpu_status.incidents_changed
+                    or getattr(gpu_status, "presence_incidents_changed", 0)
+                    or gpu_previous.get(node) != gpu_state
+                ):
                     print(
                         json.dumps(
                             {"component": "gpu_sampling", **gpu_status.model_dump(mode="json")}
@@ -352,7 +361,9 @@ def main(argv: list[str] | None = None) -> int:
                 return int(bool(result and result["needs_attention"]))
             sampling = (
                 SamplingHistoryService(
-                    history.preview.source, VegaGpuHardwareObservations(sessions)
+                    history.preview.source,
+                    VegaGpuHardwareObservations(sessions),
+                    presence_enabled=config.track_gpu_presence,
                 )
                 if config.sampling_sources
                 else None

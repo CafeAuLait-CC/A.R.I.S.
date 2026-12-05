@@ -23,7 +23,7 @@ class SamplingScanRow(Base):
     __tablename__ = "gpu_sampling_scan_progress"
     __table_args__ = (
         CheckConstraint(
-            "through_seq >= 0 AND length(canonical_position) BETWEEN 1 AND 8192",
+            "through_seq >= 0 AND length(canonical_position) BETWEEN 1 AND 1048576",
             name="ck_gpu_sampling_scan_value",
         ),
     )

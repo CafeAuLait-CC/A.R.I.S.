@@ -9,6 +9,7 @@ from aris.core.contracts import DomainError
 from aris.interfaces.commands.api import authorization, bounded_input
 from aris.interfaces.usage.activity_service import ActivityPreviewInput, activity_usage
 from aris.interfaces.usage.assets import ASSETS, usage_dependencies
+from aris.interfaces.usage.gpu_presence_history import GpuPresenceHistoryInput, gpu_presence_history
 from aris.interfaces.usage.group_service import GroupUsageInput, group_usage
 from aris.interfaces.usage.reporting_history import ReportingHistoryInput, reporting_history
 from aris.interfaces.usage.sampling_history import SamplingHistoryInput, sampling_history
@@ -40,7 +41,12 @@ PAGE_HEADERS = {
 
 
 class ActivityReadInput(
-    RootModel[ActivityPreviewInput | ReportingHistoryInput | SamplingHistoryInput]
+    RootModel[
+        ActivityPreviewInput
+        | ReportingHistoryInput
+        | SamplingHistoryInput
+        | GpuPresenceHistoryInput
+    ]
 ):
     pass
 
@@ -61,6 +67,15 @@ def build_router(
             if request.query_params:
                 raise DomainError("VALIDATION_ERROR", "Unexpected activity query parameters", 422)
             selection = (await bounded_input(request, ActivityReadInput)).root
+            if isinstance(selection, GpuPresenceHistoryInput):
+                presence = await run_in_threadpool(
+                    gpu_presence_history,
+                    service,
+                    authorization(request),
+                    request.state.request_id,
+                    selection,
+                )
+                return JSONResponse(presence.model_dump(mode="json"), headers=PAGE_HEADERS)
             if isinstance(selection, SamplingHistoryInput):
                 history_gpu = await run_in_threadpool(
                     sampling_history,

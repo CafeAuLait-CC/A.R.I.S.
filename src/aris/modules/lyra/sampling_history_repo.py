@@ -2,8 +2,10 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
+from aris.modules.lyra.gpu_presence_repo import GpuPresenceRepository
 from aris.modules.lyra.sampling_history_models import SamplingIncidentRow, SamplingScanRow
 from aris.modules.lyra.sampling_history_schemas import (
+    MAX_SAMPLING_POSITION_CHARACTERS,
     MAX_SAMPLING_RECORD_CHARACTERS,
     SamplingIncident,
     SamplingScanPosition,
@@ -33,7 +35,7 @@ class SamplingHistoryRepository:
             return None
         try:
             raw = row.canonical_position
-            if len(raw) > MAX_SAMPLING_RECORD_CHARACTERS:
+            if len(raw) > MAX_SAMPLING_POSITION_CHARACTERS:
                 raise ValueError("Oversized sampling position")
             value = SamplingScanPosition.model_validate_json(raw)
             if (
@@ -53,6 +55,20 @@ class SamplingHistoryRepository:
                 )
                 if opened is None or self._read(opened, source) != value.open_incident:
                     raise ValueError("Open sampling incident differs from its cursor")
+            if value.presence is not None:
+                opened_presence = {
+                    (
+                        card.gpu.gpu_uuid,
+                        int(card.open_incident.first_missing.source_seq),
+                    ): card.open_incident
+                    for card in value.presence.cards
+                    if card.open_incident is not None
+                }
+                if (
+                    GpuPresenceRepository(self.session).get_many(source, tuple(opened_presence))
+                    != opened_presence
+                ):
+                    raise ValueError("Open GPU presence episodes differ from their original cursor")
             return value
         except (ValueError, TypeError, RecursionError):
             raise self._failure() from None

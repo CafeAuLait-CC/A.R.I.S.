@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+class Element {
+  constructor(tag='div'){this.tagName=tag;this.value='';this.hidden=false;this.disabled=false;this.open=false;this.children=[];this.listeners={};this.attributes={};this.classList={toggle(){}};}
+  replaceChildren(...values){this.children=values;}
+  append(...values){this.children.push(...values);}
+  addEventListener(name,callback){this.listeners[name]=callback;}
+  removeAttribute(name){delete this.attributes[name];}
+}
+const settle=async()=>{for(let i=0;i<4;i++)await new Promise(setImmediate);};
+for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
+  const elements=new Map([...layout.usage_html.matchAll(/\bid="([^"]+)"/g)].map(value=>[value[1],new Element()]));
+  const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null};
+  vm.runInNewContext(layout.usage_source,{window,document,Intl,Date,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}}});
+  window.createHardwarePreview=()=>({reset(){},render(){},filter(){},setBusy(){}});
+  let busy=false,node='node-a',deferred=null,failure=false;const calls=[],messages=[];
+  const item={gpu_uuid:'original-device',index:1,previous_present_at:'2026-12-04T00:00:00Z',first_missing_at:'2026-12-04T00:00:15Z',last_missing_at:'2026-12-04T00:00:30Z',independent_missing:2,outcome:'recovered',recovered_at:'2026-12-04T00:00:45Z',observation_lost_at:null};
+  let result={node_id:node,tracking_started:true,last_confirmed_at:'2026-12-04T00:00:45Z',items:[item],next_before_seq:'9',next_before_gpu_uuid:'original-device',read_at:'2026-12-04T00:01:00Z'};
+  const surface=window.createActivityUsage({el:$,request:async(path,input)=>{calls.push({path,input});if(failure)throw new Error('Permission denied');if(deferred)return new Promise(resolve=>{deferred=resolve;});return {json:async()=>structuredClone(result)};},lock:value=>{busy=value;},message:(...values)=>messages.push(values),isBusy:()=>busy,selection:()=>node,timezone:()=> 'UTC'});
+  surface.active=true;surface.reset();assert.equal(calls.length,0,'normal page opening never queries presence history');
+  $('presence-history').open=true;$('presence-history').listeners.toggle();await settle();
+  assert.equal(calls.length,1);assert.equal(calls[0].path,'activity/query');assert.equal(calls[0].input.view,'gpu_presence_history');
+  assert.equal($('presence-history-list').children.length,1);assert.match($('presence-history-list').children[0].children[0].textContent,/GPU 1.*已重新出现/);assert(!$('presence-history-older').hidden);
+  result={...result,items:[{...item,index:0,outcome:'observation_gap',recovered_at:null,observation_lost_at:'2026-12-04T00:01:00Z'}],next_before_seq:null,next_before_gpu_uuid:null};
+  await $('presence-history-older').listeners.click();assert.equal(calls[1].input.before_seq,'9');assert.equal(calls[1].input.before_gpu_uuid,'original-device');assert.equal($('presence-history-list').children.length,2);assert($('presence-history-older').hidden);
+  assert.match($('presence-history-list').children[1].children[0].textContent,/观测中断/);
+  result={...result,tracking_started:false,items:[],last_confirmed_at:null};await $('presence-history-refresh').listeners.click();assert.match($('presence-history-note').textContent,/尚未开始/);assert.equal($('presence-history-list').children.length,0);
+  result={...result,tracking_started:true,items:[item]};deferred=true;const pending=$('presence-history-refresh').listeners.click();await settle();assert(busy);node='node-b';surface.reset();busy=false;deferred({json:async()=>structuredClone(result)});deferred=null;await pending;
+  assert.equal($('presence-history-list').children.length,0,'a late response cannot return after changing nodes or clearing a session');
+  failure=true;await $('presence-history-refresh').listeners.click();assert.equal($('presence-history-list').children.length,0);assert($('presence-history-older').hidden);assert.match($('presence-history-note').textContent,/未加载/);
+  failure=false;surface.active=false;await $('presence-history-refresh').listeners.click();assert.equal(calls.length,5,'inactive archive pages do not query or poll');
+  assert(calls.every(value=>!('owner_id' in value.input) && !('agent_id' in value.input)));
+}
+console.log('GPU presence: lazy authorized-history reads, complete simultaneous-card cursors, unknown continuity, inactive pages and cleared-session replies passed');
