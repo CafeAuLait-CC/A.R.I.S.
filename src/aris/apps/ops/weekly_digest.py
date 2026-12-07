@@ -14,6 +14,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from aris.apps.composition.weekly_channel_digest import (
+    WeeklyChannelNotifications,
+    WeeklyChannelTransport,
+)
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
 from aris.core.access.admin_schemas import IdentityNamespace
@@ -48,6 +52,8 @@ class WeeklyDigestConfig(AccessContract):
     automatic_after: AwareDatetime | None = None
     node_recipient_user_ids: tuple[UUID, ...] = Field(default=(), max_length=64)
     relay_limits: RelayLimits | None = None
+    channel_id: str | None = Field(default=None, pattern=r"^[CG][A-Z0-9]{1,127}$")
+    channel_after: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def explicit_scope(self) -> "WeeklyDigestConfig":
@@ -72,18 +78,38 @@ class WeeklyDigestConfig(AccessContract):
             self.node_recipient_user_ids
         ).issubset(self.recipient_user_ids):
             raise ValueError("node report recipients must be a unique subset of the delivery scope")
+        if self.automatic_after is not None and self.node_recipient_user_ids:
+            raise ValueError(
+                "Automatic private digests are personal; use a channel for node totals"
+            )
         if self.automatic_after is not None and (not self.plan_ids or self.relay_limits is None):
             raise ValueError("automatic delivery requires explicit plans and relay budgets")
-        if self.automatic_after is not None and len(self.recipient_user_ids) > 32:
+        if self.automatic_after is not None and (
+            len(self.recipient_user_ids) + (self.channel_id is not None) > 32
+        ):
             raise ValueError("automatic delivery exceeds the consumer registration budget")
+        if (self.channel_id is None) != (self.channel_after is None) or (
+            self.channel_id is not None
+            and (
+                self.automatic_after is None or self.operator_user_id not in self.recipient_user_ids
+            )
+        ):
+            raise ValueError("Channel delivery requires an explicit cutoff and scoped operator")
         return self
 
 
 class WeeklyDigestRunner:
     """Wake on a saved report, process restart, or an actual pending retry deadline."""
 
-    def __init__(self, relay: EventRelay, dispatcher: NotificationDispatcher) -> None:
+    def __init__(
+        self,
+        relay: EventRelay,
+        dispatcher: NotificationDispatcher,
+        *,
+        additional_dispatchers: tuple[NotificationDispatcher, ...] = (),
+    ) -> None:
         self.relay, self.dispatcher = relay, dispatcher
+        self.dispatchers = (dispatcher, *additional_dispatchers)
         self.clock = dispatcher.service.now
         self.wakeup = Event()
 
@@ -108,17 +134,18 @@ class WeeklyDigestRunner:
             attention += delivery.state in {"dead", "lost_claim"}
         else:
             more = True
-        for _ in range(128):
-            notice = self.dispatcher.run_once()
-            if notice is None:
-                break
-            delivered += notice.state == "delivered"
-            attention += notice.state in {"failed", "uncertain", "lost_claim"}
-        else:
-            more = True
+        for dispatcher in self.dispatchers:
+            for _ in range(128):
+                notice = dispatcher.run_once()
+                if notice is None:
+                    break
+                delivered += notice.state == "delivered"
+                attention += notice.state in {"failed", "uncertain", "lost_claim"}
+            else:
+                more = True
         deadlines = [
             due
-            for due in (self.relay.next_due_at(), self.dispatcher.next_due_at())
+            for due in (self.relay.next_due_at(), *(d.next_due_at() for d in self.dispatchers))
             if due is not None
         ]
         if more:
@@ -183,27 +210,56 @@ def automatic_runner(
             sessions, config.plan_ids, include_node_for_personal=True, clock=clock
         ),
     )
-    relay = EventRelay(
-        sessions,
-        [
+    consumers = [
+        WeeklyDigestConsumer(
+            service,
+            config.operator_user_id,
+            recipient,
+            "mine",
+            config.node_ids,
+            utc(config.automatic_after),
+        )
+        for recipient in config.recipient_user_ids
+    ]
+    extra = []
+    if config.channel_id is not None:
+        assert config.channel_after is not None
+        channel_notes = WeeklyChannelNotifications(
+            sessions,
+            config.namespace,
+            [WeeklyDigestTemplate(config.channel_id)],
+            clock=clock,
+            recipient_user_ids=frozenset({config.operator_user_id}),
+        )
+        channel_notes.channel_id = config.channel_id
+        channel_service = WeeklyDigestService(
+            channel_notes, service.windows, service.weeks, channel_id=config.channel_id
+        )
+        consumers.append(
             WeeklyDigestConsumer(
-                service,
+                channel_service,
                 config.operator_user_id,
-                recipient,
-                "node" if recipient in config.node_recipient_user_ids else "mine",
+                config.operator_user_id,
+                "node",
                 config.node_ids,
-                utc(config.automatic_after),
+                utc(config.channel_after),
+                channel_id=config.channel_id,
             )
-            for recipient in config.recipient_user_ids
-        ],
-        config.relay_limits,
-        clock=clock,
-    )
+        )
+        extra.append(
+            NotificationDispatcher(
+                channel_notes,
+                config.notification_limits,
+                WeeklyChannelTransport(slack, config.channel_id),
+            )
+        )
+    relay = EventRelay(sessions, consumers, config.relay_limits, clock=clock)
     return WeeklyDigestRunner(
         relay,
         NotificationDispatcher(
             notifications, config.notification_limits, SlackNotificationTransport(slack)
         ),
+        additional_dispatchers=tuple(extra),
     )
 
 

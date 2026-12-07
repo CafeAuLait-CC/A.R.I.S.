@@ -1,5 +1,6 @@
 """Prepare explicit saved weekly summaries for a bounded set of registered recipients."""
 
+import hashlib
 from datetime import UTC, datetime, time, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -71,6 +72,14 @@ class WeeklyDigestTemplate(NotificationTemplate):
         template_id="nova.usage.weekly_digest", revision="2"
     )
 
+    def __init__(self, channel_id: str | None = None) -> None:
+        if channel_id is not None:
+            self.definition = NotificationTemplateDefinition(
+                template_id="nova.usage.weekly_channel_digest."
+                + hashlib.sha256(channel_id.encode()).hexdigest(),
+                revision="1",
+            )
+
     def render(self, parameters: dict[str, JsonValue]) -> NoticeContent:
         summary = WeeklyDigestSummary.model_validate(parameters)
         selected = summary.selection
@@ -137,6 +146,8 @@ class WeeklyDigestService:
         notifications: NotificationService,
         windows: UsageWindowReader,
         weeks: CoverageScheduleReader | None,
+        *,
+        channel_id: str | None = None,
     ) -> None:
         if notifications.sessions is not windows.sessions or (
             weeks is not None and weeks.sessions is not windows.sessions
@@ -144,10 +155,12 @@ class WeeklyDigestService:
             raise ValueError("weekly digest services require one transaction owner")
         if notifications.recipient_user_ids is None:
             raise ValueError("weekly digest delivery requires explicit recipients")
-        if set(notifications.templates) != {WeeklyDigestTemplate.definition.template_id}:
+        template = WeeklyDigestTemplate(channel_id)
+        if set(notifications.templates) != {template.definition.template_id}:
             raise ValueError("weekly digest delivery requires its own notification registry")
         self.notifications, self.windows, self.weeks = notifications, windows, weeks
         self.sessions = notifications.sessions
+        self.channel_id, self.template_id = channel_id, template.definition.template_id
         self.notifications.delivery_guard = self.require_delivery_in_transaction
 
     def require_delivery_in_transaction(
@@ -186,6 +199,8 @@ class WeeklyDigestService:
     def _require_operator(
         self, db: Session, actor: ActorContext, selection: WeeklyDigestSelection
     ) -> None:
+        if selection.channel_id != self.channel_id:
+            raise DomainError("PERMISSION_DENIED", "Digest destination is outside this scope", 403)
         self.notifications.access.require_in_transaction(
             db,
             AccessRequest(
@@ -312,7 +327,7 @@ class WeeklyDigestService:
                 NotificationIntent(
                     event_id=selected.event_id,
                     recipient_user_id=selected.recipient_user_id,
-                    template_id=WeeklyDigestTemplate.definition.template_id,
+                    template_id=self.template_id,
                     parameters=summary.model_dump(mode="json"),
                     request_id=operator.request_id,
                 ),

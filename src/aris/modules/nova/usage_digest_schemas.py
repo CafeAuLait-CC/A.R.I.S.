@@ -30,6 +30,20 @@ class WeeklyDigestSelection(AccessContract):
     timezone: str = Field(min_length=1, max_length=64)
     mode: Literal["mine", "node"] = "mine"
     recipient_user_id: UUID
+    channel_id: str | None = Field(default=None, pattern=r"^[CG][A-Z0-9]{1,127}$")
+
+    @model_serializer(mode="wrap")
+    def preserve_private_selection(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        values = cast(dict[str, Any], handler(self))
+        if self.channel_id is None:
+            values.pop("channel_id", None)
+        return values
+
+    @model_validator(mode="after")
+    def channel_is_aggregate(self) -> "WeeklyDigestSelection":
+        if self.channel_id is not None and self.mode != "node":
+            raise ValueError("Channel digests require aggregate node usage")
+        return self
 
     @field_validator("week")
     @classmethod
@@ -51,7 +65,8 @@ class WeeklyDigestSelection(AccessContract):
     def event_id(self) -> UUID:
         return uuid5(
             _NAMESPACE,
-            f"weekly:{self.source}:{self.id}:{self.recipient_user_id}:{self.mode}",
+            f"weekly:{self.source}:{self.id}:{self.recipient_user_id}:{self.mode}"
+            + (f":channel:{self.channel_id}" if self.channel_id is not None else ""),
         )
 
 

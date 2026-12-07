@@ -44,6 +44,24 @@ def update_message_payload(
     return _message_request(config, payload, "chat.update", transport, expected_channel, message_ts)
 
 
+def send_channel_message_payload(
+    config: SlackSettings,
+    body: dict[str, Any],
+    *,
+    expected_channel: str,
+    transport: httpx.BaseTransport | None = None,
+) -> TransportReceipt:
+    """An explicit channel grant; ordinary notices and direct replies remain DM-only."""
+    if (
+        not re.fullmatch(r"[CG][A-Z0-9]{1,127}", expected_channel)
+        or body.get("channel") != expected_channel
+    ):
+        raise NotificationDeliveryError("SLACK_RECIPIENT_INVALID")
+    return _message_request(
+        config, body, "chat.postMessage", transport, expected_channel, channel_delivery=True
+    )
+
+
 def _message_request(
     config: SlackSettings,
     body: dict[str, Any],
@@ -51,11 +69,14 @@ def _message_request(
     transport: httpx.BaseTransport | None,
     expected_channel: str | None,
     expected_ts: str | None = None,
+    *,
+    channel_delivery: bool = False,
 ) -> TransportReceipt:
     if not config.bot_token.get_secret_value() or not config.team_id:
         raise NotificationDeliveryError("SLACK_UNCONFIGURED")
     if not isinstance(body.get("channel"), str) or not re.fullmatch(
-        r"[DUW][A-Z0-9]{1,127}", body["channel"]
+        r"[CG][A-Z0-9]{1,127}" if channel_delivery else r"[DUW][A-Z0-9]{1,127}",
+        body["channel"],
     ):
         raise NotificationDeliveryError("SLACK_RECIPIENT_INVALID")
     started = time.monotonic()
@@ -126,7 +147,9 @@ def _message_request(
     channel, timestamp = payload.get("channel"), payload.get("ts")
     if (
         not isinstance(channel, str)
-        or not re.fullmatch(r"D[A-Z0-9]{1,127}", channel)
+        or not re.fullmatch(
+            r"[CG][A-Z0-9]{1,127}" if channel_delivery else r"D[A-Z0-9]{1,127}", channel
+        )
         or not isinstance(timestamp, str)
         or not re.fullmatch(r"[0-9]{1,20}\.[0-9]{1,12}", timestamp)
     ):

@@ -29,14 +29,21 @@ class WeeklyDigestConsumer(DatabaseEventConsumer):
         mode: Literal["mine", "node"],
         node_ids: tuple[str, ...],
         after: datetime,
+        *,
+        channel_id: str | None = None,
     ) -> None:
         if service.weeks is None or not service.weeks.plan_ids:
             raise ValueError("automatic weekly delivery requires configured saved-report plans")
         self.service, self.operator_user_id = service, operator_user_id
         self.recipient_user_id, self.mode, self.node_ids = recipient_user_id, mode, node_ids
         self.after = utc(after)
+        self.channel_id = channel_id
+        if channel_id != service.channel_id or (channel_id is not None and mode != "node"):
+            raise ValueError("Weekly consumer destination differs from its service")
         self.definition = ConsumerDefinition(
-            consumer_id="nova.weekly_digest." + str(recipient_user_id),
+            consumer_id=("nova.weekly_channel_digest." + fingerprint(channel_id))
+            if channel_id is not None
+            else "nova.weekly_digest." + str(recipient_user_id),
             revision=fingerprint(
                 {
                     "operator": str(operator_user_id),
@@ -45,6 +52,7 @@ class WeeklyDigestConsumer(DatabaseEventConsumer):
                     "nodes": node_ids,
                     "plans": sorted(str(id) for id in service.weeks.plan_ids),
                     "after": self.after.isoformat(),
+                    **({"channel": channel_id} if channel_id is not None else {}),
                 }
             ),
             events=(WEEKLY_DIGEST_EVENT,),
@@ -93,6 +101,7 @@ class WeeklyDigestConsumer(DatabaseEventConsumer):
             timezone=saved.report.query.timezone,
             mode=self.mode,
             recipient_user_id=self.recipient_user_id,
+            channel_id=self.channel_id,
         )
         actor = ActorContext(actor_id=self.operator_user_id, request_id=str(envelope.event_id))
         summary = self.service.preview_in_transaction(session, actor, selection)
