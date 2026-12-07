@@ -65,6 +65,9 @@ class WeeklyRetentionConfig(AccessContract):
     enqueued_progress_logs_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
+    closed_layout_logs_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
     enqueued_progress_layout_method: StableResidencyLayoutMethod | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -129,6 +132,12 @@ class WeeklyRetentionConfig(AccessContract):
                     self.ledger_prefix_rows_enabled
                     and self.segment_artifacts_enabled
                     and self.enqueued_progress_layout_method is not None
+                )
+            )
+            or (
+                self.closed_layout_logs_enabled
+                and not (
+                    self.enqueued_progress_logs_enabled and self.derivation_progress_logs_enabled
                 )
             )
             or (self.daily_aggregate_artifacts_enabled and not self.day_details_enabled)
@@ -528,6 +537,33 @@ class WeeklyRetentionRunner:
             if enqueued_logs.enabled
             else {}
         )
+        closed_layout_logs = self.workflow.closed_layout_logs
+        closed_layout_discovered = closed_layout_logs.discover()
+        closed_layout_rows = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            closed_layout_current = closed_layout_logs.run_once()
+            if closed_layout_current["state"] == "idle":
+                break
+            value = closed_layout_current.get("rows", 0)
+            closed_layout_rows += value if type(value) is int else 0
+            if closed_layout_current["state"] in {"waiting", "failed"}:
+                reason = closed_layout_current.get("reason")
+                if isinstance(reason, str):
+                    waiting.add(reason)
+                break
+        else:
+            more = True
+        closed_layout_stats: dict[str, JsonValue] = (
+            {
+                "retired_closed_layout_progress_rows": closed_layout_rows,
+                "discovered_closed_layout_log_scopes": closed_layout_discovered,
+                "failed_closed_layout_log_scopes": closed_layout_logs.failed_count(),
+            }
+            if closed_layout_logs.enabled
+            else {}
+        )
         prepared_logs = self.workflow.prepared_logs
         prepared_discovered = prepared_logs.discover()
         more |= prepared_logs.discovery_more
@@ -624,6 +660,7 @@ class WeeklyRetentionRunner:
                 progress_logs.next_due_at(),
                 derived_logs.next_due_at(),
                 enqueued_logs.next_due_at(),
+                closed_layout_logs.next_due_at(),
                 prepared_logs.next_due_at(),
                 coverage_logs.next_due_at(),
                 acceptances.next_due_at(),
@@ -645,6 +682,7 @@ class WeeklyRetentionRunner:
             **progress_stats,
             **derived_stats,
             **enqueued_stats,
+            **closed_layout_stats,
             **prepared_stats,
             **coverage_stats,
             **entry_stats,
@@ -697,6 +735,7 @@ class WeeklyRetentionRunner:
                 or progress_logs.failed_count()
                 or derived_logs.failed_count()
                 or enqueued_logs.failed_count()
+                or closed_layout_logs.failed_count()
                 or coverage_logs.failed_count()
                 or coverage_logs.blocked_count()
                 or prepared_logs.failed_count()
@@ -785,6 +824,7 @@ class WeeklyRetentionRunner:
                 or result.get("retired_pipeline_batch_rows")
                 or result.get("discovered_pipeline_batch_weeks")
                 or result.get("retired_derivation_progress_rows")
+                or result.get("retired_closed_layout_progress_rows")
                 or result.get("retired_prepared_progress_rows")
                 or result.get("discovered_prepared_log_scopes")
                 or result.get("discovered_trace_capsule_weeks")
@@ -839,6 +879,7 @@ def automatic_retention_runner(
         coverage_progress_logs_enabled=config.coverage_progress_logs_enabled,
         derivation_progress_logs_enabled=config.derivation_progress_logs_enabled,
         enqueued_progress_logs_enabled=config.enqueued_progress_logs_enabled,
+        closed_layout_logs_enabled=config.closed_layout_logs_enabled,
         enqueued_progress_layout_method=config.enqueued_progress_layout_method,
     )
     runner = WeeklyRetentionRunner(workflow, max_steps=config.max_steps_per_tick)
@@ -986,6 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.progress_logs.next_due_at(),
                     runner.workflow.derived_logs.next_due_at(),
                     runner.workflow.enqueued_logs.next_due_at(),
+                    runner.workflow.closed_layout_logs.next_due_at(),
                     runner.workflow.prepared_logs.next_due_at(),
                     runner.workflow.coverage_logs.next_due_at(),
                     runner.workflow.acceptance_artifacts.next_due_at(),

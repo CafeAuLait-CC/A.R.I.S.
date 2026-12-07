@@ -4,6 +4,7 @@ from datetime import datetime, time, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
+from aris.apps.composition.closed_layout_log_retention import ClosedLayoutLogRetention
 from aris.apps.composition.closed_ledger_retention import authoritative_closed_days
 from aris.apps.composition.coverage_log_retention import CoverageLogRetention
 from aris.apps.composition.daily_coverage import verify_daily_coverage
@@ -78,6 +79,7 @@ class WeeklyRetentionWorkflow:
         coverage_progress_logs_enabled: bool = False,
         derivation_progress_logs_enabled: bool = False,
         enqueued_progress_logs_enabled: bool = False,
+        closed_layout_logs_enabled: bool = False,
         enqueued_progress_layout_method: StableResidencyLayoutMethod | None = None,
     ) -> None:
         if (
@@ -264,6 +266,17 @@ class WeeklyRetentionWorkflow:
             work.sessions,
             tuple(self.trace_artifacts.plans.values()),
             enabled=enqueued_progress_logs_enabled,
+            layout_method=enqueued_progress_layout_method,
+            clock=schedules.clock,
+        )
+        if closed_layout_logs_enabled and not (
+            enqueued_progress_logs_enabled and derivation_progress_logs_enabled
+        ):
+            raise ValueError("Closed layout logs require dispatch and derivation cleanup")
+        self.closed_layout_logs = ClosedLayoutLogRetention(
+            work.sessions,
+            tuple(self.trace_artifacts.plans.values()),
+            enabled=closed_layout_logs_enabled,
             layout_method=enqueued_progress_layout_method,
             clock=schedules.clock,
         )

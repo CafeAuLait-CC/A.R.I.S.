@@ -73,22 +73,28 @@ class EnqueuedCandidate(IntervalContract):
     reference: ClosedEnqueuedLayoutReference
 
 
-def original_chain(
+class ClosedEnqueuedChain(IntervalContract):
+    reference: ClosedEnqueuedLayoutReference
+    parents: tuple[ChildLogFact, ...]
+    candidates: tuple[EnqueuedCandidate, ...]
+
+
+def original_layout_chain(
     layout: str,
     facts: tuple[ChildLogFact, ...],
     anchors: tuple[ChildLogFact, ...],
     retired: tuple[ChildLogVersionRange, ...],
     scope: ProgressLogScope,
-) -> tuple[EnqueuedCandidate, ...]:
+) -> ClosedEnqueuedChain | None:
     """No missing version, later transition or exception can become normal by omission."""
     try:
         if any(f.event.event_type in EXCEPTIONS for f in facts):
-            return ()
+            return None
         plans, attempts = [], []
         for fact in facts:
             e = fact.event
             if max(e.recorded_at, e.occurred_at) >= scope.before:
-                return ()
+                return None
             if e.event_type in (OBSERVED, DISPATCHED):
                 p = PlanMetadata.model_validate(e.payload)
                 if (
@@ -99,7 +105,7 @@ def original_chain(
                     or e.causation_id != p.source_record_id
                     or p.next_window > p.planned_windows
                 ):
-                    return ()
+                    return None
                 plans.append((fact, p))
             elif e.event_type == PRIMARY:
                 a = AttemptMetadata.model_validate(e.payload)
@@ -110,52 +116,52 @@ def original_chain(
                     or a.version != e.aggregate_version
                     or a.available_at != e.recorded_at
                 ):
-                    return ()
+                    return None
                 attempts.append((fact, a))
             else:
-                return ()
+                return None
         plans.sort(key=lambda item: item[1].version)
-        if not plans or not attempts:
-            return ()
+        if not plans:
+            return None
         prior = None
         for index, (fact, value) in enumerate(plans, start=1):
             if value.version != index or value.previous_fingerprint != (
                 prior.fingerprint if prior else None
             ):
-                return ()
+                return None
             if prior is None:
                 if fact.event.event_type != OBSERVED or value.next_window != 0:
-                    return ()
+                    return None
             elif (
                 value.planned_windows < prior.planned_windows
                 or (prior.state_at_record == "closed" and value.state_at_record != "closed")
                 or fact.event.recorded_at < plans[index - 2][0].event.recorded_at
             ):
-                return ()
+                return None
             elif fact.event.event_type == OBSERVED:
                 if value.next_window != prior.next_window:
-                    return ()
+                    return None
             elif (
                 value.next_window <= prior.next_window
                 or value.planned_windows != prior.planned_windows
                 or value.state_at_record != prior.state_at_record
                 or value.source_record_id != prior.source_record_id
             ):
-                return ()
+                return None
             prior = value
         if (
             prior is None
             or prior.state_at_record != "closed"
             or prior.next_window != prior.planned_windows
         ):
-            return ()
+            return None
         if len(anchors) != prior.planned_windows or not anchors:
-            return ()
+            return None
         parsed = [AcceptedLogMetadata.model_validate(f.event.payload) for f in anchors]
         if len({v.run_id for v in parsed}) != 1 or len({v.window_key for v in parsed}) != len(
             parsed
         ):
-            return ()
+            return None
         reference = ClosedEnqueuedLayoutReference(
             layout_key=layout,
             run_id=parsed[0].run_id,
@@ -195,9 +201,9 @@ def original_chain(
             json.dumps(parent.event.payload, sort_keys=True) for parent in parents
         )
         if any(identifier in body for body in parent_payloads for identifier in primary_ids):
-            return ()
+            return None
         groups = tuple(ChildLogGroup(primary=f, parents=parents) for f, _ in attempts)
-        parent_fp = groups[0].parent_fingerprint
+        parent_fp = ChildLogGroup.fingerprint_parents(parents)
         covered: set[int] = set()
         for item in retired:
             if item.aggregate_id != layout:
@@ -207,10 +213,10 @@ def original_chain(
                 or item.last_version > 32768
                 or item.last_version - item.first_version + 1 > 32768
             ):
-                return ()
+                return None
             versions = set(range(item.first_version, item.last_version + 1))
             if covered & versions:
-                return ()
+                return None
             covered.update(versions)
         attempts.sort(key=lambda item: item[1].version)
         seen = set()
@@ -224,7 +230,7 @@ def original_chain(
                 or a.version > len(dispatched)
                 or dispatched[a.version - 1].version != a.plan_version
             ):
-                return ()
+                return None
             seen.add(a.version)
             target, resulting = plans[a.plan_version - 2], plans[a.plan_version - 1]
             if (
@@ -234,7 +240,7 @@ def original_chain(
                 or a.plan_version <= prior_plan_version
                 or fact.event.recorded_at < resulting[0].event.recorded_at
             ):
-                return ()
+                return None
             prior_plan_version = a.plan_version
         all_versions = seen | covered
         if (
@@ -242,14 +248,29 @@ def original_chain(
             or max(all_versions) > 32768
             or all_versions != set(range(1, len(dispatched) + 1))
         ):
-            return ()
+            return None
         by_id = {g.primary.event.event_id: g for g in groups}
-        return tuple(
-            EnqueuedCandidate(group=by_id[f.event.event_id], reference=reference)
-            for f, _ in attempts
+        return ClosedEnqueuedChain(
+            reference=reference,
+            parents=parents,
+            candidates=tuple(
+                EnqueuedCandidate(group=by_id[f.event.event_id], reference=reference)
+                for f, _ in attempts
+            ),
         )
     except (ValueError, TypeError, KeyError, RecursionError):
-        return ()
+        return None
+
+
+def original_chain(
+    layout: str,
+    facts: tuple[ChildLogFact, ...],
+    anchors: tuple[ChildLogFact, ...],
+    retired: tuple[ChildLogVersionRange, ...],
+    scope: ProgressLogScope,
+) -> tuple[EnqueuedCandidate, ...]:
+    chain = original_layout_chain(layout, facts, anchors, retired, scope)
+    return chain.candidates if chain is not None else ()
 
 
 class EnqueuedLogRetention:
@@ -339,9 +360,9 @@ class EnqueuedLogRetention:
                         count += 1
         return count
 
-    def candidates(
+    def layouts(
         self, db: Session, scope: ProgressLogScope, plan: TraceRetentionPlan
-    ) -> tuple[EnqueuedCandidate, ...]:
+    ) -> tuple[ClosedEnqueuedChain, ...]:
         if self.method is None:
             return ()
         anchors, rejected = self.core.facts(db, scope)
@@ -365,13 +386,20 @@ class EnqueuedLogRetention:
         for fact in history:
             grouped[fact.event.aggregate_id].append(fact)
         retired = self.core.retired_versions(db, scope)
-        result: list[EnqueuedCandidate] = []
+        result: list[ClosedEnqueuedChain] = []
         for key in sorted(grouped):
             if key not in bad:
-                result.extend(
-                    original_chain(key, tuple(grouped[key]), tuple(by_layout[key]), retired, scope)
+                chain = original_layout_chain(
+                    key, tuple(grouped[key]), tuple(by_layout[key]), retired, scope
                 )
+                if chain is not None:
+                    result.append(chain)
         return tuple(result)
+
+    def candidates(
+        self, db: Session, scope: ProgressLogScope, plan: TraceRetentionPlan
+    ) -> tuple[EnqueuedCandidate, ...]:
+        return tuple(c for chain in self.layouts(db, scope, plan) for c in chain.candidates)
 
     def failed_count(self) -> int:
         return sum(n >= 3 for n in self.failures.values())

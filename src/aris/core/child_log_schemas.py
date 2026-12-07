@@ -68,13 +68,17 @@ class ChildLogGroup(Contract):
     primary: ChildLogFact
     parents: tuple[ChildLogFact, ...] = Field(min_length=1, max_length=8192)
 
-    @property
-    def parent_fingerprint(self) -> str:
+    @staticmethod
+    def fingerprint_parents(parents: tuple[ChildLogFact, ...]) -> str:
         return hashlib.sha256(
             ",".join(
-                digest(f.target) for f in sorted(self.parents, key=lambda p: str(p.event.event_id))
+                digest(f.target) for f in sorted(parents, key=lambda p: str(p.event.event_id))
             ).encode()
         ).hexdigest()
+
+    @property
+    def parent_fingerprint(self) -> str:
+        return self.fingerprint_parents(self.parents)
 
     @model_validator(mode="after")
     def distinct(self) -> "ChildLogGroup":

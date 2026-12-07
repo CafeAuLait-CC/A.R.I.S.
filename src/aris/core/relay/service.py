@@ -52,6 +52,20 @@ def referenced_event_ids_in_transaction(
     return EventRelayRepository(session).referenced_event_ids(event_ids)
 
 
+def referenced_event_groups_in_transaction(
+    session: Session, groups: tuple[tuple[str, ...], ...]
+) -> frozenset[str]:
+    """Whole-group maintenance, up to sixteen explicit256-ID pages in one query."""
+    ids = tuple(id for group in groups for id in group)
+    if (
+        not 1 <= len(groups) <= 16
+        or any(not 1 <= len(group) <= 256 for group in groups)
+        or len(set(ids)) != len(ids)
+    ):
+        raise ValueError("Grouped reference lookup requires bounded distinct event pages")
+    return EventRelayRepository(session).referenced_event_ids(ids)
+
+
 def fingerprint(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=True).encode()
