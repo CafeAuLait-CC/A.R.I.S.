@@ -596,7 +596,9 @@ def main(argv: list[str] | None = None) -> int:
 
             if retention_config.database_url != config.database_url or not {
                 retention_scope(plan) for plan in retention_config.plans
-            }.issubset({retention_scope(plan) for plan in config.plans}):
+            }.issubset(
+                {retention_scope(plan) for plan in (*config.plans, *config.report_correction_plans)}
+            ):
                 raise ValueError("Weekly retention differs from the reporting source scope")
         if args.from_daily_week is not None:
             for plan in config.plans:
