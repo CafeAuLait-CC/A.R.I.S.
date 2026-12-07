@@ -504,16 +504,18 @@ class UsageLedgerClaim(Base):
         CheckConstraint("start_at < end_at", name="ck_usage_claim_time"),
         ExcludeConstraint(  # type: ignore[no-untyped-call]
             ("gpu_uuid", "="),
+            ("owner_id", "="),
             (text("tstzrange(start_at, end_at, '[)')"), "&&"),
             name="ex_usage_ledger_gpu_interval",
             using="gist",
-            ops={"gpu_uuid": "public.gist_text_ops"},
+            ops={"gpu_uuid": "public.gist_text_ops", "owner_id": "public.gist_text_ops"},
         ).ddl_if(dialect="postgresql"),
     )
     entry_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     entry_kind: Mapped[str] = mapped_column(String(16))
     node_id: Mapped[str] = mapped_column(String(128), index=True)
     gpu_uuid: Mapped[str] = mapped_column(String(128), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 

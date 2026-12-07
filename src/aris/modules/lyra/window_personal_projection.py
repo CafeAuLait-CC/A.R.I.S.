@@ -47,9 +47,7 @@ def personal_window_view(
         mode="mine",
     )
     cells = tuple(
-        cell
-        for cell in window.cells
-        if cell.state == "recorded" and cell.owner_id == actor.actor_id
+        own for cell in window.cells if (own := cell.for_owner(actor.actor_id)) is not None
     )
     verified = sum(cell.microseconds for cell in cells)
     draft = SavedWindowView.model_construct(

@@ -226,14 +226,7 @@ class FormalQuotaAdmissionService:
             captured = self.captures.capture_in_transaction(
                 db, actor, self._request(method, period, at)
             )
-            if any(
-                (row.posting_configuration_fingerprint, row.timing_fingerprint)
-                != (
-                    method.expected_posting_configuration_fingerprint,
-                    method.expected_timing_fingerprint,
-                )
-                for row in captured.residency.amounts
-            ):
+            if any(not method.accepts_model_amount(row) for row in captured.residency.amounts):
                 raise DomainError(
                     "QUOTA_NOT_READY", "Quota usage method requires verification", 503
                 )

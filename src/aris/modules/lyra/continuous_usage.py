@@ -76,12 +76,14 @@ def continuous_usage_history(
     if len(by_id) != len(contexts):
         raise ValueError("recorded usage contexts contain duplicate originals")
     groups: list[tuple[str, list[UsageHistoryRow]]] = []
-    previous: dict[str, int] = {}
+    previous: dict[tuple[str, UUID], int] = {}
+    previous_gpu: dict[str, int] = {}
     for row in history.rows:
         context = by_id.get(row.entry_id)
         if context is None or context.entry_fingerprint != row.entry_fingerprint:
             raise ValueError("continuous usage lacks the original row's timing context")
-        index = previous.get(row.gpu_uuid)
+        target = (row.gpu_uuid, row.owner_id)
+        index = previous.get(target)
         prior = groups[index][1][-1] if index is not None else None
         joins = (
             prior is not None
@@ -89,12 +91,14 @@ def continuous_usage_history(
             and (prior.owner_id, prior.model, groups[index][0])
             == (row.owner_id, row.model, context.timing_fingerprint)
             and 0 <= (row.start_at - prior.end_at) // MICROSECOND <= SHORT_INTERRUPTION_MICROSECONDS
+            and (row.start_at == prior.end_at or previous_gpu.get(row.gpu_uuid) == index)
         )
         if joins and index is not None:
             groups[index][1].append(row)
         else:
-            previous[row.gpu_uuid] = len(groups)
+            previous[target] = len(groups)
             groups.append((context.timing_fingerprint, [row]))
+        previous_gpu[row.gpu_uuid] = previous[target]
     intervals = []
     gaps: list[UsagePresentationGap] = []
     for timing, rows in groups:

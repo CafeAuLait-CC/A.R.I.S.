@@ -34,13 +34,14 @@ from aris.modules.lyra.coverage_service import ProcessingCoverageService
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_segment_decode import segment_decoding_scope
 from aris.modules.lyra.ledger_window_read import LedgerWindowQuery
+from aris.modules.lyra.method_handoff import apply_method_handoff
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
 from aris.modules.lyra.unrecorded_window import is_unrecorded_window
 from aris.modules.lyra.window_coverage import SAMPLED_IDLE, sampled_usage_window
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.lyra.window_reader_schemas import SavedWindowView
-from aris.modules.lyra.window_schemas import SampledUsageWindow
+from aris.modules.lyra.window_schemas import SampledUsageWindow, usage_window_fingerprint
 from aris.modules.lyra.window_snapshot_inputs import (
     committed_build_manifests,
     selected_window_manifests,
@@ -232,6 +233,46 @@ class UsageWindowSnapshotService:
             ledger_anchor=UsageLedgerRepository(session).retained_anchor(request.query.node_id),
             sampled_boundaries=sampled_boundaries,
         )
+        cells = apply_method_handoff(
+            session,
+            config,
+            request.query,
+            result.cells,
+            request.ledger,
+            read_at,
+            sessions=self.sessions,
+        )
+        if cells != result.cells:
+            known = sum(c.microseconds for c in cells if c.state in ("recorded", "observed_idle"))
+            unknown = sum(c.microseconds for c in cells if c.state == "unknown")
+            uncovered = sum(c.microseconds for c in cells if c.state == "uncovered")
+            verified = sum(
+                c.microseconds
+                for c in cells
+                if c.state == "recorded"
+                and (
+                    request.query.owner_id is None or request.query.owner_id in c.credited_owner_ids
+                )
+            )
+            complete = result.source_prefix_complete and unknown == uncovered == 0
+            draft_result = result.model_copy(
+                update={
+                    "cells": cells,
+                    "covered_gpu_microseconds": known,
+                    "unknown_gpu_microseconds": unknown,
+                    "uncovered_gpu_microseconds": uncovered,
+                    "verified_usage_microseconds": verified,
+                    "coverage": "complete" if complete else "partial" if known else "unknown",
+                    "quota_usage_available": complete,
+                    "total_usage_microseconds": verified if complete else None,
+                }
+            )
+            result = SampledUsageWindow.model_validate(
+                {
+                    **draft_result.model_dump(mode="json"),
+                    "fingerprint": usage_window_fingerprint(draft_result),
+                }
+            )
         self._deadline(deadline)
         return result
 

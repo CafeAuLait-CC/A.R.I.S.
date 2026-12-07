@@ -296,7 +296,10 @@ class CoverageScheduleReader:
         selected = select_report(session, result, now=self.clock(), version=version)
         report = selected.report
         durations = tuple(
-            row for row in report.durations if mode == "node" or row.owner_id == actor.actor_id
+            selected_row
+            for row in report.durations
+            if (selected_row := row if mode == "node" else row.for_owner(actor.actor_id))
+            is not None
         )
         verified = sum(row.microseconds for row in durations if row.state == "recorded")
         gaps = (
@@ -313,8 +316,8 @@ class CoverageScheduleReader:
             recorded: dict[UUID, int] = defaultdict(int)
             retained: dict[UUID, int] = defaultdict(int)
             for row in durations:
-                if row.state == "recorded" and row.owner_id is not None:
-                    recorded[row.owner_id] += row.microseconds
+                for owner in row.credited_owner_ids:
+                    recorded[owner] += row.microseconds
             if report.session_evidence is not None:
                 for gap in report.session_evidence.retained:
                     retained[gap.owner_id] += gap.microseconds

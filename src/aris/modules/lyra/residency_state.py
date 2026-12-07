@@ -122,19 +122,26 @@ class ResidencyFormationCheckpoint(IntervalContract):
     @field_validator("open_runs")
     @classmethod
     def ordered_targets(cls, runs: tuple[ResidencyRun, ...]) -> tuple[ResidencyRun, ...]:
-        if len({run.gpu_uuid for run in runs}) != len(runs):
+        if len({(run.gpu_uuid, run.uid) for run in runs}) != len(runs):
             raise ValueError("open residency targets must be distinct")
-        return tuple(sorted(runs, key=lambda run: run.gpu_uuid))
+        return tuple(sorted(runs, key=lambda run: (run.gpu_uuid, run.uid)))
 
     @model_validator(mode="after")
     def original_rules_and_scope(self) -> "ResidencyFormationCheckpoint":
-        if self.rule_fingerprint != residency_fingerprint(self.continuity, self.formation) or any(
-            run.rule_fingerprint != self.rule_fingerprint
-            or (run.last.agent_id, run.last.node_id)
-            != (self.last.reference.agent_id, self.last.reference.node_id)
-            or run.last.seq > self.last.reference.seq
-            or run.last.compute_observed_at != self.last.reference.compute_observed_at
-            for run in self.open_runs
+        if (
+            (
+                self.continuity.owner_accounting == "exclusive"
+                and len({run.gpu_uuid for run in self.open_runs}) != len(self.open_runs)
+            )
+            or self.rule_fingerprint != residency_fingerprint(self.continuity, self.formation)
+            or any(
+                run.rule_fingerprint != self.rule_fingerprint
+                or (run.last.agent_id, run.last.node_id)
+                != (self.last.reference.agent_id, self.last.reference.node_id)
+                or run.last.seq > self.last.reference.seq
+                or run.last.compute_observed_at != self.last.reference.compute_observed_at
+                for run in self.open_runs
+            )
         ):
             raise ValueError("residency state differs from its rules or source progress")
         return self
@@ -225,11 +232,11 @@ def advance_residency_formation(
         or assessment.previous.seq > checkpoint.last.reference.seq
     ):
         raise DomainError("CONFLICT", "Residency source order differs from its checkpoint", 409)
-    active = {run.gpu_uuid: run for run in checkpoint.open_runs}
+    active = {(run.gpu_uuid, run.uid): run for run in checkpoint.open_runs}
     closed = []
 
-    def finish(gpu_uuid: str, boundary: RunBoundary, reason: str) -> None:
-        run = active.pop(gpu_uuid, None)
+    def finish(target: tuple[str, int], boundary: RunBoundary, reason: str) -> None:
+        run = active.pop(target, None)
         if run is not None:
             closed.append(_closed(run, continuity, formation, boundary, reason))
 
@@ -238,26 +245,32 @@ def advance_residency_formation(
             finish(gpu_uuid, "unavailable", assessment.reason)
     elif assessment.state == "interval":
         present = {gpu.gpu_uuid for gpu in assessment.gpus}
-        for missing in set(active) - present:
+        for missing in tuple(key for key in active if key[0] not in present):
             finish(missing, "source_changed", "GPU_DISAPPEARED")
         edge = ResidencyEvidence(previous=assessment.previous, current=assessment.current)
         edge_json = edge.model_dump(mode="json")
         assert assessment.duration_microseconds is not None
+        stable = {(gpu.gpu_uuid, gpu.uid) for gpu in assessment.gpus if gpu.state == "stable_owner"}
+        stable_gpus = {key[0] for key in stable}
+        for target in tuple(key for key in active if key[0] in stable_gpus and key not in stable):
+            finish(target, "review_boundary", "OWNER_CHANGED")
         for gpu in assessment.gpus:
             if gpu.state != "stable_owner":
-                finish(
-                    gpu.gpu_uuid,
-                    "idle_evidence" if gpu.state == "observed_idle" else "review_boundary",
-                    gpu.reason,
-                )
+                for target in tuple(key for key in active if key[0] == gpu.gpu_uuid):
+                    finish(
+                        target,
+                        "idle_evidence" if gpu.state == "observed_idle" else "review_boundary",
+                        gpu.reason,
+                    )
                 continue
             assert gpu.uid is not None and gpu.username is not None and gpu.model is not None
-            run = active.get(gpu.gpu_uuid)
+            target = (gpu.gpu_uuid, gpu.uid)
+            run = active.get(target)
             if run is not None and (
                 (run.uid, run.username, run.model) != (gpu.uid, gpu.username, gpu.model)
                 or run.last != assessment.previous
             ):
-                finish(gpu.gpu_uuid, "source_changed", "NONCONTIGUOUS_EVIDENCE")
+                finish(target, "source_changed", "NONCONTIGUOUS_EVIDENCE")
                 run = None
             if run is None:
                 unchecked = ResidencyRun.model_construct(
@@ -299,7 +312,7 @@ def advance_residency_formation(
                         ),
                     }
                 )
-            active[gpu.gpu_uuid] = run
+            active[target] = run
     updated = ResidencyFormationCheckpoint(
         continuity=continuity,
         formation=formation,
@@ -311,7 +324,13 @@ def advance_residency_formation(
         checkpoint=updated,
         closed=tuple(
             sorted(
-                closed, key=lambda item: (item.run.first.seq, item.run.gpu_uuid, item.run.last.seq)
+                closed,
+                key=lambda item: (
+                    item.run.first.seq,
+                    item.run.gpu_uuid,
+                    item.run.uid,
+                    item.run.last.seq,
+                ),
             )
         ),
     )

@@ -15,10 +15,11 @@ from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
-from aris.modules.lyra.ledger_schemas import PostedMeasurement
+from aris.modules.lyra.ledger_schemas import PostedMeasurement, UsagePostingConfiguration
 from aris.modules.lyra.ledger_segment_schemas import ledger_read_configuration
 from aris.modules.lyra.ledger_window_read import LedgerWindowQuery
 from aris.modules.lyra.ledger_window_service import LedgerWindowReader
+from aris.modules.lyra.method_handoff import verified_method_predecessor
 from aris.modules.lyra.quota_evidence_schemas import (
     HistoricalModelUsage,
     HistoricalQuotaEvidence,
@@ -216,10 +217,20 @@ class HistoricalQuotaEvidenceService:
                 configurations[original.id] = original.details.configuration.fingerprint
             self._deadline(deadline)
         totals: dict[str, int] = defaultdict(int)
+        predecessor = None
         for entry in view.active:
+            start = max(entry.start_at, window.query.start_at)
+            end = min(entry.end_at, window.query.end_at)
+            expected_config, predecessor = self._recording_method(
+                session,
+                stored,
+                start,
+                end,
+                predecessor,
+            )
             if (
-                entry.timing_fingerprint != window.configuration.recording.timing_fingerprint
-                or configurations[entry.entry_id] != window.configuration.recording.fingerprint
+                entry.timing_fingerprint != expected_config.timing_fingerprint
+                or configurations[entry.entry_id] != expected_config.fingerprint
             ):
                 raise DomainError("CONFLICT", "Usage model timing configuration differs", 409)
             measured = entry.window(selection.node_id)
@@ -231,7 +242,7 @@ class HistoricalQuotaEvidenceService:
         expected = sum(
             cell.microseconds
             for cell in window.cells
-            if cell.state == "recorded" and cell.owner_id == selection.owner_id
+            if selection.owner_id in cell.credited_owner_ids
         )
         if sum(totals.values()) != expected:
             raise DomainError("CONFLICT", "Usage model totals differ from verified cells", 409)
@@ -240,6 +251,30 @@ class HistoricalQuotaEvidenceService:
             HistoricalModelUsage(model=model, observed_microseconds=duration)
             for model, duration in sorted(totals.items())
         )
+
+    def _recording_method(
+        self,
+        session: Session,
+        stored: StoredUsageWindow,
+        start: datetime,
+        end: datetime,
+        predecessor: StoredUsageWindow | None,
+    ) -> tuple[UsagePostingConfiguration, StoredUsageWindow | None]:
+        window = stored.window
+        handoff = window.configuration.handoff
+        if handoff is not None and start < handoff.cutover.compute_observed_at:
+            if end > handoff.cutover.compute_observed_at or start < handoff.prefix_start_at:
+                raise DomainError("CONFLICT", "Usage measurement crosses its method boundary", 409)
+            if predecessor is None:
+                predecessor = verified_method_predecessor(
+                    session,
+                    window.configuration,
+                    window.ledger,
+                    window.read_at,
+                    sessions=self.sessions,
+                )
+            return predecessor.window.configuration.recording, predecessor
+        return window.configuration.recording, predecessor
 
     def _build(
         self,
@@ -274,13 +309,17 @@ class HistoricalQuotaEvidenceService:
             total = sum(
                 cell.microseconds
                 for cell in window.cells
-                if cell.state == "recorded" and cell.owner_id == selection.owner_id
+                if selection.owner_id in cell.credited_owner_ids
             )
             by_model: dict[str, int] = defaultdict(int)
+            predecessor = None
             for item in recorded.contributions:
+                expected_config, predecessor = self._recording_method(
+                    session, stored, item.start_at, item.end_at, predecessor
+                )
                 if (
-                    item.timing_fingerprint != window.configuration.recording.timing_fingerprint
-                    or item.configuration_fingerprint != window.configuration.recording.fingerprint
+                    item.timing_fingerprint != expected_config.timing_fingerprint
+                    or item.configuration_fingerprint != expected_config.fingerprint
                 ):
                     raise DomainError("CONFLICT", "Usage model timing configuration differs", 409)
                 by_model[item.model] += item.recorded_microseconds

@@ -160,7 +160,7 @@ def weekly_from_daily(
     boundaries = calendar_boundaries(query.week, query.week + timedelta(days=6), query.timezone)
     dates = {query.week + timedelta(days=i): (boundaries[i], boundaries[i + 1]) for i in range(7)}
     seen: dict[date, DailyRollup] = {}
-    totals: dict[tuple[str, CoverageState, UUID | None], int] = defaultdict(int)
+    totals: dict[tuple[str, CoverageState, UUID | None, tuple[UUID, ...]], int] = defaultdict(int)
     for day in days:
         if (
             day.grain != "day"
@@ -198,7 +198,9 @@ def weekly_from_daily(
             raise ValueError("Daily source coverage or usage totals are inconsistent")
         seen[key] = day
         for row in bucket.durations:
-            totals[(row.gpu_uuid, row.state, row.owner_id)] += row.microseconds
+            totals[(row.gpu_uuid, row.state, row.owner_id, row.shared_owner_ids)] += (
+                row.microseconds
+            )
     if len({day.snapshot_id for day in seen.values()}) != len(seen):
         raise ValueError("Each daily source requires a distinct immutable snapshot")
     missing = tuple(day for day, (start, end) in dates.items() if day not in seen and start < end)
@@ -253,9 +255,21 @@ def weekly_from_daily(
         verified_usage_microseconds=verified,
         total_usage_microseconds=verified if complete else None,
         durations=tuple(
-            CoverageDuration(gpu_uuid=gpu, state=state, owner_id=owner, microseconds=amount)
-            for (gpu, state, owner), amount in sorted(
-                totals.items(), key=lambda value: (value[0][0], value[0][1], str(value[0][2]))
+            CoverageDuration(
+                gpu_uuid=gpu,
+                state=state,
+                owner_id=owner,
+                microseconds=amount,
+                shared_owner_ids=shared,
+            )
+            for (gpu, state, owner, shared), amount in sorted(
+                totals.items(),
+                key=lambda value: (
+                    value[0][0],
+                    value[0][1],
+                    str(value[0][2]),
+                    tuple(map(str, value[0][3])),
+                ),
             )
         ),
         session_evidence=sessions,

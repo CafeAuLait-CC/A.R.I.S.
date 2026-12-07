@@ -188,11 +188,12 @@ def rebuild_residency_segments(
         closed.extend(formed.closed)
         assessment = step.assessment
         if assessment is not None and assessment.state == "interval":
-            current_runs = {run.gpu_uuid: run for run in formed.checkpoint.open_runs}
+            current_runs = {(run.gpu_uuid, run.uid): run for run in formed.checkpoint.open_runs}
             for gpu in assessment.gpus:
                 if gpu.state != "stable_owner":
                     continue
-                run = current_runs[gpu.gpu_uuid]
+                assert gpu.uid is not None
+                run = current_runs[(gpu.gpu_uuid, gpu.uid)]
                 previous = segments.get(run.id)
                 if previous is not None and (
                     previous.last != assessment.previous

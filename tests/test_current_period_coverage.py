@@ -294,8 +294,9 @@ def test_current_period_detects_late_ledger_corrections_without_scanning_raw_sou
     forged = anchored.model_copy(
         update={"ledger_anchor": anchor.model_copy(update={"fingerprint": "f" * 64})}
     )
-    with pytest.raises(DomainError, match="anchor is not committed"):
+    with pytest.raises(DomainError) as forged_anchor:
         reader.read(actor, forged)
+    assert forged_anchor.value.code == "CONFLICT"
 
 
 def test_public_quota_capture_keeps_one_head_and_rechecks_own_authority(fragments, monkeypatch):

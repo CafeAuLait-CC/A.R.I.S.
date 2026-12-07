@@ -108,6 +108,10 @@ class ResidencySessionAnalysis(IntervalContract):
         if sum(len(a.gpus) for a in self.trace.assessments) > MAX_SESSION_GPU_INTERVALS:
             raise ValueError("residency analysis exceeds its GPU interval budget")
         for assessment in self.trace.assessments:
+            if assessment.state == "interval" and assessment.independent_owners != (
+                self.continuity.owner_accounting == "independent_users"
+            ):
+                raise ValueError("residency owners differ from the selected method")
             if any(
                 (reference.agent_id, reference.node_id) != (self.trace.agent_id, self.trace.node_id)
                 or not self.trace.first_seq <= reference.seq <= self.trace.last_seq
@@ -125,6 +129,7 @@ class ResidencySessionAnalysis(IntervalContract):
                         assessment.previous.message_id,
                         assessment.current.message_id,
                         gpu.gpu_uuid,
+                        gpu.uid,
                     )
                     expected[key] = (assessment.previous, assessment.current, gpu)
         seen = set()
@@ -137,7 +142,12 @@ class ResidencySessionAnalysis(IntervalContract):
             if (session.state == "stable_candidate") != enough:
                 raise ValueError("residency candidate threshold differs")
             for edge in session.evidence:
-                key = (edge.previous.message_id, edge.current.message_id, session.gpu_uuid)
+                key = (
+                    edge.previous.message_id,
+                    edge.current.message_id,
+                    session.gpu_uuid,
+                    session.uid,
+                )
                 if key in seen or key not in expected:
                     raise ValueError(
                         "residency evidence is duplicated or not a stable owner interval"
@@ -176,20 +186,24 @@ def build_residency_sessions(
     if not 1 <= len(facts) <= MAX_TRACE_MESSAGES:
         raise DomainError("VALIDATION_ERROR", "Residency analysis requires a bounded trace", 422)
     facts = [UsageObservationFact.model_validate(f.model_dump(mode="json")) for f in facts]
-    trace = analyze_usage_trace(facts, max_gap_seconds=continuity.max_gap_seconds)
+    trace = analyze_usage_trace(
+        facts,
+        max_gap_seconds=continuity.max_gap_seconds,
+        independent_owners=continuity.owner_accounting == "independent_users",
+    )
     if sum(len(a.gpus) for a in trace.assessments) > MAX_SESSION_GPU_INTERVALS:
         raise DomainError("VALIDATION_ERROR", "Residency GPU interval budget exceeded", 422)
-    active: dict[str, _OpenResidency] = {}
+    active: dict[tuple[str, int], _OpenResidency] = {}
     sessions = []
 
     def finish(
-        gpu_uuid: str,
+        target: tuple[str, int],
         boundary: Literal[
             "trace_end", "unavailable", "idle_evidence", "review_boundary", "source_changed"
         ],
         reason: str,
     ) -> None:
-        run = active.pop(gpu_uuid, None)
+        run = active.pop(target, None)
         if run is None:
             return
         delta = (
@@ -202,7 +216,7 @@ def build_residency_sessions(
         )
         sessions.append(
             ResidencySessionCandidate(
-                gpu_uuid=gpu_uuid,
+                gpu_uuid=target[0],
                 uid=run.uid,
                 username=run.username,
                 model=run.model,
@@ -222,27 +236,33 @@ def build_residency_sessions(
                 finish(gpu_uuid, "unavailable", assessment.reason)
             return
         present = {gpu.gpu_uuid for gpu in assessment.gpus}
-        for missing in set(active) - present:
+        for missing in tuple(key for key in active if key[0] not in present):
             finish(missing, "source_changed", "GPU_DISAPPEARED")
+        stable = {(gpu.gpu_uuid, gpu.uid) for gpu in assessment.gpus if gpu.state == "stable_owner"}
+        stable_gpus = {key[0] for key in stable}
+        for target in tuple(key for key in active if key[0] in stable_gpus and key not in stable):
+            finish(target, "review_boundary", "OWNER_CHANGED")
         for gpu in assessment.gpus:
             if gpu.state != "stable_owner":
-                finish(
-                    gpu.gpu_uuid,
-                    "idle_evidence" if gpu.state == "observed_idle" else "review_boundary",
-                    gpu.reason,
-                )
+                for target in tuple(key for key in active if key[0] == gpu.gpu_uuid):
+                    finish(
+                        target,
+                        "idle_evidence" if gpu.state == "observed_idle" else "review_boundary",
+                        gpu.reason,
+                    )
                 continue
             assert gpu.uid is not None and gpu.username is not None and gpu.model is not None
-            run = active.get(gpu.gpu_uuid)
+            target = (gpu.gpu_uuid, gpu.uid)
+            run = active.get(target)
             if run is not None and (
                 (run.uid, run.username, run.model) != (gpu.uid, gpu.username, gpu.model)
                 or run.edges[-1].current != assessment.previous
             ):
-                finish(gpu.gpu_uuid, "source_changed", "NONCONTIGUOUS_EVIDENCE")
+                finish(target, "source_changed", "NONCONTIGUOUS_EVIDENCE")
                 run = None
             if run is None:
                 run = _OpenResidency(gpu.uid, gpu.username, gpu.model, [])
-                active[gpu.gpu_uuid] = run
+                active[target] = run
             run.edges.append(
                 ResidencyEvidence(previous=assessment.previous, current=assessment.current)
             )
@@ -255,6 +275,7 @@ def build_residency_sessions(
         key=lambda item: (
             item.evidence[0].previous.seq,
             item.gpu_uuid,
+            item.uid,
             item.evidence[-1].current.seq,
         )
     )

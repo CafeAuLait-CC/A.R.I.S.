@@ -107,7 +107,9 @@ class SavedWindowView(IntervalContract):
             or self.recorded_fingerprint is None
             or len(self.recorded_fingerprint) != 64
             or any(
-                cell.state != "recorded" or cell.owner_id != self.query.owner_id
+                cell.state != "recorded"
+                or cell.owner_id != self.query.owner_id
+                or cell.shared_owner_ids
                 for cell in self.cells
             )
             or self.verified_usage_microseconds != sum(cell.microseconds for cell in self.cells)

@@ -82,8 +82,9 @@ class PortalPolicyConfig(PolicyContract):
             self.current_usage_nodes
         ) or any(
             node.node_id not in configured
-            or node.expected_timing_fingerprint
-            != configured[node.node_id].expected_timing_fingerprint
+            or not node.accepts_historical_timing(
+                configured[node.node_id].expected_timing_fingerprint
+            )
             for node in self.current_usage_nodes
         ):
             raise ValueError("Current usage methods must match the workspace's historical nodes")

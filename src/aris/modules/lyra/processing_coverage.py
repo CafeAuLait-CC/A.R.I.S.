@@ -17,6 +17,7 @@ from aris.modules.lyra.coverage_schemas import (
     ProcessingCoverageCell,
     ProcessingCoverageConfiguration,
     ProcessingCoverageRequest,
+    SharedCoverageOwner,
     coverage_identity_key,
     processing_coverage_fingerprint,
 )
@@ -264,6 +265,7 @@ def processing_coverage(
             edge: CoverageEdge | None = candidates[0] if len(candidates) == 1 else None
             owner = None
             recording_index = None
+            shared_owners: tuple[SharedCoverageOwner, ...] = ()
             identity_index = latest_identity.get(edge.run.id) if edge and edge.run else None
             if start < configuration.recording.recording_start_at:
                 reason = "BEFORE_RECORDING_START"
@@ -271,6 +273,78 @@ def processing_coverage(
                 state, reason = "unknown", "SOURCE_TIME_OR_QUALITY_UNCERTAIN"
             elif len(candidates) > 1:
                 state, reason = "unknown", "SOURCE_TIME_OVERLAP"
+                if configuration.trace.continuity.owner_accounting == "independent_users" and (
+                    all(
+                        item.gpu.state == "stable_owner" and item.run is not None
+                        for item in candidates
+                    )
+                    and len({(item.previous, item.current) for item in candidates}) == 1
+                    and not any(
+                        item.start_at <= value <= item.end_at
+                        for item in candidates
+                        for value in replay.invalid_times
+                    )
+                ):
+                    proven: dict[UUID, SharedCoverageOwner] = {}
+                    used: set[UUID] = set()
+                    matched_runs: set[str] = set()
+                    for item in candidates:
+                        assert item.run is not None
+                        for entry in overlaps:
+                            reference_index = by_recording.get((item.run.id, entry.id))
+                            owner_index = (
+                                recording_identities.get(reference_index)
+                                if reference_index is not None
+                                else None
+                            )
+                            owner_identity = (
+                                identities[owner_index].identity
+                                if owner_index is not None
+                                else None
+                            )
+                            measurement = entry.measurement
+                            if (
+                                owner_identity is not None
+                                and owner_identity.status == "resolved"
+                                and owner_identity.user_id is not None
+                                and (
+                                    measurement.owner_id == owner_identity.user_id
+                                    and measurement.model == item.gpu.model
+                                    and measurement.timing_fingerprint
+                                    == configuration.recording.timing_fingerprint
+                                    and measurement.start_at <= start < end <= measurement.end_at
+                                    and reference_index is not None
+                                    and owner_index is not None
+                                )
+                            ):
+                                proven[owner_identity.user_id] = SharedCoverageOwner(
+                                    owner_id=owner_identity.user_id,
+                                    run_id=item.run.id,
+                                    identity_index=owner_index,
+                                    recording_index=reference_index,
+                                )
+                                used.add(entry.id)
+                                matched_runs.add(item.run.id)
+                    values = tuple(proven[key] for key in sorted(proven, key=str))
+                    edge = candidates[0]
+                    state, reason = "unknown", "SHARED_RESIDENCY_NOT_FULLY_RECORDED"
+                    shared_owners = values
+                    if len(matched_runs) == len(candidates) and used == {
+                        entry.id for entry in overlaps
+                    }:
+                        first, *rest = values
+                        state, reason = "recorded", "COMMITTED_STABLE_RECORDING"
+                        owner, identity_index, recording_index = (
+                            first.owner_id,
+                            first.identity_index,
+                            first.recording_index,
+                        )
+                        shared_owners = tuple(rest)
+                        edge = next(
+                            item
+                            for item in candidates
+                            if item.run is not None and item.run.id == first.run_id
+                        )
             elif edge is not None:
                 state, reason = "unknown", edge.gpu.reason
                 if any(edge.start_at <= value <= edge.end_at for value in replay.invalid_times):
@@ -339,6 +413,7 @@ def processing_coverage(
                     identity_index=identity_index,
                     recording_index=recording_index,
                     owner_id=owner,
+                    shared_owners=shared_owners,
                 )
             )
     known = sum(value.microseconds for value in cells if value.state == "recorded")

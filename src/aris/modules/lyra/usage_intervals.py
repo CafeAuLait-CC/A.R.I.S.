@@ -1,9 +1,16 @@
 """Pure sampled-use candidates, without platform attribution, charging or persistence."""
 
-from typing import Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
-from pydantic import AwareDatetime, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from aris.core.contracts import Contract, DomainError
 from aris.modules.vega.usage_schemas import GpuUsageFact, UsageObservationFact
@@ -81,6 +88,14 @@ class UsagePairAssessment(IntervalContract):
     current: ObservationReference
     duration_microseconds: int | None = Field(default=None, gt=0, strict=True)
     gpus: tuple[GpuIntervalCandidate, ...] = Field(default=(), max_length=256)
+    independent_owners: bool = Field(default=False, strict=True)
+
+    @model_serializer(mode="wrap")
+    def original_method(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        value = cast(dict[str, Any], handler(self))
+        if not self.independent_owners:
+            value.pop("independent_owners", None)
+        return value
 
     @model_validator(mode="after")
     def honest_interval(self) -> "UsagePairAssessment":
@@ -107,8 +122,16 @@ class UsagePairAssessment(IntervalContract):
             raise ValueError("repeated observation state differs from its reason")
         if self.state == "unavailable" and self.reason == "CANDIDATES_GENERATED":
             raise ValueError("unavailable observations cannot claim generated candidates")
-        if len({gpu.gpu_uuid for gpu in self.gpus}) != len(self.gpus):
+        if len(
+            {(gpu.gpu_uuid, gpu.uid if self.independent_owners else None) for gpu in self.gpus}
+        ) != len(self.gpus):
             raise ValueError("interval targets must be unique")
+        if self.independent_owners and any(
+            gpu.state != "stable_owner"
+            and sum(item.gpu_uuid == gpu.gpu_uuid for item in self.gpus) > 1
+            for gpu in self.gpus
+        ):
+            raise ValueError("only independently stable users may share a GPU interval")
         return self
 
 
@@ -192,7 +215,11 @@ def _gpu_candidate(
 
 
 def assess_usage_pair(
-    previous: UsageObservationFact, current: UsageObservationFact, *, max_gap_seconds: int
+    previous: UsageObservationFact,
+    current: UsageObservationFact,
+    *,
+    max_gap_seconds: int,
+    independent_owners: bool = False,
 ) -> UsagePairAssessment:
     if type(max_gap_seconds) is not int or not 1 <= max_gap_seconds <= 3600:
         raise DomainError(
@@ -246,8 +273,44 @@ def assess_usage_pair(
         state="interval",
         reason="CANDIDATES_GENERATED",
         duration_microseconds=microseconds,
+        independent_owners=independent_owners,
         gpus=tuple(
-            _gpu_candidate(before.get(uuid), after.get(uuid))
+            candidate
             for uuid in sorted(set(before) | set(after))
+            for candidate in _gpu_candidates(before.get(uuid), after.get(uuid), independent_owners)
         ),
     )
+
+
+def _gpu_candidates(
+    previous: GpuUsageFact | None,
+    current: GpuUsageFact | None,
+    independent: bool,
+) -> tuple[GpuIntervalCandidate, ...]:
+    original = _gpu_candidate(previous, current)
+    if (
+        not independent
+        or previous is None
+        or current is None
+        or original.reason
+        not in {
+            "MULTIPLE_OWNERS",
+            "OWNER_CHANGED",
+            "OWNER_METADATA_CHANGED",
+        }
+    ):
+        return (original,)
+    before = {owner.uid: owner for owner in previous.owners}
+    stable = tuple(
+        GpuIntervalCandidate(
+            gpu_uuid=current.gpu_uuid,
+            state="stable_owner",
+            reason="SAME_LINUX_OWNER_AT_ENDPOINTS",
+            uid=owner.uid,
+            username=owner.username,
+            model=current.model,
+        )
+        for owner in sorted(current.owners, key=lambda item: item.uid)
+        if owner.uid in before and before[owner.uid].username == owner.username
+    )
+    return stable or (original,)

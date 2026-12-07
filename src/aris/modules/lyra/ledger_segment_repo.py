@@ -242,6 +242,7 @@ class LedgerSegmentRepository:
                 old.node_id == incoming.node_id,
                 old.kind == "measurement",
                 old.gpu_uuid == incoming.gpu_uuid,
+                old.owner_id == incoming.owner_id,
                 # This implied constant bound also lets the planner exclude
                 # later history when reverifying an old fixed batch.
                 old.revision < last,

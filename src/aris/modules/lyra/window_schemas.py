@@ -1,11 +1,18 @@
 """Complete sampled-window metrics are distinct from the recorded-only ledger report."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AwareDatetime, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
@@ -65,6 +72,30 @@ class WindowCoverageCell(IntervalContract):
     state: Literal["observed_idle", "recorded", "unknown", "uncovered"]
     reason: str = Field(pattern=r"^[A-Z][A-Z_]+$", max_length=64)
     owner_id: UUID | None = None
+    shared_owner_ids: tuple[UUID, ...] = Field(default=(), max_length=127)
+
+    @model_serializer(mode="wrap")
+    def original_encoding(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        value = cast(dict[str, Any], handler(self))
+        if not self.shared_owner_ids:
+            value.pop("shared_owner_ids", None)
+        return value
+
+    @property
+    def credited_owner_ids(self) -> tuple[UUID, ...]:
+        return ((self.owner_id,) if self.owner_id is not None else ()) + self.shared_owner_ids
+
+    def for_owner(self, owner: UUID) -> "WindowCoverageCell | None":
+        if owner not in self.credited_owner_ids:
+            return None
+        return self.model_copy(
+            update={
+                "state": "recorded",
+                "owner_id": owner,
+                "reason": "COMMITTED_SHARED_RECORDING" if self.shared_owner_ids else self.reason,
+                "shared_owner_ids": (),
+            }
+        )
 
     @property
     def microseconds(self) -> int:
@@ -72,8 +103,11 @@ class WindowCoverageCell(IntervalContract):
 
     @model_validator(mode="after")
     def honest(self) -> "WindowCoverageCell":
-        if self.start_at >= self.end_at or (self.state == "recorded") != (
-            self.owner_id is not None
+        if (
+            self.start_at >= self.end_at
+            or (self.state == "recorded") != (self.owner_id is not None)
+            or (self.shared_owner_ids and self.state not in {"recorded", "unknown"})
+            or len(set(self.credited_owner_ids)) != len(self.credited_owner_ids)
         ):
             raise ValueError("window cell requires a positive, explicitly attributed duration")
         return self
@@ -122,8 +156,11 @@ class SampledUsageWindow(SourcePrefixSelection):
         verified = sum(
             cell.microseconds
             for cell in self.cells
-            if cell.state == "recorded"
-            and (self.query.owner_id is None or self.query.owner_id == cell.owner_id)
+            if (
+                cell.state == "recorded"
+                if self.query.owner_id is None
+                else self.query.owner_id in cell.credited_owner_ids
+            )
         )
         complete = self.source_prefix_complete and unknown == uncovered == 0
         expected = "complete" if complete else ("partial" if known else "unknown")

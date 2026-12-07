@@ -49,6 +49,8 @@ class _Candidate:
     reason: str
     owner_id: UUID | None
     entry_id: UUID | None
+    credited_owner_ids: tuple[UUID, ...] = ()
+    shared_entry_ids: tuple[UUID, ...] = ()
 
 
 def _prefix(
@@ -161,6 +163,8 @@ def _candidates(
                 continue  # A local source boundary may be filled by a neighbouring segment.
             state, reason = cell.state, cell.reason
             owner, entry_id = cell.owner_id, None
+            credited: set[UUID] = set()
+            shared_entries: set[UUID] = set()
             if cell.previous is not None and cell.current is not None:
                 first = analysis.observations[cell.previous].compute_observed_at
                 last = analysis.observations[cell.current].compute_observed_at
@@ -194,6 +198,33 @@ def _candidates(
                     state, reason = "unknown", "IDENTITY_UNRESOLVED"
                 elif identity.identity.user_id != owner:
                     state, reason = "unknown", "LEDGER_IDENTITY_OR_METHOD_CONFLICT"
+                else:
+                    assert owner is not None
+                    credited.add(owner)
+            if reason != "INVALID_SOURCE_OBSERVATION":
+                for shared in cell.shared_owners:
+                    reference = analysis.recordings[shared.recording_index]
+                    entry = by_entry.get(reference.entry_id)
+                    parent = analysis.identities[shared.identity_index].run
+                    identity = by_identity.get(coverage_identity_key(parent))
+                    valid = (
+                        entry is not None
+                        and entry.fingerprint == reference.entry_fingerprint
+                        and entry.measurement.owner_id == shared.owner_id
+                        and entry.measurement.gpu_uuid == cell.gpu_uuid
+                        and entry.measurement.model == parent.model
+                        and entry.measurement.timing_fingerprint
+                        == config.recording.timing_fingerprint
+                        and identity is not None
+                        and identity.run == parent
+                        and identity.identity.status == "resolved"
+                        and identity.identity.user_id == shared.owner_id
+                    )
+                    if valid:
+                        credited.add(shared.owner_id)
+                        shared_entries.add(reference.entry_id)
+                    elif state == "recorded":
+                        state, reason = "unknown", "SHARED_IDENTITY_OR_RECORDING_UNAVAILABLE"
             result.append(
                 _Candidate(
                     cell.gpu_uuid,
@@ -203,6 +234,8 @@ def _candidates(
                     reason,
                     owner if state == "recorded" else None,
                     entry_id,
+                    tuple(sorted(credited, key=str)),
+                    tuple(sorted(shared_entries, key=str)),
                 )
             )
     return tuple(result), hazards
@@ -255,6 +288,7 @@ def _gpu_cells(
             else:
                 present[group].remove(index)
         state, reason, owner = "uncovered", "SOURCE_BOUNDARY_NOT_OBSERVED", None
+        credited: tuple[UUID, ...] = ()
         if start < config.recording.recording_start_at:
             reason = "BEFORE_RECORDING_START"
         elif global_reason is not None:
@@ -266,12 +300,15 @@ def _gpu_cells(
         elif present[0]:
             cell = candidates[next(iter(present[0]))]
             state, reason, owner = cell.state, cell.reason, cell.owner_id
+            credited = cell.credited_owner_ids
             if state == "observed_idle" and (present[1] or present[2]):
                 state, reason = "unknown", "LEDGER_SOURCE_CONFLICT"
             elif state == "recorded" and {measurements[index].id for index in present[1]} != {
-                cell.entry_id
+                cell.entry_id,
+                *cell.shared_entry_ids,
             }:
                 state, reason, owner = "unknown", "LEDGER_SOURCE_CONFLICT", None
+                credited = ()
             # A valid start/stop edge is outside the sampled process residency.
             elif (
                 sampled_boundaries
@@ -281,12 +318,24 @@ def _gpu_cells(
             ):
                 state, reason = "observed_idle", SAMPLED_IDLE
         output = WindowCoverageCell(
-            gpu_uuid=gpu, start_at=start, end_at=end, state=state, reason=reason, owner_id=owner
+            gpu_uuid=gpu,
+            start_at=start,
+            end_at=end,
+            state=state,
+            reason=reason,
+            owner_id=owner,
+            shared_owner_ids=tuple(value for value in credited if value != owner),
         )
-        if result and (result[-1].state, result[-1].reason, result[-1].owner_id) == (
+        if result and (
+            result[-1].state,
+            result[-1].reason,
+            result[-1].owner_id,
+            result[-1].shared_owner_ids,
+        ) == (
             state,
             reason,
             owner,
+            output.shared_owner_ids,
         ):
             result[-1] = result[-1].model_copy(update={"end_at": end})
         else:
@@ -400,7 +449,11 @@ def sampled_usage_window(
     verified = sum(
         cell.microseconds
         for cell in cells
-        if cell.state == "recorded" and (query.owner_id is None or query.owner_id == cell.owner_id)
+        if (
+            cell.state == "recorded"
+            if query.owner_id is None
+            else query.owner_id in cell.credited_owner_ids
+        )
     )
     recorded = sum(
         (min(query.end_at, value.end_at) - max(query.start_at, value.start_at)) // MICROSECOND

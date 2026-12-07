@@ -21,7 +21,8 @@ from aris.modules.lyra.current_period_schemas import (
     CurrentPeriodCoverage,
     CurrentPeriodCoverageRequest,
 )
-from aris.modules.lyra.recorded_model_totals import RecordedModelTotals
+from aris.modules.lyra.recorded_model_totals import RecordedModelAmount, RecordedModelTotals
+from aris.modules.lyra.residency_sessions import residency_fingerprint
 from aris.modules.lyra.usage_history import UsageHistoryQuery
 from aris.modules.lyra.window_schemas import UsageWindowQuery
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
@@ -76,6 +77,50 @@ class CurrentUsageNode(PolicyContract):
         ):
             raise ValueError("Current daily sources must match their explicit usage method")
         return self
+
+    def accepts_historical_timing(self, fingerprint: str) -> bool:
+        if self.expected_timing_fingerprint == fingerprint:
+            return True
+        schedule = self.coverage_schedule
+        if schedule is None or schedule.configuration.handoff is None:
+            return False
+        trace = schedule.configuration.trace
+        if trace.continuity.owner_accounting != "independent_users":
+            return False
+        # The new classification counts each resident user, while the approved
+        # observation gap and formation thresholds remain exactly the same.
+        predecessor = trace.continuity.model_copy(update={"owner_accounting": "exclusive"})
+        return (
+            schedule.configuration.handoff.predecessor_timing_fingerprint == fingerprint
+            and residency_fingerprint(predecessor, trace.formation) == fingerprint
+        )
+
+    def accepts_model_amount(self, amount: RecordedModelAmount) -> bool:
+        pair = (amount.posting_configuration_fingerprint, amount.timing_fingerprint)
+        expected = (
+            self.expected_posting_configuration_fingerprint,
+            self.expected_timing_fingerprint,
+        )
+        schedule = self.coverage_schedule
+        handoff = schedule.configuration.handoff if schedule is not None else None
+        if handoff is None:
+            return pair == expected
+        # These bounds are clipped from the verified index selection, including
+        # legitimate old measurements that began before this natural week.
+        if amount.start_at is None or amount.end_at is None:
+            return False
+        cutover = handoff.cutover.compute_observed_at
+        if pair == expected:
+            return amount.start_at >= cutover
+        return (
+            pair
+            == (
+                handoff.predecessor_posting_configuration_fingerprint,
+                handoff.predecessor_timing_fingerprint,
+            )
+            and self.accepts_historical_timing(amount.timing_fingerprint)
+            and handoff.prefix_start_at <= amount.start_at < amount.end_at <= cutover
+        )
 
 
 class CurrentPolicyUsageQuery(PolicyContract):
@@ -297,14 +342,7 @@ def assess_current_recorded_usage(
         if spec.role_overrides and role_context is None:
             reason = "ROLE_OVERRIDES_NOT_EVALUATED"
             limit = None
-        elif any(
-            (item.posting_configuration_fingerprint, item.timing_fingerprint)
-            != (
-                method.expected_posting_configuration_fingerprint,
-                method.expected_timing_fingerprint,
-            )
-            for item in evidence.amounts
-        ):
+        elif any(not method.accepts_model_amount(item) for item in evidence.amounts):
             reason = "USAGE_METHOD_MISMATCH"
         else:
             weighted = sum(

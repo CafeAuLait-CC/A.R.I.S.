@@ -91,14 +91,16 @@ def window_identities(
     parents: dict[tuple[str, str, int, str], ResidencyRun] = {}
     for manifest in manifests:
         for cell in manifest.analysis.cells:
-            if cell.state != "recorded":
-                continue
-            assert cell.identity_index is not None
-            parent = manifest.analysis.identities[cell.identity_index].run
-            key = coverage_identity_key(parent)
-            if key in parents and parents[key] != parent:
-                raise DomainError("CONFLICT", "Window parent evidence differs", 409)
-            parents[key] = parent
+            indices = [item.identity_index for item in cell.shared_owners]
+            if cell.state == "recorded":
+                assert cell.identity_index is not None
+                indices.append(cell.identity_index)
+            for index in indices:
+                parent = manifest.analysis.identities[index].run
+                key = coverage_identity_key(parent)
+                if key in parents and parents[key] != parent:
+                    raise DomainError("CONFLICT", "Window parent evidence differs", 409)
+                parents[key] = parent
     ordered = [parents[key] for key in sorted(parents)]
     result: list[CoverageIdentity] = []
     for offset in range(0, len(ordered), 128):

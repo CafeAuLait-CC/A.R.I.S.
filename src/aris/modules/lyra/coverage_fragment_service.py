@@ -27,6 +27,7 @@ from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_segment_schemas import ledger_read_configuration
 from aris.modules.lyra.ledger_window_read import LedgerWindowQuery
 from aris.modules.lyra.ledger_window_service import LedgerWindowReader
+from aris.modules.lyra.method_handoff import apply_method_handoff
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
 
 
@@ -122,6 +123,40 @@ class CoverageFragmentService:
                 deadline=deadline,
             )
             fragment = sampled_coverage_fragment(analysis, view)
+            cells = apply_method_handoff(
+                db,
+                config,
+                fragment.query,
+                fragment.cells,
+                request.ledger,
+                now,
+                sessions=self.sessions,
+            )
+            if cells != fragment.cells:
+                draft_fragment = fragment.model_copy(
+                    update={
+                        "cells": cells,
+                        "identity_revision": self.coverage.identities.revision_in_transaction(db),
+                        "recorded_microseconds": sum(
+                            c.microseconds for c in cells if c.state == "recorded"
+                        ),
+                        "unknown_gpu_microseconds": sum(
+                            c.microseconds for c in cells if c.state == "unknown"
+                        ),
+                        "uncovered_gpu_microseconds": sum(
+                            c.microseconds for c in cells if c.state == "uncovered"
+                        ),
+                        "locally_complete": not any(
+                            c.state in ("unknown", "uncovered") for c in cells
+                        ),
+                    }
+                )
+                fragment = type(fragment).model_validate(
+                    {
+                        **draft_fragment.model_dump(mode="json"),
+                        "fingerprint": draft_fragment.content_fingerprint(),
+                    }
+                )
             if (
                 (not fixed and self.coverage._analysis(db, request, config, now) != analysis)
                 or (not fixed_snapshot and ledger.head(config.trace.node_id) != request.ledger)

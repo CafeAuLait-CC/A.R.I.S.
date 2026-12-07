@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
 from time import monotonic
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -59,14 +60,15 @@ def _active_indexes(
         for value in entries
         if value.kind == "measurement" and value.entry_id not in reversed_ids
     )
-    previous: dict[str, LedgerEntryIndex] = {}
+    previous: dict[tuple[str, UUID], LedgerEntryIndex] = {}
     for value in sorted(
         active, key=lambda item: (item.gpu_uuid, item.start_at, str(item.entry_id))
     ):
-        old = previous.get(value.gpu_uuid)
+        target = (value.gpu_uuid, value.owner_id)
+        old = previous.get(target)
         if old is not None and old.end_at > value.start_at:
             raise inconsistent()
-        previous[value.gpu_uuid] = value
+        previous[target] = value
     return active, reversals
 
 

@@ -104,7 +104,8 @@ class CurrentCoveragePart(IntervalContract):
             )
             or (
                 self.own_verified_microseconds is not None
-                and self.own_verified_microseconds > self.known_gpu_microseconds
+                and self.own_verified_microseconds
+                > self.known_gpu_microseconds + self.unknown_gpu_microseconds
             )
         ):
             raise ValueError("Current coverage part differs from its captured source boundary")

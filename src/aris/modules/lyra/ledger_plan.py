@@ -166,6 +166,7 @@ def _overlap(a: MeasuredWindow, b: MeasuredWindow) -> bool:
     return (
         a.node_id == b.node_id
         and a.gpu_uuid == b.gpu_uuid
+        and a.owner_id == b.owner_id
         and a.start_at < b.end_at
         and b.start_at < a.end_at
     )
@@ -208,7 +209,12 @@ def _outcomes(
                 reason = "TIMING_RULES_DIFFER"
             elif candidate.start_at < rules.recording_start_at:
                 state, reason = "needs_review", "OUTSIDE_RECORDING_START"
-            elif any(i != index and _overlap(candidate, other) for i, other in proposals.items()):
+            elif any(
+                i != index
+                and _overlap(candidate, other)
+                and not _same_measurement(candidate, other)
+                for i, other in proposals.items()
+            ):
                 state, reason = "needs_review", "SOURCE_CANDIDATES_OVERLAP"
             elif coverage is None or coverage.state != "complete":
                 pass
@@ -225,7 +231,9 @@ def _outcomes(
                 reason = "LEDGER_QUERY_DOES_NOT_COVER_INTERVAL"
             else:
                 records = tuple(
-                    row for row in coverage.records if row.gpu_uuid == candidate.gpu_uuid
+                    row
+                    for row in coverage.records
+                    if row.gpu_uuid == candidate.gpu_uuid and row.owner_id == candidate.owner_id
                 )
                 ordered = sorted(records, key=lambda row: (row.start_at, row.end_at, str(row.id)))
                 intersecting = tuple(row for row in records if _overlap(candidate, row))

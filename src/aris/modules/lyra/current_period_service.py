@@ -47,7 +47,9 @@ def _known_windows(
     windows: list[CapturedLedgerWindow] = []
     for cell in cells:
         left, right = max(start, cell.start_at), min(end, cell.end_at)
-        if cell.state not in {"recorded", "observed_idle"} or left >= right:
+        if (
+            cell.state not in {"recorded", "observed_idle"} and not cell.credited_owner_ids
+        ) or left >= right:
             continue
         if windows and windows[-1].gpu_uuid == cell.gpu_uuid and windows[-1].end_at == left:
             windows[-1] = windows[-1].model_copy(update={"end_at": right})
@@ -264,7 +266,7 @@ class CurrentPeriodCoverageService:
                     own=sum(
                         row.microseconds
                         for row in durations
-                        if row.state == "recorded" and row.owner_id == actor.actor_id
+                        if actor.actor_id in row.credited_owner_ids
                     ),
                     known=sum(
                         row.microseconds
@@ -315,10 +317,10 @@ class CurrentPeriodCoverageService:
                             (min(processed, cell.end_at) - max(start, cell.start_at))
                             // MICROSECOND,
                         )
+                        if actor.actor_id in cell.credited_owner_ids:
+                            own += amount
                         if cell.state in ("recorded", "observed_idle"):
                             known += amount
-                            if cell.owner_id == actor.actor_id:
-                                own += amount
                         elif cell.state == "unknown":
                             unknown += amount
                         else:

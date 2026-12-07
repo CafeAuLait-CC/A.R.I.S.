@@ -136,7 +136,7 @@ def _active_prefix(
     by_id: dict[UUID, UsageLedgerEntry] = {}
     active: dict[UUID, UsageLedgerEntry] = {}
     keys: set[str] = set()
-    windows: dict[str, list[tuple[datetime, str]]] = {}
+    windows: dict[tuple[str, UUID], list[tuple[datetime, str]]] = {}
     encoded_size = 0
     for revision, entry in enumerate(entries, start=before + 1):
         entry = UsageLedgerEntry.model_validate(entry.model_dump(mode="json"))
@@ -152,7 +152,7 @@ def _active_prefix(
         ):
             raise ValueError("ledger prefix chain is inconsistent")
         window = entry.details.measurement
-        gpu = windows.setdefault(window.gpu_uuid, [])
+        gpu = windows.setdefault((window.gpu_uuid, window.owner_id), [])
         position = bisect_left(gpu, (window.start_at, str(entry.id)))
         if isinstance(entry.details, PostedMeasurement):
             key = measurement_key(window)

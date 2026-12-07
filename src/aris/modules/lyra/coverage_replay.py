@@ -128,24 +128,30 @@ def replay_coverage(
                 if old_anchor is None:
                     raise DomainError("CONFLICT", "Coverage advancing source has no anchor", 409)
                 previous, current = reference(old_anchor), reference(fact)
-                candidates = {gpu.gpu_uuid: gpu for gpu in assessment.gpus}
-                runs = {run.gpu_uuid: run for run in formed.checkpoint.open_runs}
+                candidates: dict[str, list[GpuIntervalCandidate]] = {}
+                for gpu in assessment.gpus:
+                    candidates.setdefault(gpu.gpu_uuid, []).append(gpu)
+                runs = {(run.gpu_uuid, run.uid): run for run in formed.checkpoint.open_runs}
                 for gpu_uuid in configuration.gpu_uuids:
-                    gpu = candidates.get(gpu_uuid)
-                    if gpu is None:
-                        gpu = GpuIntervalCandidate(
+                    selected = candidates.get(gpu_uuid) or [
+                        GpuIntervalCandidate(
                             gpu_uuid=gpu_uuid, state="needs_review", reason="GPU_INVENTORY_CHANGED"
                         )
-                    edges.append(
-                        CoverageEdge(
-                            previous,
-                            current,
-                            a,
-                            b,
-                            gpu,
-                            runs.get(gpu_uuid) if gpu.state == "stable_owner" else None,
+                    ]
+                    for gpu in selected:
+                        if gpu.state == "stable_owner":
+                            assert gpu.uid is not None
+                        run = runs.get((gpu_uuid, gpu.uid)) if gpu.uid is not None else None
+                        edges.append(
+                            CoverageEdge(
+                                previous,
+                                current,
+                                a,
+                                b,
+                                gpu,
+                                run if gpu.state == "stable_owner" else None,
+                            )
                         )
-                    )
         trace, residency = step.checkpoint, formed.checkpoint
         if trace.anchor.reference.message_id == fact.message_id:
             anchor = fact

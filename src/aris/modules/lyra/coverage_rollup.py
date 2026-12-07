@@ -32,10 +32,33 @@ class CoverageDuration(IntervalContract):
     state: CoverageState
     owner_id: UUID | None
     microseconds: int = Field(gt=0, strict=True)
+    shared_owner_ids: tuple[UUID, ...] = Field(default=(), max_length=127)
+
+    @model_serializer(mode="wrap")
+    def original_encoding(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        value = cast(dict[str, Any], handler(self))
+        if not self.shared_owner_ids:
+            value.pop("shared_owner_ids", None)
+        return value
+
+    @property
+    def credited_owner_ids(self) -> tuple[UUID, ...]:
+        return ((self.owner_id,) if self.owner_id is not None else ()) + self.shared_owner_ids
+
+    def for_owner(self, owner: UUID) -> "CoverageDuration | None":
+        if owner not in self.credited_owner_ids:
+            return None
+        return self.model_copy(
+            update={"state": "recorded", "owner_id": owner, "shared_owner_ids": ()}
+        )
 
     @model_validator(mode="after")
     def attributed(self) -> "CoverageDuration":
-        if (self.state == "recorded") != (self.owner_id is not None):
+        if (
+            (self.state == "recorded") != (self.owner_id is not None)
+            or (self.shared_owner_ids and self.state not in {"recorded", "unknown"})
+            or len(set(self.credited_owner_ids)) != len(self.credited_owner_ids)
+        ):
             raise ValueError("Only recorded duration can have an owner")
         return self
 
@@ -118,7 +141,7 @@ def roll_up_saved_coverage(view: SavedWindowView, grain: CoverageGrain) -> Saved
         raise ValueError("Unsupported coverage grain")
     periods = _periods(view.query, grain)
     ends = [period[2] for period in periods]
-    totals: list[dict[tuple[str, CoverageState, UUID | None], int]] = [
+    totals: list[dict[tuple[str, CoverageState, UUID | None, tuple[UUID, ...]], int]] = [
         defaultdict(int) for _ in periods
     ]
     original_totals: dict[str, int] = defaultdict(int)
@@ -129,7 +152,7 @@ def roll_up_saved_coverage(view: SavedWindowView, grain: CoverageGrain) -> Saved
             cell.state != "recorded" or cell.owner_id != view.query.owner_id
         ):
             raise ValueError("Own coverage can only contain the selected owner's records")
-        key = cell.gpu_uuid, cell.state, cell.owner_id
+        key = cell.gpu_uuid, cell.state, cell.owner_id, cell.shared_owner_ids
         split_total = 0
         for index in range(bisect_right(ends, cell.start_at), len(periods)):
             _, start, end = periods[index]
@@ -144,8 +167,11 @@ def roll_up_saved_coverage(view: SavedWindowView, grain: CoverageGrain) -> Saved
     verified = sum(
         cell.microseconds
         for cell in view.cells
-        if cell.state == "recorded"
-        and (view.query.owner_id is None or cell.owner_id == view.query.owner_id)
+        if (
+            cell.state == "recorded"
+            if view.query.owner_id is None
+            else view.query.owner_id in cell.credited_owner_ids
+        )
     )
     if verified != view.verified_usage_microseconds or (
         view.detail_scope == "node"
@@ -167,9 +193,21 @@ def roll_up_saved_coverage(view: SavedWindowView, grain: CoverageGrain) -> Saved
             start_at=start,
             end_at=end,
             durations=tuple(
-                CoverageDuration(gpu_uuid=gpu, state=state, owner_id=owner, microseconds=amount)
-                for (gpu, state, owner), amount in sorted(
-                    values.items(), key=lambda value: (value[0][0], value[0][1], str(value[0][2]))
+                CoverageDuration(
+                    gpu_uuid=gpu,
+                    state=state,
+                    owner_id=owner,
+                    microseconds=amount,
+                    shared_owner_ids=shared,
+                )
+                for (gpu, state, owner, shared), amount in sorted(
+                    values.items(),
+                    key=lambda value: (
+                        value[0][0],
+                        value[0][1],
+                        str(value[0][2]),
+                        tuple(map(str, value[0][3])),
+                    ),
                 )
             ),
         )

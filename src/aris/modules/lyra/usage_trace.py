@@ -49,7 +49,7 @@ def _quarantine(
 
 
 def analyze_usage_trace(
-    facts: Sequence[UsageObservationFact], *, max_gap_seconds: int
+    facts: Sequence[UsageObservationFact], *, max_gap_seconds: int, independent_owners: bool = False
 ) -> UsageTraceAnalysis:
     if not 1 <= len(facts) <= MAX_TRACE_MESSAGES:
         raise DomainError(
@@ -85,7 +85,9 @@ def analyze_usage_trace(
                 anchor = current
                 blocked_at = None
             continue
-        result = assess_usage_pair(anchor, current, max_gap_seconds=max_gap_seconds)
+        result = assess_usage_pair(
+            anchor, current, max_gap_seconds=max_gap_seconds, independent_owners=independent_owners
+        )
         assessments.append(result)
         if result.state == "same_observation":
             # Keep the first source of this compute observation, including its

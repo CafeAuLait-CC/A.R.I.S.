@@ -151,8 +151,11 @@ def daily_report_directory(
                 recorded_microseconds=sum(
                     row.microseconds
                     for row in report.durations
-                    if row.state == "recorded"
-                    and (mode == "node" or row.owner_id == actor.actor_id)
+                    if (
+                        row.state == "recorded"
+                        if mode == "node"
+                        else actor.actor_id in row.credited_owner_ids
+                    )
                 ),
             )
         )

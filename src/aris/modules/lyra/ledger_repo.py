@@ -219,6 +219,7 @@ class UsageLedgerRepository:
             .where(
                 UsageLedgerEntryRow.kind == "reversal",
                 UsageLedgerEntryRow.gpu_uuid == window.gpu_uuid,
+                UsageLedgerEntryRow.owner_id == str(window.owner_id),
                 UsageLedgerEntryRow.start_at < window.end_at,
                 UsageLedgerEntryRow.end_at > window.start_at,
             )
@@ -550,6 +551,7 @@ class UsageLedgerRepository:
             .where(
                 UsageLedgerEntryRow.kind == "measurement",
                 UsageLedgerEntryRow.gpu_uuid == window.gpu_uuid,
+                UsageLedgerEntryRow.owner_id == str(window.owner_id),
                 UsageLedgerEntryRow.start_at < window.end_at,
                 UsageLedgerEntryRow.end_at > window.start_at,
                 ~exists(select(reversals.id).where(reversals.target_id == UsageLedgerEntryRow.id)),
@@ -563,6 +565,7 @@ class UsageLedgerRepository:
                 select(*UsageLedgerClaim.__table__.c)
                 .where(
                     UsageLedgerClaim.gpu_uuid == window.gpu_uuid,
+                    UsageLedgerClaim.owner_id == str(window.owner_id),
                     UsageLedgerClaim.start_at < window.end_at,
                     UsageLedgerClaim.end_at > window.start_at,
                 )
@@ -593,12 +596,14 @@ class UsageLedgerRepository:
                     claim["entry_kind"],
                     claim["node_id"],
                     claim["gpu_uuid"],
+                    claim["owner_id"],
                     utc(claim["start_at"]),
                     utc(claim["end_at"]),
                 ) != (
                     "measurement",
                     measured.node_id,
                     measured.gpu_uuid,
+                    str(measured.owner_id),
                     measured.start_at,
                     measured.end_at,
                 ):
@@ -690,6 +695,7 @@ class UsageLedgerRepository:
                 entry_kind="measurement",
                 node_id=entry.node_id,
                 gpu_uuid=window.gpu_uuid,
+                owner_id=str(window.owner_id),
                 start_at=window.start_at,
                 end_at=window.end_at,
             )
@@ -722,6 +728,7 @@ class UsageLedgerRepository:
                 UsageLedgerClaim.entry_kind == "measurement",
                 UsageLedgerClaim.node_id == window.node_id,
                 UsageLedgerClaim.gpu_uuid == window.gpu_uuid,
+                UsageLedgerClaim.owner_id == str(window.owner_id),
                 UsageLedgerClaim.start_at == window.start_at,
                 UsageLedgerClaim.end_at == window.end_at,
             )

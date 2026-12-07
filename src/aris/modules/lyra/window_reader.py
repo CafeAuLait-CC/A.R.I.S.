@@ -145,10 +145,10 @@ class UsageWindowReader:
                 self._deadline(deadline)
                 return result
             cells = tuple(
-                cell
+                selected_cell
                 for cell in window.cells
-                if selected == "node"
-                or (cell.state == "recorded" and cell.owner_id == actor.actor_id)
+                if (selected_cell := cell if selected == "node" else cell.for_owner(actor.actor_id))
+                is not None
             )
             result = SavedWindowView(
                 id=id,

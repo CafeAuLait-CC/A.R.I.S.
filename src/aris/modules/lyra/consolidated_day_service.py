@@ -103,7 +103,15 @@ def joined_cells(fragments: tuple[StoredCoverageFragment, ...]) -> tuple[WindowC
             cells[-1].state,
             cells[-1].reason,
             cells[-1].owner_id,
-        ) == (cell.gpu_uuid, cell.start_at, cell.state, cell.reason, cell.owner_id):
+            cells[-1].shared_owner_ids,
+        ) == (
+            cell.gpu_uuid,
+            cell.start_at,
+            cell.state,
+            cell.reason,
+            cell.owner_id,
+            cell.shared_owner_ids,
+        ):
             cells[-1] = cells[-1].model_copy(update={"end_at": cell.end_at})
         else:
             cells.append(cell)

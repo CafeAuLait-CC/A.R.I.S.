@@ -80,8 +80,10 @@ class SavedDailySummary(IntervalContract):
                 and (
                     self.scope != "node"
                     or len({row.owner_id for row in self.owner_usage}) != len(self.owner_usage)
-                    or sum(row.recorded_microseconds for row in self.owner_usage)
-                    != self.verified_usage_microseconds
+                    or (
+                        sum(row.recorded_microseconds for row in self.owner_usage)
+                        < self.verified_usage_microseconds
+                    )
                     or any(
                         (row.retained_gap_microseconds is None)
                         != (self.verified_retained_gap_microseconds is None)
@@ -188,9 +190,16 @@ class SavedDailySummaryReader:
         ):
             raise DomainError("CONFLICT", "Saved daily summary totals differ", 409)
         rows = tuple(
-            row
+            selected_row
             for row in bucket.durations
-            if row.state == "recorded" and (owner is None or row.owner_id == owner)
+            if (
+                selected_row := row
+                if owner is None and row.state == "recorded"
+                else row.for_owner(owner)
+                if owner is not None
+                else None
+            )
+            is not None
         )
         verified = sum(row.microseconds for row in rows)
         session = value.daily_session
@@ -207,9 +216,9 @@ class SavedDailySummaryReader:
         if include_owner_usage:
             recorded: dict[UUID, int] = {}
             retained: dict[UUID, int] = {}
-            for row in rows:
-                assert row.owner_id is not None
-                recorded[row.owner_id] = recorded.get(row.owner_id, 0) + row.microseconds
+            for row in bucket.durations:
+                for credited_owner in row.credited_owner_ids:
+                    recorded[credited_owner] = recorded.get(credited_owner, 0) + row.microseconds
             if session is not None:
                 for gap in session.retained_totals:
                     retained[gap.owner_id] = retained.get(gap.owner_id, 0) + gap.microseconds

@@ -1,6 +1,7 @@
 """Own verified model totals from ledger indexes; source completeness stays unknown."""
 
 from collections import defaultdict
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -19,6 +20,16 @@ class RecordedModelAmount(IntervalContract):
     timing_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     posting_configuration_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     recorded_microseconds: int = Field(gt=0, strict=True)
+    start_at: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
+    end_at: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def observed_bounds(self) -> "RecordedModelAmount":
+        if (self.start_at is None) != (self.end_at is None) or (
+            self.start_at is not None and self.end_at is not None and self.start_at >= self.end_at
+        ):
+            raise ValueError("Recorded model bounds require a positive observed range")
+        return self
 
 
 class RecordedModelTotals(IntervalContract):
@@ -54,6 +65,12 @@ class RecordedModelTotals(IntervalContract):
             or keys != tuple(sorted(set(keys)))
             or sum(item.recorded_microseconds for item in self.amounts)
             != self.recorded_microseconds
+            or any(
+                item.start_at is not None
+                and item.end_at is not None
+                and not self.query.start_at <= item.start_at < item.end_at <= self.query.end_at
+                for item in self.amounts
+            )
             or self.fingerprint != self.content_fingerprint()
         ):
             raise ValueError("Recorded model totals differ from their fixed ledger selection")
@@ -65,12 +82,15 @@ def recorded_model_totals(query: UsageHistoryQuery, view: LedgerWindowRead) -> R
     if view.query.owner_id is None:
         raise ValueError("Own model totals require one explicit owner")
     totals: dict[tuple[str, str, str | None], int] = defaultdict(int)
+    bounds: dict[tuple[str, str, str | None], tuple[datetime, datetime]] = {}
     for entry in view.active:
         if entry.owner_id != view.query.owner_id:
             raise ValueError("Model total contains another owner's measurement")
-        totals[
-            (entry.model, entry.timing_fingerprint, entry.posting_configuration_fingerprint)
-        ] += (min(entry.end_at, query.end_at) - max(entry.start_at, query.start_at)) // MICROSECOND
+        key = (entry.model, entry.timing_fingerprint, entry.posting_configuration_fingerprint)
+        start, end = max(entry.start_at, query.start_at), min(entry.end_at, query.end_at)
+        totals[key] += (end - start) // MICROSECOND
+        old_start, old_end = bounds.get(key, (start, end))
+        bounds[key] = min(start, old_start), max(end, old_end)
     if len(totals) > 256 or any(amount <= 0 for amount in totals.values()):
         raise ValueError("Model total selection exceeds its supported bounds")
     amounts = tuple(
@@ -79,6 +99,8 @@ def recorded_model_totals(query: UsageHistoryQuery, view: LedgerWindowRead) -> R
             timing_fingerprint=timing,
             posting_configuration_fingerprint=posting,
             recorded_microseconds=amount,
+            start_at=bounds[(model, timing, posting)][0],
+            end_at=bounds[(model, timing, posting)][1],
         )
         for (model, timing, posting), amount in sorted(
             totals.items(), key=lambda item: (item[0][0], item[0][1], item[0][2] or "")

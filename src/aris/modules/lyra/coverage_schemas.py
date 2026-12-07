@@ -1,10 +1,17 @@
 """Local processing coverage is a prerequisite, not a complete quota snapshot."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from aris.core.access.history_schemas import HistoricalNodeUserResolution
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead, UsagePostingConfiguration
@@ -28,6 +35,25 @@ def coverage_identity_key(run: ResidencyRun) -> tuple[str, str, int, str]:
     return run.id, run.rule_fingerprint, run.intervals, run.evidence_fingerprint
 
 
+class CoverageMethodHandoff(IntervalContract):
+    """An explicit immutable old prefix, never a caller supplied usage total."""
+
+    snapshot_id: UUID
+    snapshot_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    predecessor_configuration_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    predecessor_posting_configuration_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    predecessor_timing_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    prefix_start_at: AwareDatetime
+    cutover: ObservationReference
+    ledger: UsageLedgerHead
+
+    @model_validator(mode="after")
+    def positive_prefix(self) -> "CoverageMethodHandoff":
+        if self.prefix_start_at >= self.cutover.compute_observed_at:
+            raise ValueError("Method handoff needs a positive preserved prefix")
+        return self
+
+
 class ProcessingCoverageConfiguration(IntervalContract):
     method: Literal["strict_sampled_residency_edges", "indexed_sampled_residency_edges"] = (
         "strict_sampled_residency_edges"
@@ -35,6 +61,14 @@ class ProcessingCoverageConfiguration(IntervalContract):
     trace: UsageTraceConfiguration
     recording: UsagePostingConfiguration
     gpu_uuids: tuple[str, ...] = Field(min_length=1, max_length=128)
+    handoff: CoverageMethodHandoff | None = None
+
+    @model_serializer(mode="wrap")
+    def original_encoding(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        value = cast(dict[str, Any], handler(self))
+        if self.handoff is None:
+            value.pop("handoff", None)
+        return value
 
     @field_validator("gpu_uuids")
     @classmethod
@@ -49,6 +83,17 @@ class ProcessingCoverageConfiguration(IntervalContract):
             self.trace.continuity, self.trace.formation
         ):
             raise ValueError("coverage timing differs from its source configuration")
+        if self.handoff is not None and (
+            self.trace.continuity.owner_accounting != "independent_users"
+            or (self.trace.agent_id, self.trace.node_id)
+            != (self.handoff.cutover.agent_id, self.handoff.cutover.node_id)
+            or self.trace.initial_after_seq != self.handoff.cutover.seq - 1
+            or not self.handoff.prefix_start_at
+            <= self.recording.recording_start_at
+            <= self.handoff.cutover.compute_observed_at
+            or self.handoff.ledger.node_id != self.trace.node_id
+        ):
+            raise ValueError("New accounting method must begin at the preserved source boundary")
         return self
 
     @property
@@ -115,6 +160,13 @@ class CoverageRecordingReference(IntervalContract):
     entry_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class SharedCoverageOwner(IntervalContract):
+    owner_id: UUID
+    run_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    identity_index: int = Field(ge=0, lt=128)
+    recording_index: int = Field(ge=0, lt=128)
+
+
 class ProcessingCoverageCell(IntervalContract):
     gpu_uuid: str
     start_at: AwareDatetime
@@ -127,6 +179,14 @@ class ProcessingCoverageCell(IntervalContract):
     identity_index: int | None = Field(default=None, ge=0, lt=128)
     recording_index: int | None = Field(default=None, ge=0, lt=128)
     owner_id: UUID | None = None
+    shared_owners: tuple[SharedCoverageOwner, ...] = Field(default=(), max_length=127)
+
+    @model_serializer(mode="wrap")
+    def original_encoding(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        value = cast(dict[str, Any], handler(self))
+        if not self.shared_owners:
+            value.pop("shared_owners", None)
+        return value
 
     @property
     def microseconds(self) -> int:
@@ -148,6 +208,9 @@ class ProcessingCoverageCell(IntervalContract):
                 and self.reason not in {"COMMITTED_CLOSED_RECORDING", "COMMITTED_STABLE_RECORDING"}
             )
             or (self.state == "observed_idle" and self.reason != "NO_COMPUTE_APPS_AT_ENDPOINTS")
+            or (self.shared_owners and self.state not in {"recorded", "unknown"})
+            or len({item.owner_id for item in self.shared_owners}) != len(self.shared_owners)
+            or self.owner_id in {item.owner_id for item in self.shared_owners}
         ):
             raise ValueError("coverage cell cannot claim stronger recording authority")
         return self
@@ -241,6 +304,20 @@ class ProcessingCoverageAnalysis(IntervalContract):
                     <= self.identities[cell.identity_index].run.last.compute_observed_at
                 ):
                     raise ValueError("recorded coverage lacks its committed identity or recording")
+            for owner in cell.shared_owners:
+                if (
+                    config.trace.continuity.owner_accounting != "independent_users"
+                    or owner.identity_index >= len(self.identities)
+                    or owner.recording_index >= len(self.recordings)
+                    or self.identities[owner.identity_index].run.id != owner.run_id
+                    or self.recordings[owner.recording_index].run_id != owner.run_id
+                    or self.identities[owner.identity_index].identity.user_id != owner.owner_id
+                    or not self.identities[owner.identity_index].run.first.compute_observed_at
+                    <= cell.start_at
+                    < cell.end_at
+                    <= self.identities[owner.identity_index].run.last.compute_observed_at
+                ):
+                    raise ValueError("shared user lacks independently committed residency evidence")
         if (
             any(value != request.end_at for value in position.values())
             or any(

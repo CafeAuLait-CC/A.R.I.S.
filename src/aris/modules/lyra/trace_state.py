@@ -3,9 +3,17 @@
 import hashlib
 import json
 from datetime import UTC
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
-from pydantic import AwareDatetime, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from aris.core.contracts import DomainError
 from aris.modules.lyra.usage_intervals import (
@@ -22,6 +30,14 @@ MAX_CHECKPOINT_BYTES = 8192
 class UsageContinuityRule(IntervalContract):
     basis: Literal["compute_process_residency"] = "compute_process_residency"
     max_gap_seconds: int = Field(ge=1, le=3600, strict=True)
+    owner_accounting: Literal["exclusive", "independent_users"] = "exclusive"
+
+    @model_serializer(mode="wrap")
+    def original_method(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        value = cast(dict[str, Any], handler(self))
+        if self.owner_accounting == "exclusive":
+            value.pop("owner_accounting", None)
+        return value
 
 
 def continuity_fingerprint(rule: UsageContinuityRule) -> str:
@@ -92,6 +108,15 @@ class UsageTraceStep(IntervalContract):
             raise ValueError("late source must remain marked for reconstruction")
         if (self.kind == "advanced") != (self.assessment is not None):
             raise ValueError("only an advancing source can contain a new assessment")
+        if (
+            self.assessment is not None
+            and self.assessment.state == "interval"
+            and (
+                self.assessment.independent_owners
+                != (self.checkpoint.rule.owner_accounting == "independent_users")
+            )
+        ):
+            raise ValueError("interval user accounting differs from its fixed method")
         if (
             self.kind in {"initialized", "advanced"}
             and self.incoming != self.checkpoint.last.reference
@@ -208,7 +233,12 @@ def advance_usage_trace(
         else:
             next_anchor = checkpoint.anchor
     else:
-        assessment = assess_usage_pair(anchor, current, max_gap_seconds=rule.max_gap_seconds)
+        assessment = assess_usage_pair(
+            anchor,
+            current,
+            max_gap_seconds=rule.max_gap_seconds,
+            independent_owners=rule.owner_accounting == "independent_users",
+        )
         if assessment.state == "same_observation":
             next_anchor = checkpoint.anchor
         elif assessment.reason in {"CLOCK_ROLLBACK", "OBSERVATION_CHANGED_AT_SAME_TIME"}:
