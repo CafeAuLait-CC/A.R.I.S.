@@ -234,6 +234,20 @@ def test_postgresql_confirmed_retry_wakes_sleeping_cleanup_without_periodic_read
             return RetentionStep(state="completed", stage="done")
 
     runner = WeeklyRetentionRunner(FixtureWorkflow(), max_steps=1)
+
+    def metadata_only_drain(stopping=lambda: False):
+        # This fixture exercises confirmed retry transport and the real persisted
+        # work cursor. Domain cleanup phases have their own full-chain fixtures.
+        runner.workflow.discover()
+        tick = work.run_once(runner.workflow)
+        return {
+            "state": "weekly_retention_processed",
+            "completed": int(tick.state == "completed"),
+            "progressed_steps": int(tick.state in {"ready", "completed"}),
+            "needs_attention": tick.state == "failed",
+        }, work.next_due_at()
+
+    runner.drain = metadata_only_drain
     runner.listener = DatabaseWorkListener(
         engine.url.render_as_string(hide_password=False),
         RETENTION_WAKE_CHANNEL,

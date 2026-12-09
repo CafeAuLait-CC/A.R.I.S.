@@ -173,6 +173,8 @@ class WeeklyRetentionRunner:
             result = self.work.run_once(self.workflow)
             if result.state == "idle":
                 break
+            if result.state == "completed":
+                self.workflow.coverage_days.dependencies_completed()
             progressed += result.state in {"ready", "completed"}
             completed += result.state == "completed"
             failed += result.state in {"failed", "lost_claim"}
@@ -315,6 +317,8 @@ class WeeklyRetentionRunner:
             current = closed.step()
             if current["state"] in {"idle", "disabled"}:
                 break
+            if current["state"] == "completed":
+                self.workflow.coverage_days.dependencies_completed()
             closed_diagnostic = current.get("diagnostic")
             if isinstance(closed_diagnostic, dict):
                 closed_diagnostics.append(closed_diagnostic)

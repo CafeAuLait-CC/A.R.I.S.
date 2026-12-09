@@ -200,6 +200,28 @@ def closed_day(request, monkeypatch):
     week = request.getfixturevalue("verified_week")
     schedules, definition, clock, closed = prepared_closed(week)
     assert closed.discover() == 1
+
+    def maintenance():
+        plan = TraceRetentionPlan(
+            plan_id=definition.id,
+            definition_fingerprint=definition.fingerprint,
+            source={
+                "agent_id": definition.configuration.trace.agent_id,
+                "node_id": definition.configuration.trace.node_id,
+            },
+            timezone=definition.calendar.timezone,
+            trace=definition.configuration.trace,
+        )
+        return CoverageDayMaintenance(
+            schedules.sessions,
+            (plan,),
+            CoverageDayLogExpiry(),
+            enabled=True,
+            clock=lambda: schedules.clock() + timedelta(days=7),
+        )
+
+    if getattr(request, "param", None) == "before_closed":
+        return maintenance(), schedules, definition, captured, week
     errors = []
 
     def failure(context):
@@ -215,24 +237,73 @@ def closed_day(request, monkeypatch):
     else:
         pytest.fail("Original closed source did not finish")
     event.remove(schedules.sessions.kw["bind"], "handle_error", failure)
-    plan = TraceRetentionPlan(
-        plan_id=definition.id,
-        definition_fingerprint=definition.fingerprint,
-        source={
-            "agent_id": definition.configuration.trace.agent_id,
-            "node_id": definition.configuration.trace.node_id,
-        },
-        timezone=definition.calendar.timezone,
-        trace=definition.configuration.trace,
-    )
-    owner = CoverageDayMaintenance(
+    return maintenance(), schedules, definition, captured, week
+
+
+@pytest.mark.parametrize("closed_day", ["before_closed"], indirect=True)
+def test_same_week_closed_completion_rediscovers_a_previously_finished_scan(
+    closed_day, settings, monkeypatch
+):
+    from aris.apps.ops.weekly_retention import WeeklyRetentionConfig, automatic_retention_runner
+
+    owner, schedules, definition, data, _ = closed_day
+    observed_at = owner.clock()
+    scans = []
+    candidates = owner.reader.candidates
+
+    def scanned(*args):
+        scans.append(1)
+        return candidates(*args)
+
+    monkeypatch.setattr(owner.reader, "candidates", scanned)
+    for _ in range(8):
+        assert owner.discover() == 0  # Genuine closed receipt does not exist yet.
+        if not owner.discovery_more:
+            break
+    assert owner.finished
+    with schedules.sessions() as db:
+        assert CoverageDayRetirementRepository(db).row(data["state"].plan.request.id) is None
+    runner = automatic_retention_runner(
+        WeeklyRetentionConfig(
+            enabled=True,
+            database_url=settings.database_url,
+            plans=(definition,),
+            day_details_enabled=True,
+            derivation_artifacts_enabled=True,
+            ledger_operation_artifacts_enabled=True,
+            ledger_entry_artifacts_enabled=True,
+            daily_aggregate_artifacts_enabled=True,
+            ledger_prefix_rows_enabled=True,
+            coverage_day_details_enabled=True,
+            max_steps_per_tick=1,
+        ),
         schedules.sessions,
-        (plan,),
-        CoverageDayLogExpiry(),
-        enabled=True,
-        clock=lambda: schedules.clock() + timedelta(days=7),
+        clock=schedules.clock,
     )
-    return owner, schedules, definition, captured, week
+    # Reuse the real saved-day owner and its unchanged retention-age clock.
+    runner.workflow.coverage_days = owner
+    for _ in range(16):
+        result, _ = runner.drain()
+        if result.get("discovered_coverage_days"):
+            break
+    else:
+        pytest.fail("Same-week completed closure never invalidated the prior finished scan")
+    assert result["discovered_coverage_days"] == 1
+    assert owner.clock() == observed_at
+    with schedules.sessions() as db:
+        row = CoverageDayRetirementRepository(db).row(data["state"].plan.request.id)
+        assert row is not None and row.state == "completed" and row.failures == 0
+    # Finish the bounded discovery pass, then idle/completed historical receipts
+    # must not trigger another scan on every drain or ordinary wake notification.
+    for _ in range(8):
+        if owner.finished:
+            break
+        owner.discover()
+    assert owner.finished
+    before = len(scans)
+    runner.notify()
+    result, _ = runner.drain()
+    assert len(scans) == before and result["discovered_coverage_days"] == 0
 
 
 def test_real_closed_day_full32_atomic_expiry_saved_reads_and_new_source(

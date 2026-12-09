@@ -93,6 +93,11 @@ class CoverageDayMaintenance:
             for p in self.plans
         )
 
+    def dependencies_completed(self) -> None:
+        """Revisit earlier skipped days after a committed upstream completion."""
+        if self.enabled:
+            self.after, self.finished, self.discovery_more = None, False, True
+
     def discover(self) -> int:
         if not self.enabled:
             return 0
