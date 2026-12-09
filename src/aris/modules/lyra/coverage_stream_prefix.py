@@ -11,6 +11,11 @@ from aris.core.commands.budgets import transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.coverage_day_retirement_repo import (
+    CoverageDayRetirementRepository,
+    expired_coverage_day,
+    lock_coverage_day_source,
+)
 from aris.modules.lyra.coverage_stream_models import CoverageStreamStepRow
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.coverage_stream_service import CoverageStreamService
@@ -38,6 +43,7 @@ class StreamSourcePrefixService:
         try:
             with self.sessions() as db:
                 transaction_budget(db, 100, 1000, self.streams.coverage.timeout_ms)
+                lock_coverage_day_source(db, self.streams._configuration().fingerprint, shared=True)
                 UsageTraceRepository(db).lock("source_prefix", str(request.id))
                 streams = CoverageStreamRepository(db)
                 state = streams.get(stream_id)
@@ -63,6 +69,8 @@ class StreamSourcePrefixService:
                             "CONFLICT", "Source prefix exceeds captured progress", 409
                         )
                     return existing
+                if CoverageDayRetirementRepository(db).seal(stream_id) is not None:
+                    raise expired_coverage_day()
                 previous = repo.get(request.previous.id) if request.previous else None
                 if request.previous is not None and (
                     previous is None

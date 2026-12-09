@@ -8,6 +8,7 @@ from typing import Literal
 from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -15,7 +16,7 @@ from aris.core.access.history_schemas import (
     HistoricalMappingCapture,
     HistoricalMappingStabilityQuery,
 )
-from aris.core.commands.budgets import owned_transaction_budget
+from aris.core.commands.budgets import owned_transaction_budget, transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
@@ -39,6 +40,7 @@ from aris.modules.lyra.coverage_stream_calendar import coverage_day_id, coverage
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.coverage_stream_schemas import CoverageStreamState, StreamFragmentReference
 from aris.modules.lyra.current_period_repo import CurrentPeriodCoverageRepository
+from aris.modules.lyra.day_provenance import DaySnapshotProvenance
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.lyra.ledger_segment_schemas import ledger_read_configuration
@@ -51,6 +53,7 @@ from aris.modules.lyra.trace_consumer_schemas import (
     trace_fingerprint,
 )
 from aris.modules.lyra.usage_intervals import IntervalContract
+from aris.modules.lyra.window_provenance import WindowSnapshotProvenance
 from aris.modules.lyra.window_schemas import (
     MICROSECOND,
     SampledUsageWindow,
@@ -147,6 +150,39 @@ def captured_windows(
 
 
 class ConsolidatedDayService:
+    def saved_day(
+        self, target: AdmitCoverageWindow
+    ) -> StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance | None:
+        """Read an original saved result/header without capture, source locks or new work."""
+        with self.sessions() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            transaction_budget(db, 100, 1000, 10000)
+            value = UsageWindowRepository(db).retained(completed_coverage_window_id(target.id))
+            if value is None:
+                return None
+            query = value.window.query if isinstance(value, StoredUsageWindow) else value.query
+            config = (
+                value.window.configuration
+                if isinstance(value, StoredUsageWindow)
+                else value.configuration
+            )
+            ref = (
+                value.consolidation
+                if isinstance(value, StoredUsageWindow)
+                else value.consolidated_source
+            )
+            if (
+                query != target.query
+                or config.fingerprint != target.expected_configuration_fingerprint
+                or ref is None
+                or ref.build_plan_id != target.id
+            ):
+                raise DomainError(
+                    "CONFLICT", "Saved consolidated day has different original input", 409
+                )
+            return value
+
     def __init__(self, windows: UsageWindowSnapshotService, *, refresh_limit: int = 4) -> None:
         if type(refresh_limit) is not int or not 1 <= refresh_limit <= 4:
             raise ValueError("Consolidation refresh limit requires one to four sources")
@@ -204,6 +240,16 @@ class ConsolidatedDayService:
         ):
             return None
         state = CoverageStreamRepository(db).get(coverage_day_id(config.fingerprint, query))
+        from aris.modules.lyra.coverage_day_retirement_repo import (
+            CoverageDayRetirementRepository,
+            expired_coverage_day,
+        )
+
+        if (
+            CoverageDayRetirementRepository(db).seal(coverage_day_id(config.fingerprint, query))
+            is not None
+        ):
+            raise expired_coverage_day()
         if (
             state is None
             or state.plan.configuration != config

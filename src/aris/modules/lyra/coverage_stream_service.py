@@ -12,6 +12,11 @@ from aris.core.commands.budgets import transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction, transaction_savepoint
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.coverage_day_retirement_repo import (
+    CoverageDayRetirementRepository,
+    expired_coverage_day,
+    lock_coverage_day_source,
+)
 from aris.modules.lyra.coverage_fragment_service import CoverageFragmentService
 from aris.modules.lyra.coverage_schemas import (
     ProcessingCoverageConfiguration,
@@ -82,7 +87,10 @@ class CoverageStreamService:
             with self.sessions() as db:
                 transaction_budget(db, 100, 1000, self.coverage.timeout_ms)
                 repo = CoverageStreamRepository(db)
+                lock_coverage_day_source(db, config.fingerprint, shared=True)
                 repo.lock(request.id)
+                if CoverageDayRetirementRepository(db).seal(request.id) is not None:
+                    raise expired_coverage_day()
                 prior = repo.get(request.id)
                 if prior is not None:
                     if prior.plan.request != request or prior.plan.configuration != config:
@@ -157,7 +165,10 @@ class CoverageStreamService:
                 transaction_budget(db, 100, 1000, self.coverage.timeout_ms)
                 with transaction_savepoint(db), db.no_autoflush:
                     repo = CoverageStreamRepository(db)
+                    lock_coverage_day_source(db, config.fingerprint, shared=True)
                     repo.lock(request.stream_id)
+                    if CoverageDayRetirementRepository(db).seal(request.stream_id) is not None:
+                        raise expired_coverage_day()
                     state = repo.get(request.stream_id)
                     if state is None:
                         raise DomainError("NOT_FOUND", "Coverage stream not found", 404)

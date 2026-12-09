@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.coverage_day_retirement_models import CoverageDayRetirementRow
 from aris.modules.lyra.coverage_stream_models import CoverageStreamRow, CoverageStreamStepRow
 from aris.modules.lyra.derivation_repo import UsageDerivationRepository
 from aris.modules.lyra.derivation_retirement_models import DerivationRetirementRow
@@ -64,6 +65,9 @@ class RetentionRepository:
                 .outerjoin(steps, steps.id == plans.last_step_id)
                 .where(
                     plans.node_id == node_id,
+                    ~select(CoverageDayRetirementRow.stream_id)
+                    .where(CoverageDayRetirementRow.stream_id == plans.id)
+                    .exists(),
                     or_(
                         plans.revision == 0,
                         steps.id.is_(None),

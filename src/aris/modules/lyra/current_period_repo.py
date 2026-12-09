@@ -8,6 +8,10 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.coverage_day_retirement_repo import (
+    CoverageDayRetirementRepository,
+    expired_coverage_day,
+)
 from aris.modules.lyra.coverage_fragment import CoverageFragmentSource, StoredCoverageFragment
 from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
 from aris.modules.lyra.coverage_stream_models import CoverageStreamStepRow
@@ -81,6 +85,8 @@ class CurrentPeriodCoverageRepository:
         return value
 
     def fragments(self, state: CoverageStreamState) -> tuple[StoredCoverageFragment, ...]:
+        if CoverageDayRetirementRepository(self.db).seal(state.plan.request.id) is not None:
+            raise expired_coverage_day()
         step, capture = CoverageStreamStepRow.__table__, CoverageFragmentRow.__table__
         if self.db.get_bind().dialect.name == "postgresql":
             # Read only each selected step's primary-key reference. A plain

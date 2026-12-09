@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from aris.apps.composition.closed_layout_log_retention import ClosedLayoutLogRetention
 from aris.apps.composition.closed_ledger_retention import authoritative_closed_days
+from aris.apps.composition.coverage_day_retention import CoverageDayLogExpiry
 from aris.apps.composition.coverage_log_retention import CoverageLogRetention
 from aris.apps.composition.daily_coverage import verify_daily_coverage
 from aris.apps.composition.day_detail_retention import retire_verified_day_detail
@@ -25,6 +26,7 @@ from aris.modules.lyra.acceptance_retirement_service import AcceptanceArtifactMa
 from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext, SealCompletedBuild
 from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
 from aris.modules.lyra.closed_ledger_service import ClosedLedgerMaintenance
+from aris.modules.lyra.coverage_day_retirement_service import CoverageDayMaintenance
 from aris.modules.lyra.daily_aggregate_service import DailyAggregateArtifactMaintenance
 from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, DayDetailTarget
 from aris.modules.lyra.day_detail_service import DayDetailMaintenance
@@ -77,6 +79,7 @@ class WeeklyRetentionWorkflow:
         pipeline_batch_rows_enabled: bool = False,
         prepared_progress_logs_enabled: bool = False,
         coverage_progress_logs_enabled: bool = False,
+        coverage_day_details_enabled: bool = False,
         derivation_progress_logs_enabled: bool = False,
         enqueued_progress_logs_enabled: bool = False,
         closed_layout_logs_enabled: bool = False,
@@ -231,6 +234,19 @@ class WeeklyRetentionWorkflow:
             work.sessions,
             tuple(self.trace_artifacts.plans.values()),
             enabled=coverage_progress_logs_enabled,
+            clock=schedules.clock,
+        )
+        if coverage_day_details_enabled and not (
+            day_details_enabled and ledger_prefix_rows_enabled
+        ):
+            raise ValueError(
+                "Coverage day retirement requires saved-day and closed-prefix successors"
+            )
+        self.coverage_days = CoverageDayMaintenance(
+            work.sessions,
+            tuple(self.trace_artifacts.plans.values()),
+            CoverageDayLogExpiry(),
+            enabled=coverage_day_details_enabled,
             clock=schedules.clock,
         )
         self.pipeline_batches = PipelineBatchRowMaintenance(

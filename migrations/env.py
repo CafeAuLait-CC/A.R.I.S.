@@ -18,6 +18,7 @@ from aris.modules.lyra import (
     acceptance_retirement_models,  # noqa: F401
     build_lifecycle_models,  # noqa: F401
     closed_ledger_models,  # noqa: F401
+    coverage_day_retirement_models,  # noqa: F401
     coverage_fragment_models,  # noqa: F401
     coverage_stream_models,  # noqa: F401
     daily_aggregate_models,  # noqa: F401

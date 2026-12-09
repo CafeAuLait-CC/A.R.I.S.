@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.coverage_fragment import StoredCoverageFragment
 from aris.modules.lyra.coverage_fragment_repo import CoverageFragmentRepository
 from aris.modules.lyra.coverage_stream_models import CoverageStreamRow, CoverageStreamStepRow
 from aris.modules.lyra.coverage_stream_schemas import (
@@ -151,6 +152,21 @@ class CoverageStreamRepository:
                     raise ValueError("empty stream points to a step")
                 position = initial_stream_position(plan)
             else:
+                from aris.modules.lyra.coverage_day_retirement_repo import (
+                    CoverageDayRetirementRepository,
+                )
+
+                sealed = CoverageDayRetirementRepository(self.session).seal(id)
+                if sealed is not None:
+                    position = sealed.state.position
+                    if (
+                        sealed.state.plan != plan
+                        or position.revision != row["revision"]
+                        or position.last_step is None
+                        or str(position.last_step.id) != row["last_step_id"]
+                    ):
+                        raise ValueError("sealed stream head differs")
+                    return sealed.state
                 step = self.step(UUID(row["last_step_id"]))
                 if (
                     step is None
@@ -162,6 +178,63 @@ class CoverageStreamRepository:
             return CoverageStreamState(plan=plan, position=position)
         except (ValueError, TypeError, KeyError, RecursionError):
             raise inconsistent_stream() from None
+
+    def page(
+        self, id: UUID, after: int
+    ) -> tuple[tuple[StoredCoverageStreamStep, ...], dict[UUID, StoredCoverageFragment]]:
+        table = CoverageStreamStepRow.__table__
+        rows = tuple(
+            self.session.execute(
+                select(*table.c)
+                .where(table.c.stream_id == str(id), table.c.revision > after)
+                .order_by(table.c.revision)
+                .limit(32)
+            ).mappings()
+        )
+        if sum(len(r["canonical_step"].encode()) for r in rows) > 8 * 1024 * 1024:
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Coverage journal page is bounded", 503)
+        ids = tuple(UUID(r["fragment_id"]) for r in rows if r["fragment_id"] is not None)
+        fragments = CoverageFragmentRepository(self.session).get_many(ids) if ids else {}
+        result = []
+        try:
+            for row in rows:
+                raw = row["canonical_step"]
+                step = StoredCoverageStreamStep.model_validate_json(raw)
+                if canonical_trace(step) != raw or (
+                    str(step.request.id),
+                    str(step.request.stream_id),
+                    str(step.event_id),
+                    step.before.revision + 1,
+                    str(step.fragment.id) if step.fragment else None,
+                    step.created_at,
+                    step.fingerprint,
+                ) != (
+                    row["id"],
+                    row["stream_id"],
+                    row["event_id"],
+                    row["revision"],
+                    row["fragment_id"],
+                    utc(row["created_at"]),
+                    row["fingerprint"],
+                ):
+                    raise ValueError("Journal page metadata differs")
+                if step.fragment is not None and (
+                    step.fragment.id not in fragments
+                    or StreamFragmentReference.of(fragments[step.fragment.id]) != step.fragment
+                ):
+                    raise ValueError("Journal page fragment differs")
+                result.append(step)
+        except (ValueError, TypeError, KeyError):
+            raise inconsistent_stream() from None
+        if (
+            sum(len(canonical_trace(v).encode()) for v in result)
+            + sum(len(canonical_trace(v).encode()) for v in fragments.values())
+            > 8 * 1024 * 1024
+        ):
+            raise DomainError(
+                "USAGE_SOURCE_TOO_LARGE", "Coverage journal page exceeds its byte budget", 503
+            )
+        return tuple(result), fragments
 
     def step(self, id: UUID) -> StoredCoverageStreamStep | None:
         table = CoverageStreamStepRow.__table__

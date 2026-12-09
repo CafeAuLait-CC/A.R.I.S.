@@ -1,0 +1,465 @@
+"""Actual producers, original closed-week authority and atomic leaf/Core retirement."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from threading import Event, get_ident
+from time import monotonic, sleep
+from uuid import UUID, uuid4
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import event, func, insert, select, text
+from sqlalchemy.exc import DBAPIError
+
+from aris.apps.composition.coverage_day_retention import FRAGMENT, CoverageDayLogExpiry
+from aris.core.contracts import DomainError
+from aris.core.relay.schemas import EventSelector
+from aris.modules.lyra.consolidated_day_service import ConsolidatedDayService
+from aris.modules.lyra.coverage_day_retirement_models import CoverageDayRetirementRow
+from aris.modules.lyra.coverage_day_retirement_repo import (
+    CoverageDayRetirementRepository,
+    lock_coverage_day_source,
+)
+from aris.modules.lyra.coverage_day_retirement_service import CoverageDayMaintenance
+from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
+from aris.modules.lyra.coverage_fragment_service import CoverageFragmentService
+from aris.modules.lyra.coverage_stream_calendar import coverage_day_id
+from aris.modules.lyra.coverage_stream_models import CoverageStreamStepRow
+from aris.modules.lyra.coverage_stream_prefix import StreamSourcePrefixService
+from aris.modules.lyra.coverage_stream_schemas import CreateCoverageStream
+from aris.modules.lyra.coverage_stream_service import CoverageStreamService
+from aris.modules.lyra.daily_rollup_models import DailyUsageRollupRow
+from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
+from aris.modules.lyra.retention_repo import RetentionRepository
+from aris.modules.lyra.source_prefix_schemas import AdvanceSourcePrefix
+from aris.modules.lyra.trace_attestation_schemas import TraceAttestationRequest
+from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeRequest
+from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
+from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
+from aris.modules.vega import service as vega_service
+from tests import test_verified_week_retirement as week_fixture
+from tests.test_closed_ledger_prefix import (
+    admin_state,
+    derivations,
+    fixed_source_cutoffs,
+    history_state,
+    ledger,
+    on_time_weekly_recording,
+    partition_recording,
+    prepared_closed,
+    source_weekly_recording,
+    verified_week,
+)
+from tests.test_coverage_streams import incoming
+from tests.test_resource_telemetry import put, resource_batch
+from tests.test_trace_consumer import CONTEXT
+from tests.test_weekly_coverage_schedule import finite
+
+__all__ = [
+    "admin_state",
+    "derivations",
+    "fixed_source_cutoffs",
+    "history_state",
+    "ledger",
+    "on_time_weekly_recording",
+    "partition_recording",
+    "source_weekly_recording",
+    "verified_week",
+]
+
+
+@pytest.fixture
+def closed_day(request, monkeypatch):
+    old_tick = week_fixture.run_tick
+    captured = {}
+
+    def with_stream(config, schedules, **kwargs):
+        if not captured:
+            definition = config.plans[0]
+            day = daily_coverage_targets(definition, definition.calendar.first_week)[0]
+            graph = finite(schedules, definition, definition.calendar.first_week)
+            coverage = graph.service.coverage
+            streams = CoverageStreamService(CoverageFragmentService(coverage))
+            state = streams.create(
+                CONTEXT,
+                CreateCoverageStream(
+                    id=coverage_day_id(definition.configuration.fingerprint, day.query),
+                    query=day.query,
+                    expected_configuration_fingerprint=definition.configuration.fingerprint,
+                ),
+            )
+            records, proofs = coverage.attestations.verifier, coverage.attestations
+            base = records.position().revision
+            assert base < 32
+            source_client = request.getfixturevalue("client")
+
+            class ReceivedClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    at = schedules.clock()
+                    return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+            for revision in range(1, 33):
+                if revision > base:
+                    seq = records.position().after_seq + 1
+                    origin = state.position.max_observed_at or day.query.start_at
+                    at = origin + (day.query.end_at - origin) / (33 - revision)
+                    payload = resource_batch(seq=seq, observed_at=at)
+                    payload["resources"]["compute"].update(reported_processes=0, gpus=[])
+                    payload["sent_at"] = schedules.clock().isoformat()
+                    with monkeypatch.context() as patch:
+                        patch.setattr(vega_service, "datetime", ReceivedClock)
+                        response = put(source_client, payload)
+                    assert response.status_code == 200, response.json()
+                    receipt = records.consume(
+                        CONTEXT,
+                        UsageTraceConsumeRequest(
+                            id=uuid4(),
+                            expected_configuration_fingerprint=records.configuration.fingerprint,
+                            expected_revision=records.position().revision,
+                            through_seq=seq,
+                            limit=1,
+                        ),
+                    )
+                    record = records.exact(receipt.id)
+                    proofs.record(
+                        CONTEXT,
+                        TraceAttestationRequest(
+                            id=uuid4(),
+                            record_id=record.request.id,
+                            expected_record_fingerprint=record.fingerprint,
+                            source_cutoff=schedules.clock(),
+                        ),
+                    )
+                advance = streams.advance(CONTEXT, incoming(state))
+                assert advance.status == "advanced"
+                state = advance.state
+            assert (
+                state.position.covered_until == day.query.end_at
+                and state.position.revision == 32
+                and not state.position.requires_rebuild
+            )
+            prefix = StreamSourcePrefixService(streams)
+            previous = None
+            for _ in range(4):
+                checkpoint = prefix.advance(
+                    CONTEXT,
+                    state.plan.request.id,
+                    AdvanceSourcePrefix(
+                        id=uuid4(),
+                        expected_configuration_fingerprint=records.configuration.fingerprint,
+                        previous=previous,
+                        limit=8,
+                    ),
+                )
+                previous = checkpoint.reference()
+            assert previous.through_revision == state.position.source.revision
+            from aris.modules.lyra.coverage_build_schemas import AdmitCoverageWindow
+
+            direct = ConsolidatedDayService(graph.service.windows).capture(
+                CONTEXT,
+                AdmitCoverageWindow(
+                    id=day.plan_id,
+                    query=day.query,
+                    expected_configuration_fingerprint=definition.configuration.fingerprint,
+                ),
+            )
+            assert direct.receipt is not None, direct
+            from aris.apps.composition.daily_coverage import daily_coverage_step
+
+            for _ in range(8):
+                saved = daily_coverage_step(
+                    schedules.sessions,
+                    definition,
+                    definition.calendar.first_week,
+                    clock=schedules.clock,
+                    status_only=False,
+                    prefix_proofs_per_tick=8,
+                    transaction_timeout_ms=30000,
+                )
+                from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
+
+                with schedules.sessions() as db:
+                    original = UsageWindowRepository(db).get(day.snapshot_id)
+                if original is not None:
+                    assert original.consolidation is not None, saved
+                    break
+            else:
+                pytest.fail("Original consolidated day did not save: " + str(saved))
+            captured.update(
+                streams=streams,
+                state=state,
+                day=day,
+                consolidated=ConsolidatedDayService(graph.service.windows),
+            )
+        return old_tick(config, schedules, **kwargs)
+
+    monkeypatch.setattr(week_fixture, "run_tick", with_stream)
+    week = request.getfixturevalue("verified_week")
+    schedules, definition, clock, closed = prepared_closed(week)
+    assert closed.discover() == 1
+    errors = []
+
+    def failure(context):
+        errors.append((context.statement, str(context.original_exception)))
+
+    event.listen(schedules.sessions.kw["bind"], "handle_error", failure)
+    for _ in range(16):
+        outcome = closed.step()
+        assert outcome["state"] in {"ready", "completed"}, (outcome, errors)
+
+        if outcome["state"] == "completed":
+            break
+    else:
+        pytest.fail("Original closed source did not finish")
+    event.remove(schedules.sessions.kw["bind"], "handle_error", failure)
+    plan = TraceRetentionPlan(
+        plan_id=definition.id,
+        definition_fingerprint=definition.fingerprint,
+        source={
+            "agent_id": definition.configuration.trace.agent_id,
+            "node_id": definition.configuration.trace.node_id,
+        },
+        timezone=definition.calendar.timezone,
+        trace=definition.configuration.trace,
+    )
+    owner = CoverageDayMaintenance(
+        schedules.sessions,
+        (plan,),
+        CoverageDayLogExpiry(),
+        enabled=True,
+        clock=lambda: schedules.clock() + timedelta(days=7),
+    )
+    return owner, schedules, definition, captured, week
+
+
+def test_real_closed_day_full32_atomic_expiry_saved_reads_and_new_source(
+    closed_day, record_property, monkeypatch
+):
+    owner, schedules, definition, data, week = closed_day
+    streams, state = data["streams"], data["state"]
+    with schedules.sessions() as db:
+        before = {
+            m.__tablename__: int(db.scalar(select(func.count()).select_from(m)))
+            for m in (CoverageStreamStepRow, CoverageFragmentRow)
+        }
+        saved_ids = tuple(UUID(id) for id in db.scalars(select(DailyUsageRollupRow.snapshot_id)))
+        saved_before = DailyUsageRollupRepository(db).get("node-a", saved_ids)
+    discovered = 0
+    for _ in range(8):
+        discovered += owner.discover()
+        if not owner.discovery_more:
+            break
+    assert discovered == 1
+    assert owner.discover() == 0
+    # BEFORE INSERT must reject a mixed source even when the declared position FP is unchanged.
+    with schedules.sessions() as db:
+        table = CoverageDayRetirementRow.__table__
+        raw = dict(
+            db.execute(select(*table.c).where(table.c.stream_id == str(state.plan.request.id)))
+            .mappings()
+            .one()
+        )
+    with pytest.raises(DBAPIError) as duplicate:
+        with schedules.sessions.begin() as db:
+            lock_coverage_day_source(db, state.plan.configuration.fingerprint, shared=False)
+            db.execute(insert(table).values(**raw))
+    assert getattr(duplicate.value.orig, "sqlstate", None) == "23505" or "UNIQUE constraint" in str(
+        duplicate.value.orig
+    )
+    mixed = json.loads(raw["canonical_seal"])
+    wrong = str(uuid4())
+    mixed["state"]["position"]["source"]["id"] = wrong
+    mixed["source_prefix"]["attestation_id"] = wrong
+    raw["canonical_seal"] = json.dumps(mixed, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(DBAPIError) as invalid:
+        with schedules.sessions.begin() as db:
+            lock_coverage_day_source(db, state.plan.configuration.fingerprint, shared=False)
+            db.execute(insert(table).values(**raw))
+    assert (
+        "coverage day retirement scope differs" in str(invalid.value.orig)
+        and getattr(invalid.value.orig, "sqlstate", "23000") == "23000"
+    )
+    with schedules.sessions() as db:
+        seal = CoverageDayRetirementRepository(db).seal(state.plan.request.id)
+        assert seal and seal.state == state
+        # A real unknown FK proves deletion and both Core phases roll back together.
+        target = db.scalar(
+            select(CoverageFragmentRow.id)
+            .join(
+                CoverageStreamStepRow, CoverageStreamStepRow.fragment_id == CoverageFragmentRow.id
+            )
+            .where(CoverageStreamStepRow.stream_id == str(state.plan.request.id))
+        )
+        original = streams.fragments.exact(UUID(target))
+        core_target = str(original.event_id)
+        db.execute(
+            text(
+                "CREATE TABLE fixture_day_ref(id varchar(36) PRIMARY KEY "
+                "REFERENCES usage_coverage_fragments(id))"
+            )
+        )
+        db.execute(text("INSERT INTO fixture_day_ref(id) VALUES(:id)"), {"id": target})
+        db.commit()
+    failed = owner.run_once()
+    assert failed["retired"] == 0 and failed["state"] == "blocked", failed
+    with schedules.sessions.begin() as db:
+        assert CoverageDayRetirementRepository(db).remaining(state.plan.request.id) == 32
+        db.execute(text("DROP TABLE fixture_day_ref"))
+        db.execute(
+            text(
+                "CREATE TABLE fixture_core_day_ref(id varchar(36) PRIMARY KEY "
+                "REFERENCES domain_events(event_id))"
+            )
+        )
+        db.execute(text("INSERT INTO fixture_core_day_ref(id) VALUES(:id)"), {"id": core_target})
+    # The genuine failure's finite deadline is respected, not reset or erased.
+    retry_at = owner.clock() + timedelta(minutes=3)
+    owner.clock = lambda: retry_at
+    second = owner.run_once()
+    assert second["retired"] == 0 and second["state"] == "blocked", second
+    with schedules.sessions.begin() as db:
+        assert CoverageDayRetirementRepository(db).remaining(state.plan.request.id) == 32
+        db.execute(text("DROP TABLE fixture_core_day_ref"))
+    retry_at += timedelta(minutes=3)
+    # Registered consumers pin the whole page without consuming the genuine failure budget.
+    expiry = owner.expire_logs
+    old_subscribers = expiry.fragments.subscribers
+    expiry.fragments.subscribers = lambda: (EventSelector(event_type=FRAGMENT, event_version=1),)
+    pinned = owner.run_once()
+    assert pinned["state"] == "blocked" and pinned["reason"] == "RETAINED_SOURCE_DEPENDENCY"
+    expiry.fragments.subscribers = old_subscribers
+    with schedules.sessions() as db:
+        pending = CoverageDayRetirementRepository(db).row(state.plan.request.id)
+        assert pending.after_revision == 0 and pending.failures == 2
+        due = pending.available_at
+    from aris.core.time import utc
+
+    retry_at = utc(due)
+    engine = schedules.sessions.kw["bind"]
+    sql = []
+    primary_thread = get_ident()
+    held = Event()
+
+    def latency(conn, cursor, statement, *args):
+        if get_ident() == primary_thread:
+            sql.append(statement)
+        if engine.dialect.name == "postgresql" and get_ident() == primary_thread:
+            sleep(0.1)
+
+    def gate_held(conn, cursor, statement, *args):
+        if get_ident() == primary_thread and statement.startswith("SELECT pg_advisory_xact_lock("):
+            held.set()
+
+    peer = CoverageDayMaintenance(
+        schedules.sessions, owner.plans, CoverageDayLogExpiry(), enabled=True, clock=owner.clock
+    )
+
+    def other_owner():
+        assert held.wait(5)
+        return peer.run_once()
+
+    event.listen(engine, "before_cursor_execute", latency)
+    event.listen(engine, "after_cursor_execute", gate_held)
+    began = monotonic()
+    try:
+        if engine.dialect.name == "postgresql":
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                other = pool.submit(other_owner)
+                result = owner.run_once()
+                peer_result = other.result(timeout=5)
+            assert (
+                peer_result["state"] == "blocked"
+                and peer_result["reason"] == "WAITING_COVERAGE_DAY_OWNER"
+            ), peer_result
+        else:
+            result = owner.run_once()
+    finally:
+        elapsed = monotonic() - began
+        event.remove(engine, "before_cursor_execute", latency)
+        event.remove(engine, "after_cursor_execute", gate_held)
+    assert result["state"] == "completed" and result["retired"] >= 32, result
+    record_property("coverage_day_full32_sql", len(sql))
+    record_property("coverage_day_full32_seconds", elapsed)
+    if engine.dialect.name == "postgresql":
+        assert elapsed < 10
+    with schedules.sessions() as db:
+        row = CoverageDayRetirementRepository(db).row(state.plan.request.id)
+        assert (
+            row.state == "completed"
+            and row.failures == 2
+            and row.canonical_batch is None
+            and row.transient_guard is None
+        )
+        assert CoverageDayRetirementRepository(db).remaining(state.plan.request.id) == 0
+        assert DailyUsageRollupRepository(db).get("node-a", saved_ids) == saved_before
+        assert state.plan.request.id not in RetentionRepository(db).pending_coverage_stream_ids(
+            "node-a", 65
+        )
+        assert (
+            int(db.scalar(select(func.count()).select_from(CoverageStreamStepRow)))
+            == before["usage_coverage_stream_steps"] - 32
+        )
+        assert (
+            int(db.scalar(select(func.count()).select_from(CoverageFragmentRow)))
+            == before["usage_coverage_fragments"] - row.retired_fragments
+        )
+    assert streams.exact(state.plan.request.id) == state
+    for call in (
+        lambda: streams.create(CONTEXT, state.plan.request),
+        lambda: streams.advance(CONTEXT, incoming(state)),
+    ):
+        with pytest.raises(DomainError) as error:
+            call()
+        assert error.value.status == 410
+    with pytest.raises(DomainError) as error:
+        streams.fragments.exact(UUID(target))
+    assert error.value.status == 404
+    for request in (original.request, original.request.model_copy(update={"id": uuid4()})):
+        with pytest.raises(DomainError) as error:
+            streams.fragments.record(CONTEXT, request)
+        assert error.value.status == 410
+    from aris.modules.lyra.coverage_build_schemas import AdmitCoverageWindow
+
+    target_day = AdmitCoverageWindow(
+        id=data["day"].plan_id,
+        query=data["day"].query,
+        expected_configuration_fingerprint=state.plan.configuration.fingerprint,
+    )
+
+    def read_only(conn, cursor, statement, *args):
+        assert not statement.startswith(("INSERT", "UPDATE", "DELETE"))
+        assert "agent_messages" not in statement and "pg_advisory" not in statement
+
+    event.listen(engine, "before_cursor_execute", read_only)
+    try:
+        saved = data["consolidated"].saved_day(target_day)
+        assert saved.consolidated_source.position_fingerprint == state.position.fingerprint
+    finally:
+        event.remove(engine, "before_cursor_execute", read_only)
+    assert owner.run_once()["state"] == "idle"
+    disabled = CoverageDayMaintenance(schedules.sessions, owner.plans, CoverageDayLogExpiry())
+    assert (
+        disabled.discover() == 0
+        and disabled.next_due_at() is None
+        and disabled.run_once()["state"] == "idle"
+    )
+    from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+    from tests.test_ledger_operation_retirement import append_future_sampling
+
+    with schedules.sessions() as db:
+        old_head = UsageLedgerRepository(db).head("node-a")
+    head = append_future_sampling(schedules, definition, week[5], week[4], week[6], monkeypatch)
+    assert head.revision > old_head.revision
+
+
+def test_coverage_day_empty_migration_roundtrip_and_metadata(database_url, monkeypatch):
+    monkeypatch.setenv("ARIS_DATABASE_URL", database_url)
+    config = Config("alembic.ini")
+    command.upgrade(config, "head")
+    command.check(config)
+    command.downgrade(config, "0094")
+    command.upgrade(config, "head")
+    command.check(config)

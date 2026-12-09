@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -8,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from aris.core.time import natural_week_start_utc
 
-SCHEMA_REVISION = "0094"
+SCHEMA_REVISION = "0095"
 
 
 class Base(DeclarativeBase):
@@ -28,6 +29,14 @@ def build_engine(url: str, *, pool_size: int = 1) -> Engine:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.create_function(
                 "aris_week_start", 3, natural_week_start_utc, deterministic=True
+            )
+            connection.create_function(
+                "aris_sha256",
+                1,
+                lambda value: (
+                    hashlib.sha256(value.encode()).hexdigest() if value is not None else None
+                ),
+                deterministic=True,
             )
 
         return engine

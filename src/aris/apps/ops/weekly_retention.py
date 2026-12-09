@@ -82,6 +82,9 @@ class WeeklyRetentionConfig(AccessContract):
     coverage_progress_logs_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
+    coverage_day_details_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
 
     prepared_progress_logs_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
@@ -629,6 +632,33 @@ class WeeklyRetentionRunner:
             else {}
         )
         legacy_windows = self.workflow.legacy_window_details
+        coverage_days = self.workflow.coverage_days
+        coverage_day_discovered = coverage_days.discover()
+        more |= coverage_days.discovery_more
+        coverage_day_rows = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            day_current = coverage_days.run_once()
+            if day_current["state"] == "idle":
+                break
+            day_value = day_current.get("retired", 0)
+            coverage_day_rows += day_value if type(day_value) is int else 0
+            if day_current["state"] in {"blocked", "failed", "lost_work"}:
+                day_reason = day_current.get("reason")
+                if isinstance(day_reason, str):
+                    waiting.add(day_reason)
+                break
+        else:
+            more = True
+        if coverage_days.enabled:
+            coverage_stats.update(
+                {
+                    "retired_coverage_day_rows": coverage_day_rows,
+                    "discovered_coverage_days": coverage_day_discovered,
+                    "failed_coverage_days": coverage_days.failed_count(),
+                }
+            )
         legacy_window_discovered = legacy_windows.discover()
         legacy_window_retired = legacy_window_removed = legacy_window_failed = 0
         for _ in range(self.max_steps):
@@ -663,6 +693,7 @@ class WeeklyRetentionRunner:
                 closed_layout_logs.next_due_at(),
                 prepared_logs.next_due_at(),
                 coverage_logs.next_due_at(),
+                coverage_days.next_due_at(),
                 acceptances.next_due_at(),
                 traces.next_due_at(),
                 segments.next_due_at(),
@@ -877,6 +908,7 @@ def automatic_retention_runner(
         pipeline_batch_rows_enabled=config.pipeline_batch_rows_enabled,
         prepared_progress_logs_enabled=config.prepared_progress_logs_enabled,
         coverage_progress_logs_enabled=config.coverage_progress_logs_enabled,
+        coverage_day_details_enabled=config.coverage_day_details_enabled,
         derivation_progress_logs_enabled=config.derivation_progress_logs_enabled,
         enqueued_progress_logs_enabled=config.enqueued_progress_logs_enabled,
         closed_layout_logs_enabled=config.closed_layout_logs_enabled,
@@ -1030,6 +1062,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.closed_layout_logs.next_due_at(),
                     runner.workflow.prepared_logs.next_due_at(),
                     runner.workflow.coverage_logs.next_due_at(),
+                    runner.workflow.coverage_days.next_due_at(),
                     runner.workflow.acceptance_artifacts.next_due_at(),
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),

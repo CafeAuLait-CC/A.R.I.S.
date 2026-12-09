@@ -12,6 +12,10 @@ from aris.core.commands.budgets import transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction, transaction_savepoint
 from aris.core.events import DomainEvent, OutboxEntry
+from aris.modules.lyra.coverage_day_retirement_repo import (
+    CoverageDayRetirementRepository,
+    lock_coverage_day_source,
+)
 from aris.modules.lyra.coverage_fragment import (
     CoverageFragmentReceipt,
     StoredCoverageFragment,
@@ -71,6 +75,10 @@ class CoverageFragmentService:
             raise DomainError(
                 "ACTION_NOT_CONFIGURED", "Indexed coverage fragments are not configured", 503
             )
+        lock_coverage_day_source(db, configured.fingerprint, shared=True)
+        CoverageDayRetirementRepository(db).refuse_capture(
+            configured.fingerprint, configured.trace.node_id, request.start_at, request.end_at
+        )
         config = ProcessingCoverageConfiguration.model_validate(configured.model_dump(mode="json"))
         request = ProcessingCoverageRequest.model_validate(request.model_dump(mode="json"))
         context = UsageTraceConsumeContext.model_validate(context.model_dump(mode="json"))
