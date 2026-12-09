@@ -3,9 +3,11 @@
 from datetime import datetime
 
 from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
+from aris.core.events import DomainEvent
 from aris.core.time import utc
 from aris.modules.lyra.models import StableDispatchStateRow, StableWindowPlanRow
 from aris.modules.lyra.recording_job_schemas import RecordingWorkSelection
@@ -42,15 +44,26 @@ class StableDispatchRepository:
         )
 
     def get(self, key: str) -> StableDispatchState | None:
-        row = (
+        return self.get_many((key,)).get(key)
+
+    def get_many(self, keys: tuple[str, ...]) -> dict[str, StableDispatchState]:
+        if len(keys) > 64 or len(set(keys)) != len(keys):
+            raise ValueError("Stable attempt reads require up to 64 distinct keys")
+        if not keys:
+            return {}
+        rows = (
             self.session.execute(
-                select(*StableDispatchStateRow.__table__.c).where(StableDispatchStateRow.key == key)
+                select(*StableDispatchStateRow.__table__.c).where(
+                    StableDispatchStateRow.key.in_(keys)
+                )
             )
             .mappings()
-            .one_or_none()
+            .all()
         )
-        if row is None:
-            return None
+        return {row["key"]: self._decode(row) for row in rows}
+
+    @staticmethod
+    def _decode(row: RowMapping) -> StableDispatchState:
         try:
             return StableDispatchState.model_validate(
                 {
@@ -65,6 +78,20 @@ class StableDispatchRepository:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Stable dispatch state is inconsistent", 503
             ) from None
+
+    def events(self, attempts: tuple[StableDispatchState, ...]) -> dict[str, DomainEvent]:
+        if len(attempts) > 64:
+            raise ValueError("Stable attempt events require a bounded batch")
+        if not attempts:
+            return {}
+        return {
+            event.event_id: event
+            for event in self.session.scalars(
+                select(DomainEvent).where(
+                    DomainEvent.event_id.in_(tuple(str(value.event_id) for value in attempts))
+                )
+            )
+        }
 
     def put(self, value: StableDispatchState, prior: StableDispatchState | None) -> None:
         fields = {**value.model_dump(), "event_id": str(value.event_id)}

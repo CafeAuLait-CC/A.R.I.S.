@@ -20,9 +20,11 @@ from aris.modules.lyra.retention_service import MAX_REVIEWED_BUILDS, _earliest_r
 from aris.modules.lyra.run_recording_schemas import ClosedRunRecordingRequest
 from aris.modules.lyra.sampling_history_repo import SamplingHistoryRepository
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
+from aris.modules.lyra.stable_dispatch_repo import StableDispatchRepository
 from aris.modules.lyra.stable_window_acceptance_repo import StableWindowAcceptanceRepository
 from aris.modules.lyra.stable_window_plan_repo import StableWindowPlanRepository
 from aris.modules.lyra.stable_window_recording_schemas import StableWindowJobRequest
+from aris.modules.lyra.terminal_layouts import terminal_insufficient_layout
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
@@ -128,10 +130,18 @@ def recording_source_requirements_in_transaction(
         run(progress.plan.parent_run)
     check_deadline()
     stable_plans = StableWindowPlanRepository(db).get_many(stable)
+    dispatch = StableDispatchRepository(db)
+    attempts = dispatch.get_many(stable)
+    attempt_events = dispatch.events(tuple(attempts.values()))
     for key in stable:
         plan = stable_plans.get(key)
         if plan is None:
             raise DomainError("CONFLICT", "Pending stable plan disappeared", 409)
+        attempt = attempts.get(key)
+        if terminal_insufficient_layout(
+            plan, attempt, attempt_events.get(str(attempt.event_id)) if attempt else None
+        ):
+            continue
         run(plan.witness.parent_run)
     for key in acceptances:
         accepted = StableWindowAcceptanceRepository(db).get(key)
