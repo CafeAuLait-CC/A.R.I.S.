@@ -6,11 +6,11 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import insert, inspect, select, text
+from sqlalchemy import event, insert, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from aris.modules.vega.models import AgentMessage, Node
-from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
+from aris.modules.vega.models import AgentMessage, ArchivedComputeTime, Node
+from aris.modules.vega.usage_archive_schemas import UsageArchiveFreeze, UsageArchiveHeadQuery
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 from tests.test_heartbeat import beat, heartbeat
 
@@ -103,6 +103,18 @@ def test_window_metadata_boundaries_and_nonempty_index_migration(client):
     command.upgrade(Config("alembic.ini"), "head")
     command.check(Config("alembic.ini"))
     assert snapshot() == before and read() == expected
+    command.downgrade(Config("alembic.ini"), "0093")
+    if engine.dialect.name == "postgresql":
+        index = next(
+            v
+            for v in inspect(engine).get_indexes("agent_messages")
+            if v["name"] == "ix_agent_messages_source_observed"
+        )
+        assert index["dialect_options"]["postgresql_include"] == ["seq", "received_at"]
+    assert snapshot() == before and read() == expected
+    command.upgrade(Config("alembic.ini"), "head")
+    command.check(Config("alembic.ini"))
+    assert snapshot() == before and read() == expected
 
 
 def test_postgresql_generic_archive_window_uses_index_only_metadata(
@@ -120,7 +132,7 @@ def test_postgresql_generic_archive_window_uses_index_only_metadata(
             agent_id="agent-a",
             node_id="node-a",
             seq=i + 2,
-            message_kind="heartbeat",
+            message_kind="telemetry" if i % 2 == 0 else "heartbeat",
             fingerprint="a" * 64,
             observed_at=start + timedelta(minutes=i),
             received_at=start + timedelta(minutes=i, seconds=30),
@@ -131,8 +143,22 @@ def test_postgresql_generic_archive_window_uses_index_only_metadata(
     ]
     with engine.begin() as db:
         db.execute(insert(AgentMessage), rows)
+        db.execute(
+            insert(ArchivedComputeTime),
+            [
+                {
+                    "message_row_id": row["id"],
+                    "observed_at": start + timedelta(days=2, hours=1)
+                    if i == 22000
+                    else row["observed_at"],
+                }
+                for i, row in enumerate(rows)
+                if i % 2 == 0 and i != 23998
+            ],
+        )
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as db:
         db.execute(text("VACUUM (ANALYZE) agent_messages"))
+        db.execute(text("VACUUM (ANALYZE) agent_message_compute_times"))
     with engine.begin() as db:
         db.execute(text("SET LOCAL plan_cache_mode=force_generic_plan"))
         db.execute(
@@ -171,4 +197,45 @@ def test_postgresql_generic_archive_window_uses_index_only_metadata(
     record_property("generic_window_execution_ms", plan[0]["Execution Time"])
     record_property(
         "generic_window_heap_fetches", sum(v.get("Heap Fetches", 0) for v in archive_scans)
+    )
+
+    captured = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if "LEFT OUTER JOIN agent_message_compute_times" in statement:
+            captured.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        source = VegaUsageArchive(sessionmaker(engine))
+        freezes = tuple(
+            UsageArchiveFreeze(
+                source=UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a"),
+                start_at=start + timedelta(days=i),
+                end_at=start + timedelta(days=i + 1),
+                read_at=start + timedelta(days=7),
+                through_seq=0,
+            )
+            for i in range(7)
+        )
+        with Session(engine) as db:
+            actual_arrivals = source.arrivals_outside_freezes_in_transaction(db, freezes)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert actual_arrivals == (1441, 1441, 1442, 1441, 1441, 1441, 1441)
+    assert len(captured) == 1
+    statement, parameters = captured[0]
+    with engine.connect() as db:
+        with db.connection.driver_connection.cursor() as cursor:
+            cursor.execute("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) " + statement, parameters)
+            arrivals_plan = cursor.fetchone()[0]
+    nodes.clear()
+    visit(arrivals_plan[0]["Plan"])
+    arrivals_scans = [v for v in nodes if v.get("Relation Name") == "agent_messages"]
+    assert arrivals_scans and all(
+        v["Node Type"] == "Index Only Scan" and v.get("Heap Fetches") == 0 for v in arrivals_scans
+    )
+    record_property("late_arrivals_execution_ms", arrivals_plan[0]["Execution Time"])
+    record_property(
+        "late_arrivals_heap_fetches", sum(v.get("Heap Fetches", 0) for v in arrivals_scans)
     )

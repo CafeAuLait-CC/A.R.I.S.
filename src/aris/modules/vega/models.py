@@ -85,7 +85,7 @@ class AgentMessage(Base):
             "agent_id",
             "node_id",
             "observed_at",
-            postgresql_include=["seq", "received_at"],
+            postgresql_include=["seq", "received_at", "id", "message_kind"],
         ),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
