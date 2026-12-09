@@ -80,6 +80,13 @@ class AgentMessage(Base):
     __table_args__ = (
         UniqueConstraint("agent_id", "message_id", name="uq_telemetry_message"),
         UniqueConstraint("agent_id", "seq", name="uq_telemetry_sequence"),
+        Index(
+            "ix_agent_messages_source_observed",
+            "agent_id",
+            "node_id",
+            "observed_at",
+            postgresql_include=["seq", "received_at"],
+        ),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     message_id: Mapped[str] = mapped_column(String(36))
