@@ -94,8 +94,11 @@ class RecordingJobRepository:
         include_partitions: bool = True,
         include_stable: bool = False,
         selection: RecordingWorkSelection | None = None,
+        target_id: UUID | None = None,
     ) -> UsageRecordingJobRow | None:
         statement = select(UsageRecordingJobRow)
+        if target_id is not None:
+            statement = statement.where(UsageRecordingJobRow.id == str(target_id))
         stable = UsageRecordingJobRow.canonical_request.contains('"kind":"stable_window"')
         if not include_stable:
             statement = statement.where(~stable)

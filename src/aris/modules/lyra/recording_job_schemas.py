@@ -97,6 +97,14 @@ class RecordingJobClaim(IntervalContract):
     lease_expires_at: AwareDatetime
 
 
+class RecordingJobTarget(IntervalContract):
+    """An exact queued/expired-lease target, still constrained by the original cohort."""
+
+    id: UUID
+    expected_version: int = Field(ge=1, le=9223372036854775807, strict=True)
+    expected_request_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class RecordingJobResult(IntervalContract):
     id: UUID
     state: Literal["completed", "blocked", "failed", "retry", "lost_claim"]

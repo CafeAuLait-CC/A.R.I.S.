@@ -17,6 +17,7 @@ from aris.modules.lyra.recording_job_repo import RecordingJobRepository
 from aris.modules.lyra.recording_job_schemas import (
     RecordingJobClaim,
     RecordingJobLimits,
+    RecordingJobTarget,
     RecordingWorkSelection,
     StoredRecordingJob,
 )
@@ -105,6 +106,79 @@ def test_full_run_selection_skips_other_configuration_and_accepts_any_partition_
     )
     claim = queue.claim(POST, selection=selected)
     assert claim.id == request.id and queue.execute(POST, claim).state == "completed"
+
+
+def test_exact_claim_keeps_cohort_version_input_and_terminal_state_fences(jobs):
+    queue, request, _, _ = jobs
+    first = queue.enqueue(POST, request).job
+    target = RecordingJobTarget(
+        id=request.id,
+        expected_version=first.version,
+        expected_request_fingerprint=first.request_fingerprint,
+    )
+    selected = RecordingWorkSelection(
+        recording_configuration_fingerprint=request.expected_recording_configuration_fingerprint,
+        partition_method_fingerprint="e" * 64,
+    )
+    # Another genuine same-cohort job appears after the target was read.
+    other = request.model_copy(update={"id": uuid4()})
+    second = queue.enqueue(POST, other).job
+    for candidate, cohort, code in (
+        (target, None, "VALIDATION_ERROR"),
+        (
+            target,
+            selected.model_copy(update={"recording_configuration_fingerprint": "f" * 64}),
+            "CONFLICT",
+        ),
+        (target.model_copy(update={"expected_version": 2}), selected, "CONFLICT"),
+        (
+            target.model_copy(update={"expected_request_fingerprint": "f" * 64}),
+            selected,
+            "CONFLICT",
+        ),
+    ):
+        with pytest.raises(DomainError) as error:
+            queue.claim(POST, selection=cohort, target=candidate)
+        assert error.value.code == code
+        assert queue.exact(request.id) == first and queue.exact(other.id) == second
+    claim = queue.claim(POST, selection=selected, target=target)
+    assert isinstance(claim, RecordingJobClaim) and claim.id == request.id
+    assert queue.exact(other.id) == second
+    assert queue.execute(POST, claim).state == "completed"
+    completed = queue.exact(request.id)
+    with pytest.raises(DomainError) as error:
+        queue.claim(POST, selection=selected, target=target)
+    assert error.value.code == "CONFLICT" and queue.exact(request.id) == completed
+    assert queue.claim(POST, selection=selected).id == other.id
+
+
+def test_concurrent_exact_claim_cannot_lease_another_same_cohort_job(jobs):
+    postgres(jobs)
+    queue, request, _, _ = jobs
+    first = queue.enqueue(POST, request).job
+    other = request.model_copy(update={"id": uuid4()})
+    untouched = queue.enqueue(POST, other).job
+    target = RecordingJobTarget(
+        id=request.id, expected_version=1, expected_request_fingerprint=first.request_fingerprint
+    )
+    selected = RecordingWorkSelection(
+        recording_configuration_fingerprint=request.expected_recording_configuration_fingerprint,
+        partition_method_fingerprint="e" * 64,
+    )
+    barrier = Barrier(2)
+
+    def run():
+        barrier.wait()
+        try:
+            return queue.claim(POST, selection=selected, target=target)
+        except DomainError as error:
+            return error.code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = tuple(pool.map(lambda _: run(), range(2)))
+    assert sum(isinstance(value, RecordingJobClaim) for value in results) == 1
+    assert "CONFLICT" in results and queue.exact(other.id) == untouched
+    assert queue.exact(request.id).attempts == 1
 
 
 def test_paused_queue_keeps_history_and_refuses_new_work_without_rewriting_requests(jobs):
@@ -219,6 +293,20 @@ def test_retry_exhaustion_is_a_visible_failure_and_never_zero_or_completed_usage
     job = queue.exact(request.id)
     assert job.state == "failed" and job.recording_id is None and not job.quota_usage_available
     assert queue.claim(POST) is None and counts(state)[:6] == before
+    with pytest.raises(DomainError) as error:
+        queue.claim(
+            POST,
+            selection=RecordingWorkSelection(
+                recording_configuration_fingerprint=request.expected_recording_configuration_fingerprint,
+                partition_method_fingerprint="e" * 64,
+            ),
+            target=RecordingJobTarget(
+                id=request.id,
+                expected_version=job.version,
+                expected_request_fingerprint=job.request_fingerprint,
+            ),
+        )
+    assert error.value.code == "CONFLICT" and queue.exact(request.id) == job
 
 
 def test_known_invalid_run_is_blocked_and_retains_its_original_request(jobs):
@@ -232,6 +320,21 @@ def test_known_invalid_run_is_blocked_and_retains_its_original_request(jobs):
     assert result.state == "blocked" and result.code == "NOT_FOUND"
     assert queue.exact(request.id).request == bad and counts(state)[:6] == before
     assert queue.claim(POST) is None
+    job = queue.exact(request.id)
+    with pytest.raises(DomainError) as error:
+        queue.claim(
+            POST,
+            selection=RecordingWorkSelection(
+                recording_configuration_fingerprint=bad.expected_recording_configuration_fingerprint,
+                partition_method_fingerprint="e" * 64,
+            ),
+            target=RecordingJobTarget(
+                id=bad.id,
+                expected_version=job.version,
+                expected_request_fingerprint=job.request_fingerprint,
+            ),
+        )
+    assert error.value.code == "CONFLICT" and queue.exact(request.id) == job
 
 
 def test_repeated_worker_deaths_exhaust_leases_without_replacing_the_operation(jobs):

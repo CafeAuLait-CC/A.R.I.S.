@@ -11,7 +11,11 @@ from sqlalchemy.exc import DBAPIError
 
 from aris.core.contracts import DomainError
 from aris.modules.lyra.models import UsageRecordingJobRow
-from aris.modules.lyra.recording_job_schemas import RecordingJobClaim, RecordingWorkSelection
+from aris.modules.lyra.recording_job_schemas import (
+    RecordingJobClaim,
+    RecordingJobTarget,
+    RecordingWorkSelection,
+)
 from aris.modules.lyra.recording_job_service import RecordingJobService
 from aris.modules.lyra.retention_work_service import recording_source_requirements_in_transaction
 from aris.modules.lyra.stable_window_recording_schemas import StableWindowJobRequest
@@ -89,7 +93,16 @@ def test_mixed_queue_skips_unconfigured_or_different_stable_work_and_reuses_exac
         selection.model_copy(update={"recording_configuration_fingerprint": "f" * 64}),
     ):
         assert queue.claim(POST, selection=wrong) is None
-    claim = queue.claim(POST, selection=selection)
+    queued = queue.exact(request.id)
+    claim = queue.claim(
+        POST,
+        selection=selection,
+        target=RecordingJobTarget(
+            id=request.id,
+            expected_version=queued.version,
+            expected_request_fingerprint=queued.request_fingerprint,
+        ),
+    )
     assert isinstance(claim, RecordingJobClaim) and claim.id == request.id
     result = queue.execute(POST, claim)
     assert result.state == "completed" and result.recording_id == request.id

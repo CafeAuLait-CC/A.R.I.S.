@@ -25,6 +25,7 @@ from aris.modules.lyra.recording_job_schemas import (
     RecordingJobEnqueueReceipt,
     RecordingJobLimits,
     RecordingJobResult,
+    RecordingJobTarget,
     RecordingRequest,
     RecordingWorkSelection,
     StoredRecordingJob,
@@ -237,7 +238,11 @@ class RecordingJobService:
         )
 
     def claim(
-        self, context: UsagePostingContext, *, selection: RecordingWorkSelection | None = None
+        self,
+        context: UsagePostingContext,
+        *,
+        selection: RecordingWorkSelection | None = None,
+        target: RecordingJobTarget | None = None,
     ) -> RecordingJobClaim | RecordingJobResult | None:
         context = UsagePostingContext.model_validate(context.model_dump(mode="json"))
         selection = (
@@ -245,6 +250,13 @@ class RecordingJobService:
             if selection is not None
             else None
         )
+        target = (
+            RecordingJobTarget.model_validate(target.model_dump(mode="json"))
+            if target is not None
+            else None
+        )
+        if target is not None and selection is None:
+            raise DomainError("VALIDATION_ERROR", "Exact job claim requires a work cohort", 422)
         limits = self._active()
         with self.sessions() as session:
             try:
@@ -256,9 +268,19 @@ class RecordingJobService:
                     include_partitions=self.partition_recorder is not None,
                     include_stable=self.stable_recorder is not None,
                     selection=selection,
+                    target_id=target.id if target is not None else None,
                 )
                 if row is None:
+                    if target is not None:
+                        raise DomainError(
+                            "CONFLICT", "Exact job is not eligible in this cohort", 409
+                        )
                     return None
+                if target is not None and (
+                    row.version != target.expected_version
+                    or row.request_fingerprint != target.expected_request_fingerprint
+                ):
+                    raise DomainError("CONFLICT", "Exact job version or input changed", 409)
                 self._stored(repo, UUID(row.id))
                 if self._active() != limits:
                     raise DomainError(
