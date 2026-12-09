@@ -16,6 +16,10 @@ from aris.modules.lyra.trace_attestation_schemas import (
 )
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
+from aris.modules.lyra.trace_metadata_scope import (
+    retain_attestation_metadata,
+    reused_attestation_metadata,
+)
 
 
 def inconsistent_attestation() -> DomainError:
@@ -30,6 +34,9 @@ class TraceAttestationRepository:
         UsageTraceRepository(self.session).lock("attestation_" + kind, key)
 
     def get(self, id: UUID, *, by_record: bool = False) -> StoredTraceAttestation | None:
+        reused = reused_attestation_metadata(self.session, id, by_record=by_record)
+        if reused is not None:
+            return reused
         column = UsageTraceAttestationRow.record_id if by_record else UsageTraceAttestationRow.id
         row = (
             self.session.execute(
@@ -38,7 +45,11 @@ class TraceAttestationRepository:
             .mappings()
             .one_or_none()
         )
-        return self._decode(row) if row is not None else None
+        if row is None:
+            return None
+        value = self._decode(row)
+        retain_attestation_metadata(self.session, value, row["canonical_record"])
+        return value
 
     @staticmethod
     def _decode(row: RowMapping) -> StoredTraceAttestation:

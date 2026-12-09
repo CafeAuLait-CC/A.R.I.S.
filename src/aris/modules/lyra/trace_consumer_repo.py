@@ -18,6 +18,7 @@ from aris.modules.lyra.trace_consumer_schemas import (
     UsageTracePosition,
     canonical_trace,
 )
+from aris.modules.lyra.trace_metadata_scope import retain_trace_metadata, reused_trace_metadata
 from aris.modules.lyra.trace_progress_reference import (
     TraceProgressReference,
     trace_progress_reference,
@@ -100,6 +101,9 @@ class UsageTraceRepository:
         )
 
     def progress(self, record_id: UUID) -> StoredTraceConsumption | TraceProvenance | None:
+        reused = reused_trace_metadata(self.session, record_id)
+        if reused is not None:
+            return reused
         row = self._row(record_id)
         if row is None:
             return None
@@ -108,7 +112,9 @@ class UsageTraceRepository:
             if saved is None:
                 raise inconsistent_trace()
             return saved.provenance
-        return self._record(row)
+        record = self._record(row)
+        retain_trace_metadata(self.session, record, row["canonical_record"])
+        return record
 
     def source_reference_at(self, record_id: UUID) -> TraceProgressReference | None:
         row = self._row(record_id)
@@ -126,6 +132,9 @@ class UsageTraceRepository:
         return progress.position if progress is not None else None
 
     def get(self, record_id: UUID) -> StoredTraceConsumption | None:
+        reused = reused_trace_metadata(self.session, record_id)
+        if reused is not None:
+            return reused
         row = self._row(record_id)
         if row is None:
             return None
@@ -137,7 +146,9 @@ class UsageTraceRepository:
                 "Original trace body expired under its retention policy",
                 410,
             )
-        return self._record(row)
+        record = self._record(row)
+        retain_trace_metadata(self.session, record, row["canonical_record"])
+        return record
 
     def position(self, configuration: UsageTraceConfiguration) -> UsageTracePosition:
         cursor = (

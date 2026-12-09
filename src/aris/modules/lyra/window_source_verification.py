@@ -13,6 +13,7 @@ from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_schemas import StoredProcessingCoverage
 from aris.modules.lyra.coverage_service import ProcessingCoverageService
 from aris.modules.lyra.ledger_segment_decode import segment_decoding_scope
+from aris.modules.lyra.trace_metadata_scope import trace_metadata_scope
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from aris.modules.lyra.window_snapshot_schemas import WindowManifestSelection
 
@@ -72,14 +73,17 @@ def parallel_window_manifests(
             coverage.identities.snapshot_read_scope(db),
             segment_decoding_scope(db, reuse_queries=True),
         ):
-            for selection in values:
+            for start in range(0, len(values), SOURCE_GROUP_SIZE):
                 check()
-                value = coverage.reverify_in_transaction(db, selection.id)
-                if value.fingerprint != selection.fingerprint:
-                    raise DomainError(
-                        "CONFLICT", "Selected window manifest fingerprint differs", 409
-                    )
-                result.append(value)
+                with trace_metadata_scope(db):
+                    for selection in values[start : start + SOURCE_GROUP_SIZE]:
+                        check()
+                        value = coverage.reverify_in_transaction(db, selection.id)
+                        if value.fingerprint != selection.fingerprint:
+                            raise DomainError(
+                                "CONFLICT", "Selected window manifest fingerprint differs", 409
+                            )
+                        result.append(value)
         check()
         return tuple(result)
 
