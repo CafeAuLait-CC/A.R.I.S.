@@ -27,6 +27,7 @@ from aris.modules.lyra.closed_ledger_schemas import (
 )
 from aris.modules.lyra.daily_aggregate_models import DailyAggregateWorkRow
 from aris.modules.lyra.ledger_schemas import canonical_ledger
+from aris.modules.lyra.ledger_segment_decode import snapshot_closed_boundary
 from aris.modules.lyra.models import (
     LedgerSegmentRow,
     UsageLedgerEntryRow,
@@ -95,6 +96,9 @@ class ClosedLedgerRepository:
         return previous
 
     def boundary(self, node_id: str) -> ClosedLedgerBoundary | None:
+        return snapshot_closed_boundary(self.db, node_id, lambda: self._boundary(node_id))
+
+    def _boundary(self, node_id: str) -> ClosedLedgerBoundary | None:
         row = self.db.get(ClosedLedgerBoundaryRow, node_id, populate_existing=True)
         if row is None:
             return None

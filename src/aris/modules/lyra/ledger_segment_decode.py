@@ -6,10 +6,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session, SessionTransaction
 
-from aris.modules.lyra.ledger_schemas import UsageLedgerHead
+from aris.modules.lyra.closed_ledger_schemas import ClosedLedgerBoundary
+from aris.modules.lyra.ledger_schemas import UsageLedgerHead, canonical_ledger
 from aris.modules.lyra.ledger_segment_schemas import StoredLedgerSegment
 from aris.modules.lyra.ledger_window_read import (
     MAX_LEDGER_WINDOW_SEGMENT_BYTES,
@@ -28,7 +29,18 @@ class _SegmentDecoding:
     by_id: dict[UUID, StoredLedgerSegment] = field(default_factory=dict)
     queries: dict[tuple[str, str, int], StoredLedgerSegment | None] = field(default_factory=dict)
     heads: dict[str, UsageLedgerHead] = field(default_factory=dict)
+    boundaries: dict[str, str] = field(default_factory=dict)
     encoded_bytes: int = 0
+    closed: bool = False
+
+    def clear(self) -> None:
+        self.records.clear()
+        self.by_id.clear()
+        self.queries.clear()
+        self.heads.clear()
+        self.boundaries.clear()
+        self.encoded_bytes = 0
+        self.closed = True
 
     def decode(
         self,
@@ -59,20 +71,49 @@ def decode_segment_row(
     validate: Callable[[dict[str, Any]], StoredLedgerSegment],
 ) -> StoredLedgerSegment:
     scope = session.info.get(_SCOPE)
-    if isinstance(scope, _SegmentDecoding) and scope.transaction is session.get_transaction():
+    if (
+        isinstance(scope, _SegmentDecoding)
+        and not scope.closed
+        and scope.transaction is session.get_transaction()
+        and scope.transaction.is_active
+    ):
         return scope.decode(row, validate)
     return validate(row)
 
 
 def _snapshot_scope(session: Session) -> _SegmentDecoding | None:
     scope = session.info.get(_SCOPE)
-    return (
-        scope
-        if isinstance(scope, _SegmentDecoding)
-        and scope.reuse_queries
-        and scope.transaction is session.get_transaction()
-        else None
-    )
+    if not isinstance(scope, _SegmentDecoding) or scope.closed:
+        return None
+    if scope.transaction is not session.get_transaction() or not scope.transaction.is_active:
+        scope.clear()
+        return None
+    return scope if scope.reuse_queries else None
+
+
+def snapshot_closed_boundary(
+    session: Session,
+    node_id: str,
+    read: Callable[[], ClosedLedgerBoundary | None],
+) -> ClosedLedgerBoundary | None:
+    scope = _snapshot_scope(session)
+    if scope is None:
+        return read()
+    if node_id in scope.boundaries:
+        # Keep canonical bytes private: callers may mutate a returned DTO.
+        return ClosedLedgerBoundary.model_validate_json(scope.boundaries[node_id])
+    value = read()
+    if value is not None:
+        raw = canonical_ledger(value)
+        size = len(raw.encode())
+        if (
+            _snapshot_scope(session) is scope
+            and len(scope.boundaries) < MAX_SNAPSHOT_QUERIES
+            and scope.encoded_bytes + size <= MAX_LEDGER_WINDOW_SEGMENT_BYTES
+        ):
+            scope.boundaries[node_id] = raw
+            scope.encoded_bytes += size
+    return value
 
 
 def reused_segment(session: Session, id: UUID) -> StoredLedgerSegment | None:
@@ -116,7 +157,7 @@ def snapshot_segment_query(
 @contextmanager
 def segment_decoding_scope(session: Session, *, reuse_queries: bool = False) -> Iterator[None]:
     transaction = session.get_transaction()
-    if transaction is None:
+    if transaction is None or not transaction.is_active:
         raise ValueError("segment decoding requires an existing owned transaction")
     if reuse_queries:
         if session.get_bind().dialect.name != "postgresql":
@@ -130,11 +171,31 @@ def segment_decoding_scope(session: Session, *, reuse_queries: bool = False) -> 
         if modes != ("repeatable read", "on"):
             raise ValueError("Segment row reuse requires a read-only repeatable snapshot")
     previous = session.info.get(_SCOPE)
-    session.info[_SCOPE] = _SegmentDecoding(transaction, reuse_queries=reuse_queries)
+    scope = _SegmentDecoding(transaction, reuse_queries=reuse_queries)
+
+    def ended(db: Session, ended_transaction: SessionTransaction) -> None:
+        if ended_transaction is transaction:
+            scope.clear()
+            if db.info.get(_SCOPE) is scope:
+                db.info.pop(_SCOPE, None)
+
+    event.listen(session, "after_transaction_end", ended)
+    session.info[_SCOPE] = scope
     try:
         yield
+    except BaseException:
+        if isinstance(previous, _SegmentDecoding):
+            previous.clear()
+        raise
     finally:
-        if previous is None:
+        scope.clear()
+        event.remove(session, "after_transaction_end", ended)
+        if session.info.get(_SCOPE) is scope:
             session.info.pop(_SCOPE, None)
-        else:
+        if (
+            isinstance(previous, _SegmentDecoding)
+            and not previous.closed
+            and previous.transaction is session.get_transaction()
+            and previous.transaction.is_active
+        ):
             session.info[_SCOPE] = previous
