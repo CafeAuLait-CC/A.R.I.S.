@@ -142,11 +142,15 @@ class RetentionRepository:
         }
 
     def pending_work_ids(
-        self, limit: int
+        self, limit: int, *, stable_limit: int | None = None
     ) -> tuple[tuple[UUID, ...], tuple[UUID, ...], tuple[str, ...], tuple[str, ...]]:
         """Completed work needs no fresh raw reads; every other state remains protected."""
         if not 1 <= limit <= 128:
             raise ValueError("Pending work inventory requires a bounded limit")
+        if stable_limit is not None and (
+            type(stable_limit) is not int or not 1 <= stable_limit <= 513
+        ):
+            raise ValueError("Stable source inventory requires a bounded limit")
         jobs, partitions, stable = UsageRecordingJobRow, UsageRecordingPlanRow, StableWindowPlanRow
         accepted, links = StableWindowAcceptanceRow, StableRecordingLinkRow
         sources = (
@@ -165,7 +169,7 @@ class RetentionRepository:
             select(literal(kind).label("kind"), key.label("key"))
             .where(predicate)
             .order_by(key)
-            .limit(limit)
+            .limit(stable_limit if kind == "stable" and stable_limit is not None else limit)
             .subquery()
             for kind, key, predicate in sources
         ]

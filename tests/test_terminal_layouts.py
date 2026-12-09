@@ -38,10 +38,10 @@ __all__ = [
 ]
 
 
-def closed_plan(pipeline, *, after=18):
+def closed_plan(pipeline, *, after=18, name=None):
     config = pipeline.configuration
     trace_config = config.trace.model_copy(
-        update={"consumer_id": f"terminal-layout-{after}", "initial_after_seq": after}
+        update={"consumer_id": name or f"terminal-layout-{after}", "initial_after_seq": after}
     )
     trace = UsageTraceConsumerService(
         pipeline.sessions,

@@ -67,9 +67,13 @@ class StableWindowPlanRepository:
     def get(self, key: str) -> StoredStableWindowPlan | None:
         return self.get_many((key,)).get(key)
 
-    def get_many(self, keys: tuple[str, ...]) -> dict[str, StoredStableWindowPlan]:
+    def get_many(
+        self, keys: tuple[str, ...], *, max_bytes: int | None = None
+    ) -> dict[str, StoredStableWindowPlan]:
         if len(keys) > 64 or len(set(keys)) != len(keys):
             raise ValueError("Stable plan reads require up to 64 distinct keys")
+        if max_bytes is not None and (type(max_bytes) is not int or max_bytes < 0):
+            raise ValueError("Stable plan body budget must be nonnegative")
         if not keys:
             return {}
         body = StableWindowPlanRow.canonical_plan
@@ -89,6 +93,10 @@ class StableWindowPlanRepository:
         if any(not 1 <= length <= MAX_STABLE_PLAN_BYTES for length, _ in metadata.values()):
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Stable plan exceeds its storage budget", 503
+            )
+        if max_bytes is not None and sum(length for length, _ in metadata.values()) > max_bytes:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Stable source inventory exceeds its byte budget", 503
             )
         rows = (
             self.session.execute(

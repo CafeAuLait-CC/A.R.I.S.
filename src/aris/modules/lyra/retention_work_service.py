@@ -23,15 +23,19 @@ from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.stable_dispatch_repo import StableDispatchRepository
 from aris.modules.lyra.stable_window_acceptance_repo import StableWindowAcceptanceRepository
 from aris.modules.lyra.stable_window_plan_repo import StableWindowPlanRepository
+from aris.modules.lyra.stable_window_plan_schemas import MAX_STABLE_PLAN_BYTES
 from aris.modules.lyra.stable_window_recording_schemas import StableWindowJobRequest
 from aris.modules.lyra.terminal_layouts import terminal_insufficient_layout
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
+from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
 MAX_PENDING_WORK = 64
+MAX_REVIEWED_STABLE_PLANS = 512
+MAX_REVIEWED_STABLE_BYTES = MAX_PENDING_WORK * MAX_STABLE_PLAN_BYTES
 
 
 class RecordingSourceRequirements(IntervalContract):
@@ -56,8 +60,12 @@ def recording_source_requirements_in_transaction(
 
     check_deadline()
     repo = RetentionRepository(db)
-    jobs, partitions, stable, acceptances = repo.pending_work_ids(MAX_PENDING_WORK + 1)
-    if any(len(items) > MAX_PENDING_WORK for items in (jobs, partitions, stable, acceptances)):
+    jobs, partitions, stable, acceptances = repo.pending_work_ids(
+        MAX_PENDING_WORK + 1, stable_limit=MAX_REVIEWED_STABLE_PLANS + 1
+    )
+    if len(stable) > MAX_REVIEWED_STABLE_PLANS or any(
+        len(items) > MAX_PENDING_WORK for items in (jobs, partitions, acceptances)
+    ):
         raise DomainError(
             "DEPENDENCY_UNAVAILABLE", "Pending source inventory exceeds its budget", 503
         )
@@ -129,20 +137,32 @@ def recording_source_requirements_in_transaction(
             raise DomainError("CONFLICT", "Pending partition plan disappeared", 409)
         run(progress.plan.parent_run)
     check_deadline()
-    stable_plans = StableWindowPlanRepository(db).get_many(stable)
     dispatch = StableDispatchRepository(db)
-    attempts = dispatch.get_many(stable)
-    attempt_events = dispatch.events(tuple(attempts.values()))
-    for key in stable:
-        plan = stable_plans.get(key)
-        if plan is None:
-            raise DomainError("CONFLICT", "Pending stable plan disappeared", 409)
-        attempt = attempts.get(key)
-        if terminal_insufficient_layout(
-            plan, attempt, attempt_events.get(str(attempt.event_id)) if attempt else None
-        ):
-            continue
-        run(plan.witness.parent_run)
+    stable_bytes = real_stable = 0
+    for keys in batched(stable, MAX_PENDING_WORK):
+        check_deadline()
+        stable_plans = StableWindowPlanRepository(db).get_many(
+            keys, max_bytes=MAX_REVIEWED_STABLE_BYTES - stable_bytes
+        )
+        attempts = dispatch.get_many(keys)
+        attempt_events = dispatch.events(tuple(attempts.values()))
+        for key in keys:
+            check_deadline()
+            plan = stable_plans.get(key)
+            if plan is None:
+                raise DomainError("CONFLICT", "Pending stable plan disappeared", 409)
+            stable_bytes += len(canonical_trace(plan).encode())
+            attempt = attempts.get(key)
+            if terminal_insufficient_layout(
+                plan, attempt, attempt_events.get(str(attempt.event_id)) if attempt else None
+            ):
+                continue
+            real_stable += 1
+            if real_stable > MAX_PENDING_WORK:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Pending source inventory exceeds its budget", 503
+                )
+            run(plan.witness.parent_run)
     for key in acceptances:
         accepted = StableWindowAcceptanceRepository(db).get(key)
         if accepted is None:
