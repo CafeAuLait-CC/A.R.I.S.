@@ -1125,7 +1125,7 @@
     if(!section?.facts)return workspaceUnavailable(card,section);
     const facts=section.facts, fresh=facts.status==='ONLINE' && facts.telemetry_status==='CURRENT';
     card.append(el('strong',facts.status==='ONLINE'?'在线':facts.status==='OFFLINE'?'离线':'状态待确认','workspace-value'));
-    card.append(el('p',fresh ? facts.gpus.filter(gpu=>gpu.state==='idle').length+' 张观测空闲 · '+facts.gpus.filter(gpu=>gpu.state==='busy').length+' 张观测占用' : '采样不新鲜，GPU 状态未知。','muted small'));
+    card.append(el('p',fresh ? facts.gpus.filter(gpu=>gpu.state==='idle').length+' 张空闲 · '+facts.gpus.filter(gpu=>gpu.state==='busy').length+' 张使用中' : '采样不新鲜，GPU 状态未知。','muted small'));
     return card;
   }
   function workspaceUsage(section) {
@@ -1608,7 +1608,7 @@
     icon.append(svgElement('path',{d:iconPaths[name]}));
     return icon;
   }
-  const gpuStates={idle:['观测空闲','available'],busy:['使用中','active'],unknown:['未知','offline']};
+  const gpuStates={idle:['空闲','available'],busy:['使用中','active'],unknown:['未知','offline']};
   const nodeStates={ONLINE:['在线','available'],STALE:['状态陈旧','reserved'],OFFLINE:['离线','offline']};
   const telemetryStates={CURRENT:'当前',STALE:'陈旧',MISSING:'无采样',ERROR:'采集异常'};
   function stamp(value) {
@@ -1730,7 +1730,7 @@
     identity.append(symbol,name);
     const idle=hardware.gpus.filter(gpu=>gpu.state==='idle').length;
     const status=hardware.status==='ONLINE' && hardware.telemetry_status==='CURRENT' && idle
-      ? [idle+' 张观测空闲','available'] : nodeStates[hardware.status] || ['状态未知','offline'];
+      ? [idle+' 张空闲','available'] : nodeStates[hardware.status] || ['状态未知','offline'];
     heading.append(identity,badge(status));
     node.append(heading);
     if(hardware.gpus.length) {
@@ -1770,7 +1770,7 @@
 
     $('overview-stats').replaceChildren(
       stat('已读取节点',String(results.length),results.map(({hardware})=>hardware.node_id).join(' / ')),
-      stat('观测空闲 GPU',count('idle'),gpus.length?gpus.length+' 张设备 · '+stateNote:'暂无 GPU 采样'),
+      stat('空闲 GPU',count('idle'),gpus.length?gpus.length+' 张设备 · '+stateNote:'暂无 GPU 采样'),
       stat('使用中',count('busy'),stateNote),
     );
     const timeZone=state.session.actor.timezone;
