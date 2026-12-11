@@ -342,6 +342,18 @@ class ClosedLedgerMaintenance:
                 row = ClosedLedgerRepository(db).work(UUID(id), lock=True)
                 if row is None or row.state == "completed":
                     return {"state": "lost_work"}
+                if (
+                    isinstance(error, DBAPIError)
+                    and failure["sqlstate"] == "55P03"
+                    and failure["stage"] in {"operation_gates", "node_gate"}
+                ):
+                    if row.state == "failed":
+                        return {"state": "lost_work"}
+                    row.state, row.reason = "waiting", "WAITING_LEDGER_GATE"
+                    row.updated_at = self._now()
+                    row.available_at = row.updated_at + timedelta(seconds=5)
+                    commit_owned_transaction(db)
+                    return {"state": "waiting", "work_id": id, "reason": row.reason}
                 row.failures += 1
                 row.state = "failed" if row.failures >= 3 else "waiting"
                 row.available_at = (

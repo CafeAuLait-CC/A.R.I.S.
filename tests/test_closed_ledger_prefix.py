@@ -221,8 +221,9 @@ def test_real_week_full_rows_exit_with_retained_head_and_summary_alternative(
         )
 
 
+@pytest.mark.parametrize("database_state", ["57014", "55P03"])
 def test_database_rejects_wrong_source_fake_freeze_future_cutoff_and_atomic_failure(
-    verified_week, monkeypatch
+    verified_week, monkeypatch, database_state
 ):
     schedules, definition, clock, service = prepared_closed(verified_week)
     assert service.discover() == 1
@@ -269,7 +270,7 @@ def test_database_rejects_wrong_source_fake_freeze_future_cutoff_and_atomic_fail
     original_delete = ClosedLedgerRepository.delete_members
 
     class FixtureQueryCanceled(Exception):
-        sqlstate = "57014"
+        sqlstate = database_state
 
     def fail_after_actual_delete(self, name, members):
         original_delete(self, name, members)
@@ -292,7 +293,7 @@ def test_database_rejects_wrong_source_fake_freeze_future_cutoff_and_atomic_fail
 
             diagnostic = result["diagnostic"]
             assert diagnostic["stage"] == "delete:usage_ledger_entries"
-            assert diagnostic["sqlstate"] == "57014"
+            assert diagnostic["sqlstate"] == database_state
             assert diagnostic["error_class"] == "FixtureQueryCanceled"
             assert (
                 diagnostic["statement_sha256"]
@@ -428,6 +429,59 @@ def test_unlocked_lock_hint_cannot_authorize_a_different_closure(verified_week, 
         assert ClosedLedgerRepository(db).boundary("node-a") is None
     clock["now"] += timedelta(seconds=30)
     assert service.step()["state"] == "ready" and len(captured) == 1
+
+
+@pytest.mark.parametrize("gate_kind", ["node", "operation"])
+def test_postgresql_expected_gate_contention_preserves_failure_budget(
+    verified_week, gate_kind, monkeypatch
+):
+    schedules, _, clock, service = prepared_closed(verified_week)
+    if schedules.sessions.kw["bind"].dialect.name != "postgresql":
+        pytest.skip("independent PostgreSQL transaction locks")
+    assert service.discover() == 1
+    with schedules.sessions() as db:
+        id = UUID(db.scalar(select(ClosedLedgerWorkRow.work_id)))
+        original_count = db.scalar(select(func.count()).select_from(UsageLedgerEntryRow))
+    service._index_old_tail(id)
+    hint = service._lock_hint(id)
+    assert hint is not None and hint.operations
+    with monkeypatch.context() as patch:
+
+        def unavailable_hint(id):
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Fixture source temporarily unavailable", 503
+            )
+
+        patch.setattr(service, "_lock_hint", unavailable_hint)
+        assert service.step()["reason"] == "DEPENDENCY_UNAVAILABLE"
+    clock["now"] += timedelta(seconds=30)
+    with schedules.sessions() as holder:
+        UsageLedgerRepository(holder).lock(
+            gate_kind, hint.node_id if gate_kind == "node" else str(hint.operations[0])
+        )
+        for _ in range(4):
+            result = service.step()
+            assert result["state"] == "waiting" and result["reason"] == "WAITING_LEDGER_GATE"
+            assert "diagnostic" not in result
+            assert service.next_due_at() == clock["now"] + timedelta(seconds=5)
+            with schedules.sessions() as db:
+                row = db.get(ClosedLedgerWorkRow, str(id))
+                assert row.failures == 1
+                assert row.retired_entries == row.retired_operations == 0
+                assert row.receipt_fingerprint is None
+                assert (
+                    db.scalar(select(func.count()).select_from(UsageLedgerEntryRow))
+                    == original_count
+                )
+                assert db.scalar(select(func.count()).select_from(ClosedLedgerDeletionRow)) == 0
+                assert ClosedLedgerRepository(db).boundary(hint.node_id) is None
+            assert service.step()["state"] == "idle"
+            clock["now"] += timedelta(seconds=5)
+        holder.rollback()
+    assert service.step()["state"] == "ready"
+    with schedules.sessions() as db:
+        row = db.get(ClosedLedgerWorkRow, str(id))
+        assert row.failures == 1 and row.retired_entries > 0
 
 
 def test_postgresql_batched_operation_locks_preserve_uuid_order(database_url):
