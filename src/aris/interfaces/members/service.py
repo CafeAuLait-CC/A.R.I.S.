@@ -348,25 +348,46 @@ class MemberPortalSurface:
             raise DomainError("PERMISSION_DENIED", "Session changed", 403)
         return result
 
+    def _require_general_access(self, user_id: UUID, node_id: str, *, retention: bool) -> None:
+        access = self.members.access
+        if retention:
+            access.require_permission(
+                AccessRequest(
+                    user_id=user_id,
+                    permission="identity.manage",
+                    scope=AccessScope(type="global", id="*"),
+                )
+            )
+        access.require_permission(
+            AccessRequest(
+                user_id=user_id,
+                permission="usage.read_general",
+                scope=AccessScope(type="node", id=node_id),
+            )
+        )
+
+    def read_retention(self, authorization: str | None, node_id: str) -> RetentionStatusView:
+        if node_id not in self.node_ids:
+            raise DomainError("PERMISSION_DENIED", "Node is outside this portal", 403)
+        actor = self.identity(authorization)
+        self._require_general_access(actor.user_id, node_id, retention=True)
+        status = self.retention_status.read(node_id) if self.retention_status else None
+        if self.identity(authorization).user_id != actor.user_id:
+            raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
+        self._require_general_access(actor.user_id, node_id, retention=True)
+        if status is None:
+            raise DomainError("NOT_FOUND", "Retention is not configured for this node", 404)
+        return status
+
     def general(
         self, authorization: str | None, request_id: str, query: GeneralQuery
     ) -> GeneralOverview:
         if query.node_id not in self.node_ids:
             raise DomainError("PERMISSION_DENIED", "Node is outside this portal", 403)
         actor = self.identity(authorization)
-        maintenance_access = AccessRequest(
-            user_id=actor.user_id,
-            permission="identity.manage",
-            scope=AccessScope(type="global", id="*"),
+        self._require_general_access(
+            actor.user_id, query.node_id, retention=query.include_retention
         )
-        if query.include_retention:
-            self.members.access.require_permission(maintenance_access)
-        request = AccessRequest(
-            user_id=actor.user_id,
-            permission="usage.read_general",
-            scope=AccessScope(type="node", id=query.node_id),
-        )
-        self.members.access.require_permission(request)
         if isinstance(query.window, CalendarWindow):
             bounds = calendar_boundaries(
                 query.window.start_date, query.window.end_date, query.window.timezone
@@ -391,9 +412,9 @@ class MemberPortalSurface:
             if query.include_retention and self.retention_status is not None
             else None
         )
-        self.members.access.require_permission(request)
-        if query.include_retention:
-            self.members.access.require_permission(maintenance_access)
+        self._require_general_access(
+            actor.user_id, query.node_id, retention=query.include_retention
+        )
         if self.identity(authorization).user_id != UUID(str(actor.user_id)):
             raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
         return GeneralOverview(hardware=current, recorded_usage=total, retention=retention)

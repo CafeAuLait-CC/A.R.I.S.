@@ -210,6 +210,7 @@
     resetPersonalWorkspace();
     resetRetentionStatus();
     $('retention-panel').hidden=!session.retention_status_available;
+    $('retention-node').replaceChildren(...(session.retention_nodes || []).map(node=>new Option(node,node)));
     $('personal-workspace').hidden=!session.workspace_overview_available;
     calendar?.configure(session);
     $('calendar-create').hidden=!session.reservation_booking?.create_nodes.length;
@@ -1766,14 +1767,17 @@
     renderedHardware='';
     renderHardware(results);
   }
+  let retentionRead=0;
   function resetRetentionStatus() {
+    retentionRead++;
+    $('retention-node').replaceChildren();
     $('retention-panel').hidden=true;
     $('retention-detail').hidden=true;
     $('retention-toggle').setAttribute('aria-expanded','false');
     $('retention-toggle-hint').textContent='展开查看';
     $('retention-jobs').replaceChildren();
   }
-  function renderRetentionStatus(results) {
+  function renderRetentionStatus(nodeId,retention) {
     const holder=$('retention-jobs');
     if(!state.session?.retention_status_available || $('retention-detail').hidden){holder.replaceChildren();return;}
     const states={ready:'待继续',running:'整理中',waiting:'等待条件满足',failed:'需要检查',completed:'已完成'};
@@ -1792,57 +1796,56 @@
       WEEK_EVIDENCE_REVIEW_REQUIRED:'发现需要复核的原始采样，暂不继续清理。',
       RETENTION_INVENTORY_INCOMPLETE:'尚未完整核对关联数据，暂不继续清理。',
     };
-    holder.replaceChildren(...results.map(({hardware,retention})=>{
-      const node=el('section',undefined,'retention-node');
-      node.append(el('h3',hardware.node_id));
-      if(!retention || retention.state!=='available'){
-        node.append(el('p','暂时无法读取整理进度，请刷新重试。','muted small'));return node;
+    const node=el('section',undefined,'retention-node');
+    holder.replaceChildren(node);
+    node.append(el('h3',nodeId));
+    if(!retention || retention.state!=='available'){
+      node.append(el('p','暂时无法读取整理进度，请刷新重试。','muted small'));return;
+    }
+    node.append(el('p',(retention.automatic_configured?'自动留存已配置':'只读整理记录')+' · 读取于 '+stamp(retention.read_at),'muted small'));
+    if(retention.storage){
+      const counts=el('dl',undefined,'retention-storage');
+      for(const [label,value] of [['当前保留原包',retention.storage.retained_payloads],['累计退出原包',retention.storage.retired_payloads]]){
+        const item=el('div');
+        const count=typeof value==='string' && /^(0|[1-9][0-9]{0,18})$/.test(value)?BigInt(value).toLocaleString('zh-CN'):'未知';
+        item.append(el('dt',label,'muted small'),el('dd',count));counts.append(item);
       }
-      node.append(el('p',(retention.automatic_configured?'自动留存已配置':'只读整理记录')+' · 读取于 '+stamp(retention.read_at),'muted small'));
-      if(retention.storage){
-        const counts=el('dl',undefined,'retention-storage');
-        for(const [label,value] of [['当前保留原包',retention.storage.retained_payloads],['累计退出原包',retention.storage.retired_payloads]]){
-          const item=el('div');
-          const count=typeof value==='string' && /^(0|[1-9][0-9]{0,18})$/.test(value)?BigInt(value).toLocaleString('zh-CN'):'未知';
-          item.append(el('dt',label,'muted small'),el('dd',count));counts.append(item);
-        }
-        node.append(counts);
-      } else node.append(el('p','原包数量暂时无法读取。','muted small'));
-      if(!retention.jobs.length){node.append(el('p','暂无已闭合周的整理任务。当前周原始采样继续保留。','muted small'));return node;}
-      const list=el('ol',undefined,'retention-list');
-      for(const job of retention.jobs){
-        const row=el('li'),heading=el('div',undefined,'retention-job-heading');
-        heading.append(el('strong',job.week+' 起自然周'),el('span',states[job.state] || '状态待确认'));
-        row.append(heading,el('p',(stages[job.stage] || '整理进度待确认')+' · 更新于 '+stamp(job.updated_at),'muted small'));
-        if(Number.isInteger(job.proof_days_completed) && job.proof_days_completed>=0 && job.proof_days_completed<=7){
-          row.append(el('p','日报构建已整理 '+job.proof_days_completed+' / 7 天','muted small'));
-        }
-        if(Number.isInteger(job.detail_days_retired) && job.detail_days_retired>=0 && job.detail_days_retired<=7){
-          row.append(el('p','到期逐时段明细已整理 '+job.detail_days_retired+' / 7 天，日、周汇总保留。','muted small'));
-        }
-        if(job.reason)row.append(el('p',reasons[job.reason] || '本次整理尚未完成，原始数据继续保留。','muted small'));
-        if(job.report_id && state.session.report_correction_nodes?.includes(hardware.node_id)
-          && state.session.usage_access?.daily_weekly_reports_available
-          && state.session.usage_access.nodes.some(node=>node.node_id===hardware.node_id && node.node)
-          && (job.state==='failed' || ['WAITING_DAY_LEDGER_REVIEW','WAITING_SHARED_SOURCE_SEAL','WAITING_SHARED_WEEK_REVIEW'].includes(job.reason))){
-          const link=el('a','查看本周报告修订');
-          const params=new URLSearchParams({node:hardware.node_id,week:job.week,report:job.report_id});
-          link.href=usageUrl('weekly?'+params).href;
-          row.append(link);
-        }
-        if(job.state==='waiting' && job.next_due_at)row.append(el('p','下次检查 '+stamp(job.next_due_at),'muted small'));
-        if(job.can_retry===true && typeof job.work_id==='string' && Number.isSafeInteger(job.attempts) && job.attempts>0){
-          const retry=el('button','重试整理','secondary');retry.type='button';
-          retry.addEventListener('click',()=>begin('lyra.retry_week_retention',{
-            work_id:job.work_id,node_id:hardware.node_id,week:job.week,
-            expected_updated_at:job.updated_at,expected_attempt:job.attempts,
-          },new Set()));
-          row.append(retry);
-        }
-        list.append(row);
+      node.append(counts);
+    } else node.append(el('p','原包数量暂时无法读取。','muted small'));
+    if(!retention.jobs.length){node.append(el('p','暂无已闭合周的整理任务。当前周原始采样继续保留。','muted small'));return;}
+    const list=el('ol',undefined,'retention-list');
+    for(const job of retention.jobs){
+      const row=el('li'),heading=el('div',undefined,'retention-job-heading');
+      heading.append(el('strong',job.week+' 起自然周'),el('span',states[job.state] || '状态待确认'));
+      row.append(heading,el('p',(stages[job.stage] || '整理进度待确认')+' · 更新于 '+stamp(job.updated_at),'muted small'));
+      if(Number.isInteger(job.proof_days_completed) && job.proof_days_completed>=0 && job.proof_days_completed<=7){
+        row.append(el('p','日报构建已整理 '+job.proof_days_completed+' / 7 天','muted small'));
       }
-      node.append(list);return node;
-    }));
+      if(Number.isInteger(job.detail_days_retired) && job.detail_days_retired>=0 && job.detail_days_retired<=7){
+        row.append(el('p','到期逐时段明细已整理 '+job.detail_days_retired+' / 7 天，日、周汇总保留。','muted small'));
+      }
+      if(job.reason)row.append(el('p',reasons[job.reason] || '本次整理尚未完成，原始数据继续保留。','muted small'));
+      if(job.report_id && state.session.report_correction_nodes?.includes(nodeId)
+        && state.session.usage_access?.daily_weekly_reports_available
+        && state.session.usage_access.nodes.some(node=>node.node_id===nodeId && node.node)
+        && (job.state==='failed' || ['WAITING_DAY_LEDGER_REVIEW','WAITING_SHARED_SOURCE_SEAL','WAITING_SHARED_WEEK_REVIEW'].includes(job.reason))){
+        const link=el('a','查看本周报告修订');
+        const params=new URLSearchParams({node:nodeId,week:job.week,report:job.report_id});
+        link.href=usageUrl('weekly?'+params).href;
+        row.append(link);
+      }
+      if(job.state==='waiting' && job.next_due_at)row.append(el('p','下次检查 '+stamp(job.next_due_at),'muted small'));
+      if(job.can_retry===true && typeof job.work_id==='string' && Number.isSafeInteger(job.attempts) && job.attempts>0){
+        const retry=el('button','重试整理','secondary');retry.type='button';
+        retry.addEventListener('click',()=>begin('lyra.retry_week_retention',{
+          work_id:job.work_id,node_id:nodeId,week:job.week,
+          expected_updated_at:job.updated_at,expected_attempt:job.attempts,
+        },new Set()));
+        row.append(retry);
+      }
+      list.append(row);
+    }
+    node.append(list);
   }
   $('retention-toggle').addEventListener('click',()=>{
     const open=$('retention-detail').hidden;
@@ -1850,20 +1853,21 @@
     $('retention-toggle').setAttribute('aria-expanded',String(open));
     $('retention-toggle-hint').textContent=open?'收起':'展开查看';
     if(open)refreshRetention();
-    else $('retention-jobs').replaceChildren();
+    else {retentionRead++;$('retention-jobs').replaceChildren();}
   });
+  $('retention-node').addEventListener('change',refreshRetention);
+  $('retention-refresh').addEventListener('click',refreshRetention);
   async function refreshRetention() {
     if (!state.session?.retention_status_available || $('retention-detail').hidden) return;
-    const epoch=state.epoch;
-    const [start,end]=window.arisCalendarRange(state.session.actor.timezone,'week');
+    const epoch=state.epoch, read=++retentionRead, nodeId=$('retention-node').value;
+    if(!nodeId){$('retention-jobs').textContent='暂无可查看的节点。';return;}
     $('retention-jobs').textContent='正在读取整理进度…';
-    const results=await Promise.all(state.session.nodes.map(async node_id=>{
-      try {
-        return await request('/internal/members/general',{node_id,include_retention:true,
-          window:{kind:'calendar',start_date:start,end_date:end,timezone:state.session.actor.timezone}});
-      } catch {return {hardware:{node_id},retention:null};}
-    }));
-    if (state.epoch===epoch)renderRetentionStatus(results);
+    let retention=null;
+    try {
+      const data=await request('/internal/members/general',{node_id:nodeId},'POST',null,'application/vnd.aris.retention+json');
+      if(data?.node_id===nodeId)retention=data;
+    } catch { /* Show the node-scoped unavailable state and keep refresh available. */ }
+    if(state.epoch===epoch && read===retentionRead)renderRetentionStatus(nodeId,retention);
   }
   function previewStatus(message) {
     const status=$('overview-live-status');

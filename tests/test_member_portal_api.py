@@ -443,6 +443,7 @@ def test_general_response_is_anonymous_while_own_queries_exclude_other_users(por
 def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_health(
     portal, monkeypatch
 ):
+    from aris.interfaces.members.api import RETENTION_MEDIA_TYPE
     from aris.interfaces.members.retention_status import RetentionStatusReader
     from aris.modules.lyra.week_retention_work_schemas import (
         RetentionStatusBinding,
@@ -496,6 +497,31 @@ def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_healt
         assert status["jobs"][0]["proof_days_completed"] == 7
         assert status["storage"] == {"retained_payloads": "1", "retired_payloads": "0"}
         assert not any(value in response.text for value in (str(plan), "aaaaaa", "bbbbbb"))
+
+        def dedicated(node):
+            return post(
+                client, "/internal/members/general", {"node_id": node}, accept=RETENTION_MEDIA_TYPE
+            )
+
+        with monkeypatch.context() as patch:
+
+            def offline(*args, **kwargs):
+                raise AssertionError("Retention must not read hardware or current-week usage")
+
+            patch.setattr(components.portal.general_usage, "total", offline)
+            patch.setattr(components.portal.hardware, "resource_status", offline)
+            response = dedicated("node-a")
+            assert response.status_code == 200 and response.json() == status
+            assert response.headers["content-type"] == RETENTION_MEDIA_TYPE
+            assert "Accept" in response.headers["vary"]
+            assert dedicated("node-b").status_code == 404
+            assert dedicated("unknown").status_code == 403
+            assert (
+                post(
+                    client, "/internal/members/general", query, accept=RETENTION_MEDIA_TYPE
+                ).status_code
+                == 422
+            )
         with monkeypatch.context() as patch:
 
             def unavailable(_):
@@ -516,6 +542,10 @@ def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_healt
         assert empty.status_code == 200 and empty.json()["retention"] is None
         login(client, MEMBER_TOKEN)
         assert not client.get("/internal/members/session").json()["retention_status_available"]
+        assert client.get("/internal/members/session").json()["retention_nodes"] == []
+        with monkeypatch.context() as patch:
+            patch.setattr(reader, "read", lambda node: pytest.fail("Members cannot read retention"))
+            assert dedicated("node-a").status_code == 403
         denied = post(client, "/internal/members/general", {**query, "include_retention": True})
         assert denied.status_code == 403
         assert post(client, "/internal/members/general", query).status_code == 200

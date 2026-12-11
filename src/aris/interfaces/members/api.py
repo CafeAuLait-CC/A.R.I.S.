@@ -47,6 +47,7 @@ from aris.interfaces.web_paths import INTERNAL_PATHS, BrowserPaths
 from aris.interfaces.workbench import page_shell, stylesheet
 from aris.modules.nova.reservation_calendar import ReservationWeekQuery
 
+RETENTION_MEDIA_TYPE = "application/vnd.aris.retention+json"
 HARDWARE_MEDIA_TYPE = "application/vnd.aris.hardware+json"
 RESERVATION_WEEK_MEDIA_TYPE = "application/vnd.aris.reservation-week+json"
 COOKIE = "aris_member_session"
@@ -379,6 +380,9 @@ def build_router(
                 "reservation_actions": actions,
                 "reservation_booking": booking.model_dump(mode="json") if booking else None,
                 "reservation_booking_unavailable": booking_unavailable,
+                "retention_nodes": list(surface.retention_status.bindings)
+                if surface.retention_status is not None and identity.role == "admin"
+                else [],
                 "retention_status_available": surface.retention_status is not None
                 and identity.role == "admin",
                 "account": account.model_dump(mode="json"),
@@ -427,6 +431,18 @@ def build_router(
 
     @router.post(paths.account + "/general")
     async def general(request: Request) -> Response:
+        if request.headers.getlist("accept") == [RETENTION_MEDIA_TYPE]:
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected retention query parameters", 422)
+            node = await bounded_input(request, PortalNodeQuery)
+            retention = await run_in_threadpool(
+                surface.read_retention, authorization(request), node.node_id
+            )
+            return JSONResponse(
+                retention.model_dump(mode="json"),
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+                media_type=RETENTION_MEDIA_TYPE,
+            )
         if request.headers.getlist("accept") == [HARDWARE_MEDIA_TYPE]:
             raw = cookie(request)
             if raw is None:

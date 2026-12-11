@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {page} from './helpers/member_page.mjs';
+import {page,settle} from './helpers/member_page.mjs';
 
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 const contents=node=>[node.textContent || '',...node.children.map(child=>typeof child==='string'?child:contents(child))].join(' ');
@@ -46,5 +46,30 @@ for(const layout of layouts){
     }
     checks++;
   }
+  let release;
+  const retentionReads=[];
+  const p=await page(layout,{overviewOnly:true,overview:async(query,request)=>{
+    assert.equal(request.headers.Accept,'application/vnd.aris.retention+json');
+    assert.deepEqual(Object.keys(query),['node_id']);
+    retentionReads.push(query.node_id);
+    if(query.node_id==='node-a')await new Promise(resolve=>{release=resolve;});
+    return {body:{node_id:query.node_id,state:'available',automatic_configured:true,
+      read_at:'2026-12-04T12:00:00Z',storage:{retained_payloads:'200',retired_payloads:'10'},
+      jobs:[{report_id:'fixture-report',week:'2026-11-23',state:'waiting',stage:'payloads',reason:'WAITING_DAY_LEDGER_REVIEW'}]}};
+  }});
+  Object.assign(p.hooks.state.session,{retention_status_available:true,report_correction_nodes:['node-b'],
+    usage_access:{daily_weekly_reports_available:true,nodes:[{node_id:'node-b',node:true}]}});
+  p.$('retention-node').value='node-a';p.$('retention-detail').hidden=true;
+  p.$('retention-toggle').listeners.click[0]();
+  assert.deepEqual(retentionReads,['node-a']);
+  p.$('retention-node').value='node-b';
+  await p.$('retention-node').listeners.change[0]();
+  release();await settle();
+  assert.deepEqual(retentionReads,['node-a','node-b']);
+  const jobs=contents(p.$('retention-jobs'));
+  assert(jobs.includes('node-b') && jobs.includes('200') && !jobs.includes('node-a'));
+  const link=p.$('retention-jobs').querySelector('a');
+  assert.match(link.href,/weekly\?node=node-b&week=2026-11-23&report=fixture-report/);
 }
 console.log('GPU overview: '+checks+' hardware-only reads, scoped errors, recovery and stale-session cases passed.');
+console.log('Retention: selected node, report links and stale responses passed in both layouts.');
