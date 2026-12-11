@@ -17,12 +17,13 @@ for(const layout of layouts){
   vm.runInNewContext(layout.workbench,{window,document,structuredClone,Date,crypto:{randomUUID:()=>String(++timer)},setTimeout:fn=>{const id=++timer;timers.set(id,fn);return id;},clearTimeout:id=>timers.delete(id)});
   const panel=new Element(), view={plan_id:'plan',original:{id:'original',fingerprint:'source'},node_id:'node-a',scope:'node'};
   const session={epoch:1,session:{report_correction_nodes:['node-a']}};
-  const calls=[],intents=[];let phase='pending', delayed=null;
+  const calls=[],intents=[];let phase='pending', delayed=null, conflictingDay=false;
   const request=async(path,{action,query})=>{
     calls.push({path,action,query});
     if(delayed)return new Promise(resolve=>{delayed=resolve;});
-    if(action==='status')return {current:null,days:['2026-11-21'],works:[{id:'work',day:'2026-11-21',state:phase,verified_fingerprint:'verified',can_stop:phase==='failed',state_fingerprint:'work-state'}],history:[],next_before_revision:null};
+    if(action==='status')return {current:null,days:['2026-11-21'],shared_candidate_fingerprint:phase==='ready'?'shared-week':null,works:[{id:'work',day:'2026-11-21',state:phase,verified_fingerprint:'verified',can_stop:phase==='failed',state_fingerprint:'work-state'}],history:[],next_before_revision:null};
     if(action==='prepare_cancellation')return {command:'usage.cancel_report_correction',parameters:query,scope:{type:'node',id:'node-a'},title:'确认停止准备',lines:['原报告保持不变']};
+    if(action==='prepare_publication' && conflictingDay)throw {code:'REPORT_SHARED_DAY_CONFLICT'};
     if(action==='prepare_publication')return {command:'usage.publish_report_correction',parameters:query,scope:{type:'node',id:'node-a'},title:'确认报告修订',lines:['保留原始报告']};
     throw new Error('Unexpected request '+action);
   };
@@ -32,6 +33,8 @@ for(const layout of layouts){
   assert.equal(calls.length,0,'a closed auxiliary panel does not query');
   const details=panel.children[0];details.open=true;details.listeners.toggle();await settle();
   assert.equal(calls.length,1);assert.equal(timers.size,1,'only active work schedules another status read');
+  const shared=details.querySelectorAll().find(item=>item.textContent==='核对共享 GPU 用量');
+  assert.equal(shared.hidden,true);
   phase='ready';const [id,tick]=[...timers][0];timers.delete(id);tick();await settle();
   assert.equal(timers.size,0,'preparation completion stops polling');
   const all=details.querySelectorAll();const adopt=all.find(item=>item.textContent==='核对并采用');
@@ -39,12 +42,21 @@ for(const layout of layouts){
   assert.equal(intents.length,1);assert.equal(intents[0][0],'usage.publish_report_correction');
   assert.equal(intents[0][1].work_id,'work');assert.equal(intents[0][4].scope.id,'node-a');
   await intents[0][4].onSaved();assert.equal(reloaded,1);
+  assert.equal(shared.hidden,false);shared.listeners.click();await settle();
+  assert.equal(intents.length,2);assert.equal(intents[1][0],'usage.publish_report_correction');
+  assert.equal(intents[1][1].action,'use_shared_candidate');
+  assert.equal(intents[1][1].candidate_fingerprint,'shared-week');
+  assert.equal(intents[1][1].expected_current,null);
+  conflictingDay=true;adopt.listeners.click();await settle();
+  assert.equal(intents.length,2);
+  assert(details.children[1].children.some(el=>el.textContent.includes('再采用补记')));
+  conflictingDay=false;
   workspace.clear();phase='failed';
   const failedPanel=new Element();workspace.attach({container:failedPanel,view,reload:async()=>{reloaded++;},openVersion(){}});
   const failed=failedPanel.children[0];failed.open=true;failed.listeners.toggle();await settle();
   const stop=failed.querySelectorAll().find(item=>item.textContent==='停止此次准备');assert(stop);
-  stop.listeners.click();await settle();assert.equal(intents[1][0],'usage.cancel_report_correction');
-  assert.equal(intents[1][1].expected_work_fingerprint,'work-state');
+  stop.listeners.click();await settle();assert.equal(intents[2][0],'usage.cancel_report_correction');
+  assert.equal(intents[2][1].expected_work_fingerprint,'work-state');
   assert.equal(timers.size,0,'a failed task does not restart progress polling');
   workspace.clear();assert.equal(timers.size,0);
   const memberPanel=new Element();session.session.report_correction_nodes=[];

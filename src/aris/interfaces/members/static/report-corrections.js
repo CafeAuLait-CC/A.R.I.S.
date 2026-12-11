@@ -7,7 +7,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
   function clear(){generation++;clearTimeout(timer);timer=null;context=null;busy=false;}
   function controls(){if(context){context.panel.querySelectorAll('button,select').forEach(el=>el.disabled=busy || held());context.select.disabled ||= Boolean(context.command);context.prepareButton.textContent=context.command?'继续查看准备进度':'核对所选日';}}
   function note(message,error=false){if(!context)return;context.note.textContent=message;context.note.classList.toggle('error',error);context.note.setAttribute('role',error?'alert':'status');}
-  const errorText=error=>({PERMISSION_DENIED:'当前账号没有报告修订权限。',CONFLICT:'报告或准备进度已变化，请重新打开报告核对。',REPORT_SOURCE_CHANGED:'又有新的资料到达，请重新准备这一天。',REPORT_CORRECTION_LIMIT:'这份周报已达到准备次数上限。',DEPENDENCY_UNAVAILABLE:'所需资料暂不可用，或原始资料已超过保留期。'}[error.code] || error.message || '暂时无法完成，请稍后重试。');
+  const errorText=error=>({PERMISSION_DENIED:'当前账号没有报告修订权限。',CONFLICT:'报告或准备进度已变化，请重新打开报告核对。',REPORT_SOURCE_CHANGED:'又有新的资料到达，请重新准备这一天。',REPORT_SHARED_DAY_CONFLICT:'这一天已采用共享 GPU 修订。请先选择该日期并恢复所选日原始结果，再采用补记，最后重新核对该日的共享 GPU 用量。',REPORT_CORRECTION_LIMIT:'这份周报已达到准备次数上限。',DEPENDENCY_UNAVAILABLE:'所需资料暂不可用，或原始资料已超过保留期。'}[error.code] || error.message || '暂时无法完成，请稍后重试。');
   function schedule(token){clearTimeout(timer);timer=setTimeout(()=>{timer=null;if(active(token))load(token);},2000);}
   async function load(token,before=null){
     if(!active(token))return;
@@ -42,6 +42,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     if(data.next_before_revision)c.history.append(button('更早版本',()=>load(token,data.next_before_revision)));
     c.restore.hidden=!data.current?.selected_days.length;
     c.restoreDay.hidden=!data.current?.selected_days.includes(c.select.value);
+    c.shared.hidden=!data.shared_candidate_fingerprint;
     controls();
   }
   async function prepare(token){
@@ -102,9 +103,15 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     if(view.scope!=='node' || !view.plan_id || !view.original || !session().session?.report_correction_nodes?.includes(view.node_id))return;
     const panel=text('details',undefined,'report-corrections-panel'),summary=text('summary','报告修订 · 管理员'),content=text('div'),noteEl=text('p','正在读取修订状态…','muted'),select=text('select'),label=text('label','日期'),prepareButton=button('核对所选日',()=>prepare(token));
     const current=text('p'),works=text('div'),history=text('div'),actions=text('div',undefined,'export-actions'),restore=button('恢复原始周报',()=>choose({action:'use_original_week'},token)),restoreDay=button('恢复所选日原始结果',()=>choose({action:'use_original_day',day:select.value},token));
-    const token=generation;label.append(select);actions.append(label,prepareButton,restoreDay,restore);restore.hidden=true;restoreDay.hidden=true;
+    const token=generation;
+    const shared=button('核对共享 GPU 用量',()=>{
+      if(!active(token))return;
+      const fingerprint=context.data?.shared_candidate_fingerprint;
+      if(fingerprint)choose({action:'use_shared_candidate',candidate_fingerprint:fingerprint},token);
+    });
+    label.append(select);actions.append(label,prepareButton,shared,restoreDay,restore);shared.hidden=true;restore.hidden=true;restoreDay.hidden=true;
     content.append(current,text('p','仅在新增资料或更正需要影响已保存周报时使用。准备不会修改当前结果。','muted small'),actions,noteEl,works,text('h4','发布历史'),history);panel.append(summary,content);container.append(panel);
-    context={panel,view,reload,openVersion,current,select,restore,restoreDay,works,history,note:noteEl,prepareButton,epoch:session().epoch,data:null,selectedDay:null,command:null,readVersion:0};
+    context={panel,view,reload,openVersion,current,select,shared,restore,restoreDay,works,history,note:noteEl,prepareButton,epoch:session().epoch,data:null,selectedDay:null,command:null,readVersion:0};
     select.addEventListener('change',()=>{if(active(token)){context.selectedDay=select.value;restoreDay.hidden=!context.data?.current?.selected_days.includes(select.value);}});
     panel.addEventListener('toggle',()=>{if(active(token) && panel.open && !context.data)load(token);});
   }

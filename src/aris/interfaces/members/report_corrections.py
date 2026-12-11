@@ -22,6 +22,7 @@ from aris.modules.nova.report_correction_schemas import (
     StoredReportPublication,
 )
 from aris.modules.nova.report_publication_service import ReportPublicationService
+from aris.modules.nova.shared_week_candidates import SharedWeekCandidateService
 
 CORRECTION_MEDIA_TYPE = "application/vnd.aris.report-corrections+json"
 
@@ -64,6 +65,7 @@ class CorrectionWorkspaceView(AccessContract):
     week: date
     days: tuple[date, ...]
     current: ReportPublicationView | None
+    shared_candidate_fingerprint: str | None
     works: tuple[CorrectionWorkView, ...]
     history: tuple[ReportPublicationView, ...]
     next_before_revision: int | None
@@ -87,7 +89,12 @@ def publication_view(value: StoredReportPublication) -> ReportPublicationView:
         reference=value.reference,
         revision=value.revision,
         published_at=value.published_at,
-        selected_days=tuple(day.day for day in value.selected_days),
+        selected_days=tuple(
+            sorted(
+                {day.day for day in value.selected_days}
+                | {day.source.day for day in value.shared_days}
+            )
+        ),
     )
 
 
@@ -98,6 +105,7 @@ class ReportCorrectionPortal:
         publication.work.require_writer()
         self.login, self.publication = login, publication
         self.work, self.sources = publication.work, publication.sources
+        self.shared = SharedWeekCandidateService(self.sources)
 
     def available_nodes(self, actor: ActorContext) -> tuple[str, ...]:
         nodes = sorted({plan.calendar.scope.id for plan in self.sources.plans.values()})
@@ -167,6 +175,13 @@ class ReportCorrectionPortal:
                     week=original.week,
                     days=tuple(day.day for day in original.report.days),
                     current=publication_view(current) if current else None,
+                    shared_candidate_fingerprint=self.shared.available_fingerprint_in_transaction(
+                        db,
+                        actor,
+                        plan.id,
+                        query.original,
+                        current.reference if current else query.original,
+                    ),
                     works=tuple(works),
                     history=tuple(publication_view(v) for v in view.history),
                     next_before_revision=view.next_before_revision,
@@ -219,24 +234,53 @@ class ReportCorrectionPortal:
                     )
             candidate = self.publication.assemble_in_transaction(db, actor, preview)
             baseline = current.report if current else original.report
-            delta = (candidate.recorded_microseconds - baseline.recorded_microseconds) / 3600000000
+            previous_shared = current.shared_days if current else ()
+            shared_delta = sum(day.verified_delta(None) for day in preview.shared_days) - sum(
+                day.verified_delta(None) for day in previous_shared
+            )
+            shared_dates = {d.source.day for d in preview.shared_days}
+            changed_dates = {d.day for d in selected} | shared_dates
+            if choice.action == "use_shared_candidate":
+                previous = {d.source.day: d.revision_fingerprint for d in previous_shared}
+                updated = [
+                    str(d.source.day)
+                    for d in preview.shared_days
+                    if previous.get(d.source.day) != d.revision_fingerprint
+                ]
+                description = "采用共享 GPU 归属：" + "、".join(updated)
+            elif choice.action == "use_revision":
+                description = f"采用 {choice.day} 的核实结果"
+            elif choice.action == "use_original_week":
+                description = "恢复原始周报"
+            else:
+                description = f"恢复 {choice.day} 的原始结果"
+            verified_delta = (
+                candidate.verified_usage_microseconds
+                - baseline.verified_usage_microseconds
+                + shared_delta
+            )
+            # Small corrections often cover only one or two samples.
+            if abs(verified_delta) < 3600000000:
+                difference = f"{verified_delta / 1000000:+,.3f} GPU 秒"
+            else:
+                difference = f"{verified_delta / 3600000000:+,.3f} GPU 小时"
             return PreparedReportChange(
                 node_id=plan.calendar.scope.id,
                 command="usage.publish_report_correction",
                 parameters=choice.model_dump(mode="json"),
                 scope=plan.calendar.scope.model_dump(mode="json"),
-                title="确认报告修订",
+                title="确认共享 GPU 用量"
+                if choice.action == "use_shared_candidate"
+                else "确认报告修订",
                 lines=(
                     plan.calendar.scope.id + " · " + original.week.isoformat() + " 起自然周",
-                    (
-                        "采用 " + str(choice.day) + " 的核实结果"
-                        if choice.action == "use_revision"
-                        else "恢复原始周报"
-                        if choice.action == "use_original_week"
-                        else "恢复 " + str(choice.day) + " 的原始结果"
+                    description,
+                    f"节点已核实用量变化 {difference}。本周共修订 {len(changed_dates)} 天。",
+                    *(
+                        ("每位成员各自计入驻留时间，节点对同一张卡的重叠时段只计一次。",)
+                        if choice.action == "use_shared_candidate"
+                        else ()
                     ),
-                    f"已记录用量变化 {delta:+.3f} GPU 小时；正式修订日期共 {len(selected)} 天。",
-                    "保留原始报告和历史版本；不修改实际使用账本或配额。",
                 ),
             )
 
