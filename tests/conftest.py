@@ -20,6 +20,17 @@ READ_TOKEN = "test-read-credential-12345"
 FROM_POSTGRES_TEMPLATE = pytest.StashKey[bool]()
 
 
+def pytest_configure(config):
+    # Let pytest allocate and lock a separate numbered directory for each run.
+    if config.getoption("basetemp") or "PYTEST_DEBUG_TEMPROOT" in os.environ:
+        return
+    root = config.rootpath / ".local"
+    root.mkdir(exist_ok=True)
+    environment = pytest.MonkeyPatch()
+    environment.setenv("PYTEST_DEBUG_TEMPROOT", str(root))
+    config.add_cleanup(environment.undo)
+
+
 def ci_shard(value):
     try:
         number, count = map(int, value.split("/"))

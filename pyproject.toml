@@ -55,4 +55,5 @@ plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --basetemp=.local/pytest"
+addopts = "-ra"
+tmp_path_retention_policy = "failed"
