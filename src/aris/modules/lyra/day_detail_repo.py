@@ -91,6 +91,12 @@ class DayDetailRepository:
             raise inconsistent_day_retirement() from None
 
     def completed(self, snapshot_id: UUID) -> DayDetailRetirementReceipt | None:
+        evidence = self.completed_with_provenance(snapshot_id)
+        return evidence[0] if evidence is not None else None
+
+    def completed_with_provenance(
+        self, snapshot_id: UUID
+    ) -> tuple[DayDetailRetirementReceipt, DaySnapshotProvenance] | None:
         r, w = DayDetailRetirementRow, UsageWindowSnapshotRow
         row = self.db.execute(
             select(r, w.canonical_snapshot, w.fingerprint, w.node_id)
@@ -147,7 +153,7 @@ class DayDetailRepository:
                 or provenance.original_canonical_bytes != value.original_canonical_bytes
             ):
                 raise ValueError("retired provenance is unavailable")
-            return value
+            return value, provenance
         except (ValueError, TypeError, KeyError, RecursionError):
             raise inconsistent_day_retirement() from None
 

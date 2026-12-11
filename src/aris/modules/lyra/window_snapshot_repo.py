@@ -247,6 +247,22 @@ class UsageWindowRepository:
             )
 
     def get(self, id: UUID) -> StoredUsageWindow | None:
+        value = self.retained(id)
+        if isinstance(value, WindowSnapshotProvenance):
+            raise DomainError(
+                "USAGE_DETAIL_EXPIRED",
+                "Historical interval detail is past its retention period",
+                410,
+            )
+        if isinstance(value, DaySnapshotProvenance):
+            raise DomainError(
+                "USAGE_DETAIL_EXPIRED", "Daily interval detail is past its retention period", 410
+            )
+        return value
+
+    def retained(
+        self, id: UUID
+    ) -> StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance | None:
         row = (
             self.session.execute(
                 select(*UsageWindowSnapshotRow.__table__.c).where(
@@ -263,21 +279,15 @@ class UsageWindowRepository:
             if len(raw.encode()) > MAX_WINDOW_SNAPSHOT_BYTES:
                 raise ValueError("oversized window snapshot")
             if raw.startswith('{"assessment_scope":"retired_legacy_window_detail",'):
-                if WindowDetailRetirementRepository(self.session).get(id) is None:
+                receipt = WindowDetailRetirementRepository(self.session).get(id)
+                if receipt is None:
                     raise ValueError("Expired historical window has no exact receipt")
-                raise DomainError(
-                    "USAGE_DETAIL_EXPIRED",
-                    "Historical interval detail is past its retention period",
-                    410,
-                )
+                return receipt.provenance
             if raw.startswith('{"assessment_scope":"retired_day_detail",'):
-                if DayDetailRepository(self.session).completed(id) is None:
+                evidence = DayDetailRepository(self.session).completed_with_provenance(id)
+                if evidence is None:
                     raise ValueError("Retired detail has no exact completion receipt")
-                raise DomainError(
-                    "USAGE_DETAIL_EXPIRED",
-                    "Daily interval detail is past its retention period",
-                    410,
-                )
+                return evidence[1]
             result = StoredUsageWindow.model_validate_json(raw)
             query = result.request.query
             if canonical_trace(result) != raw or (
@@ -305,24 +315,6 @@ class UsageWindowRepository:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Stored window snapshot is inconsistent", 503
             ) from None
-
-    def retained(
-        self, id: UUID
-    ) -> StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance | None:
-        try:
-            return self.get(id)
-        except DomainError as error:
-            if error.code != "USAGE_DETAIL_EXPIRED":
-                raise
-            value = DayDetailRepository(self.session).provenance(id)
-            if value is None:
-                legacy = WindowDetailRetirementRepository(self.session).get(id)
-                if legacy is not None:
-                    return legacy.provenance
-                raise DomainError(
-                    "DEPENDENCY_UNAVAILABLE", "Retained window header is missing", 503
-                ) from None
-            return value
 
     def append(self, value: StoredUsageWindow) -> None:
         query = value.request.query
