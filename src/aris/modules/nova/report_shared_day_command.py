@@ -1,5 +1,7 @@
 """Confirm one reviewed source range from a closed report without publishing a revision."""
 
+from datetime import timedelta
+
 from pydantic import JsonValue
 from sqlalchemy.orm import Session
 
@@ -81,12 +83,21 @@ class SealReportSharedDayCommand(DatabaseCommand):
                 raise DomainError(
                     "CONFLICT", "The reviewed shared range is no longer available", 409
                 )
+
+            def source_saved() -> None:
+                if self.work.sources.source_changed is not None:
+                    week = query.day - timedelta(days=query.day.weekday())
+                    self.work.sources.source_changed(
+                        session, plan, week, query.original.fingerprint, "seal"
+                    )
+
             saved = self.seals.seal_in_transaction(
                 session,
                 execution,
                 SharedDaySealRequest(
                     source=source, expected_evidence_fingerprint=query.expected_evidence_fingerprint
                 ),
+                on_created=source_saved,
             )
             self.work._execution(session, execution, node)
             return {

@@ -819,7 +819,9 @@ def test_preparation_refuses_unclosed_weeks_or_a_paused_maintainer(verified_week
 
 
 @pytest.mark.parametrize("verified_week", [{"verify": False, "seal": False}], indirect=True)
-def test_automatic_week_retention_verifies_seals_and_resumes_from_domain_commits(verified_week):
+def test_automatic_week_retention_verifies_seals_and_resumes_from_domain_commits(
+    verified_week, monkeypatch
+):
     from aris.apps.composition.weekly_retention_workflow import WeeklyRetentionWorkflow
     from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 
@@ -842,6 +844,36 @@ def test_automatic_week_retention_verifies_seals_and_resumes_from_domain_commits
         # A crash before the cursor receipt must also safely replay that action.
         workflow = WeeklyRetentionWorkflow(schedules, work, (definition,))
         if outcome.detail.get("action") == "retired_payloads" and not retired:
+            from aris.apps.composition.verified_week_retention import NextVerifiedWeekRetirement
+            from aris.apps.composition.weekly_retention import preview_week_retention
+
+            preview = preview_week_retention(schedules, definition, incoming.week)
+            with monkeypatch.context() as patch:
+                patch.setattr(workflow.receipts, "prepare", lambda *args: None)
+                for blockers, reason in (
+                    (("selected_day_ledger_changed",), "WAITING_DAY_LEDGER_REVIEW"),
+                    (
+                        ("selected_day_ledger_changed", "historical_shared_cells_unsealed"),
+                        "WAITING_SHARED_SOURCE_SEAL",
+                    ),
+                ):
+                    blocked = NextVerifiedWeekRetirement(
+                        state="waiting",
+                        preview=preview.model_copy(
+                            update={"blockers": blockers, "payload_prefix": None}
+                        ),
+                    )
+                    patch.setattr(
+                        "aris.apps.composition.weekly_retention_workflow.retire_next_verified_week_batch",
+                        lambda *args, result=blocked, **kw: result,
+                    )
+                    pending_review = workflow(claim.request)
+                    assert (
+                        pending_review.state,
+                        pending_review.reason,
+                        pending_review.next_due_at,
+                    ) == ("waiting", reason, schedules.clock() + timedelta(days=1))
+                    assert pending_review.detail["blockers"] == list(blockers)
             replayed = workflow(claim.request)
             assert replayed.detail.get("action") != "retired_payloads"
             assert work.finish(claim, replayed)

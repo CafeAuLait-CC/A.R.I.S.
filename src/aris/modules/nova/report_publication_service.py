@@ -251,6 +251,10 @@ class ReportPublicationService:
                 and self.sources.day_source(db, execution, plan, day, freeze_ledger=True).changed
             ):
                 raise DomainError("REPORT_SOURCE_CHANGED", "Reporting evidence changed", 409)
+            if self.sources.source_changed is not None:
+                self.sources.source_changed(
+                    db, plan, original.week, original.fingerprint, "selection"
+                )
             return self.receipt(value, created=True)
 
     @staticmethod

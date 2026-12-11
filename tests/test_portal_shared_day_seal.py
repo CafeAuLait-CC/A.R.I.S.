@@ -18,6 +18,12 @@ from aris.interfaces.web_paths import PUBLIC_PATHS
 from aris.modules.lyra.models import SharedDaySealedCellRow, SharedDaySealRow
 from aris.modules.lyra.shared_day_evidence import SharedDayEvidenceRequest
 from aris.modules.lyra.shared_day_seal import SharedDaySealRequest, SharedDaySealService
+from aris.modules.lyra.week_retention_work_schemas import (
+    RetentionStatusBinding,
+    RetentionStep,
+    WeekRetentionRequest,
+)
+from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from aris.modules.lyra.weekly_from_daily import DailyWindowReference, WeeklyFromDailyReader
 from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
@@ -73,7 +79,30 @@ def test_portal_saves_real_shared_sources_only_after_signed_approval(
     original = {"id": str(report.id), "fingerprint": report.fingerprint}
     scope = {"plan_id": str(plan.id), "original": original, "selected": original, "day": str(week)}
 
+    binding = RetentionStatusBinding(
+        source={"agent_id": plan.configuration.trace.agent_id, "node_id": "node-a"},
+        plan_ids=(plan.id,),
+        automatic_configured=True,
+    )
+    retention = WeekRetentionWorkService(sessions, (plan.id,), enabled=True, clock=now)
+    request = WeekRetentionRequest(
+        plan_id=plan.id,
+        definition_fingerprint=plan.fingerprint,
+        source=binding.source,
+        week=week,
+        report_fingerprint=report.fingerprint,
+    )
+    retention.register(request)
+    retention.run_once(
+        lambda _: RetentionStep(
+            state="waiting",
+            stage="payloads",
+            reason="WAITING_SHARED_SOURCE_SEAL",
+            next_due_at=now() + timedelta(days=1),
+        )
+    )
     config = MemberRuntimeConfig(
+        retention_status=(binding,),
         namespace=identities.namespace,
         node_ids=("node-a",),
         origin="http://testserver",
@@ -109,6 +138,7 @@ def test_portal_saves_real_shared_sources_only_after_signed_approval(
     )
 
     def check_saved(count):
+        assert (retention.exact(request.id).available_at == now()) == bool(count)
         with sessions() as db:
             assert ReportPublicationRepository(db).current(report.id) is None
             assert db.scalar(select(func.count()).select_from(SharedWeekCandidateRow)) == 0

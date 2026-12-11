@@ -18,7 +18,7 @@ from aris.apps.composition.reservation_booking import (
     PortalBookingConfig,
     validate_booking_authority,
 )
-from aris.apps.composition.retention_retry import RetryRetentionCommand
+from aris.apps.composition.retention_retry import RetryRetentionCommand, report_retention_wakeup
 from aris.core.access.admin_schemas import DefineRole, IdentityNamespace, RegistrationRoleGrant
 from aris.core.access.administration import AccessAdministrationService
 from aris.core.access.directory import AccessDirectoryQueries
@@ -624,7 +624,13 @@ def build_member_components(
     if config.report_correction_plans:
         correction_work = ReportCorrectionWorkService(
             ReportCorrectionSources(
-                sessions, config.namespace, config.report_correction_plans, clock=clock
+                sessions,
+                config.namespace,
+                config.report_correction_plans,
+                clock=clock,
+                source_changed=report_retention_wakeup(
+                    sessions, config.retention_status, config.report_correction_plans, clock
+                ),
             ),
             enabled=True,
         )

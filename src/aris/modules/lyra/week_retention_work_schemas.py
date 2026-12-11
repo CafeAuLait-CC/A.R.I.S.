@@ -15,6 +15,36 @@ WorkStage = Literal["verify", "proofs", "payloads", "receipts", "done", "details
 RETRYABLE_RETENTION_REASONS = frozenset({"RETRYABLE_DATABASE_ERROR", "DEPENDENCY_UNAVAILABLE"})
 
 
+ReviewChange = Literal["selection", "seal", "shared_review"]
+REVIEW_WAIT_REASONS: dict[ReviewChange, tuple[str, ...]] = {
+    "selection": (
+        "WAITING_DAY_LEDGER_REVIEW",
+        "WAITING_SHARED_SOURCE_SEAL",
+        "WAITING_SHARED_WEEK_REVIEW",
+    ),
+    "seal": ("WAITING_SHARED_SOURCE_SEAL",),
+    "shared_review": ("WAITING_SHARED_WEEK_REVIEW",),
+}
+REVIEW_WAIT_BLOCKERS = {
+    "WAITING_SHARED_SOURCE_SEAL": "historical_shared_cells_unsealed",
+    "WAITING_DAY_LEDGER_REVIEW": "selected_day_ledger_changed",
+}
+
+
+def waits_for_review(
+    reason: str | None, detail: dict[str, JsonValue], change: ReviewChange
+) -> bool:
+    eligible = REVIEW_WAIT_REASONS[change]
+    if reason == "WAITING_SOURCE_PROGRESS":
+        blockers = detail.get("blockers")
+        return isinstance(blockers, list) and any(
+            blocker in blockers
+            for wait, blocker in REVIEW_WAIT_BLOCKERS.items()
+            if wait in eligible
+        )
+    return reason in eligible
+
+
 class RetryWeekRetention(IntervalContract):
     work_id: UUID
     node_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")

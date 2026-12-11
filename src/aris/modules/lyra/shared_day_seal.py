@@ -59,7 +59,12 @@ class SharedDaySealService:
             ) from None
 
     def seal_in_transaction(
-        self, db: Session, actor: ActorContext, request: SharedDaySealRequest
+        self,
+        db: Session,
+        actor: ActorContext,
+        request: SharedDaySealRequest,
+        *,
+        on_created: Callable[[], None] | None = None,
     ) -> SharedDaySeal:
         """Validate and store the evidence atomically with the caller's audit and confirmation."""
         actor = ActorContext(actor_id=actor.actor_id, request_id=actor.request_id)
@@ -91,7 +96,7 @@ class SharedDaySealService:
             raise DomainError("CONFLICT", "Seal time precedes its original evidence", 409)
         repo.require_live_detail(request.source)
         try:
-            return repo.add(evidence, actor, now)
+            result = repo.add(evidence, actor, now)
         except IntegrityError as error:
             constraint = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
             if (
@@ -104,3 +109,6 @@ class SharedDaySealService:
             raise DomainError(
                 database_failure(error), "Shared evidence could not be sealed", 503
             ) from None
+        if on_created is not None:
+            on_created()
+        return result

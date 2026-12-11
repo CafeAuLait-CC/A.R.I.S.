@@ -288,3 +288,110 @@ def test_waiting_result_rechecks_the_original_archive_cursor(work, consumer):
     )
     assert service.finish(claim, still_blocked)
     assert service.next_due_at() == still_blocked.next_due_at
+
+
+def test_committed_review_change_wakes_only_exact_week_and_matching_wait(work):
+    service, request, clock = work
+    service.register(request)
+    wait = RetentionStep(
+        state="waiting",
+        stage="payloads",
+        reason="WAITING_SOURCE_PROGRESS",
+        next_due_at=clock[0] + timedelta(days=1),
+        detail={"blockers": ["selected_day_ledger_changed"], "proof_day_index": 7},
+    )
+    service.run_once(lambda _: wait)
+    initial = service.exact(request.id)
+    with service.sessions() as db:
+        assert service.review_source_changed_in_transaction(db, request, "selection")
+        db.rollback()
+    assert service.exact(request.id) == initial
+    with service.sessions.begin() as db:
+        for changes in (
+            {"week": request.week + timedelta(weeks=1)},
+            {"source": request.source.model_copy(update={"node_id": "node-b"})},
+            {"definition_fingerprint": "b" * 64},
+            {"report_fingerprint": "b" * 64},
+        ):
+            assert not service.review_source_changed_in_transaction(
+                db, request.model_copy(update=changes), "selection"
+            )
+        assert not service.review_source_changed_in_transaction(db, request, "seal")
+        assert service.review_source_changed_in_transaction(db, request, "selection")
+        assert not service.review_source_changed_in_transaction(db, request, "selection")
+    due = service.exact(request.id)
+    assert due.available_at == clock[0] and due.detail == initial.detail
+    assert due.attempts == initial.attempts
+    failed = RetentionStep(state="failed", stage="payloads", reason="DEPENDENCY_UNAVAILABLE")
+    service.run_once(lambda _: failed)
+    with service.sessions.begin() as db:
+        assert not service.review_source_changed_in_transaction(db, request, "selection")
+    assert service.exact(request.id).state == "failed"
+
+
+def test_review_commit_during_read_is_visible_when_this_lease_finishes(work):
+    service, request, clock = work
+    service.register(request)
+    claim = service.claim()
+    assert claim is not None
+    wait = RetentionStep(
+        state="waiting",
+        stage="payloads",
+        reason="WAITING_SHARED_SOURCE_SEAL",
+        next_due_at=clock[0] + timedelta(days=1),
+    )
+    with service.sessions.begin() as db:
+        assert service.review_source_changed_in_transaction(db, request, "seal")
+    assert service.finish(claim, wait)
+    current = service.exact(request.id)
+    assert current.available_at == clock[0] and current.detail == {}
+    next_claim = service.claim()
+    assert next_claim
+    # A review from the previous lease cannot repeatedly wake this one. A
+    # writer without the hook is picked up at the persisted daily deadline.
+    assert service.finish(next_claim, wait)
+    assert service.claim() is None
+    clock[0] += timedelta(days=1)
+    fresh = WeekRetentionWorkService(
+        service.sessions, (request.plan_id,), enabled=True, clock=lambda: clock[0]
+    )
+    assert fresh.claim() is not None
+
+
+def test_native_review_commit_while_planner_finishes_keeps_exact_wait_due(work):
+    from threading import Event
+
+    from sqlalchemy import event
+
+    service, req, clock = work
+    engine = service.sessions.kw["bind"]
+    if engine.dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL concurrent row update")
+    service.register(req)
+    claim = service.claim()
+    assert claim
+    looking = Event()
+
+    def observe(conn, cursor, statement, parameters, context, executemany):
+        if "FROM usage_week_retention_work" in statement:
+            looking.set()
+
+    wait = RetentionStep(
+        state="waiting",
+        stage="details",
+        reason="WAITING_SHARED_WEEK_REVIEW",
+        next_due_at=clock[0] + timedelta(days=1),
+    )
+    with ThreadPoolExecutor(max_workers=1) as executor, service.sessions() as writer:
+        assert service.review_source_changed_in_transaction(writer, req, "shared_review")
+        writer.flush()
+        event.listen(engine, "before_cursor_execute", observe)
+        try:
+            finishing = executor.submit(service.finish, claim, wait)
+            assert looking.wait(3)
+            writer.commit()
+            assert finishing.result(timeout=4)
+        finally:
+            writer.rollback()
+            event.remove(engine, "before_cursor_execute", observe)
+    assert service.exact(req.id).available_at == clock[0]

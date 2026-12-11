@@ -248,7 +248,14 @@ def test_preparation_and_confirmed_multi_day_publication_keep_original_and_usage
     with p.schedules.sessions() as db:
         ledger_head = UsageLedgerRepository(db).head("node-a")
         assert ReportPublicationRepository(db).current(p.original.id) is None
+    source_changes = []
+    p.work.sources.source_changed = lambda db, plan, week, fingerprint, change: (
+        source_changes.append((plan.id, week, fingerprint, change))
+    )
     selected = publish(p, "use_revision", work=first)
+    assert source_changes == [
+        (p.definition.id, p.original.week, p.original.fingerprint, "selection")
+    ]
     assert selected.revision == 1 and len(selected.selected_days) == 1
     retained = preview_week_retention(p.schedules, p.definition, p.original.week)
     assert retained.pending_corrections == 0 and retained.revised_days == (p.original.week,)

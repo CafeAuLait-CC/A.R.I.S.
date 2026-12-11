@@ -18,8 +18,10 @@ from aris.modules.lyra.week_retention_work_schemas import (
     RetentionStep,
     RetentionWorkClaim,
     RetryWeekRetention,
+    ReviewChange,
     WeekRetentionRequest,
     WeekRetentionWork,
+    waits_for_review,
 )
 
 
@@ -133,6 +135,33 @@ class RetentionWorkRepository:
             )
         )
         return utc(due) if due else None
+
+    def review_source_changed(
+        self, request: WeekRetentionRequest, change: ReviewChange, now: datetime
+    ) -> bool:
+        row = self.session.get(
+            WeekRetentionWorkRow, str(request.id), with_for_update=True, populate_existing=True
+        )
+        if row is None:
+            return False
+        work = self.decode(row)
+        if work.request != request:
+            raise inconsistent_work()
+        if work.state == "waiting" and waits_for_review(work.reason, work.detail, change):
+            due = max(now, work.updated_at)
+            if work.available_at is not None and work.available_at > due:
+                row.available_at = due
+                return True
+        elif work.state == "running":
+            # The planner can already have read the previous source outside its lease
+            # transaction. Remember the change for this attempt's terminal cursor check.
+            key = "review_" + change + "_attempt"
+            if work.detail.get(key) != work.attempts:
+                row.canonical_detail = json.dumps(
+                    {**work.detail, key: work.attempts}, sort_keys=True, separators=(",", ":")
+                )
+                return True
+        return False
 
     def wake_following_week(
         self, request: WeekRetentionRequest, plan_ids: tuple[UUID, ...], now: datetime

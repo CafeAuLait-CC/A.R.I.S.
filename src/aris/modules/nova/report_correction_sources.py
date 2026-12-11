@@ -2,7 +2,8 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -31,6 +32,11 @@ from aris.modules.nova.report_correction_schemas import (
 )
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
+ReportSourceChange = Callable[
+    [Session, CoverageScheduleDefinition, date, str, Literal["selection", "seal", "shared_review"]],
+    None,
+]
+
 
 @dataclass(frozen=True)
 class CorrectionSourceState:
@@ -50,6 +56,7 @@ class ReportCorrectionSources:
         plans: tuple[CoverageScheduleDefinition, ...],
         *,
         clock: Callable[[], datetime] | None = None,
+        source_changed: ReportSourceChange | None = None,
     ) -> None:
         if (
             not 1 <= len(plans) <= 8
@@ -62,6 +69,7 @@ class ReportCorrectionSources:
             plan.id: CoverageScheduleDefinition.model_validate(plan.model_dump(mode="json"))
             for plan in plans
         }
+        self.source_changed = source_changed
         self.clock = clock or (lambda: datetime.now(UTC))
         self.access = AccessService(sessions)
         self.days = SavedDaySourcesService(sessions, clock=self.clock)

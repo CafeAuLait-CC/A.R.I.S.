@@ -40,7 +40,11 @@ from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaint
 from aris.modules.lyra.trace_capsule_service import TraceCapsuleDetailMaintenance
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
-from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
+from aris.modules.lyra.week_retention_work_schemas import (
+    REVIEW_WAIT_BLOCKERS,
+    RetentionStep,
+    WeekRetentionRequest,
+)
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from aris.modules.lyra.window_retirement_service import WindowDetailMaintenance
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
@@ -543,6 +547,11 @@ class WeeklyRetentionWorkflow:
                 )
                 due = max(due, following.scheduled_for)
                 reason = "WAITING_SUCCESSOR_CONTEXT"
+        for review_reason, blocker in REVIEW_WAIT_BLOCKERS.items():
+            if blocker in fatal:
+                reason = review_reason
+                due = now + timedelta(days=1)
+                break
         wait_detail = {**continuation, "blockers": list(preview.blockers)}
         if reason == "WAITING_EARLIER_WEEK" and prefix is not None:
             wait_detail["earlier_week_seq"] = prefix.stopped_before_seq
@@ -600,7 +609,7 @@ class WeeklyRetentionWorkflow:
                     state="waiting",
                     stage="details",
                     reason="WAITING_SHARED_WEEK_REVIEW",
-                    next_due_at=self.schedules.clock() + timedelta(seconds=self.work.retry_seconds),
+                    next_due_at=self.schedules.clock() + timedelta(days=1),
                     detail={**detail, "detail_day_index": deferred},
                 )
             return RetentionStep(

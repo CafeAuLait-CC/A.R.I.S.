@@ -374,6 +374,7 @@ class SharedWeekCandidateService:
         key, refs = _current_inputs(db, selection)
         repo = SharedWeekCandidateRepository(db)
         candidate = repo.by_source(key)
+        created = candidate is None
         if candidate is None:
             result, revisions = self.reader.review_material_in_transaction(
                 db, actor, plan_id, original, selected
@@ -401,6 +402,8 @@ class SharedWeekCandidateService:
             result, _ = _replay(db, selection, candidate, refs, now)
         _recheck_current(db, selection, key, self.sources.now())
         self.sources.require(db, actor, plan.calendar.scope.id)
+        if created and self.sources.source_changed is not None:
+            self.sources.source_changed(db, plan, period.week, period.fingerprint, "shared_review")
         return result
 
     def read_in_transaction(

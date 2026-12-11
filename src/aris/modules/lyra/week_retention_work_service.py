@@ -16,12 +16,15 @@ from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
 from aris.modules.lyra.week_retention_work_repo import RetentionWorkRepository
 from aris.modules.lyra.week_retention_work_schemas import (
+    REVIEW_WAIT_REASONS,
     RetentionStep,
     RetentionWorkClaim,
     RetentionWorkTick,
     RetryWeekRetention,
+    ReviewChange,
     WeekRetentionRequest,
     WeekRetentionWork,
+    waits_for_review,
 )
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
@@ -125,6 +128,14 @@ class WeekRetentionWorkService:
         except DBAPIError as error:
             raise self._database_failure(error) from None
 
+    def review_source_changed_in_transaction(
+        self, db: Session, request: WeekRetentionRequest, change: ReviewChange
+    ) -> bool:
+        self._active()
+        if request.plan_id not in self.plan_ids:
+            raise DomainError("PERMISSION_DENIED", "Retention plan is outside this worker", 403)
+        return RetentionWorkRepository(db).review_source_changed(request, change, self._now())
+
     def retry_in_transaction(
         self, db: Session, actor: ActorContext, request: RetryWeekRetention
     ) -> WeekRetentionWork:
@@ -190,13 +201,24 @@ class WeekRetentionWorkService:
             with self.sessions() as db:
                 self._begin(db, write=True)
                 repo = RetentionWorkRepository(db)
-                previous = repo.get(claim.request.id)
+                previous = repo.get(claim.request.id, for_update=True)
                 if previous is None or previous.request != claim.request:
                     raise DomainError("CONFLICT", "Retention claim input differs", 409)
                 if failures:
                     # Failed handlers have no new committed cursor. Keep the
                     # last successful progress without recounting it in the tick.
                     outcome = outcome.model_copy(update={"detail": previous.detail})
+                detail = dict(outcome.detail)
+                for change in REVIEW_WAIT_REASONS:
+                    key = f"review_{change}_attempt"
+                    if (
+                        not failures
+                        and previous.detail.get(key) == claim.attempt
+                        and waits_for_review(outcome.reason, detail, change)
+                    ):
+                        outcome = outcome.model_copy(update={"next_due_at": now})
+                    detail.pop(key, None)
+                outcome = outcome.model_copy(update={"detail": detail})
                 saved = repo.finish(claim, outcome, now, failures)
                 if not saved:
                     return False
