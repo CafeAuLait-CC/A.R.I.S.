@@ -23,7 +23,7 @@
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
-  const calendar=window.ARISReservationWeek?.({$,request,session:()=>state});
+  const calendar=window.ARISReservationWeek?.({$,request,session:()=>state,openBooking:openCreateBooking});
   const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const extensions=window.ARISWorkflowRegistry?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),renderQuery:task=>({'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'lyra.reports.daily.mine':workspaceSavedReport,'lyra.reports.weekly.mine':workspaceSavedReport,'nova.reservations.mine':workspaceReservations,'nova.quota.mine':workspaceQuota,'nova.reminders.mine':workspaceReminders}[task.tool]?.(task.fact || {tool:task.tool,reason:task.state})),onSaved:()=>{resetPersonalWorkspace();$('personal-workspace').hidden=!state.session?.workspace_overview_available;}});
   const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
@@ -1240,24 +1240,21 @@
     $('booking-timezone').textContent='时间采用浏览器时区 '+Intl.DateTimeFormat().resolvedOptions().timeZone+'。'+(maximum?' 每人最多同时预约 '+maximum+' 张 GPU（所有节点合计）。':'');
     $('booking-dialog').showModal();bookingControls();
   }
-  async function openCreateBooking() {
+  async function openCreateBooking(selection=null) {
     if(!state.session?.reservation_booking?.create_nodes.length)return;
     prepareBookingDialog('create');const epoch=state.epoch,version=++bookingVersion;
     const current=()=>epoch===state.epoch && version===bookingVersion && $('booking-dialog').open;
     const rules=state.session.reservation_booking,now=Date.now(),preferred=Math.ceil((now+Math.max(rules.min_notice_seconds+60,600)*1000)/60000)*60000;
     const earliest=Math.ceil((now+rules.min_notice_seconds*1000)/1000)*1000,latest=Math.floor((now+rules.max_advance_seconds*1000)/1000)*1000;
-    const start=new Date(Math.max(earliest,Math.min(preferred,latest)));
+    const start=new Date(Math.max(earliest,selection?.earliest ?? earliest,Math.min(preferred,latest,selection?.latest ?? latest)));
     $('booking-start').value=localDateInput(start);$('booking-end').value=localDateInput(new Date(start.getTime()+Math.min(3600,rules.max_duration_seconds)*1000));
     bookingBusy=true;bookingControls();$('booking-message').textContent='正在读取可预约设备…';
     try {
       const result=await request('/internal/members/general',{intent:'reservation_choices'},'POST',null,'application/vnd.aris.workspace+json');
       if(!current())return;
-      const labels=result.facts.labels.filter(label=>rules.create_nodes.includes(label.node_id));
+      const labels=result.facts.labels.filter(label=>rules.create_nodes.includes(label.node_id) && (!selection || label.node_id===selection.node));
       bookingContext.labels=new Map(labels.map(label=>[label.gpu_uuid,label]));
       $('booking-target').replaceChildren(...labels.map(label=>new Option(label.node_id+' · GPU '+label.index+' · '+label.model,label.gpu_uuid)));
-      const preferredNode=state.view==='reservations'?$('calendar-node').value:null;
-      const preferredGpu=labels.find(label=>label.node_id===preferredNode);
-      if(preferredGpu)$('booking-target').value=preferredGpu.gpu_uuid;
       $('booking-message').textContent=result.facts.truncated?'设备列表未完整载入，请按设备编号核对。':labels.length?'选择设备和时段后核对预约。':'当前没有可创建预约的设备。';
     } catch(error) {if(current())$('booking-message').textContent=error.status===403?'当前账号没有创建预约的权限。':'暂时无法读取设备，请关闭后重试。';}
     finally {if(current()){bookingBusy=false;bookingControls();}}
@@ -1281,8 +1278,7 @@
     const purpose=$('booking-purpose').value.trim();if(!purpose)throw new Error('请填写预约用途。');
     return {label,start,end,command:'reservation.create',parameters:{gpu_uuid:label.gpu_uuid,start_at:utc(start),end_at:utc(end),purpose}};
   }
-  $('calendar-create').addEventListener('click',openCreateBooking);
-  $('create-reservation').addEventListener('click',openCreateBooking);
+  $('create-reservation').addEventListener('click',()=>openCreateBooking());
   $('overview-reservations').addEventListener('click',openReservationBrowser);
   $('close-booking').addEventListener('click',()=>$('booking-dialog').close());
   $('booking-dialog').addEventListener('close',()=>{if(!$('booking-dialog').open)resetBookingDialog();});
