@@ -72,7 +72,9 @@ def test_public_pages_and_every_asset_use_only_the_public_layout(public_portal):
         assert 'src="/assets/usage/usage.js"' in usage.text
         assert 'src="/assets/usage/usage-weekly.js"' not in usage.text
         assert "window.createWeeklyUsage" in client.get("/assets/usage/usage.js").text
-        assert 'href="/usage#saved"' in home.text
+        assert 'href="/usage#weekly"' in home.text
+        assert 'href="/#reservations"' in home.text
+        assert 'id="reports-nav"' not in home.text
         assert 'href="/usage#activity"' in home.text
         assert 'href="/#profile"' in usage.text
         assert 'id="workbench-nav"' in home.text and 'id="workbench-nav"' in usage.text

@@ -112,7 +112,7 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
     el('saved-verified').textContent=hours(view.verified_usage_microseconds);
     el('saved-total').textContent=view.total_usage_microseconds===null ? '暂不可用':hours(view.total_usage_microseconds);
     el('saved-total-note').textContent=view.total_usage_microseconds===null ? '仍有待处理或缺失区间':'GPU 小时';
-    el('saved-quality').textContent=`${view.source_prefix_complete ? '来源段完整':'来源段尚未齐全'} · 已覆盖 ${duration(view.covered_gpu_microseconds)} · 未知 ${duration(view.unknown_gpu_microseconds)} · 未覆盖 ${duration(view.uncovered_gpu_microseconds)}`;
+    el('saved-quality').textContent=`节点采样已覆盖 ${duration(view.covered_gpu_microseconds)} · 未知 ${duration(view.unknown_gpu_microseconds)} · 未覆盖 ${duration(view.uncovered_gpu_microseconds)}`;
     el('saved-generated').textContent=`生成于 ${format(view.created_at)}`;
     el('saved-interval-title').textContent=view.detail_scope==='mine' ? '本人的已验证区间':'GPU 时间区间';
     const rows=view.cells.map(cell=>{

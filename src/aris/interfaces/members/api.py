@@ -33,14 +33,22 @@ from aris.interfaces.members.own_quota import OWN_QUOTA_MEDIA_TYPE, OwnQuotaSurf
 from aris.interfaces.members.reminders import REMINDER_MEDIA_TYPE
 from aris.interfaces.members.report_corrections import CORRECTION_MEDIA_TYPE
 from aris.interfaces.members.reservation_admin import ADMIN_RESERVATIONS_MEDIA_TYPE
-from aris.interfaces.members.service import GeneralQuery, MemberBookingAccess, MemberPortalSurface
+from aris.interfaces.members.service import (
+    GeneralQuery,
+    MemberBookingAccess,
+    MemberPortalSurface,
+    PortalNodeQuery,
+)
 from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE, WorkspaceReader
 from aris.interfaces.policy.portal import POLICY_MEDIA_TYPE, PortalPolicySurface
 from aris.interfaces.usage.assets import usage_module
 from aris.interfaces.usage.service import UsageSession
 from aris.interfaces.web_paths import INTERNAL_PATHS, BrowserPaths
 from aris.interfaces.workbench import page_shell, stylesheet
+from aris.modules.nova.reservation_calendar import ReservationWeekQuery
 
+HARDWARE_MEDIA_TYPE = "application/vnd.aris.hardware+json"
+RESERVATION_WEEK_MEDIA_TYPE = "application/vnd.aris.reservation-week+json"
 COOKIE = "aris_member_session"
 COOKIE_PATH = "/internal"
 ASSETS = Path(__file__).with_name("static")
@@ -419,6 +427,36 @@ def build_router(
 
     @router.post(paths.account + "/general")
     async def general(request: Request) -> Response:
+        if request.headers.getlist("accept") == [HARDWARE_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected hardware query parameters", 422)
+            node = await bounded_input(request, PortalNodeQuery)
+            hardware = await run_in_threadpool(
+                surface.current_hardware, raw, request.state.request_id, node.node_id
+            )
+            return JSONResponse(
+                hardware.model_dump(mode="json"),
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+                media_type=HARDWARE_MEDIA_TYPE,
+            )
+        if request.headers.getlist("accept") == [RESERVATION_WEEK_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if workspace_reader is None:
+                raise DomainError("NOT_FOUND", "Reservations are not configured", 404)
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected calendar query parameters", 422)
+            data_week = await bounded_input(request, ReservationWeekQuery)
+            week = await run_in_threadpool(surface.reservation_week, raw, data_week)
+            return JSONResponse(
+                week.model_dump(mode="json"),
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+                media_type=RESERVATION_WEEK_MEDIA_TYPE,
+            )
         if request.headers.getlist("accept") == [GPU_WATCH_MEDIA_TYPE]:
             raw = cookie(request)
             if raw is None:

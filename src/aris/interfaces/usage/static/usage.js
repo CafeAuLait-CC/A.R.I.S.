@@ -25,23 +25,39 @@
     const pendingEpoch = epoch;
     const response = await fetch(`/internal/usage/${path}`, {method:'POST', cache:'no-store', credentials:embedded?'same-origin':'omit', headers:{Accept:accept,...(embedded?{'X-CSRF-Token':csrf}:{Authorization:`Bearer ${token}`}), ...(body ? {'Content-Type':'application/json'} : {})}, body:body ? JSON.stringify(body) : undefined, signal:AbortSignal.timeout(12000)});
     if(pendingEpoch !== epoch) throw new Error('连接已结束。');
-    if(!response.ok) {if(embedded && response.status===401)expired();let code; try{code = (await response.json()).error.code;}catch{code = 'UNAVAILABLE';} const errors = {USAGE_DETAIL_EXPIRED:'这份逐时段明细已过保留期。日汇总和周报仍可查看或下载。',NOT_FOUND:path==='snapshots/read'?(body?.source==='daily_summary'?'这份日汇总已不可用。已保存的周报汇总仍可查看或下载。':'这份逐时段明细已不可用。日汇总或周报汇总仍可从上方入口查看。'):'没有找到这份已保存的记录。',PERMISSION_DENIED:'没有相应的使用记录读取权限，或凭据已失效。', VALIDATION_ERROR:'请检查日期范围与查询条件。', USAGE_REPORT_TOO_LARGE:'这份账本超出当前查询上限，请稍后再试或联系管理员。', CONFLICT:'这份查询快照暂时不可用，请重新查询。'}; throw new Error(errors[code] || '使用记录暂时不可用，请稍后重试。');}
+    if(!response.ok) {if(embedded && response.status===401)expired();let code; try{code = (await response.json()).error.code;}catch{code = 'UNAVAILABLE';} const errors = {USAGE_DETAIL_EXPIRED:'这份逐时段明细已过保留期。日汇总和周报仍可查看或下载。',NOT_FOUND:path==='snapshots/read'?(body?.source==='daily_summary'?'这份日汇总已不可用。已保存的周报汇总仍可查看或下载。':'这份逐时段明细已不可用。日汇总或周报汇总仍可从上方入口查看。'):'没有找到这份已保存的记录。',PERMISSION_DENIED:'没有相应的使用记录读取权限，或凭据已失效。', VALIDATION_ERROR:'请检查日期范围与查询条件。', USAGE_REPORT_TOO_LARGE:'查询范围过大，请缩短日期范围再试。', CONFLICT:'数据已更新，请重新查询。'}; throw new Error(errors[code] || '使用记录暂时不可用，请稍后重试。');}
     return response;
   }
   function dates() {
     const preset=$('range').value;
+    dateFields();
     if(preset==='custom')return;
     const [start,end]=window.arisCalendarRange(session.actor.timezone,preset);
     $('start').value=start;
     $('end').value=end;
   }
-  function modes() {const node = group.active ? {mine:session.nodes.some(value=>value.mine),node:session.nodes.some(value=>value.node)}:session.nodes.find(value => value.node_id === $('node').value); [...$('mode').options].forEach(option => option.disabled = !node[option.value === 'mine' ? 'mine':'node']); if($('mode').selectedOptions[0].disabled) $('mode').value = node.mine ? 'mine':'node'; $('owner-filter').hidden = activity.active || group.active || weekly.active || $('mode').value !== 'node';$('node-filter').hidden=group.active;$('node').disabled=group.active || busy;$('tab-activity').hidden=(embedded ? portalActor?.role!=='admin' : $('mode').value!=='node') || !session.activity_preview_nodes.includes($('node').value);['range','start','end'].forEach(id=>$(id).closest('label').hidden=activity.active);if(embedded)$('mode').closest('label').hidden=activity.active;}
+  function dateFields() {
+    $('range').closest('label').hidden=activity.active;
+    for(const id of ['start','end'])$(id).closest('label').hidden=activity.active || (embedded && $('range').value!=='custom');
+  }
+  function modes() {
+    const node=group.active ? {mine:session.nodes.some(item=>item.mine),node:session.nodes.some(item=>item.node)} : session.nodes.find(item=>item.node_id===$('node').value);
+    if(!node)return;
+    for(const option of $('mode').options)option.disabled=!node[option.value];
+    if($('mode').selectedOptions[0]?.disabled)$('mode').value=node.mine?'mine':'node';
+    $('owner-filter').hidden=activity.active || group.active || weekly.active || $('mode').value!=='node';
+    $('node-filter').hidden=group.active;
+    $('node').disabled=group.active || busy;
+    $('tab-activity').hidden=(embedded ? portalActor?.role!=='admin' : $('mode').value!=='node') || !session.activity_preview_nodes.includes($('node').value);
+    if(embedded)$('mode').closest('label').hidden=activity.active;
+    dateFields();
+  }
   const label = id => current.labels[id] || id;
   function clearDrill(){drillParent=null;$('trend-back').hidden=true;}
   function restoreForm(context,start,end,ownerName){
     $('node').value=context.node_id;$('mode').value=context.mode;modes();
     if(context.owner_id && ![...$('owner').options].some(option=>option.value===context.owner_id))$('owner').append(new Option(ownerName || context.owner_id,context.owner_id));
-    $('owner').value=context.owner_id || '';$('range').value='custom';$('start').value=start;$('end').value=end;
+    $('owner').value=context.owner_id || '';$('range').value='custom';$('start').value=start;$('end').value=end;dateFields();
   }
   async function drillDay(day){
     if(busy || !current || !selection || saved.active || weekly.active || group.active || activity.active)return;
@@ -64,14 +80,15 @@
     $('trend').replaceChildren(svg); $('trend').setAttribute('aria-label',report.days.map(day=>`${day.date} ${duration(day.recorded_microseconds)}`).join('；')); $('trend-note').textContent=report.days.length > 31 ? '按日汇总，日期标签已简化显示。点击或用键盘选择某日，重新查询当天记录。' : '按所选时区的自然日汇总。点击或用键盘选择某日，重新查询当天记录。';
   }
   function render() {
-    const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; if(!staging)$('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count; $('segment-count').textContent=count;$('segment-label').textContent=continuous?'连续使用时段':'原始记账分段';$('segment-note').textContent=continuous?`来自 ${report.segment_count} 个原始记账分段${current.interruption_count ? ` · ${current.interruption_count} 次短间隔合并展示`:''}`:'分段数量不是任务数量';$('records-title').textContent=continuous?'连续使用记录':'逐段记录'; drawTrend(report);
+    const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; if(!staging)$('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count; $('segment-count').textContent=count;$('segment-label').textContent=continuous?'连续使用时段':'原始记账分段';$('segment-note').textContent=continuous?'按用户和设备合并':'按记录开始时间排列';$('records-title').textContent=continuous?'连续使用记录':'逐段记录'; drawTrend(report);
+    $('owner-summary').closest('section').hidden=selection.mode==='mine';
     const occupancy=current.session_occupancy;
     $('session-summary').hidden=!occupancy;$('record-duration-label').textContent=occupancy?'会话占用时长':'已记录时长';
-    if(occupancy)$('session-summary').textContent=`会话占用 ${occupancy.session_microseconds===null?'尚未完全核实':duration(occupancy.session_microseconds)} · 已核实短空档 ${duration(occupancy.retained_microseconds)}${occupancy.unverified_microseconds?` · 待核实 ${duration(occupancy.unverified_microseconds)}`:''}。原始进程驻留单独保留，未启用配额扣减。`;
+    if(occupancy)$('session-summary').textContent=`会话占用 ${occupancy.session_microseconds===null?'尚未完全核实':duration(occupancy.session_microseconds)} · 已核实短空档 ${duration(occupancy.retained_microseconds)}${occupancy.unverified_microseconds?` · 待核实 ${duration(occupancy.unverified_microseconds)}`:''}。`;
     const owners=report.owners.map(owner=>{const row=text('div','', 'owner-row');row.append(text('span',label(owner.owner_id),'owner-name'),text('span',hours(owner.recorded_microseconds),'owner-value'));const ns='http://www.w3.org/2000/svg', track=document.createElementNS(ns,'svg');track.setAttribute('viewBox','0 0 100 5');track.setAttribute('preserveAspectRatio','none');track.classList.add('owner-track');const bar=document.createElementNS(ns,'rect');bar.setAttribute('width',String(owner.recorded_microseconds / Math.max(1,report.recorded_microseconds)*100));bar.setAttribute('height','5');bar.classList.add('owner-fill');track.append(bar);row.append(track);return row;}); $('owner-summary').replaceChildren(...(owners.length ? owners : [text('p','暂无已记录用量','muted')]));
     const formatter=new Intl.DateTimeFormat('zh-CN',{timeZone:report.timezone,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
     $('records').replaceChildren(...rows.map(row=>{const tr=document.createElement('tr'), gpu=text('td',row.model);gpu.append(text('small',Object.hasOwn(current.gpu_indices || {},row.gpu_uuid) ? `GPU ${current.gpu_indices[row.gpu_uuid]}`:'GPU ?'));const recorded=text('td',duration(row.recorded_microseconds),'number');if(occupancy){const gaps=occupancy.gaps.filter(g=>g.interval_fingerprint===row.fingerprint),retained=gaps.filter(g=>g.state==='retained').reduce((sum,g)=>sum+g.duration_microseconds,0),unknown=gaps.filter(g=>g.state==='unknown').reduce((sum,g)=>sum+g.duration_microseconds,0);recorded.textContent=unknown?'待核实':duration(row.recorded_microseconds+retained);recorded.append(text('small',`进程驻留 ${duration(row.recorded_microseconds)}${retained?` · 含短空档 ${duration(retained)}`:''}${unknown?` · 待核实 ${duration(unknown)}`:''}`));}else if(row.interruption_count)recorded.append(text('small',`${row.interruption_count} 次短间隔 · ${duration(row.gap_microseconds)} 未计入原始时长`));tr.append(text('td',label(row.owner_id)),gpu,text('td',formatter.format(new Date(row.start_at))),text('td',formatter.format(new Date(row.end_at))),recorded);return tr;}));
-    $('empty').hidden=count!==0; $('page-note').textContent=count ? `第 ${current.offset+1}–${current.offset+rows.length} ${continuous?'时段':'段'}，共 ${count} ${continuous?'时段':'段'}` : '0 条记录'; $('snapshot-note').textContent=`${report.node_id} · ${formatter.format(new Date(report.start_at))} 至 ${formatter.format(new Date(report.end_at))} · 固定记录快照`; $('previous').disabled=current.offset===0; $('next').disabled=!current.has_more;
+    $('empty').hidden=count!==0; $('page-note').textContent=count ? `第 ${current.offset+1}–${current.offset+rows.length} ${continuous?'时段':'段'}，共 ${count} ${continuous?'时段':'段'}` : '0 条记录'; $('snapshot-note').textContent=`${report.node_id} · ${formatter.format(new Date(report.start_at))} 至 ${formatter.format(new Date(report.end_at))}`; $('previous').disabled=current.offset===0; $('next').disabled=!current.has_more;
   }
   const saved = window.createSavedUsage({el:$, request, lock, message, isBusy:()=>busy,
     plansAvailable:()=>Boolean(session?.coverage_plans_available),
@@ -89,7 +106,7 @@
       $('node').value=input.node_id;$('mode').value=input.mode;modes();
       await saved.openDay({id:input.id,source:input.source},{node_id:input.node_id,mode:input.mode});
     },
-    plansAvailable:()=>Boolean(session?.weekly_plans_available),
+    plansAvailable:()=>Boolean(session?.weekly_plans_available && (!embedded || portalActor?.role==='admin')),
     selection:()=>({node_id:filter('node'),mode:filter('mode'),window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone}})});
   const group=window.createGroupUsage({el:$,request,lock,message,isBusy:()=>busy,
     selection:()=>({mode:filter('mode'),window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone}})});
@@ -112,9 +129,27 @@
     $('owner').replaceChildren(...values.owners);
     $('owner').value=values.owner;
   }
+  function usageNavigation(tab) {
+    const reports=tab==='weekly' || tab==='saved';
+    const reportLink=$('usage-reports-link');
+    reportLink.hidden=!session?.weekly_reports_available && !session?.saved_snapshots_available;
+    reportLink.hash=session?.weekly_reports_available?'weekly':'saved';
+    $('usage-navigation').hidden=tab==='activity' || !session;
+    for(const [link,selected] of [[reportLink,reports],[$('usage-detail-link'),!reports]]){
+      if(selected)link.setAttribute('aria-current','page');
+      else link.removeAttribute('aria-current');
+    }
+    const options=reports ? [['weekly','周报',session?.weekly_reports_available],['saved','历史统计',session?.saved_snapshots_available]]
+      : [['records','单节点明细',true],['group','多节点合计',session?.group_reports_available]];
+    const select=$('usage-format');
+    select.replaceChildren(...options.filter(([, ,allowed])=>allowed).map(([value,label])=>new Option(label,value)));
+    select.value=tab;
+    $('usage-format-label').hidden=tab==='activity' || select.options.length<2;
+  }
   function present(tab) {
-    const view=tab==='saved' || tab==='weekly'?'reports':tab==='activity'?'activity':'records';
-    $('usage-title').textContent={reports:'快照与周报',activity:'归档观测',records:'用量统计'}[view];
+    const view=tab==='activity'?'activity':'records';
+    if(embedded)usageNavigation(tab);
+    $('usage-title').textContent={activity:'归档观测',records:'用量与报告'}[view];
     for(const name of tabs) {
       $('tab-'+name).setAttribute('aria-selected',String(tab===name));
       $(sections[name]).hidden=tab!==name || (name==='records' && !current);
@@ -137,7 +172,7 @@
     const cached=views.get(target);
     return {
       target,archiveNode,allowed,
-      view:target==='saved' || target==='weekly'?'reports':target==='activity'?'activity':'records',
+      view:target==='activity'?'activity':'records',
       ready:Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node),
     };
   }
@@ -300,6 +335,7 @@
     download(...exportsByFormat[format]);
   });
   if(embedded) {
+    $('usage-format').addEventListener('change',()=>chooseTab($('usage-format').value));
     $('disconnect').hidden=true;$('identity').hidden=true;
     window.arisUsage={
       configure(identity,go,onExpired){

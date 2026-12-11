@@ -33,13 +33,13 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-status').textContent='已记录用量';el('weekly-status').className='coverage-badge';
     el('weekly-days-title').textContent='每日用量';el('weekly-days-unit').textContent='GPU 小时';
     el('weekly-segments-label').textContent='使用记录段';el('weekly-segments-note').textContent='按计量区间整理';el('weekly-session').hidden=true;
-    el('weekly-note').textContent='这份周报保留生成时的已记录用量。完整观测覆盖尚未确认，因此不代表全部实际用量，也不用于配额扣减。';
+    el('weekly-note').textContent='用量为本周已核实的时长。';
     const history=report.history;
     el('weekly-detail').hidden=false;
     el('weekly-title').textContent=`${history.node_id} · ${report.request.mode==='mine' ? '我的周报':'节点周报'}`;
     el('weekly-period').textContent=`${format(history.start_at,history.timezone)} 至 ${format(history.end_at,history.timezone)} · ${history.timezone}`;
     el('weekly-total').textContent=hours(history.recorded_microseconds);el('weekly-gpus').textContent=history.gpu_count;el('weekly-segments').textContent=history.segment_count;
-    el('weekly-generated').textContent=`生成于 ${format(report.created_at,history.timezone)} · 账本快照 ${history.snapshot.revision}`;
+    el('weekly-generated').textContent=`生成于 ${format(report.created_at,history.timezone)}`;
     const maximum=Math.max(1,...history.days.map(day=>day.recorded_microseconds));
     el('weekly-days').replaceChildren(...history.days.map(day=>{
       const row=node('div','','weekly-day'),track=node('div','','weekly-day-track'),ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),rect=document.createElementNS(ns,'rect');
@@ -64,7 +64,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-generated').textContent='保存于 '+format(report.saved_at,report.timezone);
     el('weekly-session').hidden=report.verified_session_microseconds===null;
     el('weekly-session').textContent=report.verified_session_microseconds===null?'':'已核实会话占用 '+hours(report.verified_session_microseconds)+' GPU 小时 · 其中核实短空档 '+hours(report.verified_retained_gap_microseconds)+' GPU 小时';
-    el('weekly-note').textContent='这是保存时的固定周汇总。完整用量：'+(report.total_usage_microseconds===null?'未知':hours(report.total_usage_microseconds)+' GPU 小时')+'。仅展示已核实部分，不用于配额扣减。';
+    el('weekly-note').textContent=report.total_usage_microseconds===null?'部分时段缺少采样，以上为已核实的用量。':'本周合计 '+hours(report.total_usage_microseconds)+' GPU 小时。';
   }
   async function openItem(item,input,ticket){
     clearRetention();
@@ -129,7 +129,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
           row.append(node('span',day.day.slice(5)),track,node('strong',day.available?hours(day.verified_usage_microseconds):'—'));list.append(row);
           const tr=node('tr','');tr.append(node('td',day.day+' · '+(day.available?coverage[day.coverage]:'汇总不可用')),...['verified_usage_microseconds','verified_retained_gap_microseconds','verified_session_microseconds'].map(key=>node('td',day.available?amount(day[key]):'不可用','number')));body.append(tr);
         }
-        const scroll=node('div','','table-scroll');scroll.append(table);content.replaceChildren(node('p','GPU 小时 · '+data.timezone+' · 来自与本周指纹匹配的已保存日汇总。缺失不代表0。','muted small'),list,scroll);button.textContent='刷新每日用量';
+        const scroll=node('div','','table-scroll');scroll.append(table);content.replaceChildren(node('p','GPU 小时 · '+data.timezone+' · 按当地日期汇总。缺少数据的日期标为未知。','muted small'),list,scroll);button.textContent='刷新每日用量';
       }catch(error){if(ticket===version)content.replaceChildren(node('p',error.message,'error'));}
       finally{if(ticket===version){button.disabled=false;lock(false);}}
     });

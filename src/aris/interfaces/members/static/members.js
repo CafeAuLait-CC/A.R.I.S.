@@ -5,9 +5,9 @@
   const AUDIT_REASON = 'Member changes saved from the member portal.';
   let reviewTimer = null, invitationTimer = null;
   let memberEditor = null;
-  let overviewBusy = false, overviewVersion = 0, overviewPreset = 'week', archiveNodes = [];
+  let overviewBusy = false, overviewVersion = 0, archiveNodes = [];
   const usage = window.arisUsage;
-  const memberViews = ['general','members','profile','policy','models','extensions'];
+  const memberViews = ['general','members','profile','policy','models','extensions','reservations','storage','shortcuts'];
   const loadingViews = new Map();
   const readyViews = new Set();
   const memberLists = new Map();
@@ -23,6 +23,7 @@
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
+  const calendar=window.ARISReservationWeek?.({$,request,session:()=>state});
   const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const extensions=window.ARISWorkflowRegistry?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),renderQuery:task=>({'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'lyra.reports.daily.mine':workspaceSavedReport,'lyra.reports.weekly.mine':workspaceSavedReport,'nova.reservations.mine':workspaceReservations,'nova.quota.mine':workspaceQuota,'nova.reminders.mine':workspaceReminders}[task.tool]?.(task.fact || {tool:task.tool,reason:task.state})),onSaved:()=>{resetPersonalWorkspace();$('personal-workspace').hidden=!state.session?.workspace_overview_available;}});
   const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
@@ -92,7 +93,7 @@
     $('browser-logins-list').replaceChildren();$('browser-logins-message').textContent='';$('logout-others-dialog').close();
     clearTimeout(expiryTimer);expiryTimer=null;
     loadingViews.clear();readyViews.clear();memberLists.clear();
-    usage?.clear();
+    calendar?.clear();usage?.clear();
     if($('usage-module'))$('usage-module').hidden=true;
     $('workbench-loading').hidden=true;
     workbench.pending(false);
@@ -112,12 +113,9 @@
     memberEditor=null;$('manage-mappings').replaceChildren();
     $('workspace').hidden=true;$('login-panel').hidden=checkingSession;$('workbench-startup').hidden=!checkingSession;
     $('login-feedback').append($('notice'));workbench.session(null);
-    archiveNodes=[];overviewBusy=false;overviewVersion++;overviewPreset='week';
+    archiveNodes=[];overviewBusy=false;overviewVersion++;
     $('overview-stats').replaceChildren();
     $('overview-sample').textContent='';
-    $('overview-trend').replaceChildren(el('p','正在读取已记录用量…','muted small'));
-    $('overview-plan-link').hidden=true;
-    snapshotState([el('p','正在读取计划…','muted small')]);
     $('general-data').setAttribute('aria-busy','false');
     $('refresh-general').disabled=false;
     $('general-message').hidden=true;$('gpu-detail').replaceChildren();
@@ -126,12 +124,13 @@
   function displayMember(name) {
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
+    if(name==='reservations' && state.view!==name)calendar?.load();
     return name;
   }
   function prepareMember(name) {
     if(readyViews.has(name))return;
     if(loadingViews.has(name))return loadingViews.get(name);
-    const loadView={general:refreshOverview,members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>models?.open(),extensions:()=>extensions?.open()}[name];
+    const loadView={general:refreshOverview,reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>models?.open(),extensions:()=>extensions?.open()}[name];
     const epoch=state.epoch;
     const before=name==='policy'?loadingViews.get('members'):null;
     const pending=Promise.resolve(before).then(()=>{
@@ -150,6 +149,9 @@
   function routeFor(url) {
     const hash=url.hash.slice(1);
     if(url.pathname==='/internal/usage/ui' && usage)return {module:'usage',hash};
+    if(hash==='reservations' && reservationPageAvailable(state.session))return {module:'reservations'};
+    if(hash==='shortcuts' && state.session.workspace_overview_available)return {module:'shortcuts'};
+    if(hash==='storage' && state.session.actor.role==='admin' && state.session.retention_status_available)return {module:'storage'};
     if(hash==='members' && state.session.actor.role==='admin')return {module:'members'};
     if(hash==='policy' && state.session.policy_workspace_available)return {module:'policy'};
     if(hash==='models' && state.session.model_workspace_available)return {module:'models'};
@@ -169,13 +171,18 @@
       features.slack_roster_available,features.reminders_available,features.workflow_management_available,features.usage_unavailable,usageGrants,
     ]);
   }
+  function reservationPageAvailable(value) {
+    return Boolean(value.reservation_history_available || value.reservation_booking?.create_nodes.length || value.maintenance_calendar_available || value.reservation_administration_available || value.own_quota_nodes?.length);
+  }
   function configureWorkspace(actor) {
     workbench.session(actor);
     workbench.policy(Boolean(state.session.policy_workspace_available));
     workbench.models?.(Boolean(state.session.model_workspace_available));
     workbench.extensions?.(Boolean(state.session.workflow_management_available));
     workbench.usage(state.session.usage_access);
-    $('welcome-title').textContent='欢迎回来，'+actor.display_name.trim().split(/\s+/)[0];
+    $('shortcuts-nav').hidden=!state.session.workspace_overview_available;
+    $('reservations-nav').hidden=!reservationPageAvailable(state.session);
+    $('storage-nav').hidden=!(actor.role==='admin' && state.session.retention_status_available);
   }
   function rememberSession(next) {
     state.session=next;state.csrf=next.csrf_token;
@@ -204,7 +211,9 @@
     resetRetentionStatus();
     $('retention-panel').hidden=!session.retention_status_available;
     $('personal-workspace').hidden=!session.workspace_overview_available;
-    setOverviewRange(overviewPreset);
+    calendar?.configure(session);
+    $('calendar-create').hidden=!session.reservation_booking?.create_nodes.length;
+    $('calendar-body').hidden=!session.reservation_history_available;
   }
   function expireSession() {
     if(!state.session)return;
@@ -276,7 +285,6 @@
         configureWorkspace(state.session.actor);
         $('workspace-feedback').append($('notice'));
       }
-      if(isUsage && view==='reports')workbench.reportTab(tab);
       workbench.view(view);
       state.view=route.module;
       displayedUrl=url.href;
@@ -924,11 +932,12 @@
       if(['reservation.create','reservation.extend'].includes(intent.command))resetBookingDialog();
       reservationCursor=null;reservationBack=[];
       await loadReservationPage();await refreshPersonalWorkspace();
+      if(state.view==='reservations')await calendar?.load();
       intent.needsRefresh=false;intent.successApplied=true;
       notice(reservationSuccess(intent));return;
     }
     if(intent.command==='lyra.retry_week_retention') {
-      await refreshOverview();
+      await refreshRetention();
       intent.needsRefresh=false;intent.successApplied=true;notice('已恢复整理任务，保留上次进度。');
       return;
     }
@@ -1072,20 +1081,6 @@
     controls();
   });
 
-  function setOverviewRange(preset) {
-    overviewPreset=preset;
-    const custom=preset==='custom';
-    $('overview-custom').hidden=!custom;
-    for(const id of ['general-start','general-end'])$(id).disabled=!custom;
-    for(const button of document.querySelectorAll('#general-range button')) {
-      button.setAttribute('aria-pressed',String(button.dataset.range===preset));
-    }
-    if(!custom) {
-      const [start,end]=window.arisCalendarRange(state.session.actor.timezone,preset);
-      $('general-start').value=start;
-      $('general-end').value=end;
-    }
-  }
   function overviewMessage(value,error=false) {
     const message=$('general-message');
     message.textContent=value;
@@ -1260,6 +1255,9 @@
       const labels=result.facts.labels.filter(label=>rules.create_nodes.includes(label.node_id));
       bookingContext.labels=new Map(labels.map(label=>[label.gpu_uuid,label]));
       $('booking-target').replaceChildren(...labels.map(label=>new Option(label.node_id+' · GPU '+label.index+' · '+label.model,label.gpu_uuid)));
+      const preferredNode=state.view==='reservations'?$('calendar-node').value:null;
+      const preferredGpu=labels.find(label=>label.node_id===preferredNode);
+      if(preferredGpu)$('booking-target').value=preferredGpu.gpu_uuid;
       $('booking-message').textContent=result.facts.truncated?'设备列表未完整载入，请按设备编号核对。':labels.length?'选择设备和时段后核对预约。':'当前没有可创建预约的设备。';
     } catch(error) {if(current())$('booking-message').textContent=error.status===403?'当前账号没有创建预约的权限。':'暂时无法读取设备，请关闭后重试。';}
     finally {if(current()){bookingBusy=false;bookingControls();}}
@@ -1283,6 +1281,7 @@
     const purpose=$('booking-purpose').value.trim();if(!purpose)throw new Error('请填写预约用途。');
     return {label,start,end,command:'reservation.create',parameters:{gpu_uuid:label.gpu_uuid,start_at:utc(start),end_at:utc(end),purpose}};
   }
+  $('calendar-create').addEventListener('click',openCreateBooking);
   $('create-reservation').addEventListener('click',openCreateBooking);
   $('overview-reservations').addEventListener('click',openReservationBrowser);
   $('close-booking').addEventListener('click',()=>$('booking-dialog').close());
@@ -1590,7 +1589,6 @@
   $('workspace-filters').addEventListener('submit',event=>{event.preventDefault();refreshPersonalWorkspace({refreshCatalog:true,generateSuggestion:true});});
   $('workspace-workflow').addEventListener('change',async()=>{if(await workflowFields())refreshPersonalWorkspace();});
   $('workspace-parameters').addEventListener('change',refreshPersonalWorkspace);
-  const shortDate=value=>value.slice(5).replace('-','/');
   const svgNs='http://www.w3.org/2000/svg';
   const iconPaths={
     server:'M5 4h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm0 9h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2ZM7 7.5h.01M7 16.5h.01m5-9h5m-5 9h5',
@@ -1625,12 +1623,9 @@
     if(note)item.append(el('small',note));
     return item;
   }
-  function stat(label,value,note,icon,unit='') {
+  function stat(label,value,note) {
     const item=metric(label,value,note);
     item.classList.add('overview-stat');
-    const symbol=el('span',undefined,'overview-stat-icon '+icon);
-    symbol.append(overviewIcon(icon));item.append(symbol);
-    if(unit)item.querySelector('strong').append(el('span',unit,'overview-unit'));
     return item;
   }
   function badge([label,tone]) {
@@ -1737,16 +1732,12 @@
     const count=state=>known?String(gpus.filter(gpu=>gpu.state===state).length):'—';
     const partial=results.some(({hardware})=>hardware.telemetry_status!=='CURRENT') || gpus.some(gpu=>gpu.state==='unknown');
     const stateNote=partial?'仅含已观测设备':'设备忙闲观测';
-    const usageAvailable=results.every(result=>result.recorded_usage!==null);
-    const usageExpired=results.some(result=>result.usage_detail_expired);
-    const recorded=usageAvailable?results.reduce((total,result)=>total+result.recorded_usage.recorded_microseconds,0):null;
+
     $('overview-stats').replaceChildren(
-      stat('授权节点',String(results.length),'可访问 '+results.map(({hardware})=>hardware.node_id).join(' / '),'server'),
-      stat('观测空闲 GPU',count('idle'),gpus.length?gpus.length+' 张设备 · '+stateNote:'暂无 GPU 采样','cpu'),
-      stat('使用中',count('busy'),stateNote,'activity'),
-      stat('已记录用量',recorded===null?(usageExpired?'明细已过期':'暂不可用'):gpuHours(recorded),usageAvailable?'所选节点 · 匿名合计':usageExpired?'可查看保存的日、周汇总':'部分用量统计未能读取','clock',usageAvailable?'GPU h':undefined),
+      stat('已读取节点',String(results.length),results.map(({hardware})=>hardware.node_id).join(' / ')),
+      stat('观测空闲 GPU',count('idle'),gpus.length?gpus.length+' 张设备 · '+stateNote:'暂无 GPU 采样'),
+      stat('使用中',count('busy'),stateNote),
     );
-    $('welcome-note').textContent=(known?'所选节点观测到 '+count('idle')+' 张 GPU 空闲。':'所选节点暂无可判断忙闲的 GPU 采样。')+'点击设备查看显存和利用率。';
     const timeZone=state.session.actor.timezone;
     const sampled=results.map(({hardware})=>hardware.telemetry_status==='CURRENT' && hardware.observed_at).filter(Boolean).map(Date.parse);
     const latest=sampled.length?new Intl.DateTimeFormat('zh-CN',{timeZone,timeStyle:'medium'}).format(Math.max(...sampled)):null;
@@ -1775,8 +1766,6 @@
     overviewSnapshot=results;
     renderedHardware='';
     renderHardware(results);
-    renderOverviewTrend(results);
-    renderRetentionStatus(results);
   }
   function resetRetentionStatus() {
     $('retention-panel').hidden=true;
@@ -1847,99 +1836,21 @@
     $('retention-detail').hidden=!open;
     $('retention-toggle').setAttribute('aria-expanded',String(open));
     $('retention-toggle-hint').textContent=open?'收起':'展开查看';
-    if(open){$('retention-jobs').replaceChildren(el('p','正在读取整理进度…','muted small'));refreshOverview();}
+    if(open)refreshRetention();
     else $('retention-jobs').replaceChildren();
   });
-  function renderOverviewTrend(results) {
-    if(results.some(result=>result.recorded_usage===null)) {
-      $('overview-trend').replaceChildren(el('p',results.some(result=>result.usage_detail_expired)?'所选时段的用量明细已过保留期，请在「快照与周报」查看日汇总或周报；不影响上方 GPU 状态。':'用量统计暂不可用；不影响上方 GPU 状态。','overview-report-empty muted'));
-      return;
-    }
-    const days=new Map();
-    for(const {recorded_usage} of results) {
-      for(const {date,recorded_microseconds} of recorded_usage.days) {
-        days.set(date,(days.get(date) || 0)+recorded_microseconds);
-      }
-    }
-    const series=[...days].sort(([left],[right])=>left.localeCompare(right));
-    const maximum=Math.max(0,...days.values())/3600000000;
-    if(!maximum) {
-      $('overview-trend').replaceChildren(el('p','所选范围暂无已记录用量。','overview-report-empty muted'));
-      return;
-    }
-    const graph=svgElement('svg',{viewBox:'0 0 600 134',role:'img','aria-label':'按日期统计的匿名 GPU 小时','class':'overview-chart'});
-    const left=44,right=591,top=8,bottom=110;
-    const magnitude=10**Math.floor(Math.log10(maximum/4));
-    const step=magnitude*[1,2,2.5,5,10].find(unit=>unit*magnitude>=maximum/4);
-    const ceiling=4*step;
-    for(let index=0;index<=4;index++) {
-      const y=bottom-(bottom-top)*index/4;
-      graph.append(svgElement('line',{x1:left,x2:right,y1:y,y2:y,class:'overview-chart-grid'}));
-      graph.append(svgElement('text',{x:left-6,y:y+3,'text-anchor':'end'},Number((index*step).toPrecision(3))+(index===4?'h':'')));
-    }
-    const slot=(right-left)/series.length,stride=Math.ceil(series.length/7);
-    for(const [index,[date,value]] of series.entries()) {
-      const height=(bottom-top)*value/3600000000/ceiling;
-      const x=left+(index+.5)*slot;
-      const bar=svgElement('rect',{
-        x:x-slot*.31,y:bottom-height,width:slot*.62,height,rx:Math.min(3,slot*.1),
-        class:index===series.length-1?'overview-chart-last':'overview-chart-bar',
-      });
-      bar.append(svgElement('title',{},date+' · '+gpuHours(value)+' GPU h'));
-      graph.append(bar);
-      if(index%stride===0)graph.append(svgElement('text',{x,y:129,'text-anchor':'middle'},shortDate(date)));
-    }
-    const values=el('details',undefined,'overview-chart-values'),list=el('dl');
-    for(const [date,value] of series)list.append(el('dt',date),el('dd',gpuHours(value)+' GPU h'));
-    values.append(el('summary','查看每日数值'),list);
-    $('overview-trend').replaceChildren(graph,values);
-  }
-  function snapshotState(content,label,tone) {
-    $('overview-plan').replaceChildren(...content);
-    const status=$('overview-plan-status');
-    status.hidden=!label;status.textContent=label || '';status.className='status-badge '+(tone || '');
-  }
-  async function snapshotPlans(nodes) {
-    const access=state.session.usage_access;
-    if(!access?.coverage_plans_available)return [];
-    const eligible=access.nodes.filter(node=>nodes.includes(node.node_id));
-    return Promise.all(eligible.map(async node=>{
-      const nodeId=node.node_id;
+  async function refreshRetention() {
+    if (!state.session?.retention_status_available || $('retention-detail').hidden) return;
+    const epoch=state.epoch;
+    const [start,end]=window.arisCalendarRange(state.session.actor.timezone,'week');
+    $('retention-jobs').textContent='正在读取整理进度…';
+    const results=await Promise.all(state.session.nodes.map(async node_id=>{
       try {
-        const result=await request('/internal/usage/snapshots/query',{
-          node_id:nodeId,mode:node.node?'node':'mine',plans_only:true,
-        });
-        return {nodeId,items:result.items};
-      } catch {
-        return {nodeId,items:null};
-      }
+        return await request('/internal/members/general',{node_id,include_retention:true,
+          window:{kind:'calendar',start_date:start,end_date:end,timezone:state.session.actor.timezone}});
+      } catch {return {hardware:{node_id},retention:null};}
     }));
-  }
-  function renderSnapshotPlan(responses,results) {
-    const access=state.session.usage_access;
-    $('overview-plan-link').hidden=!access?.saved_snapshots_available;
-    if(!access?.coverage_plans_available) {
-      snapshotState([el('p',access?'当前门户未配置自动周快照计划。':'暂时无法读取快照计划。','muted small')],access?'未配置':'状态未知','offline');
-      return;
-    }
-    const successful=new Set(results.map(result=>result.hardware.node_id));
-    const selected=responses.filter(response=>successful.has(response.nodeId));
-    const plans=selected.flatMap(response=>response.items || []);
-    const partial=selected.some(response=>response.items===null);
-    const next=plans.sort((left,right)=>Date.parse(left.next_due_at)-Date.parse(right.next_due_at))[0];
-    if(!next) {
-      snapshotState([el('p',partial?'暂时无法读取快照计划。':'所选节点暂无可查看的自动周快照。','muted small')],partial?'状态未知':'暂无计划','offline');
-      return;
-    }
-    const states={scheduled:['未到期','reserved'],pending:['待生成','reserved'],delayed:['生成延迟','danger']};
-    const scheduled=new Intl.DateTimeFormat('zh-CN',{
-      timeZone:next.timezone,month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
-    }).format(new Date(next.next_due_at));
-    const when=el('p',scheduled,'overview-plan-when');
-    when.append(el('span',timezoneLabel(next.timezone)));
-    const detail=next.last_result?'最近已保存 '+next.last_result.week+' 当周快照。':'首份自动周快照待生成。';
-    const note=partial?' · 部分计划无法读取':'';
-    snapshotState([el('p','下一次计划运行','small'),when,el('p',next.node_id+' · '+detail+note,'overview-plan-note muted small')],...states[next.state]);
+    if (state.epoch===epoch)renderRetentionStatus(results);
   }
   function previewStatus(message) {
     const status=$('overview-live-status');
@@ -2056,83 +1967,41 @@
     readLivePreview(livePreview);
   });
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stopLivePreview();});
-  async function readOverviewNode(node_id,windowRange,epoch,version) {
-    try {
-      return await request('/internal/members/general',{
-        node_id,window:windowRange,include_days:true,
-        include_retention:Boolean(state.session.retention_status_available && !$('retention-detail').hidden),
-      });
-    } catch(error) {
-      const expired=error.status===410 && error.code==='USAGE_DETAIL_EXPIRED';
-      if((error.status!==503 && !expired) || !state.session?.workspace_overview_available || epoch!==state.epoch || version!==overviewVersion)throw error;
-      const fact=await request('/internal/members/general',{intent:'hardware',node_id},'POST',null,'application/vnd.aris.workspace+json');
-      if(fact.tool!=='vega.hardware.general' || fact.role_id!=='vega' || fact.facts?.node_id!==node_id)throw Error('无法核对节点硬件状态。');
-      return {hardware:fact.facts,recorded_usage:null,retention:null,usage_detail_expired:expired};
-    }
+  async function readOverviewNode(node_id) {
+    const hardware=await request('/internal/members/general',{node_id},'POST',null,'application/vnd.aris.hardware+json');
+    if(hardware.node_id!==node_id)throw Error('无法核对节点状态。');
+    return {hardware};
   }
   async function refreshOverview() {
-    if(overviewBusy)return;
-    const node=$('general-node').value,start=$('general-start'),end=$('general-end');
-    const nodes=node?[node]:state.session.nodes;
-    if(!nodes.length){overviewMessage('没有可查询的节点。');return;}
-    if(overviewPreset==='custom' && (!start.reportValidity() || !end.reportValidity()))return;
-    if(start.value>end.value){overviewMessage('开始日期需早于或等于结束日期。',true);return;}
-    stopLivePreview();
-    previewStatus('');
-    const startDate=start.value,endDate=end.value,epoch=state.epoch,version=++overviewVersion;
-    overviewBusy=true;
-    const controls=[$('refresh-general'),$('general-node'),$('retention-toggle'),...document.querySelectorAll('#general-range button, #overview-custom button')];
-    controls.forEach(control=>control.disabled=true);
-    $('overview-live-toggle').disabled=true;
-    const sameYear=startDate.slice(0,4)===endDate.slice(0,4);
-    $('general-range-caption').textContent='· '+(sameYear?shortDate(startDate)+'–'+shortDate(endDate):startDate+' 至 '+endDate);
+    if(overviewBusy || !state.session)return;
+    const nodes=$('general-node').value?[$('general-node').value]:state.session.nodes;
+    if(!nodes.length){overviewMessage('没有可查看的节点。');return;}
+    const epoch=state.epoch,version=++overviewVersion;
+    stopLivePreview();previewStatus('');overviewBusy=true;
+    $('refresh-general').disabled=$('general-node').disabled=$('overview-live-toggle').disabled=true;
     $('general-data').setAttribute('aria-busy','true');
     try {
-      const windowRange={kind:'calendar',start_date:startDate,end_date:endDate,timezone:state.session.actor.timezone};
-      const [settled,plans]=await Promise.all([
-        Promise.allSettled(nodes.map(node_id=>readOverviewNode(node_id,windowRange,epoch,version))),
-        snapshotPlans(nodes),
-      ]);
+      const settled=await Promise.allSettled(nodes.map(readOverviewNode));
       if(epoch!==state.epoch || version!==overviewVersion)return;
-      const results=settled.filter(result=>result.status==='fulfilled').map(result=>result.value);
-      if(!results.length)throw settled[0].reason;
-      renderOverview(results);
-      const missing=nodes.length-results.length;
-      const usageMissing=results.filter(result=>result.recorded_usage===null && !result.usage_detail_expired).map(result=>result.hardware.node_id);
-      const usageExpired=results.filter(result=>result.usage_detail_expired).map(result=>result.hardware.node_id);
-      const warnings=[];
-      if(missing)warnings.push(missing+' 个节点未能读取。汇总仅含成功返回的节点。');
-      if(usageMissing.length)warnings.push(usageMissing.join('、')+' 的用量统计暂不可用；硬件状态已单独读取。');
-      if(usageExpired.length)warnings.push(usageExpired.join('、')+' 的用量明细已过保留期，请在「快照与周报」查看日汇总或周报；硬件状态已单独读取。');
-      overviewMessage(warnings.join(' '),Boolean(warnings.length));
-      renderSnapshotPlan(plans,results);
-    } catch(error) {
-      if(epoch===state.epoch){
+      const results=settled.filter(item=>item.status==='fulfilled').map(item=>item.value);
+      if(results.length)renderOverview(results);
+      else {
         overviewSnapshot=[];renderedHardware='';
-        $('overview-stats').replaceChildren();$('general-data').replaceChildren();$('overview-sample').textContent='';
-        $('welcome-note').textContent='节点状态暂不可用。';
-        $('retention-jobs').replaceChildren(el('p','暂时无法读取整理进度，请刷新重试。','muted small'));
-        $('overview-trend').replaceChildren(el('p','暂时无法读取已记录用量。','overview-report-empty muted'));
-        snapshotState([el('p','暂时无法读取快照计划。','muted small')],'状态未知','offline');
-        overviewMessage(error.message,true);
+        for(const id of ['overview-stats','general-data','overview-sample'])$(id).replaceChildren();
       }
+      const missing=nodes.filter((_,i)=>settled[i].status==='rejected');
+      overviewMessage(missing.length?missing.join('、')+' 的状态暂不可用，请稍后刷新。':'',Boolean(missing.length));
     } finally {
-      if(epoch===state.epoch) {
-        overviewBusy=false;controls.forEach(control=>control.disabled=false);
+      if(epoch===state.epoch && version===overviewVersion){
+        overviewBusy=false;$('refresh-general').disabled=$('general-node').disabled=false;
         $('overview-live-toggle').disabled=!overviewSnapshot.length || !state.session.live_preview_available;
         $('general-data').setAttribute('aria-busy','false');
       }
     }
   }
-  $('general-range').addEventListener('click',event=>{
-    const preset=event.target.closest('button[data-range]')?.dataset.range;
-    if(!preset || overviewBusy)return;
-    setOverviewRange(preset);
-    if(preset!=='custom')refreshOverview();
-  });
   $('overview-filters').addEventListener('submit',event=>{event.preventDefault();refreshOverview();});
   $('general-node').addEventListener('change',refreshOverview);
-  $('refresh-general').addEventListener('click',()=>{setOverviewRange(overviewPreset);refreshOverview();});
+  $('refresh-general').addEventListener('click',refreshOverview);
   $('close-gpu').addEventListener('click',()=>$('gpu-dialog').close());
   $('gpu-dialog').addEventListener('close',()=>{openGpu=null;});
   window.addEventListener('pagehide',()=>clear({checkingSession:true}));

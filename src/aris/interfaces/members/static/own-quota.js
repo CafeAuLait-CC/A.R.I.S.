@@ -6,8 +6,8 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
   const moment=value=>new Date(value).toLocaleString('zh-CN');
   function status(value,error=false){$('own-quota-status').textContent=value;$('own-quota-status').classList.toggle('error',error);}
   function controls(){for(const id of ['own-quota-node','own-quota-refresh'])$(id).disabled=busy || held();}
-  function clear(){version++;nodes=[];busy=false;$('own-quota-panel').hidden=true;$('overview-quota').hidden=true;$('own-quota-detail').hidden=true;$('own-quota-toggle').setAttribute('aria-expanded','false');$('own-quota-hint').textContent='展开查看';$('own-quota-node').replaceChildren();$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');status('');controls();}
-  function configure(values){clear();nodes=[...new Set(values)];$('own-quota-panel').hidden=!nodes.length;$('overview-quota').hidden=!nodes.length;$('own-quota-node').replaceChildren(...nodes.map(value=>new Option(value,value)));}
+  function clear(){version++;nodes=[];busy=false;$('own-quota-panel').hidden=true;$('own-quota-detail').hidden=true;$('own-quota-toggle').setAttribute('aria-expanded','false');$('own-quota-hint').textContent='展开查看';$('own-quota-node').replaceChildren();$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');status('');controls();}
+  function configure(values){clear();nodes=[...new Set(values)];$('own-quota-panel').hidden=!nodes.length;$('own-quota-node').replaceChildren(...nodes.map(value=>new Option(value,value)));}
   function valid(token,epoch){return token===version && epoch===session().epoch && Boolean(session().session);}
   function render(value,target=$('own-quota-result')){
     target.replaceChildren();
@@ -45,7 +45,6 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
   }
   function open(){if(!nodes.length)return;$('own-quota-detail').hidden=false;$('own-quota-toggle').setAttribute('aria-expanded','true');$('own-quota-hint').textContent='收起';load();}
   $('own-quota-toggle').addEventListener('click',()=>{if($('own-quota-detail').hidden)open();else{version++;busy=false;$('own-quota-detail').hidden=true;$('own-quota-toggle').setAttribute('aria-expanded','false');$('own-quota-hint').textContent='展开查看';$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');controls();}});
-  $('overview-quota').addEventListener('click',()=>{open();$('own-quota-panel').scrollIntoView({behavior:'smooth',block:'start'});});
   $('own-quota-filters').addEventListener('submit',event=>{event.preventDefault();load();});
   $('own-quota-node').addEventListener('change',load);
   function renderInto(target,value){

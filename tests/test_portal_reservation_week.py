@@ -1,0 +1,92 @@
+"""The portal calendar shares only bookable GPU time, with local week boundaries."""
+
+from datetime import UTC, date, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from aris.interfaces.members.api import HARDWARE_MEDIA_TYPE, RESERVATION_WEEK_MEDIA_TYPE
+from aris.modules.nova.models import Reservation
+from tests.test_member_booking import BOOKING, prepare
+from tests.test_member_portal_api import MEMBER_TOKEN, NOW, issue, login, post, register
+from tests.test_member_portal_api import portal as portal
+from tests.test_member_portal_core import members as members
+
+PATH = "/internal/members/general"
+
+
+@pytest.mark.parametrize("portal", [BOOKING], indirect=True)
+def test_calendar_masks_other_members_and_excludes_cancelled_or_outside_records(portal):
+    app, _, manager, admin = portal
+    member = register(manager, admin)
+    issue(manager, admin, member)
+    prepare(manager, member, admin)
+    monday = date(2026, 11, 2)
+    noon = datetime(2026, 11, 2, 12, tzinfo=UTC)
+    with manager.sessions.begin() as db:
+        for gpu in ("a", "b"):
+            for offset, owner, status in (
+                (-48, member, "completed"),
+                (0, member, "confirmed"),
+                (4, admin, "confirmed"),
+                (8, admin, "cancelled"),
+                (200, admin, "confirmed"),
+            ):
+                db.add(
+                    Reservation(
+                        id=str(uuid4()),
+                        owner_id=str(owner),
+                        gpu_uuid="GPU-bookable-" + gpu,
+                        start_at=noon + timedelta(hours=offset),
+                        end_at=noon + timedelta(hours=offset + 1),
+                        status=status,
+                        purpose="Private research topic",
+                        created_at=NOW,
+                        updated_at=NOW,
+                    )
+                )
+    with TestClient(app) as client:
+        login(client, MEMBER_TOKEN)
+
+        def calendar(node, day=monday):
+            return post(
+                client,
+                PATH,
+                {"monday": day.isoformat(), "node_id": node},
+                accept=RESERVATION_WEEK_MEDIA_TYPE,
+            )
+
+        node = calendar("node-a")
+        assert node.status_code == 200, node.text
+        report = node.json()
+        assert len(report["day_boundaries"]) == 8 and report["includes_other_bookings"]
+        assert [row["mine"] for row in report["bookings"]] == [True, False]
+        assert all(
+            set(row) == {"mine", "start_at", "end_at", "gpu_index"} for row in report["bookings"]
+        )
+        assert "Private research topic" not in node.text and str(admin) not in node.text
+        own = calendar("node-b").json()
+        assert not own["includes_other_bookings"] and [row["mine"] for row in own["bookings"]] == [
+            True
+        ]
+        assert calendar("unconfigured").status_code == 403
+        assert calendar("node-a", monday + timedelta(days=1)).status_code == 422
+
+
+def test_overview_hardware_is_independent_of_usage_and_workspace(portal, monkeypatch):
+    app, components, _, _ = portal
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("The hardware page attempted a usage query")
+
+    monkeypatch.setattr(components.portal.general_usage, "total", unexpected)
+    with TestClient(app) as client:
+        login(client)
+        node = post(client, PATH, {"node_id": "node-a"}, accept=HARDWARE_MEDIA_TYPE)
+        assert node.status_code == 200, node.text
+        assert node.json()["node_id"] == "node-a" and "recorded_usage" not in node.json()
+        assert (
+            post(client, PATH, {"node_id": "outside"}, accept=HARDWARE_MEDIA_TYPE).status_code
+            == 403
+        )

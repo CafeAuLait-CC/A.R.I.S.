@@ -12,6 +12,7 @@ def script_dependencies() -> str:
     reports = (Path(__file__).with_name("static") / "report-corrections.js").read_text()
     nodes = (Path(__file__).with_name("static") / "node-access.js").read_text()
     maintenance = (Path(__file__).with_name("static") / "maintenance.js").read_text()
+    reservation_week = (Path(__file__).with_name("static") / "reservation-week.js").read_text()
     reservation_admin = (Path(__file__).with_name("static") / "reservation-admin.js").read_text()
     chatgpt = (Path(__file__).with_name("static") / "chatgpt.js").read_text()
     usage = (Path(__file__).with_name("static") / "model-usage.js").read_text()
@@ -36,6 +37,8 @@ def script_dependencies() -> str:
         + nodes
         + "\n"
         + maintenance
+        + "\n"
+        + reservation_week
         + "\n"
         + reservation_admin
         + "\n"

@@ -21,7 +21,7 @@ for(const layout of layouts){
   let value={node_id:'node-a',owner_id:'owner',state:'unlimited',mode:'enforced',source_version:2,quota_role:'fixture-role',assessed_at:'2026-11-29T06:00:00Z',period:{start_at:'2026-11-23T07:00:00Z',end_at:'2026-11-30T07:00:00Z'},limit:{kind:'unlimited'},recorded_weighted_gpu_seconds:null,recorded_balance:null};
   const panel=window.ARISOwnQuota({$,request:async()=>value,session:()=>({epoch:1,session:{actor:{user_id:'owner'}}}),held:()=>false});
   panel.configure(['node-a']);$('own-quota-node').value='node-a';
-  $('overview-quota').listeners.click();await settle();
+  $('own-quota-toggle').listeners.click();await settle();
   let output=content($('own-quota-result'));
   assert.match(output,/当前周额度 不限额/);
   assert.match(output,/剩余额度 不限额/);

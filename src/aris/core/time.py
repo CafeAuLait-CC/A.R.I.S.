@@ -1,9 +1,19 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 
 def utc(value: datetime) -> datetime:
     """Restore SQLite's missing zone; preserve PostgreSQL's UTC instant."""
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def calendar_boundaries(start: date, end: date, timezone: str) -> tuple[datetime, ...]:
+    """UTC instants for local midnights, including DST and skipped local dates."""
+    zone = ZoneInfo(timezone)
+    return tuple(
+        datetime.combine(start + timedelta(days=index), time.min, zone).astimezone(UTC)
+        for index in range((end - start).days + 2)
+    )
 
 
 def natural_week_start_utc(value: str, timezone: str, complete_weeks: int) -> str:

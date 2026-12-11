@@ -2,6 +2,7 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select, text, true
 from sqlalchemy.orm import Session, aliased
@@ -64,6 +65,34 @@ class ReservationRepository:
             )
         ).one_or_none()
         return ReservationNoticeRecord(*row) if row is not None else None
+
+    def calendar_bookings(
+        self,
+        gpu_ids: tuple[str, ...],
+        owner: UUID,
+        start: datetime,
+        end: datetime,
+        *,
+        include_others: bool,
+        limit: int,
+    ) -> tuple[tuple[str, datetime, datetime, bool], ...]:
+        mine = Reservation.owner_id == str(owner)
+        query = select(Reservation.gpu_uuid, Reservation.start_at, Reservation.end_at, mine).where(
+            Reservation.gpu_uuid.in_(gpu_ids),
+            Reservation.status.in_((*BLOCKING_STATUSES, "completed")),
+            Reservation.start_at < end,
+            Reservation.end_at > start,
+        )
+        if not include_others:
+            query = query.where(mine)
+        return tuple(
+            (gpu, utc(begin), utc(finish), own)
+            for gpu, begin, finish, own in self.session.execute(
+                query.order_by(Reservation.start_at, Reservation.gpu_uuid, Reservation.id).limit(
+                    limit
+                )
+            )
+        )
 
     def overlapping(self, gpu_uuid: str, window: ReservationWindow) -> list[Reservation]:
         """Candidate conflicts; the PG constraint remains the write authority."""

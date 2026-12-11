@@ -13,12 +13,17 @@ from aris.core.access.passwords import PasswordAccountService
 from aris.core.access.schemas import AccessContract, AccessRequest, AccessScope
 from aris.core.access.sessions import LoginSessionService, SessionBearerAuthenticator
 from aris.core.commands.budgets import transaction_budget
+from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.interfaces.commands.service import UserCommandSurface
 from aris.interfaces.identity.service import IdentityAdminSurface, IdentityRosterPage
 from aris.interfaces.identity.slack_directory import SlackRosterQuery
-from aris.interfaces.members.general_hardware import GeneralNode, general_node
+from aris.interfaces.members.general_hardware import (
+    GeneralHardwareQueries,
+    GeneralNode,
+    general_node,
+)
 from aris.interfaces.members.gpu_watches import GpuWatchPortal
 from aris.interfaces.members.maintenance import MaintenanceCalendarPortal
 from aris.interfaces.members.node_access import NodeReservationAccessPortal
@@ -31,7 +36,13 @@ from aris.modules.lyra.general_usage import GeneralUsageService, GeneralUsageTot
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
 from aris.modules.nova.availability import ReservationRulesReader
 from aris.modules.nova.availability_schemas import BasicReservationRules
+from aris.modules.nova.reservation_calendar import (
+    ReservationWeek,
+    ReservationWeekQuery,
+    read_reservation_week,
+)
 from aris.modules.vega.service import VegaService
+from aris.modules.vega.target_service import VegaTargetService
 from aris.plugins.booking_handoffs import WorkflowBookingHandoffs
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
 
@@ -46,8 +57,11 @@ class MemberRoster(AccessContract):
     access: tuple[MemberAccessSummary, ...]
 
 
-class GeneralQuery(AccessContract):
+class PortalNodeQuery(AccessContract):
     node_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
+
+
+class GeneralQuery(PortalNodeQuery):
     window: Annotated[CalendarWindow | UTCWindow, Field(discriminator="kind")]
     include_days: bool = Field(default=False, strict=True)
     include_retention: bool = Field(default=False, strict=True)
@@ -272,6 +286,62 @@ class MemberPortalSurface:
         if self.identity(authorization).user_id != actor.user_id:
             raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
         return MemberRoster(roster=page, access=summary)
+
+    def current_hardware(self, token: str, request_id: str, node_id: str) -> GeneralNode:
+        current = self.login.current(token)
+        reader = GeneralHardwareQueries(
+            self.hardware, self.members.administration.namespace, self.node_ids
+        )
+        hardware = reader.read(
+            ExternalCommandActor(subject=current.subject, request_id=request_id), node_id
+        )
+        after = self.login.current(token)
+        if after.subject != current.subject or after.principal.user_id != current.principal.user_id:
+            raise DomainError("PERMISSION_DENIED", "Session changed", 403)
+        return hardware
+
+    def reservation_week(self, token: str, query: ReservationWeekQuery) -> ReservationWeek:
+        if query.node_id not in self.node_ids:
+            raise DomainError("PERMISSION_DENIED", "Node is outside this portal", 403)
+        current = self.login.current(token)
+        actor = current.principal
+        access = self.members.access
+        own = AccessRequest(
+            user_id=actor.user_id,
+            permission="reservation.mine",
+            scope=AccessScope(type="global", id="*"),
+        )
+        scoped = AccessRequest(
+            user_id=actor.user_id,
+            permission="reservation.create",
+            scope=AccessScope(type="node", id=query.node_id),
+        )
+        with access.sessions() as db:
+            transaction_budget(db, 100, 1000, 5000)
+            access.require_in_transaction(db, own)
+            try:
+                access.require_in_transaction(db, scoped)
+            except DomainError as error:
+                if error.code != "PERMISSION_DENIED":
+                    raise
+                shared = False
+            else:
+                shared = True
+            result = read_reservation_week(
+                db,
+                VegaTargetService(self.hardware.sessions, self.hardware.settings),
+                query,
+                actor.user_id,
+                timezone=actor.timezone,
+                include_others=shared,
+            )
+            access.require_in_transaction(db, own)
+            if shared:
+                access.require_in_transaction(db, scoped)
+        after = self.login.current(token)
+        if after.subject != current.subject or after.principal.user_id != actor.user_id:
+            raise DomainError("PERMISSION_DENIED", "Session changed", 403)
+        return result
 
     def general(
         self, authorization: str | None, request_id: str, query: GeneralQuery

@@ -67,7 +67,6 @@
     policy(available) {$('workbench-policy').hidden=!available;},
     models(available) {$('models-nav').hidden=!available;},
     extensions(available) {$('extensions-nav').hidden=!available;},
-    reportTab(tab) {$('reports-nav').hash=tab;},
     pending(loading) {
       $('workbench-progress').hidden=!loading;
       if(loading)$('workbench-error').hidden=true;
@@ -77,9 +76,6 @@
       $('workbench-error').hidden=!message;
     },
     usage(access) {
-      const reports = $('reports-nav');
-      reports.hidden = !(access?.saved_snapshots_available || access?.weekly_reports_available);
-      reports.hash = access?.saved_snapshots_available ? 'saved' : 'weekly';
       $('archive-nav').hidden = !access?.activity_preview_nodes.length;
     },
     view(view) {

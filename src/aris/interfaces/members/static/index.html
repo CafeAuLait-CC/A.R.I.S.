@@ -195,59 +195,22 @@
         <details class="model-advanced"><summary>协议参数</summary><div class="profile-fields"><label for="models-chat-limit">Chat API 输出限制参数<select id="models-chat-limit"><option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option></select></label><label for="models-chat-role">Chat API 指令角色<select id="models-chat-role"><option value="system">system</option><option value="developer">developer</option></select></label><label for="models-anthropic-version">Anthropic API 版本<select id="models-anthropic-version"><option value="2026-10-21">2026-10-21</option><option value="2023-06-01">2023-06-01</option></select></label></div></details>
         <p class="muted small">密钥加密保存在服务器私有目录，保存后不返回浏览器。已有连接留空表示保留原密钥。</p>
       </details>
+
     </section>
     <section id="profile-panel" aria-labelledby="profile-title" hidden>
       <header class="workbench-page-heading"><h1 id="profile-title">个人资料</h1></header>
       <div class="panel profile-card" lang="en"><h2>Account details</h2><form id="profile-form"><div class="profile-fields"><label for="profile-name">Display name<input id="profile-name" maxlength="128" required></label><label for="profile-email">Email<input id="profile-email" type="email" maxlength="254" autocomplete="email"></label></div><p class="muted small">Profile updates cannot change your role or account status.</p><button type="submit">Save Changes</button></form>
       <section class="account-password" aria-labelledby="account-password-title"><h3 id="account-password-title">Account &amp; password</h3><p id="account-note" class="muted small"></p><form id="account-password-form"><div class="profile-fields"><label for="account-username">Username<input id="account-username" autocomplete="username" required spellcheck="false"></label><label id="current-password-field" for="current-password" hidden>Current password<input id="current-password" type="password" autocomplete="current-password"></label><label for="account-password">New password<input id="account-password" type="password" autocomplete="new-password" required></label><label for="account-confirm">Confirm password<input id="account-confirm" type="password" autocomplete="new-password" required></label></div><p id="account-message" class="muted small" role="status" aria-live="polite"></p><button id="save-password" type="submit">Set password</button></form></section>
+          <button id="open-reminders" class="quiet" type="button" aria-controls="reminders-dialog" hidden>我的提醒</button>
       <section class="account-password" aria-labelledby="browser-logins-title"><h3 id="browser-logins-title">Browser sign-ins</h3><p class="muted small">Manage your sign-ins to this workspace. This browser stays signed in when you sign out the others.</p><div class="dialog-actions"><button id="load-browser-logins" type="button" class="quiet">View sign-ins</button><button id="logout-other-sessions" type="button" class="quiet">Sign out other sessions</button></div><p id="browser-logins-message" role="status" aria-live="polite" class="muted small"></p><div id="browser-logins-list"></div></section>
       </div>
       <dialog id="logout-others-dialog" aria-labelledby="logout-others-title" lang="en"><h2 id="logout-others-title">Sign out other sessions?</h2><p>All your other active sign-ins to this workspace will end. This browser and your password stay unchanged.</p><p id="logout-others-progress" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="cancel-logout-others" type="button" class="quiet">Cancel</button><button id="confirm-logout-others" type="button">Sign out other sessions</button></div></dialog>
     </section>
-    <section id="general-panel" aria-labelledby="general-title" hidden>
-      <header class="workbench-page-heading overview-heading">
-        <div><h1 id="general-title">GPU 概览</h1><p>查看各节点的 GPU 状态、利用率与已记录用量。</p></div>
-        <div class="overview-actions">
-          <button id="overview-quota" class="quiet" type="button" aria-controls="own-quota-detail" hidden>我的额度</button>
-          <button id="open-reminders" class="quiet" type="button" aria-controls="reminders-dialog" hidden>我的提醒</button>
-          <button id="open-gpu-watches" class="quiet" type="button" aria-controls="gpu-watches-dialog" hidden>GPU 空闲提醒</button>
-          <button id="overview-reservations" class="quiet" type="button" aria-controls="reservation-dialog" hidden>我的预约</button>
-          <button id="open-maintenance" class="quiet" type="button" aria-controls="maintenance-dialog" hidden>维护日历</button>
-          <button id="open-reservation-admin" class="quiet" type="button" aria-controls="reservation-admin-dialog" hidden>管理预约</button>
-          <button id="refresh-general" class="quiet" type="button"><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-3.8-3a7.4 7.4 0 0 1 12.3-3L20 9M4 15l2.5 3a7.4 7.4 0 0 0 12.3-3"/></svg>刷新状态</button>
-          <button id="overview-live-toggle" class="quiet" type="button" aria-pressed="false" hidden disabled>开启实时预览</button>
-        </div>
-      </header>
-      <section class="welcome" aria-labelledby="welcome-title">
-        <div class="welcome-copy"><p>Aris · 实验室协调</p><h2 id="welcome-title">欢迎回来</h2><p id="welcome-note">点击设备查看显存和利用率。</p></div>
-        <div class="welcome-art" aria-hidden="true"></div>
-      </section>
-      <div id="overview-stats" class="overview-metrics" aria-label="资源摘要"></div>
-      <section aria-labelledby="overview-node-title">
-        <header class="overview-section-heading"><h2 id="overview-node-title">节点状态</h2><p id="overview-sample" class="muted small"></p></header>
-        <form id="overview-filters" class="overview-controls panel" aria-label="节点和用量日期筛选">
-          <label for="general-node">节点<select id="general-node"></select></label>
-          <div class="overview-range">
-            <span id="general-range-label">用量日期范围 <small id="general-range-caption"></small></span>
-            <div id="general-range" class="range-options" role="group" aria-labelledby="general-range-label">
-              <button type="button" data-range="week" aria-pressed="true">本周</button>
-              <button type="button" data-range="seven" aria-pressed="false">近 7 天</button>
-              <button type="button" data-range="custom" aria-pressed="false">自定义</button>
-            </div>
-          </div>
-          <div id="overview-custom" class="overview-custom" hidden>
-            <label for="general-start">开始日期<input id="general-start" type="date" required disabled></label>
-            <label for="general-end">结束日期<input id="general-end" type="date" required disabled></label>
-            <button class="quiet" type="submit">应用</button>
-          </div>
-        </form>
-        <p id="general-message" class="notice" role="status" aria-live="polite" hidden></p>
-        <p id="overview-live-status" class="live-preview-status" role="status" aria-live="polite" hidden></p>
-        <div id="general-data" aria-busy="false"></div>
-      </section>
+      <section id="shortcuts-panel" hidden>
+      <header class="workbench-page-heading"><h1>快捷查询</h1></header>
       <section id="personal-workspace" class="panel personal-workspace" hidden>
         <button id="workspace-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="workspace-detail">
-          <span>快捷查询</span><span id="workspace-toggle-hint" class="muted small">展开查看</span>
+          <span>查询模板</span><span id="workspace-toggle-hint" class="muted small">展开查看</span>
         </button>
         <div id="workspace-detail" hidden>
           <form id="workspace-filters" class="workspace-filters">
@@ -260,6 +223,32 @@
           <div id="workspace-facts" class="workspace-facts" aria-busy="false"></div>
         </div>
       </section>
+    </section>
+    <section id="storage-panel" hidden><header class="workbench-page-heading"><h1>数据留存</h1></header>      <section id="retention-panel" class="panel personal-workspace" hidden>
+        <button id="retention-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="retention-detail">
+          <span>数据留存与整理</span><span id="retention-toggle-hint" class="muted small">展开查看</span>
+        </button>
+        <div id="retention-detail" hidden>
+          <p class="muted small">仅管理员可见。当前保留和累计退出数量按原始报告计数，包含心跳；已保存的日报和周报单独保留。展开可查看各节点的进度。</p>
+          <div id="retention-jobs" class="retention-jobs" aria-live="polite"></div>
+        </div>
+      </section>
+    </section>
+    <section id="reservations-panel" aria-labelledby="reservations-title" hidden>
+      <header class="workbench-page-heading overview-heading"><h1 id="reservations-title">预约日历</h1><div class="overview-actions">
+        <button id="calendar-create" type="button" hidden>新建预约</button>
+          <button id="overview-reservations" class="quiet" type="button" aria-controls="reservation-dialog" hidden>我的预约</button>
+      </div></header>
+      <div id="calendar-body"><div class="calendar-toolbar"><label>节点<select id="calendar-node"></select></label>
+        <h2 id="calendar-caption"></h2>
+        <div class="overview-actions"><button type="button" class="quiet" id="calendar-prev">上一周</button><button type="button" class="quiet" id="calendar-today">本周</button><button type="button" class="quiet" id="calendar-next">下一周</button><button type="button" class="quiet" id="calendar-refresh">刷新</button></div>
+      </div>
+      <p id="calendar-status" class="muted small" role="status"></p>
+      <div id="calendar-days" class="calendar-days" aria-label="一周预约"></div></div>
+      <div class="overview-actions calendar-secondary">
+          <button id="open-maintenance" class="quiet" type="button" aria-controls="maintenance-dialog" hidden>维护日历</button>
+          <button id="open-reservation-admin" class="quiet" type="button" aria-controls="reservation-admin-dialog" hidden>管理预约</button>
+      </div>
       <section id="own-quota-panel" class="panel personal-workspace" hidden>
         <button id="own-quota-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="own-quota-detail">
           <span>我的额度</span><span id="own-quota-hint" class="muted small">展开查看</span>
@@ -274,28 +263,26 @@
           <div id="own-quota-result" class="workspace-facts" aria-busy="false"></div>
         </div>
       </section>
-      <section id="retention-panel" class="panel personal-workspace" hidden>
-        <button id="retention-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="retention-detail">
-          <span>数据留存与整理</span><span id="retention-toggle-hint" class="muted small">展开查看</span>
-        </button>
-        <div id="retention-detail" hidden>
-          <p class="muted small">仅管理员可见。当前保留和累计退出数量按原始报告计数，包含心跳；已保存的日报和周报单独保留。点击上方“刷新状态”更新。</p>
-          <div id="retention-jobs" class="retention-jobs" aria-live="polite"></div>
+    </section>
+    <section id="general-panel" aria-labelledby="general-title" hidden>
+      <header class="workbench-page-heading overview-heading">
+        <div><h1 id="general-title">GPU 概览</h1><p>查看设备忙闲、显存和温度。</p></div>
+        <div class="overview-actions">
+          <button id="open-gpu-watches" class="quiet" type="button" aria-controls="gpu-watches-dialog" hidden>GPU 空闲提醒</button>
+          <button id="refresh-general" class="quiet" type="button"><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-3.8-3a7.4 7.4 0 0 1 12.3-3L20 9M4 15l2.5 3a7.4 7.4 0 0 0 12.3-3"/></svg>刷新状态</button>
+          <button id="overview-live-toggle" class="quiet" type="button" aria-pressed="false" hidden disabled>开启实时预览</button>
         </div>
+      </header>
+      <div id="overview-stats" class="overview-metrics" aria-label="资源摘要"></div>
+      <section aria-labelledby="overview-node-title">
+        <header class="overview-section-heading"><h2 id="overview-node-title">节点状态</h2><p id="overview-sample" class="muted small"></p></header>
+        <form id="overview-filters" class="overview-controls" aria-label="筛选节点">
+          <label for="general-node">节点<select id="general-node"></select></label>
+        </form>
+        <p id="general-message" class="notice" role="status" aria-live="polite" hidden></p>
+        <p id="overview-live-status" class="live-preview-status" role="status" aria-live="polite" hidden></p>
+        <div id="general-data" aria-busy="false"></div>
       </section>
-      <div class="overview-bottom">
-        <section class="panel overview-report">
-          <header><h2>匿名每日用量</h2><a href="/internal/usage/ui">查看个人用量</a></header>
-          <div id="overview-trend" class="overview-report-body"><p class="muted small">正在读取已记录用量…</p></div>
-        </section>
-        <section class="panel overview-report">
-          <header><h2>自动周快照</h2><span id="overview-plan-status" class="status-badge" hidden></span></header>
-          <div class="overview-report-body">
-            <div id="overview-plan" aria-live="polite"><p class="muted small">正在读取计划…</p></div>
-            <a id="overview-plan-link" href="/internal/usage/ui#saved" hidden>查看计划与快照</a>
-          </div>
-        </section>
-      </div>
     </section>
   </section>
   <!-- usage-module -->

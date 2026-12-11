@@ -3,7 +3,7 @@
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterable
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, Field, field_validator
 
 from aris.core.access.schemas import UserPrincipal
+from aris.core.time import calendar_boundaries as calendar_boundaries
 from aris.modules.lyra.ledger_schemas import (
     PostedMeasurement,
     UsageLedgerEntry,
@@ -109,15 +110,6 @@ class UsageHistory(IntervalContract):
     days: tuple[UsageHistoryDay, ...] = Field(max_length=368)
     rows: tuple[UsageHistoryRow, ...] = Field(max_length=MAX_LEDGER_WINDOW_ENTRIES)
     fingerprint: str
-
-
-def calendar_boundaries(start: date, end: date, timezone: str) -> tuple[datetime, ...]:
-    """UTC instants for local midnights, including DST and skipped local dates."""
-    zone = ZoneInfo(timezone)
-    return tuple(
-        datetime.combine(start + timedelta(days=index), time.min, zone).astimezone(UTC)
-        for index in range((end - start).days + 2)
-    )
 
 
 def recorded_usage_days(
