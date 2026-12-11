@@ -1766,11 +1766,11 @@
     const known=gpus.some(gpu=>gpu.state!=='unknown');
     const count=state=>known?String(gpus.filter(gpu=>gpu.state===state).length):'—';
     const partial=results.some(({hardware})=>hardware.telemetry_status!=='CURRENT') || gpus.some(gpu=>gpu.state==='unknown');
-    const stateNote=partial?'仅含已观测设备':'设备忙闲观测';
+    const stateNote=partial?'部分 GPU 状态未知':'';
 
     $('overview-stats').replaceChildren(
       stat('已读取节点',String(results.length),results.map(({hardware})=>hardware.node_id).join(' / ')),
-      stat('空闲 GPU',count('idle'),gpus.length?gpus.length+' 张设备 · '+stateNote:'暂无 GPU 采样'),
+      stat('空闲 GPU',count('idle'),gpus.length?'共 '+gpus.length+' 张 GPU':'暂无 GPU 采样'),
       stat('使用中',count('busy'),stateNote),
     );
     const timeZone=state.session.actor.timezone;
