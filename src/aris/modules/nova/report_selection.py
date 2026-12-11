@@ -10,8 +10,10 @@ from sqlalchemy.orm import Session
 
 from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
+from aris.modules.lyra.coverage_rollup import CoverageDuration
 from aris.modules.lyra.weekly_from_daily import WeeklyFromDaily
 from aris.modules.nova.coverage_schedule_schemas import DailyCoveragePeriodResult
+from aris.modules.nova.published_shared_day import PublishedSharedDay, apply_shared_transfers
 from aris.modules.nova.report_correction_repo import ReportPublicationRepository
 from aris.modules.nova.report_correction_schemas import (
     ReportVersionReference,
@@ -38,6 +40,30 @@ class SelectedCoverageReport:
     @property
     def report(self) -> WeeklyFromDaily:
         return self.publication.report if self.publication else self.original.report
+
+    @property
+    def shared_days(self) -> dict[date, PublishedSharedDay]:
+        return {d.source.day: d for d in self.publication.shared_days} if self.publication else {}
+
+    @property
+    def durations(self) -> tuple[CoverageDuration, ...]:
+        if not self.publication or not self.publication.shared_days:
+            return self.report.durations
+        return apply_shared_transfers(
+            self.report.durations, (r for d in self.publication.shared_days for r in d.transfers)
+        )
+
+    @property
+    def coverage(self) -> Literal["complete", "partial", "unknown"]:
+        shared = self.shared_days
+        if not shared:
+            return self.report.coverage
+        states = {
+            shared[d.day].coverage if d.day in shared else d.coverage for d in self.report.days
+        }
+        if states == {"complete"}:
+            return "complete"
+        return "unknown" if states == {"unknown"} else "partial"
 
     @property
     def week(self) -> date:

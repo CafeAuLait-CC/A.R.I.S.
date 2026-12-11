@@ -11,6 +11,7 @@ from aris.core.commands.budgets import database_failure, owned_transaction_budge
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
+from aris.modules.lyra.daily_aggregate_schemas import DailyRollup
 from aris.modules.lyra.sealed_report_days import (
     report_day_seal_references_in_transaction,
     reviewed_report_rollups_in_transaction,
@@ -21,6 +22,7 @@ from aris.modules.nova.coverage_schedule_schemas import (
     CoverageScheduleDefinition,
     DailyCoveragePeriodResult,
 )
+from aris.modules.nova.published_shared_day import PublishedSharedDay, shared_transfers
 from aris.modules.nova.report_correction_repo import ReportPublicationRepository
 from aris.modules.nova.report_correction_schemas import ReportVersionReference
 from aris.modules.nova.report_correction_sources import ReportCorrectionSources
@@ -45,7 +47,7 @@ def _replay(
     candidate: ReviewedSharedWeek,
     refs: tuple[SharedDaySealRequest, ...],
     now: datetime,
-) -> SharedWeekProjection:
+) -> tuple[SharedWeekProjection, tuple[DailyRollup, ...]]:
     if not selection.saved_at <= candidate.reviewed_at <= now:
         raise DomainError("CONFLICT", "Reviewed week predates its selected source", 409)
     days = reviewed_report_rollups_in_transaction(
@@ -73,7 +75,7 @@ def _replay(
         or projection.fingerprint != candidate.projection_fingerprint
     ):
         raise DomainError("CONFLICT", "Reviewed weekly usage differs from its saved review", 409)
-    return projection
+    return projection, days
 
 
 def _current_inputs(
@@ -115,13 +117,68 @@ def reviewed_shared_detail_ids_in_transaction(
     selection = select_report(db, period, now=now)
     key, refs = _current_inputs(db, selection)
     candidate = SharedWeekCandidateRepository(db).by_source(key)
-    if not candidate:
-        return frozenset()
-    _replay(db, selection, candidate, refs, now)
+    if candidate:
+        _replay(db, selection, candidate, refs, now)
+        retained = set(
+            id
+            for d in candidate.revisions
+            for id in (d.original.snapshot_id, d.selected.snapshot_id)
+        )
+    else:
+        retained = _published_detail_ids(db, selection, refs, now)
     _recheck_current(db, selection, key, now)
-    return frozenset(
-        id for d in candidate.revisions for id in (d.original.snapshot_id, d.selected.snapshot_id)
+    return frozenset(retained)
+
+
+def _historical_selection(
+    db: Session, original: DailyCoveragePeriodResult, candidate: ReviewedSharedWeek, now: datetime
+) -> SelectedCoverageReport:
+    version = (
+        ReportVersionRead(source="original")
+        if candidate.selected == candidate.original
+        else ReportVersionRead(source="published", reference=candidate.selected)
     )
+    return select_report(db, original, now=now, version=version)
+
+
+def _published_detail_ids(
+    db: Session,
+    selection: SelectedCoverageReport,
+    refs: tuple[SharedDaySealRequest, ...],
+    now: datetime,
+) -> set[UUID]:
+    retained: set[UUID] = set()
+    if not selection.publication:
+        return retained
+    by_candidate = {d.candidate_fingerprint for d in selection.publication.shared_days}
+    for fingerprint in sorted(by_candidate):
+        candidate = SharedWeekCandidateRepository(db).exact(selection.original.id, fingerprint)
+        if candidate is None:
+            raise DomainError("CONFLICT", "Published shared candidate is missing", 409)
+        historical = _historical_selection(db, selection.original, candidate, now)
+        if (
+            historical.publication
+            and historical.publication.namespace != selection.publication.namespace
+        ):
+            raise DomainError("CONFLICT", "Published shared candidate namespace differs", 409)
+        _replay(db, historical, candidate, refs, now)
+        for day in candidate.revisions:
+            published = selection.shared_days.get(day.selected.day)
+            if not published or published.candidate_fingerprint != fingerprint:
+                continue
+            if (
+                published.source != day.selected
+                or published.revision_fingerprint != day.fingerprint
+            ):
+                raise DomainError("CONFLICT", "Published shared attribution differs", 409)
+            current = {
+                ref.expected_evidence_fingerprint
+                for ref in refs
+                if ref.source.snapshot_id == day.original.snapshot_id
+            }
+            if current == set(day.evidence_fingerprints):
+                retained.update((day.original.snapshot_id, day.selected.snapshot_id))
+    return retained
 
 
 class SharedWeekCandidateService:
@@ -137,7 +194,42 @@ class SharedWeekCandidateService:
         original: ReportVersionReference,
         expected_selected: ReportVersionReference,
     ) -> SharedWeekProjection:
-        plan, period = self.sources.original(db, actor, plan_id, original)
+        projection, _ = self._current(db, actor, plan_id, original, expected_selected)
+        return projection
+
+    def publication_days(
+        self,
+        db: Session,
+        actor: ActorContext,
+        plan_id: UUID,
+        original: ReportVersionReference,
+        selected: ReportVersionReference,
+        expected_fingerprint: str,
+    ) -> tuple[PublishedSharedDay, ...]:
+        projection, days = self._current(db, actor, plan_id, original, selected)
+        if projection.fingerprint != expected_fingerprint:
+            raise DomainError("CONFLICT", "Reviewed weekly usage changed", 409)
+        return tuple(
+            PublishedSharedDay(
+                source=day.selected,
+                candidate_fingerprint=projection.fingerprint,
+                revision_fingerprint=day.revision_fingerprint,
+                coverage=day.coverage,
+                transfers=shared_transfers(base.buckets[0].durations, day.durations),
+            )
+            for day, base in zip(projection.days, days, strict=True)
+            if day.revision_fingerprint is not None
+        )
+
+    def _current_selection(
+        self,
+        db: Session,
+        actor: ActorContext,
+        plan_id: UUID,
+        original: ReportVersionReference,
+        expected_selected: ReportVersionReference,
+    ) -> SelectedCoverageReport:
+        _, period = self.sources.original(db, actor, plan_id, original)
         now = self.sources.now()
         selection = checked_report_selection(period, self.sources.current(db, period), now=now)
         if (selection.id, selection.fingerprint) != (
@@ -145,6 +237,41 @@ class SharedWeekCandidateService:
             expected_selected.fingerprint,
         ):
             raise DomainError("CONFLICT", "The selected weekly report changed", 409)
+        return selection
+
+    def available_fingerprint_in_transaction(
+        self,
+        db: Session,
+        actor: ActorContext,
+        plan_id: UUID,
+        original: ReportVersionReference,
+        expected_selected: ReportVersionReference,
+    ) -> str | None:
+        """Find a reviewed change for the exact current sources without rebuilding the week."""
+        selection = self._current_selection(db, actor, plan_id, original, expected_selected)
+        key, _ = _current_inputs(db, selection)
+        candidate = SharedWeekCandidateRepository(db).by_source(key)
+        _recheck_current(db, selection, key, self.sources.now())
+        self.sources.require(db, actor, selection.report.query.node_id)
+        current = selection.shared_days
+        if candidate is not None and any(
+            d.selected.day not in current
+            or current[d.selected.day].revision_fingerprint != d.fingerprint
+            for d in candidate.revisions
+        ):
+            return candidate.projection_fingerprint
+        return None
+
+    def _current(
+        self,
+        db: Session,
+        actor: ActorContext,
+        plan_id: UUID,
+        original: ReportVersionReference,
+        expected_selected: ReportVersionReference,
+    ) -> tuple[SharedWeekProjection, tuple[DailyRollup, ...]]:
+        selection = self._current_selection(db, actor, plan_id, original, expected_selected)
+        now = self.sources.now()
         key, refs = _current_inputs(db, selection)
         candidate = SharedWeekCandidateRepository(db).by_source(key)
         if not candidate:
@@ -153,7 +280,7 @@ class SharedWeekCandidateService:
             )
         result = _replay(db, selection, candidate, refs, now)
         _recheck_current(db, selection, key, now)
-        self.sources.require(db, actor, plan.calendar.scope.id)
+        self.sources.require(db, actor, selection.report.query.node_id)
         return result
 
     def review(
@@ -210,7 +337,7 @@ class SharedWeekCandidateService:
                                 "Displayed week differs from its reviewed candidate",
                                 409,
                             )
-                        result = _replay(db, selection, candidate, refs, now)
+                        result, _ = _replay(db, selection, candidate, refs, now)
                     _recheck_current(db, selection, key, self.sources.now())
                     self.sources.require(db, actor, plan.calendar.scope.id)
                     commit_owned_transaction(db)
@@ -233,12 +360,7 @@ class SharedWeekCandidateService:
         if not candidate:
             raise DomainError("NOT_FOUND", "Reviewed weekly candidate does not exist", 404)
         now = self.sources.now()
-        version = (
-            ReportVersionRead(source="original")
-            if candidate.selected == original
-            else ReportVersionRead(source="published", reference=candidate.selected)
-        )
-        selection = select_report(db, period, now=now, version=version)
+        selection = _historical_selection(db, period, candidate, now)
         if selection.publication and selection.publication.namespace != self.sources.namespace:
             raise DomainError("CONFLICT", "Selected review has another identity namespace", 409)
         refs = report_day_seal_references_in_transaction(
@@ -249,6 +371,6 @@ class SharedWeekCandidateService:
                 fp for day in candidate.revisions for fp in day.evidence_fingerprints
             ),
         )
-        result = _replay(db, selection, candidate, refs, now)
+        result, _ = _replay(db, selection, candidate, refs, now)
         self.sources.require(db, actor, plan.calendar.scope.id)
         return result

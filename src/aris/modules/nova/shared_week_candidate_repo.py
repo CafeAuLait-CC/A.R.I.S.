@@ -77,6 +77,17 @@ class SharedWeekCandidateRepository:
         row = SharedWeekCandidateRow
         return self._checked(self.db.scalar(select(row).where(row.source_key == key)))
 
+    def latest(self, original_id: UUID) -> ReviewedSharedWeek | None:
+        row = SharedWeekCandidateRow
+        query = (
+            select(row)
+            .join(AuditEntry, AuditEntry.id == row.audit_id)
+            .where(row.original_report_id == str(original_id))
+            .order_by(AuditEntry.recorded_at.desc(), row.fingerprint)
+            .limit(1)
+        )
+        return self._checked(self.db.scalar(query))
+
     def exact(self, original_id: UUID, fingerprint: str) -> ReviewedSharedWeek | None:
         row = SharedWeekCandidateRow
         return self._checked(

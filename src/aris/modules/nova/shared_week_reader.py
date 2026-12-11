@@ -15,6 +15,7 @@ from aris.modules.lyra.shared_day_seal import SharedDaySealService
 from aris.modules.nova.report_correction_schemas import ReportVersionReference
 from aris.modules.nova.report_correction_sources import ReportCorrectionSources
 from aris.modules.nova.report_selection import checked_report_selection
+from aris.modules.nova.shared_week_candidate_repo import SharedWeekCandidateRepository
 from aris.modules.nova.shared_week_projection import SharedWeekProjection, compose_shared_week
 
 
@@ -75,6 +76,24 @@ class SharedWeekRevisionReader:
             expected_selected.fingerprint,
         ):
             raise DomainError("CONFLICT", "The selected weekly report changed", 409)
+        repo = SharedWeekCandidateRepository(db)
+        latest = repo.latest(period.id)
+        candidates = [latest] if latest is not None else []
+        for fingerprint in sorted(
+            {d.candidate_fingerprint for d in selection.shared_days.values()}
+        ):
+            if latest is not None and latest.projection_fingerprint == fingerprint:
+                continue
+            retained = repo.exact(period.id, fingerprint)
+            if retained is None:
+                raise DomainError("CONFLICT", "Published weekly candidate is missing", 409)
+            candidates.append(retained)
+        previous = tuple(
+            r
+            for c in candidates
+            if c.original == original and c.reviewed_at <= now
+            for r in c.revisions
+        )
         try:
             days, revisions = sealed_report_days_in_transaction(
                 db,
@@ -85,6 +104,7 @@ class SharedWeekRevisionReader:
                 original=period.report.days,
                 selected=selection.report.days,
                 as_of=now,
+                reviewed=previous,
             )
             result = compose_shared_week(
                 selection=selection,

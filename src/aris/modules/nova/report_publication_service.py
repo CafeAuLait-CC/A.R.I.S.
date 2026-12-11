@@ -22,6 +22,7 @@ from aris.modules.lyra.window_reader import UsageWindowReader
 from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
 from aris.modules.nova.coverage_schedule_schemas import DailyCoveragePeriodResult
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
+from aris.modules.nova.published_shared_day import PublishedSharedDay
 from aris.modules.nova.report_correction_repo import (
     ReportCorrectionWorkRepository,
     ReportPublicationRepository,
@@ -32,6 +33,7 @@ from aris.modules.nova.report_correction_schemas import (
     StoredReportPublication,
 )
 from aris.modules.nova.report_correction_work import ReportCorrectionWorkService
+from aris.modules.nova.shared_week_candidates import SharedWeekCandidateService
 from aris.modules.vega.archive_guard_service import lock_archive_retirement_in_transaction
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
@@ -42,6 +44,7 @@ class ReportPublicationPreview:
     current: StoredReportPublication | None
     selected_days: tuple[SelectedReportDay, ...]
     days: tuple[WeeklySourceDay, ...]
+    shared_days: tuple[PublishedSharedDay, ...]
 
 
 class ReportPublicationService:
@@ -62,8 +65,40 @@ class ReportPublicationService:
         if (current.reference if current else None) != choice.expected_current:
             raise DomainError("CONFLICT", "The selected report changed; review it again", 409)
         selected, days = self._selected(db, actor, original, current, choice)
+        previous = current.shared_days if current else ()
+        shared = {d.source.day: d for d in previous}
+        if choice.action == "use_shared_candidate":
+            assert choice.candidate_fingerprint is not None
+            reviewed = SharedWeekCandidateService(self.sources).publication_days(
+                db,
+                actor,
+                choice.plan_id,
+                choice.original,
+                choice.expected_current or choice.original,
+                choice.candidate_fingerprint,
+            )
+            for day in reviewed:
+                prior = shared.get(day.source.day)
+                if prior is None or prior.revision_fingerprint != day.revision_fingerprint:
+                    shared[day.source.day] = day
+        elif choice.action == "use_original_day":
+            assert choice.day is not None
+            shared.pop(choice.day, None)
+        elif choice.action == "use_original_week":
+            shared.clear()
+        shared_days = tuple(shared[day] for day in sorted(shared))
+        if any(d.source not in days for d in shared_days):
+            raise DomainError(
+                "REPORT_SHARED_DAY_CONFLICT", "Revert shared attribution for this day first", 409
+            )
+        if selected == (current.selected_days if current else ()) and shared_days == previous:
+            raise DomainError("CONFLICT", "These report sources are already selected", 409)
         return ReportPublicationPreview(
-            original=original, current=current, selected_days=selected, days=days
+            original=original,
+            current=current,
+            selected_days=selected,
+            days=days,
+            shared_days=shared_days,
         )
 
     def assemble_in_transaction(
@@ -113,11 +148,9 @@ class ReportPublicationService:
             if choice.day not in {day.day for day in original.report.days}:
                 raise DomainError("NOT_FOUND", "Reporting day is unavailable", 404)
             selected.pop(choice.day, None)
-        else:
+        elif choice.action == "use_original_week":
             selected.clear()
         ordered = tuple(selected[day] for day in sorted(selected))
-        if ordered == (current.selected_days if current else ()):
-            raise DomainError("CONFLICT", "These report sources are already selected", 409)
         replacements = {}
         for value in ordered:
             verified = CoverageScheduleRepository(db).verified_revision(
@@ -194,6 +227,7 @@ class ReportPublicationService:
                 definition_fingerprint=plan.fingerprint,
                 week=original.week,
                 selected_days=selected,
+                shared_days=preview.shared_days,
                 report=report,
                 command_id=execution.command_id,
                 published_by=principal.user_id,

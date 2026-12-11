@@ -295,9 +295,12 @@ class CoverageScheduleReader:
         result = self._published_report(session, actor, id, node_id=node_id, mode=mode)
         selected = select_report(session, result, now=self.clock(), version=version)
         report = selected.report
+        all_durations = selected.durations
+        coverage = selected.coverage
+        shared = selected.shared_days
         durations = tuple(
             selected_row
-            for row in report.durations
+            for row in all_durations
             if (selected_row := row if mode == "node" else row.for_owner(actor.actor_id))
             is not None
         )
@@ -338,7 +341,7 @@ class CoverageScheduleReader:
         self.require_report_in_transaction(session, actor, node_id, mode)
         return WeeklyCoverageReportView(
             owner_usage=owner_usage,
-            sampling_coverage=sampling_coverage(report.durations),
+            sampling_coverage=sampling_coverage(all_durations),
             plan_id=result.schedule_id,
             original=ReportVersionReference(id=result.id, fingerprint=result.fingerprint),
             version=selected.version,
@@ -350,13 +353,18 @@ class CoverageScheduleReader:
             start_at=report.start_at,
             end_at=report.end_at,
             saved_at=selected.saved_at,
-            coverage=report.coverage,
+            coverage=coverage,
             days=tuple(
-                WeeklyCoverageDate(day=source.day, coverage=source.coverage)
+                WeeklyCoverageDate(
+                    day=source.day,
+                    coverage=shared[source.day].coverage
+                    if source.day in shared
+                    else source.coverage,
+                )
                 for source in report.days
             ),
             verified_usage_microseconds=verified,
-            total_usage_microseconds=verified if report.coverage == "complete" else None,
+            total_usage_microseconds=verified if coverage == "complete" else None,
             verified_retained_gap_microseconds=gaps,
             verified_session_microseconds=verified + gaps if gaps is not None else None,
             durations=durations,
@@ -410,6 +418,7 @@ class CoverageScheduleReader:
             mode=mode,
         )
         days = []
+        shared = selected.shared_days
         for source in selected.report.days:
             value = summaries.get(source.snapshot_id)
             if value is not None and (
@@ -420,20 +429,26 @@ class CoverageScheduleReader:
                 raise DomainError(
                     "CONFLICT", "Daily usage differs from its saved week reference", 409
                 )
+            updated = shared.get(source.day)
+            added = (
+                updated.verified_delta(actor.actor_id if mode == "mine" else None) if updated else 0
+            )
             days.append(
                 WeeklyDailyUsageItem(
                     day=source.day,
                     snapshot_id=source.snapshot_id,
                     available=value is not None,
-                    coverage=value.coverage if value else "missing",
-                    verified_usage_microseconds=value.verified_usage_microseconds
+                    coverage=(updated.coverage if updated else value.coverage)
+                    if value
+                    else "missing",
+                    verified_usage_microseconds=value.verified_usage_microseconds + added
                     if value
                     else None,
                     verified_retained_gap_microseconds=value.verified_retained_gap_microseconds
                     if value
                     else None,
-                    verified_session_microseconds=value.verified_session_microseconds
-                    if value
+                    verified_session_microseconds=value.verified_session_microseconds + added
+                    if value and value.verified_session_microseconds is not None
                     else None,
                 )
             )

@@ -76,6 +76,7 @@ def sealed_report_days_in_transaction(
     original: tuple[WeeklySourceDay, ...],
     selected: tuple[WeeklySourceDay, ...],
     as_of: datetime,
+    reviewed: tuple[SharedDayRevision, ...] = (),
 ) -> tuple[tuple[DailyRollup, ...], tuple[SharedDayRevision, ...]]:
     seals.sources.require_shared_review(db, actor, node_id)
     ids = tuple(d.snapshot_id for d in selected)
@@ -102,6 +103,25 @@ def sealed_report_days_in_transaction(
     snapshots = UsageWindowRepository(db)
     for old, picked in zip(original, selected, strict=True):
         if old.snapshot_id not in groups:
+            continue
+        required = tuple(sorted(r.expected_evidence_fingerprint for r in groups[old.snapshot_id]))
+        reusable = next(
+            (
+                day
+                for day in reviewed
+                if day.node_id == node_id
+                and day.original.snapshot_id == old.snapshot_id
+                and day.original.snapshot_fingerprint == old.snapshot_fingerprint
+                and day.selected == picked
+                and day.evidence_fingerprints == required
+            ),
+            None,
+        )
+        if reusable is not None:
+            for req in groups[old.snapshot_id]:
+                if seals.read_in_transaction(db, actor, req).sealed_at > as_of:
+                    raise DomainError("CONFLICT", "Shared evidence postdates the report", 409)
+            revisions.append(reusable)
             continue
         before = snapshots.get(old.snapshot_id)
         current = (

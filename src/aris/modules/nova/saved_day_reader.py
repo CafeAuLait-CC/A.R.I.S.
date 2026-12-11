@@ -72,6 +72,7 @@ def _selected_day(
     if len(matches) > 1:
         raise DomainError("CONFLICT", "Saved daily calendar is ambiguous", 409)
     original = version = None
+    shared = None
     expected = None
     snapshot_id = None
     zone = None
@@ -84,6 +85,7 @@ def _selected_day(
             raise DomainError("CONFLICT", "Saved weekly report lacks its selected day", 409)
         original = ReportVersionReference(id=result.id, fingerprint=result.fingerprint)
         version = selected.version
+        shared = selected.shared_days.get(day)
         zone = selected.report.query.timezone
         snapshot_id = entry.snapshot_id
         expected = (entry.snapshot_fingerprint, entry.rollup_fingerprint)
@@ -147,6 +149,8 @@ def _selected_day(
                 )
             ):
                 raise DomainError("CONFLICT", "Saved day differs from its calendar source", 409)
+            if shared:
+                summary = shared.corrected_summary(summary)
     reader.require_report_in_transaction(db, actor, node_id, mode)
     return SelectedSavedDay(
         node_id=node_id,

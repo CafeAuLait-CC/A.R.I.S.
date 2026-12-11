@@ -147,10 +147,10 @@ def daily_report_directory(
                 start_at=report.start_at,
                 end_at=report.end_at,
                 created_at=selected.saved_at,
-                coverage=report.coverage,
+                coverage=selected.coverage,
                 recorded_microseconds=sum(
                     row.microseconds
-                    for row in report.durations
+                    for row in selected.durations
                     if (
                         row.state == "recorded"
                         if mode == "node"

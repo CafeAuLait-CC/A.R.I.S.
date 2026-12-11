@@ -11,6 +11,7 @@ from aris.core.access.schemas import AccessContract
 from aris.core.scheduler.schemas import canonical
 from aris.modules.lyra.weekly_from_daily import WeeklyFromDaily
 from aris.modules.nova.coverage_schedule_schemas import schedule_canonical, schedule_fingerprint
+from aris.modules.nova.published_shared_day import PublishedSharedDay
 
 MAX_CORRECTION_JOBS_PER_REPORT = 32
 MAX_CORRECTION_PUBLICATION_BYTES = 524288
@@ -137,16 +138,21 @@ class ReportCorrectionChoice(AccessContract):
     plan_id: UUID
     original: ReportVersionReference
     expected_current: ReportVersionReference | None
-    action: Literal["use_revision", "use_original_day", "use_original_week"]
+    action: Literal["use_revision", "use_shared_candidate", "use_original_day", "use_original_week"]
     day: date | None = None
     work_id: UUID | None = None
     expected_verified_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+    candidate_fingerprint: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def explicit_action(self) -> "ReportCorrectionChoice":
         selected = self.action == "use_revision"
         if (
-            (self.day is None) != (self.action == "use_original_week")
+            (self.day is None) != (self.action in {"use_original_week", "use_shared_candidate"})
+            or (self.candidate_fingerprint is not None) != (self.action == "use_shared_candidate")
             or (self.work_id is not None) != selected
             or (self.expected_verified_fingerprint is not None) != selected
         ):
@@ -169,6 +175,9 @@ class StoredReportPublication(AccessContract):
     definition_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     week: date
     selected_days: tuple[SelectedReportDay, ...] = Field(max_length=7)
+    shared_days: tuple[PublishedSharedDay, ...] = Field(
+        default=(), max_length=7, exclude_if=lambda v: not v
+    )
     report: WeeklyFromDaily
     command_id: UUID
     published_by: UUID
@@ -194,8 +203,11 @@ class StoredReportPublication(AccessContract):
     @model_validator(mode="after")
     def selected_sources(self) -> "StoredReportPublication":
         days = tuple(day.day for day in self.selected_days)
+        shared = tuple(d.source.day for d in self.shared_days)
         if (
-            self.week != self.report.query.week
+            shared != tuple(sorted(set(shared)))
+            or any(d.source not in self.report.days for d in self.shared_days)
+            or self.week != self.report.query.week
             or self.week.weekday() != 0
             or self.report.missing_days
             or self.report.end_at > self.published_at

@@ -85,8 +85,12 @@ def combine_coverage_week(
                 end,
             ):
                 raise ValueError("Node report differs from the combined calendar")
-            coverage = report.coverage
-            verified = report.verified_usage_microseconds
+            if isinstance(result, SelectedCoverageReport):
+                coverage = result.coverage
+                verified = sum(r.microseconds for r in result.durations if r.state == "recorded")
+            else:
+                coverage = report.coverage
+                verified = report.verified_usage_microseconds
             gaps = (
                 report.session_evidence.retained_microseconds
                 if report.session_evidence is not None
