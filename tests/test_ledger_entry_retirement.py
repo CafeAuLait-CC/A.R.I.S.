@@ -9,8 +9,11 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, event, func, inspect, select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from aris.apps.ops.weekly_retention import WeeklyRetentionConfig, automatic_retention_runner
 from aris.core.access.models import Permission, Role, RoleBinding, RolePermission
@@ -299,8 +302,29 @@ def test_entry_retirement_keeps_original_replay_reverse_next_sampling_and_saved_
     ):
         with schedules.sessions.begin() as db, pytest.raises(DBAPIError):
             db.execute(text(sql), dict(id=str(target.id)))
-    with pytest.raises(RuntimeError, match="forward repair"):
-        command.downgrade(Config("alembic.ini"), "0083")
+    config = Config("alembic.ini")
+    if engine.dialect.name == "sqlite":
+        # SQLite can reach the populated segment-table FK before it reaches 0084.
+        # Exercise the actual 0084 guard against those same real retired entries.
+        revision = ScriptDirectory.from_config(config).get_revision("0084")
+        with (
+            engine.connect() as connection,
+            Operations.context(MigrationContext.configure(connection)),
+        ):
+            with pytest.raises(
+                RuntimeError, match="Retired ledger entry bodies require.*forward repair"
+            ):
+                revision.module.downgrade()
+    try:
+        command.downgrade(config, "0083")
+    except IntegrityError as error:
+        assert engine.dialect.name == "sqlite"
+        assert str(error.orig) == "FOREIGN KEY constraint failed"
+        assert error.statement.strip() == "DROP TABLE usage_ledger_segments"
+    except RuntimeError as error:
+        assert "forward repair" in str(error)
+    else:
+        pytest.fail("Downgrade discarded schema required for retained ledger entries")
 
 
 def test_wrong_sources_and_audit_failure_cannot_leave_retired_entry_bodies(verified_week):
