@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, func, literal, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
@@ -100,8 +100,9 @@ class ClosedLedgerRepository:
 
     def _boundary(self, node_id: str) -> ClosedLedgerBoundary | None:
         row = self.db.get(ClosedLedgerBoundaryRow, node_id, populate_existing=True)
-        if row is None:
-            return None
+        return self._verified_boundary(row) if row is not None else None
+
+    def _verified_boundary(self, row: ClosedLedgerBoundaryRow) -> ClosedLedgerBoundary:
         try:
             # Import only when a closed range exists; the public verifier owns
             # the successor contract, not a second projection of its tables.
@@ -170,6 +171,42 @@ class ClosedLedgerRepository:
         )
         return self.boundary(node) if node is not None else None
 
+    def retained_report_boundary(
+        self, node_id: str, start_at: datetime
+    ) -> ClosedLedgerBoundary | None:
+        """Read the detail cutoff and, for an empty closed week, its work in one snapshot."""
+        historical_work = aliased(ClosedLedgerWorkRow)
+        latest = (
+            select(historical_work.work_id)
+            .where(
+                historical_work.node_id == node_id,
+                historical_work.state == "completed",
+                historical_work.sealed_before > start_at,
+            )
+            .order_by(historical_work.sealed_before.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        row, work = self.db.execute(
+            select(ClosedLedgerBoundaryRow, ClosedLedgerWorkRow)
+            .select_from(select(literal(1).label("one")).subquery())
+            .outerjoin(ClosedLedgerBoundaryRow, ClosedLedgerBoundaryRow.node_id == node_id)
+            .outerjoin(
+                ClosedLedgerWorkRow,
+                and_(
+                    ClosedLedgerBoundaryRow.node_id.is_(None), ClosedLedgerWorkRow.work_id == latest
+                ),
+            )
+            .execution_options(populate_existing=True)
+        ).one()
+        if row is not None:
+            boundary = self._verified_boundary(row)
+            boundary.require_retained(start_at)
+            return boundary
+        if work is not None:
+            self._reject_retired_work(node_id, work)
+        return None
+
     def require_retained(self, node_id: str, start_at: datetime) -> None:
         value = self.boundary(node_id)
         if value is not None:
@@ -187,27 +224,28 @@ class ClosedLedgerRepository:
             .limit(1)
         )
         if work is not None and start_at < utc(work.sealed_before):
-            try:
-                from aris.modules.lyra.daily_aggregate_schemas import VerifiedDailyAggregateWeek
+            self._reject_retired_work(node_id, work)
 
-                proof = VerifiedDailyAggregateWeek.model_validate_json(work.canonical_proof)
-                source = ClosedLedgerSourceProof.model_validate_json(work.canonical_source_proof)
-                if (
-                    source.fingerprint != work.source_proof_fingerprint
-                    or source.node_id != node_id
-                    or source.work_id != proof.work_id
-                    or source.daily_proof_fingerprint != proof.fingerprint
-                    or proof.fingerprint != work.proof_fingerprint
-                    or proof.plan.source.node_id != node_id
-                    or self.receipt(work, proof.week).fingerprint != work.receipt_fingerprint
-                    or canonical_ledger(source) != work.canonical_source_proof
-                ):
-                    raise ValueError("Closed week proof differs")
-            except (ValueError, TypeError, KeyError, RecursionError):
-                raise DomainError(
-                    "DEPENDENCY_UNAVAILABLE", "Closed week proof differs", 503
-                ) from None
-            raise expired_ledger_detail()
+    def _reject_retired_work(self, node_id: str, work: ClosedLedgerWorkRow) -> None:
+        try:
+            from aris.modules.lyra.daily_aggregate_schemas import VerifiedDailyAggregateWeek
+
+            proof = VerifiedDailyAggregateWeek.model_validate_json(work.canonical_proof)
+            source = ClosedLedgerSourceProof.model_validate_json(work.canonical_source_proof)
+            if (
+                source.fingerprint != work.source_proof_fingerprint
+                or source.node_id != node_id
+                or source.work_id != proof.work_id
+                or source.daily_proof_fingerprint != proof.fingerprint
+                or proof.fingerprint != work.proof_fingerprint
+                or proof.plan.source.node_id != node_id
+                or self.receipt(work, proof.week).fingerprint != work.receipt_fingerprint
+                or canonical_ledger(source) != work.canonical_source_proof
+            ):
+                raise ValueError("Closed week proof differs")
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Closed week proof differs", 503) from None
+        raise expired_ledger_detail()
 
     def advance_boundary(
         self,

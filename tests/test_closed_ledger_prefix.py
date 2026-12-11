@@ -136,6 +136,11 @@ def test_real_week_full_rows_exit_with_retained_head_and_summary_alternative(
             assert db.scalar(select(func.count()).select_from(model)) == 0
         boundary = ClosedLedgerRepository(db).boundary("node-a")
         assert boundary is not None and boundary.segment.head == head
+        closed = ClosedLedgerRepository(db)
+        assert closed.retained_report_boundary("node-a", boundary.sealed_before) == boundary
+        with pytest.raises(DomainError) as old_window:
+            closed.retained_report_boundary("node-a", boundary.sealed_before - timedelta(seconds=1))
+        assert old_window.value.status == 410
         assert RecordingReceiptOrderRepository(db).head("node-a") == receipt_order
         assert LedgerSegmentRepository(db).reference(boundary.segment.id) == boundary.segment
         with pytest.raises(DomainError) as expired:
@@ -715,6 +720,12 @@ def test_mixed_retained_segment_cannot_be_marked_and_still_installs_time_fence(
             ClosedLedgerRepository(db).require_retained("node-a", stamp - timedelta(seconds=1))
         assert expired.value.status == 410
         ClosedLedgerRepository(db).require_retained("node-a", stamp)
+        with pytest.raises(DomainError) as old_report:
+            ClosedLedgerRepository(db).retained_report_boundary(
+                "node-a", stamp - timedelta(seconds=1)
+            )
+        assert old_report.value.status == 410
+        assert ClosedLedgerRepository(db).retained_report_boundary("node-a", stamp) is None
 
 
 def test_postgresql_old_writer_waiting_on_closure_is_rejected_inside_same_node_gate(

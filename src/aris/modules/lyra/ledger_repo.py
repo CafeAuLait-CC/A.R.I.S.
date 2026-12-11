@@ -361,7 +361,23 @@ class UsageLedgerRepository:
 
     def prefix(self, head: UsageLedgerHead) -> tuple[UsageLedgerEntry, ...]:
         """Load a bounded immutable prefix, never today's mutable claim projection."""
-        anchor = self.retained_anchor(head.node_id)
+        return self._prefix_after(head, self.retained_anchor(head.node_id))
+
+    def report_prefix(
+        self, node_id: str, start_at: datetime, snapshot: UsageLedgerHead | None
+    ) -> tuple[UsageLedgerHead, tuple[UsageLedgerEntry, ...]]:
+        boundary = ClosedLedgerRepository(self.session).retained_report_boundary(node_id, start_at)
+        current = self.head(node_id)
+        head = snapshot or current
+        if head.node_id != node_id or head.revision > current.revision:
+            raise DomainError("CONFLICT", "Usage snapshot has not been committed", 409)
+        return head, self._prefix_after(head, boundary.segment.head if boundary else None)
+
+    def _prefix_after(
+        self, head: UsageLedgerHead, anchor: UsageLedgerHead | None
+    ) -> tuple[UsageLedgerEntry, ...]:
+        if anchor is not None and anchor.node_id != head.node_id:
+            raise inconsistent()
         before = anchor.revision if anchor is not None else 0
         if head.revision < before or (
             anchor is not None and head.revision == before and anchor != head
@@ -376,31 +392,43 @@ class UsageLedgerRepository:
             UsageLedgerEntryRow.revision > before,
             UsageLedgerEntryRow.revision <= head.revision,
         )
-        size = self.session.execute(
+        bounds = (
             select(
-                func.count(),
-                func.coalesce(func.sum(func.length(UsageLedgerEntryRow.canonical_entry)), 0),
-            ).where(*scope)
-        ).one()
-        if size[0] != head.revision - before:
-            raise inconsistent()
-        if size[1] > MAX_REPORT_BYTES:
-            raise DomainError(
-                "USAGE_REPORT_TOO_LARGE", "Usage snapshot exceeds the report budget", 503
+                func.count().label("total"),
+                func.coalesce(func.sum(func.length(UsageLedgerEntryRow.canonical_entry)), 0).label(
+                    "bytes"
+                ),
             )
+            .where(*scope)
+            .subquery()
+        )
+        expected = head.revision - before
+        # An outer join keeps the bounded metadata even when the database must
+        # withhold oversized bodies or the requested suffix is empty.
         rows = (
             self.session.execute(
-                select(*UsageLedgerEntryRow.__table__.c)
-                .where(*scope)
+                select(bounds.c.total, bounds.c.bytes, *UsageLedgerEntryRow.__table__.c)
+                .select_from(bounds)
+                .outerjoin(
+                    UsageLedgerEntryRow,
+                    and_(*scope, bounds.c.total == expected, bounds.c.bytes <= MAX_REPORT_BYTES),
+                )
                 .order_by(UsageLedgerEntryRow.revision)
                 .limit(MAX_REPORT_ENTRIES + 1)
             )
             .mappings()
             .all()
         )
-        if len(rows) != head.revision - before:
+        if not rows or rows[0]["total"] != expected:
             raise inconsistent()
-        return self._decoded_entries(tuple(dict(row) for row in rows), max_bytes=MAX_REPORT_BYTES)
+        if rows[0]["bytes"] > MAX_REPORT_BYTES:
+            raise DomainError(
+                "USAGE_REPORT_TOO_LARGE", "Usage snapshot exceeds the report budget", 503
+            )
+        originals = tuple(dict(row) for row in rows if row["id"] is not None)
+        if len(originals) != expected:
+            raise inconsistent()
+        return self._decoded_entries(originals, max_bytes=MAX_REPORT_BYTES)
 
     def operation(
         self, operation_id: UUID, *, duplicate: bool = True

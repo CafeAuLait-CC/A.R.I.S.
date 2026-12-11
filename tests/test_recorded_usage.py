@@ -341,14 +341,14 @@ def test_own_scope_is_not_another_user_or_node_permission(readings):
 
 def test_permission_is_rechecked_after_loading_the_snapshot(readings, monkeypatch):
     state, (service, actor, _, ids), _ = readings
-    original = UsageLedgerRepository.prefix
+    original = UsageLedgerRepository.report_prefix
 
-    def revoked(repo, head):
-        rows = original(repo, head)
+    def revoked(repo, node_id, start_at, snapshot):
+        rows = original(repo, node_id, start_at, snapshot)
         repo.session.execute(delete(RoleBinding).where(RoleBinding.id == ids["binding"]))
         return rows
 
-    monkeypatch.setattr(UsageLedgerRepository, "prefix", revoked)
+    monkeypatch.setattr(UsageLedgerRepository, "report_prefix", revoked)
     with pytest.raises(DomainError) as error:
         service.mine(actor, query())
     assert error.value.code == "PERMISSION_DENIED"
@@ -386,9 +386,12 @@ def test_read_service_rejects_future_windows_and_expired_python_budget(readings,
     assert error.value.code == "RETRYABLE_DATABASE_ERROR"
 
 
-def test_postgresql_report_is_select_only_with_a_bounded_query_count(readings):
+@pytest.mark.parametrize("entry_count", (1, 4))
+def test_postgresql_report_is_select_only_with_a_bounded_query_count(readings, entry_count):
     state, (service, actor, _, _), _ = readings
     postgres(state)
+    for index in range(1, entry_count):
+        state[0].post(POST, post_window(state, start=10 + 30 * index, seq=3 + 6 * index))
     statements = []
     engine = service.sessions.kw["bind"]
 
@@ -399,10 +402,10 @@ def test_postgresql_report_is_select_only_with_a_bounded_query_count(readings):
     try:
         with service.sessions() as session:
             session.execute(text("SET TRANSACTION READ ONLY"))
-            result = service.mine_in_transaction(session, actor, query())
+            result = service.mine_in_transaction(session, actor, query(end=10 + 30 * entry_count))
     finally:
         event.remove(engine, "before_cursor_execute", capture)
-    assert result.recorded_microseconds == 30000000
+    assert result.recorded_microseconds == 30000000 * entry_count
     assert len(statements) <= 8
     assert all(
         statement.startswith(("SELECT", "SET TRANSACTION READ ONLY")) for statement in statements
@@ -436,19 +439,19 @@ def test_postgresql_concurrent_revocation_is_seen_before_returning_the_report(
 ):
     state, (service, actor, _, ids), _ = readings
     sessions = postgres(state)
-    original = UsageLedgerRepository.prefix
+    original = UsageLedgerRepository.report_prefix
 
     def revoke():
         with sessions.begin() as session:
             session.execute(delete(RoleBinding).where(RoleBinding.id == ids["binding"]))
 
-    def changed(repo, head):
-        rows = original(repo, head)
+    def changed(repo, node_id, start_at, snapshot):
+        rows = original(repo, node_id, start_at, snapshot)
         with ThreadPoolExecutor(max_workers=1) as pool:
             pool.submit(revoke).result(timeout=3)
         return rows
 
-    monkeypatch.setattr(UsageLedgerRepository, "prefix", changed)
+    monkeypatch.setattr(UsageLedgerRepository, "report_prefix", changed)
     with pytest.raises(DomainError) as error:
         service.mine(actor, query())
     assert error.value.code == "PERMISSION_DENIED"
