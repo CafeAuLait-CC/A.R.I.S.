@@ -90,6 +90,7 @@ class CorrectionWorkView(AccessContract):
     coverage: Literal["complete", "partial", "unknown"] | None
     state_fingerprint: str
     can_stop: bool
+    selected: bool
 
 
 class ReportPublicationView(AccessContract):
@@ -261,6 +262,9 @@ class ReportCorrectionPortal:
                     db, actor, query.plan_id, query.original, before_revision=query.before_revision
                 )
                 plan, original, current = view.definition, view.original, view.current
+                selected_work_ids = (
+                    {day.work_id for day in current.selected_days} if current else set()
+                )
                 works = []
                 for value in view.works:
                     amount = value.progress.get("candidate_recorded_microseconds")
@@ -273,6 +277,7 @@ class ReportCorrectionPortal:
                             if coverage in ("complete", "partial", "unknown")
                             else None,
                             self.work.can_stop_in_transaction(db, value, plan, original),
+                            selected=value.request.id in selected_work_ids,
                         )
                     )
                 review_available, fingerprint = self.shared.availability_in_transaction(
@@ -425,6 +430,8 @@ class ReportCorrectionPortal:
         recorded: int | None,
         coverage: Literal["complete", "partial", "unknown"] | None,
         can_stop: bool,
+        *,
+        selected: bool,
     ) -> CorrectionWorkView:
         return CorrectionWorkView(
             id=value.request.id,
@@ -437,4 +444,5 @@ class ReportCorrectionPortal:
             coverage=coverage,
             state_fingerprint=value.state_fingerprint,
             can_stop=can_stop,
+            selected=selected,
         )

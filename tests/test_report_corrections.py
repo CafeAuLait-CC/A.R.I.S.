@@ -554,6 +554,7 @@ def test_portal_prepares_and_confirms_on_existing_public_paths(corrections, sett
         work = ready(p, result["result"]["work_id"])
         current = read("status", base)
         assert current["works"][0]["state"] == "ready"
+        assert current["works"][0]["selected"] is False
         assert "durations" not in current["works"][0]
         publish = read(
             "prepare_publication",
@@ -585,6 +586,8 @@ def test_portal_prepares_and_confirms_on_existing_public_paths(corrections, sett
         assert graph.worker.run_once().state == "succeeded"
         final = read("status", base)
         assert final["current"]["revision"] == 1 and len(final["history"]) == 1
+        assert final["works"][0]["id"] == current["works"][0]["id"]
+        assert final["works"][0]["selected"] is True
         with p.schedules.sessions.begin() as db:
             db.execute(delete(RoleBinding).where(RoleBinding.id == p.binding))
         denied = client.post(

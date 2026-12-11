@@ -20,11 +20,12 @@ for(const layout of layouts){
   const panel=new Element(), view={plan_id:'plan',original:{id:'original',fingerprint:'source'},node_id:'node-a',scope:'node'};
   const session={epoch:1,session:{report_correction_nodes:['node-a']}};
   const calls=[],intents=[];let phase='pending', delayed=null, conflictingDay=false, held=false, sourcesMissing=false, currentReport=null;
+  let shownChoices;
   let ranges=[{first_seq:'9007199254740993',last_seq:'9007199254741037',cell_count:3,start_at:'2026-11-21T06:00:00Z',end_at:'2026-11-21T06:00:20Z'}];
   const request=async(path,{action,query})=>{
     calls.push({path,action,query});
     if(delayed)return new Promise(resolve=>{delayed=resolve;});
-    if(action==='status')return {current:currentReport,days:['2026-11-21','2026-11-22'],shared_review_available:phase==='no_changes',shared_candidate_fingerprint:phase==='ready'?'shared-week':null,works:[{id:'work',day:'2026-11-21',state:phase,verified_fingerprint:'verified',can_stop:phase==='failed',state_fingerprint:'work-state'}],history:[],next_before_revision:null};
+    if(action==='status')return {current:currentReport,days:['2026-11-21','2026-11-22'],shared_review_available:phase==='no_changes',shared_candidate_fingerprint:phase==='ready'?'shared-week':null,works:shownChoices ?? [{id:'work',day:'2026-11-21',state:phase,verified_fingerprint:'verified',can_stop:phase==='failed',state_fingerprint:'work-state'}],history:[],next_before_revision:null};
     if(action==='shared_day_sources'){if(sourcesMissing)throw {code:'DEPENDENCY_UNAVAILABLE'};return {ranges};}
     if(action==='prepare_shared_seal')return {command:'usage.seal_shared_day',parameters:{...query,expected_evidence_fingerprint:'bound-source'},scope:{type:'node',id:'node-a'},title:'保存共享时段来源',lines:['核对所选日']};
     if(action==='prepare_shared_review')return {command:'usage.review_shared_week',parameters:{...query,expected_projection_fingerprint:'shown-result'},scope:{type:'node',id:'node-a'},title:'保存共享用量核对结果',lines:['核实用量']};
@@ -117,6 +118,21 @@ for(const layout of layouts){
   assert(pageText(sourceDetails).includes('所需资料暂不可用'));assert(!pageText(sourceDetails).includes('没有待保存'));
   workspace.clear();const afterClear=calls.length;await saved[4].onSaved();
   assert.equal(calls.length,afterClear,'a late save cannot read a previous session or report');
+  const applied={id:'first',day:'2026-11-21',state:'ready',selected:true,verified_fingerprint:'fp1'};
+  const alternative={...applied,id:'second',selected:false,verified_fingerprint:'fp2'};
+  shownChoices=[applied,alternative];
+  const versions=new Element();workspace.attach({container:versions,view,reload(){},openVersion(){}});
+  const summary=versions.children[0];summary.open=true;summary.listeners.toggle();await settle();
+  assert(pageText(summary).includes('当前周报已采用'));
+  const actions=summary.querySelectorAll().filter(b=>b.textContent==='核对并采用');
+  assert.equal(actions.length,1);actions[0].listeners.click();await settle();
+  assert.equal(calls.at(-1).query.work_id,'second','an alternative for the same date can still be selected');
+  shownChoices=[applied];const refreshed=new Element();
+  workspace.attach({container:refreshed,view,reload(){},openVersion(){}});
+  refreshed.children[0].open=true;refreshed.children[0].listeners.toggle();await settle();
+  assert(!refreshed.querySelectorAll().some(b=>b.textContent==='核对并采用'));
+  assert(pageText(refreshed).includes('均已用于当前周报'));
+  workspace.clear();shownChoices=undefined;
   const memberPanel=new Element();session.session.report_correction_nodes=[];
   workspace.attach({container:memberPanel,view,reload(){},openVersion(){}});
   assert.equal(memberPanel.children.length,0,'members get no administration controls');

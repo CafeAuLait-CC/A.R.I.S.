@@ -27,7 +27,14 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
       if(previous?.id!==current?.id || previous?.fingerprint!==current?.fingerprint)resetSources();
       context.data=data;render(data,token);
       if(data.works.some(work=>['pending','running'].includes(work.state))){note('正在准备核实结果…');schedule(token);}
-      else if(!context.command){const recent=[...data.works].reverse().find(work=>work.day===context.selectedDay);note(recent?.state==='no_changes'?'所选日核对完成，没有新的资料变化。':recent?.state==='failed'?'准备未完成，原报告保持不变。':data.works.some(work=>work.state==='ready')?'核实结果已准备好，可核对并采用。':'选择日期核对新增资料；当前周报保持不变。');}
+      else if(!context.command){
+        const recent=[...data.works].reverse().find(work=>work.day===context.selectedDay);
+        if(recent?.state==='no_changes')note('所选日核对完成，没有新的资料变化。');
+        else if(recent?.state==='failed')note('准备未完成，原报告保持不变。');
+        else if(data.works.some(work=>work.state==='ready' && !work.selected))note('核实结果已准备好，可核对并采用。');
+        else if(data.works.some(work=>work.selected))note('已准备好的核实结果均已用于当前周报。');
+        else note('选择日期核对新增资料。');
+      }
     }catch(error){if(active(token))note(errorText(error),true);}
   }
   function button(label,action){const el=text('button',label,'secondary');el.type='button';el.addEventListener('click',action);return el;}
@@ -39,8 +46,8 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     const names={pending:'准备中',running:'准备中',ready:'可核对',no_changes:'没有新变化',failed:'未能完成',cancelled:'已停止'};
     const works=[...data.works].reverse();
     c.works.replaceChildren(...works.map(work=>{
-      const row=text('div',undefined,'policy-history-row');row.append(text('strong',work.day),text('span',names[work.state]));
-      if(work.state==='ready')row.append(button('核对并采用',()=>choose({action:'use_revision',day:work.day,work_id:work.id,expected_verified_fingerprint:work.verified_fingerprint},token)));
+      const row=text('div',undefined,'policy-history-row');row.append(text('strong',work.day),text('span',work.selected?'当前周报已采用':names[work.state]));
+      if(work.state==='ready' && !work.selected)row.append(button('核对并采用',()=>choose({action:'use_revision',day:work.day,work_id:work.id,expected_verified_fingerprint:work.verified_fingerprint},token)));
       if(work.state==='failed')row.append(text('small',work.reason==='REPORT_SOURCE_CHANGED'?'来源有更新，可重新准备。':'请重新准备；原报告保持可用。','muted'));
       if(work.can_stop)row.append(button('停止此次准备',()=>stop(work,token)));
       return row;
