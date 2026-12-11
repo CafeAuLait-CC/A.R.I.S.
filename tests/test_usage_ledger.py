@@ -34,7 +34,7 @@ from aris.modules.vega.usage_schemas import UsageObservationQuery
 from tests.test_administration import NOW, admin_state
 from tests.test_heartbeat import beat, heartbeat
 from tests.test_historical_usage_facts import owner, ownership
-from tests.test_mapping_history import history_state, remove
+from tests.test_mapping_history import assign, history_state, remove
 from tests.test_resource_telemetry import put, resource_batch
 from tests.test_usage_derivations import CONTEXT, derivations
 
@@ -80,7 +80,7 @@ def counts(state):
         return tuple(session.scalar(select(func.count()).select_from(model)) for model in TABLES)
 
 
-def post_window(state, *, start, seq):
+def post_window(state, *, start, seq, identity_revision=None):
     source, original, history = state[2]
     queries = []
     for index in range(3):
@@ -104,7 +104,14 @@ def post_window(state, *, start, seq):
     cutoff = max(datetime.now(UTC), NOW + timedelta(seconds=start + 60))
     history[5]["now"] = cutoff + timedelta(seconds=1)
     request = original.model_copy(
-        update={"id": uuid4(), "sources": tuple(queries), "as_of": cutoff}
+        update={
+            "id": uuid4(),
+            "sources": tuple(queries),
+            "as_of": cutoff,
+            "identity_revision": original.identity_revision
+            if identity_revision is None
+            else identity_revision,
+        }
     )
     receipt = source.record(CONTEXT, request)
     return state[1].model_copy(
@@ -182,6 +189,21 @@ def test_recomputed_source_and_new_operation_cannot_charge_the_same_window_twice
     assert counts(ledger) == tuple(
         a + b for a, b in zip(before, (0, 0, 1, 0, 0, 0, 1), strict=True)
     )
+
+
+def test_exclusive_source_requires_review_for_another_owners_active_gpu_time(ledger):
+    service, request, (source, _, history), _, _ = ledger
+    service.post(POST, request)
+    revision = assign(history, 1, user=1, expected=history[4][0]).revision
+    other = post_window(ledger, start=25, seq=9, identity_revision=revision)
+    attributed = source.exact(other.derivation_id).artifact.analysis.request.attribution
+    assert str(attributed.attributions[0].identity.user_id) == history[4][1]
+    before = counts(ledger)
+    with pytest.raises(DomainError) as blocked:
+        service.post(POST, other)
+    assert blocked.value.code == "USAGE_NEEDS_REVIEW" and counts(ledger) == before
+    adjacent = post_window(ledger, start=40, seq=15, identity_revision=revision)
+    assert service.post(POST, adjacent).effect == "recorded"
 
 
 def test_reused_operation_id_different_evidence_or_context_never_rewrites_receipt(ledger):

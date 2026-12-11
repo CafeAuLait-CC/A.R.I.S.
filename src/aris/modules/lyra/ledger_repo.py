@@ -251,24 +251,38 @@ class UsageLedgerRepository:
             )
         )
 
-    def overlapping_reversal(self, window: MeasuredWindow) -> UsageLedgerEntry | None:
-        """A different partition/owner cannot resurrect explicitly reversed GPU time."""
-        entry = self._one(
+    def overlapping_reversal(
+        self, window: MeasuredWindow, *, independent: bool
+    ) -> UsageLedgerEntry | None:
+        """Only a different owner under the same verified shared timing may ignore a reversal."""
+        statement = (
             select(*UsageLedgerEntryRow.__table__.c)
             .where(
                 UsageLedgerEntryRow.kind == "reversal",
                 UsageLedgerEntryRow.gpu_uuid == window.gpu_uuid,
-                UsageLedgerEntryRow.owner_id == str(window.owner_id),
                 UsageLedgerEntryRow.start_at < window.end_at,
                 UsageLedgerEntryRow.end_at > window.start_at,
             )
             .order_by(UsageLedgerEntryRow.recorded_at, UsageLedgerEntryRow.id)
-            .limit(1)
+            .limit(129 if independent else 1)
         )
-        if entry is not None:
+        rows = tuple(dict(row) for row in self.session.execute(statement).mappings())
+        if len(rows) > 128:
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Split reversal dependencies", 503)
+        entries = self._decoded_entries(
+            rows, max_bytes=len(rows) * MAX_LEDGER_BYTES, max_entry_bytes=MAX_LEDGER_BYTES
+        )
+        targets = self.entries(
+            tuple(
+                entry.details.target_id
+                for entry in entries
+                if isinstance(entry.details, ReversedMeasurement)
+            )
+        )
+        for entry in entries:
             if not isinstance(entry.details, ReversedMeasurement):
                 raise inconsistent()
-            target = self.entry(entry.details.target_id)
+            target = targets.get(entry.details.target_id)
             if (
                 target is None
                 or not isinstance(target.details, PostedMeasurement)
@@ -279,7 +293,15 @@ class UsageLedgerRepository:
                 != entry.details.measurement
             ):
                 raise inconsistent()
-        return entry
+            reversed_window = entry.details.measurement
+            if (
+                not independent
+                or entry.node_id != window.node_id
+                or reversed_window.owner_id == window.owner_id
+                or reversed_window.timing_fingerprint != window.timing_fingerprint
+            ):
+                return entry
+        return None
 
     def head(self, node_id: str) -> UsageLedgerHead:
         return snapshot_ledger_head(self.session, node_id, lambda: self._head(node_id))
@@ -583,14 +605,16 @@ class UsageLedgerRepository:
         except (ValueError, TypeError, KeyError, RecursionError):
             raise inconsistent() from None
 
-    def coverage(self, window: MeasuredWindow, *, at: datetime) -> LedgerCoverage:
+    def coverage(
+        self, window: MeasuredWindow, *, at: datetime, all_owners: bool = False
+    ) -> LedgerCoverage:
         reversals = aliased(UsageLedgerEntryRow)
         active = (
             select(*UsageLedgerEntryRow.__table__.c)
             .where(
                 UsageLedgerEntryRow.kind == "measurement",
                 UsageLedgerEntryRow.gpu_uuid == window.gpu_uuid,
-                UsageLedgerEntryRow.owner_id == str(window.owner_id),
+                true() if all_owners else UsageLedgerEntryRow.owner_id == str(window.owner_id),
                 UsageLedgerEntryRow.start_at < window.end_at,
                 UsageLedgerEntryRow.end_at > window.start_at,
                 ~exists(select(reversals.id).where(reversals.target_id == UsageLedgerEntryRow.id)),
@@ -604,7 +628,7 @@ class UsageLedgerRepository:
                 select(*UsageLedgerClaim.__table__.c)
                 .where(
                     UsageLedgerClaim.gpu_uuid == window.gpu_uuid,
-                    UsageLedgerClaim.owner_id == str(window.owner_id),
+                    true() if all_owners else UsageLedgerClaim.owner_id == str(window.owner_id),
                     UsageLedgerClaim.start_at < window.end_at,
                     UsageLedgerClaim.end_at > window.start_at,
                 )

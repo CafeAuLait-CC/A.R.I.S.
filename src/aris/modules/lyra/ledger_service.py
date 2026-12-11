@@ -175,14 +175,17 @@ class UsageLedgerService:
                 ClosedLedgerRepository(session).require_retained(
                     candidate.node_id, candidate.start_at
                 )
-                if repo.overlapping_reversal(candidate) is not None:
+                independent = (
+                    source.artifact.request.continuity.owner_accounting == "independent_users"
+                )
+                if repo.overlapping_reversal(candidate, independent=independent) is not None:
                     raise DomainError(
                         "USAGE_NEEDS_REVIEW",
                         "Previously reversed GPU time requires reconciliation",
                         409,
                     )
                 head = repo.head(candidate.node_id)
-                coverage = repo.coverage(candidate, at=now)
+                coverage = repo.coverage(candidate, at=now, all_owners=True)
                 outcome = plan_usage_posting(
                     source,
                     rules=configuration.planning_rules(),

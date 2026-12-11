@@ -208,7 +208,7 @@ def test_bad_prefixes_are_unavailable_instead_of_returning_partial_totals(corrup
 def test_immutable_history_requires_valid_window_and_reversal_semantics(corruption):
     first = measured()
     if corruption == "overlap":
-        entries = (first, measured(previous=first, start=20, end=50, owner_id=uuid4()))
+        entries = (first, measured(previous=first, start=20, end=50))
     elif corruption == "repeat":
         entries = (first, measured(previous=first))
     elif corruption == "target":
@@ -218,6 +218,17 @@ def test_immutable_history_requires_valid_window_and_reversal_semantics(corrupti
         entries = (first, second, reversed_measurement(first, previous=second))
     with pytest.raises(ValueError):
         report(entries)
+
+
+def test_prefix_reports_each_owners_recorded_time_on_the_same_gpu():
+    first = measured()
+    other = uuid4()
+    second = measured(previous=first, start=20, end=50, owner_id=other)
+    entries = (first, second)
+    for owner in (OWNER, other):
+        own = report(entries, owner=owner)
+        assert own.recorded_microseconds == 30_000_000
+        assert len(own.contributions) == 1
 
 
 def test_query_and_report_cannot_supply_authority_or_fake_complete_usage():

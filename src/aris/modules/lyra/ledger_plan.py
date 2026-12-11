@@ -166,7 +166,6 @@ def _overlap(a: MeasuredWindow, b: MeasuredWindow) -> bool:
     return (
         a.node_id == b.node_id
         and a.gpu_uuid == b.gpu_uuid
-        and a.owner_id == b.owner_id
         and a.start_at < b.end_at
         and b.start_at < a.end_at
     )
@@ -185,6 +184,7 @@ def _outcomes(
     evaluated_at: datetime,
 ) -> tuple[PostingOutcome, ...]:
     attributed = source.artifact.analysis.request.attribution
+    independent = source.artifact.request.continuity.owner_accounting == "independent_users"
     proposals = {
         i: _proposal(source, i)
         for i, item in enumerate(attributed.attributions)
@@ -211,6 +211,7 @@ def _outcomes(
                 state, reason = "needs_review", "OUTSIDE_RECORDING_START"
             elif any(
                 i != index
+                and (not independent or candidate.owner_id == other.owner_id)
                 and _overlap(candidate, other)
                 and not _same_measurement(candidate, other)
                 for i, other in proposals.items()
@@ -233,7 +234,12 @@ def _outcomes(
                 records = tuple(
                     row
                     for row in coverage.records
-                    if row.gpu_uuid == candidate.gpu_uuid and row.owner_id == candidate.owner_id
+                    if row.gpu_uuid == candidate.gpu_uuid
+                    and (
+                        not independent
+                        or row.owner_id == candidate.owner_id
+                        or row.timing_fingerprint != candidate.timing_fingerprint
+                    )
                 )
                 ordered = sorted(records, key=lambda row: (row.start_at, row.end_at, str(row.id)))
                 intersecting = tuple(row for row in records if _overlap(candidate, row))

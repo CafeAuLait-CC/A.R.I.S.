@@ -291,6 +291,21 @@ def test_different_measurement_key_cannot_rebill_reversed_time_but_adjacent_time
     assert adjacent.effect == "recorded" and counts(ledger)[:4] == (3, 1, 3, 1)
 
 
+def test_reversed_gpu_time_uses_the_verified_owner_accounting_method(adjustments):
+    ledger = adjustments[0]
+    confirm(adjustments, pending(adjustments))
+    original = ledger[0].exact(adjustments[6].entries[0]).details.measurement
+    other = original.model_copy(update={"owner_id": uuid4()})
+    sessions = ledger[2][2][1]
+    with sessions() as session:
+        repo = UsageLedgerRepository(session)
+        assert repo.overlapping_reversal(other, independent=False) is not None
+        assert repo.overlapping_reversal(original, independent=True) is not None
+        assert repo.overlapping_reversal(other, independent=True) is None
+        different_method = other.model_copy(update={"timing_fingerprint": "f" * 64})
+        assert repo.overlapping_reversal(different_method, independent=True) is not None
+
+
 def test_postgresql_concurrent_confirmations_of_distinct_reversals_only_void_once(adjustments):
     state = adjustments
     postgres(state[0])

@@ -64,7 +64,7 @@ def comparison_inputs(source, at, stored=None):
 
 
 @pytest.fixture
-def planned():
+def planned(request):
     # Pure comparison matrices consume a fully validated synthetic contract.
     # The stored_plan cases separately exercise real database-issued evidence.
     facts = tuple(observation(seconds, seq) for seconds, seq in ((10, 3), (25, 5), (40, 7)))
@@ -78,16 +78,18 @@ def planned():
         )
         for fact in facts
     )
-    request = UsageDerivationRequest(
+    derivation_request = UsageDerivationRequest(
         id=uuid4(),
         sources=queries,
         as_of=cutoff,
         identity_revision=1,
-        continuity=UsageContinuityRule(max_gap_seconds=45),
+        continuity=UsageContinuityRule(
+            max_gap_seconds=45, owner_accounting=getattr(request, "param", "exclusive")
+        ),
         formation=ResidencyFormationRule(minimum_intervals=2, minimum_duration_seconds=30),
     )
     residency = build_residency_sessions(
-        facts, continuity=request.continuity, formation=request.formation
+        facts, continuity=derivation_request.continuity, formation=derivation_request.formation
     )
     identity = HistoricalNodeUserResolution(
         query=HistoricalNodeUserQuery(
@@ -115,7 +117,7 @@ def planned():
         ),
     )
     artifact = UsageDerivationArtifact(
-        request=request,
+        request=derivation_request,
         sources=tuple(
             DerivationSource(
                 query=query,
@@ -135,12 +137,14 @@ def planned():
     source = StoredUsageDerivation(
         artifact=artifact,
         receipt=UsageDerivationReceipt(
-            id=request.id,
+            id=derivation_request.id,
             event_id=uuid4(),
             duplicate=True,
             created_at=at,
             source_count=len(facts),
-            request_fingerprint=derivation_fingerprint(canonical_derivation(request), result=False),
+            request_fingerprint=derivation_fingerprint(
+                canonical_derivation(derivation_request), result=False
+            ),
             result_fingerprint=derivation_fingerprint(canonical_derivation(artifact), result=True),
         ),
     )
@@ -237,6 +241,16 @@ def test_same_window_with_different_owner_model_or_rules_requires_review(planned
     }[change]
     row = plan(planned, coverage=cover(planned, existing(planned, **fields))).outcomes[0]
     assert row.state == "needs_review"
+
+
+@pytest.mark.parametrize("planned", ["independent_users"], indirect=True)
+def test_shared_plan_allows_other_owner_only_under_matching_timing(planned):
+    other = existing(planned, owner_id=uuid4())
+    assert plan(planned, coverage=cover(planned, other)).outcomes[0].state == "new_candidate"
+    matched = plan(planned, coverage=cover(planned, existing(planned), other)).outcomes[0]
+    assert matched.state == "already_recorded"
+    mixed = other.model_copy(update={"timing_fingerprint": "f" * 64})
+    assert plan(planned, coverage=cover(planned, mixed)).outcomes[0].state == "needs_review"
 
 
 def test_adjacent_existing_fragments_are_not_automatically_merged_into_a_duplicate(planned):
