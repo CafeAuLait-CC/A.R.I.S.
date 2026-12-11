@@ -17,6 +17,7 @@ from aris.modules.lyra.models import (
     UsageWindowSnapshotRow,
 )
 from aris.modules.lyra.shared_day_evidence import SharedDayEvidence, SharedDayEvidenceRequest
+from aris.modules.lyra.shared_day_revision import MAX_DAY_EVIDENCE
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
@@ -51,6 +52,39 @@ def _changes(value: SharedDayEvidence) -> dict[str, str | int | bool]:
 class SharedDaySealRepository:
     def __init__(self, db: Session) -> None:
         self.db = db
+
+    def references_for_days(
+        self, node_id: str, days: dict[UUID, str]
+    ) -> tuple[SharedDaySealRequest, ...]:
+        if not 1 <= len(days) <= 7:
+            raise ValueError("Select a bounded set of original report days")
+        row = SharedDaySealRow
+        rows = self.db.execute(
+            select(row.snapshot_id, row.first_seq, row.last_seq, row.fingerprint)
+            .where(row.node_id == node_id, row.snapshot_id.in_(tuple(map(str, days))))
+            .order_by(row.snapshot_id, row.first_seq, row.last_seq)
+            .limit(len(days) * MAX_DAY_EVIDENCE + 1)
+        )
+        requests = []
+        per_day: dict[UUID, int] = {}
+        for snapshot, first, last, fingerprint in rows:
+            id = UUID(snapshot)
+            per_day[id] = per_day.get(id, 0) + 1
+            if per_day[id] > MAX_DAY_EVIDENCE:
+                raise DomainError("VALIDATION_ERROR", "Too many seals for one reporting day", 422)
+            requests.append(
+                SharedDaySealRequest(
+                    source=SharedDayEvidenceRequest(
+                        node_id=node_id,
+                        snapshot_id=id,
+                        expected_snapshot_fingerprint=days[id],
+                        first_seq=first,
+                        last_seq=last,
+                    ),
+                    expected_evidence_fingerprint=fingerprint,
+                )
+            )
+        return tuple(requests)
 
     def lock_day(self, source: SharedDayEvidenceRequest) -> None:
         row = UsageWindowSnapshotRow
