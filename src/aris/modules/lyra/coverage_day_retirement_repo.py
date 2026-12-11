@@ -14,6 +14,9 @@ from aris.modules.lyra.coverage_day_retirement_models import CoverageDayRetireme
 from aris.modules.lyra.coverage_day_retirement_schemas import CoverageDaySeal
 from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
 from aris.modules.lyra.coverage_stream_models import CoverageStreamRow, CoverageStreamStepRow
+from aris.modules.lyra.day_detail_models import DayDetailRetirementRow, DaySnapshotProvenanceRow
+from aris.modules.lyra.day_detail_repo import DayDetailRepository
+from aris.modules.lyra.models import UsageWindowSnapshotRow
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.week_retention_work_models import WeekRetentionWorkRow
 
@@ -135,6 +138,25 @@ class CoverageDayRetirementRepository:
         for id in ids:
             seal = self.seal(UUID(id))
             if seal is not None and seal.state.plan.configuration.fingerprint == fingerprint:
+                raise expired_coverage_day()
+        # A report's exact refreshes leave in the earlier day-detail transaction.
+        # Its genuine retained receipt must forbid recapture before the separate
+        # stream-leaf maintenance has a chance to seal the same day.
+        w, p, d = UsageWindowSnapshotRow, DaySnapshotProvenanceRow, DayDetailRetirementRow
+        snapshots = tuple(
+            self.db.scalars(
+                select(w.id)
+                .join(p, p.snapshot_id == w.id)
+                .join(d, d.snapshot_id == p.snapshot_id)
+                .where(w.node_id == node_id, w.start_at < end, w.end_at > start)
+                .limit(65)
+            )
+        )
+        if len(snapshots) > 64:
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Retired day selection is bounded", 503)
+        for id in snapshots:
+            saved = DayDetailRepository(self.db).completed_with_provenance(UUID(id))
+            if saved is not None and saved[1].configuration.fingerprint == fingerprint:
                 raise expired_coverage_day()
 
     def page_ids(self, id: UUID, after: int) -> tuple[UUID, ...]:

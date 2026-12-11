@@ -11,6 +11,8 @@ from aris.core.audit import AuditEntry
 from aris.core.contracts import DomainError
 from aris.modules.lyra.build_seal_repo import BuildSealRepository, checked_build_seal
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
+from aris.modules.lyra.coverage_day_retirement_repo import lock_coverage_day_source
+from aris.modules.lyra.coverage_fragment_repo import CoverageFragmentRepository
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.day_detail_repo import DayDetailRepository
 from aris.modules.lyra.day_detail_schemas import (
@@ -27,6 +29,10 @@ from aris.modules.lyra.week_retention_work_repo import RetentionWorkRepository
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
 
+ExpireDayRefreshes = Callable[
+    [Session, StoredUsageWindow, DayDetailRetirementReceipt, Callable[[], None]], None
+]
+
 
 class DayDetailMaintenance:
     def __init__(
@@ -37,6 +43,7 @@ class DayDetailMaintenance:
         enabled: bool = False,
         keep_complete_weeks: int = 1,
         clock: Callable[[], datetime] | None = None,
+        expire_refreshes: ExpireDayRefreshes | None = None,
     ) -> None:
         if not 1 <= len(plan_ids) <= 8 or len(set(plan_ids)) != len(plan_ids):
             raise ValueError("Day detail maintenance requires explicit unique reporting plans")
@@ -45,6 +52,7 @@ class DayDetailMaintenance:
         self.sessions, self.plan_ids, self.enabled = sessions, plan_ids, enabled
         self.keep_complete_weeks = keep_complete_weeks
         self.clock = clock or (lambda: datetime.now(UTC))
+        self.expire_refreshes = expire_refreshes
 
     @staticmethod
     def _finished_build(db: Session, target: DayDetailTarget, saved: StoredUsageWindow) -> None:
@@ -131,6 +139,18 @@ class DayDetailMaintenance:
         saved = UsageWindowRepository(db).get(target.snapshot_id)
         if saved is None or saved.fingerprint != target.expected_snapshot_fingerprint:
             raise DomainError("CONFLICT", "Day detail snapshot differs", 409)
+        refreshes = saved.consolidation.refreshes if saved.consolidation is not None else ()
+        if refreshes:
+            if self.expire_refreshes is None:
+                raise DomainError(
+                    "RETENTION_NOT_CONFIGURED", "Report refresh retirement is not configured", 503
+                )
+            lock_coverage_day_source(db, saved.window.configuration.fingerprint, shared=False)
+            originals = CoverageFragmentRepository(db).get_many(
+                tuple(row.request.id for row in refreshes)
+            )
+            if originals != {row.request.id: row for row in refreshes}:
+                raise DomainError("CONFLICT", "Original report refresh source differs", 409)
         header = capture_day_provenance(saved)
         if (
             header.shared_inventory is not None
@@ -189,7 +209,19 @@ class DayDetailMaintenance:
                 "fingerprint": draft.content_fingerprint(),
             }
         )
-        repo.retire(receipt)
+        if refreshes:
+            assert self.expire_refreshes is not None
+            self.expire_refreshes(db, saved, receipt, lambda: repo.retire(receipt))
+        else:
+            repo.retire(receipt)
+        changes = {
+            "snapshot_id": str(target.snapshot_id),
+            "receipt_fingerprint": receipt.fingerprint,
+            "original_canonical_bytes": receipt.original_canonical_bytes,
+            "replacement_canonical_bytes": receipt.replacement_canonical_bytes,
+        }
+        if refreshes:
+            changes["retired_refreshes"] = len(refreshes)
         db.add(
             AuditEntry(
                 id=str(uuid5(request.id, "audit")),
@@ -198,12 +230,7 @@ class DayDetailMaintenance:
                 target=target.node_id,
                 request_id=context.request_id,
                 recorded_at=now,
-                changes={
-                    "snapshot_id": str(target.snapshot_id),
-                    "receipt_fingerprint": receipt.fingerprint,
-                    "original_canonical_bytes": receipt.original_canonical_bytes,
-                    "replacement_canonical_bytes": receipt.replacement_canonical_bytes,
-                },
+                changes=changes,
             )
         )
         return DayDetailRetirementResult(receipt=receipt, duplicate=False)

@@ -10,6 +10,7 @@ from aris.apps.composition.coverage_day_retention import CoverageDayLogExpiry
 from aris.apps.composition.coverage_log_retention import CoverageLogRetention
 from aris.apps.composition.daily_coverage import verify_daily_coverage
 from aris.apps.composition.day_detail_retention import retire_verified_day_detail
+from aris.apps.composition.day_refresh_retention import DayRefreshLogExpiry
 from aris.apps.composition.derived_log_retention import DerivedLogRetention
 from aris.apps.composition.enqueued_log_retention import EnqueuedLogRetention
 from aris.apps.composition.prepared_log_retention import PreparedLogRetention
@@ -114,6 +115,7 @@ class WeeklyRetentionWorkflow:
             enabled=day_details_enabled,
             keep_complete_weeks=keep_complete_detail_weeks,
             clock=schedules.clock,
+            expire_refreshes=DayRefreshLogExpiry(),
         )
         if derivation_artifacts_enabled and not day_details_enabled:
             raise ValueError("Derivation retirement requires verified day detail retirement")

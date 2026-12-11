@@ -77,6 +77,8 @@ def closed_day(request, monkeypatch):
 
     def with_stream(config, schedules, **kwargs):
         if not captured:
+            many = getattr(request, "param", None) == "refresh65"
+            steps = 80 if many else 32
             definition = config.plans[0]
             day = daily_coverage_targets(definition, definition.calendar.first_week)[0]
             graph = finite(schedules, definition, definition.calendar.first_week)
@@ -101,11 +103,11 @@ def closed_day(request, monkeypatch):
                     at = schedules.clock()
                     return at.astimezone(tz) if tz else at.replace(tzinfo=None)
 
-            for revision in range(1, 33):
+            for revision in range(1, steps + 1):
                 if revision > base:
                     seq = records.position().after_seq + 1
                     origin = state.position.max_observed_at or day.query.start_at
-                    at = origin + (day.query.end_at - origin) / (33 - revision)
+                    at = origin + (day.query.end_at - origin) / (steps + 1 - revision)
                     payload = resource_batch(seq=seq, observed_at=at)
                     payload["resources"]["compute"].update(reported_processes=0, gpus=[])
                     payload["sent_at"] = schedules.clock().isoformat()
@@ -138,12 +140,12 @@ def closed_day(request, monkeypatch):
                 state = advance.state
             assert (
                 state.position.covered_until == day.query.end_at
-                and state.position.revision == 32
+                and state.position.revision == steps
                 and not state.position.requires_rebuild
             )
             prefix = StreamSourcePrefixService(streams)
             previous = None
-            for _ in range(4):
+            for _ in range(steps // 8):
                 checkpoint = prefix.advance(
                     CONTEXT,
                     state.plan.request.id,
@@ -183,8 +185,49 @@ def closed_day(request, monkeypatch):
                 saved = build.finish(CONTEXT, plan.request.id)
                 assert saved.snapshot.consolidation is None
             else:
-                direct = ConsolidatedDayService(graph.service.windows).capture(CONTEXT, target)
+                if getattr(request, "param", None) in {"refresh", "refresh65"}:
+                    from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+                    from tests.test_ledger_window_reading import reverse
+
+                    with schedules.sessions() as db:
+                        repo = UsageLedgerRepository(db)
+                        head = repo.head(day.query.node_id)
+                        first = repo.revision(day.query.node_id, 1)
+                    if many:
+                        from aris.modules.lyra.current_period_repo import (
+                            CurrentPeriodCoverageRepository,
+                        )
+                        from tests.test_ledger_segments import measurement
+
+                        with schedules.sessions() as db:
+                            fragments = CurrentPeriodCoverageRepository(db).fragments(state)
+                        ranges = tuple(
+                            f.fragment.query
+                            for f in fragments
+                            if f.fragment.query.end_at - f.fragment.query.start_at
+                            >= timedelta(minutes=1)
+                        )[-65:]
+                        assert len(ranges) == 65
+                        # Real refresh producers run over explicit synthetic
+                        # original ledger history, as in the existing ledger tests.
+                        for query in ranges:
+                            _, head = measurement(
+                                graph.service.windows,
+                                first,
+                                head,
+                                schedules.clock(),
+                                start=query.start_at + (query.end_at - query.start_at) / 4,
+                            )
+                    else:
+                        reverse(graph.service.windows, first, head, schedules.clock())
+                for _ in range(33):
+                    direct = ConsolidatedDayService(graph.service.windows).capture(CONTEXT, target)
+                    if direct.receipt is not None:
+                        break
                 assert direct.receipt is not None, direct
+                if getattr(request, "param", None) in {"refresh", "refresh65"}:
+                    assert direct.receipt.snapshot.consolidation.refreshes
+                    captured["refreshes"] = direct.receipt.snapshot.consolidation.refreshes
             from aris.apps.composition.daily_coverage import daily_coverage_step
 
             for _ in range(8):
@@ -217,6 +260,8 @@ def closed_day(request, monkeypatch):
 
     monkeypatch.setattr(week_fixture, "run_tick", with_stream)
     week = request.getfixturevalue("verified_week")
+    if getattr(request, "param", None) in {"refresh", "refresh65"}:
+        return week, captured
     schedules, definition, clock, closed = prepared_closed(week)
     assert closed.discover() == 1
 
@@ -591,3 +636,170 @@ def test_coverage_day_empty_migration_roundtrip_and_metadata(database_url, monke
     command.downgrade(config, "0094")
     command.upgrade(config, "head")
     command.check(config)
+
+
+@pytest.mark.parametrize("closed_day", ["refresh", "refresh65"], indirect=True)
+def test_exact_report_refreshes_leave_with_day_detail_and_core_or_all_roll_back(
+    closed_day, monkeypatch, database_url, record_property
+):
+    from sqlalchemy import delete
+
+    from aris.apps.composition.day_refresh_retention import DayRefreshLogExpiry
+    from aris.core.audit import AuditEntry
+    from aris.core.events import DomainEvent, OutboxEntry
+    from aris.modules.lyra.coverage_fragment_repo import CoverageFragmentRepository
+    from aris.modules.lyra.day_detail_repo import DayDetailRepository
+    from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
+    from tests.test_day_detail_retirement import prepare
+
+    week, data = closed_day
+    schedules, _, _, _, target, context, service, *_ = prepare(week)
+    rows = data["refreshes"]
+    ids = tuple(str(r.request.id) for r in rows)
+    events = tuple(str(r.event_id) for r in rows)
+    assert rows
+    with schedules.sessions() as db:
+        source = UsageWindowRepository(db).get(target.snapshot_id)
+        original = DailyUsageRollupRepository(db).get("node-a", (target.snapshot_id,))
+        assert CoverageFragmentRepository(db).get_many(tuple(r.request.id for r in rows))
+        original_steps = int(db.scalar(select(func.count()).select_from(CoverageStreamStepRow)))
+
+    def unchanged():
+        with schedules.sessions() as db:
+            assert UsageWindowRepository(db).get(target.snapshot_id) == source
+            assert DayDetailRepository(db).completed(target.snapshot_id) is None
+            assert CoverageFragmentRepository(db).get_many(tuple(r.request.id for r in rows)) == {
+                r.request.id: r for r in rows
+            }
+            assert set(
+                db.scalars(select(DomainEvent.event_id).where(DomainEvent.event_id.in_(events)))
+            ) == set(events)
+
+    # The typed service cannot quietly drop refresh/Core work when its owner
+    # was not composed, and bare DELETE cannot use a date as authority.
+    with pytest.raises(DomainError, match="not configured"):
+        with schedules.sessions.begin() as db:
+            service.retire_in_transaction(db, context, target)
+    with pytest.raises(DBAPIError):
+        with schedules.sessions.begin() as db:
+            lock_coverage_day_source(db, source.window.configuration.fingerprint, shared=False)
+            db.execute(delete(CoverageFragmentRow).where(CoverageFragmentRow.id.in_(ids)))
+    unchanged()
+    expiry = DayRefreshLogExpiry()
+    service.expire_refreshes = expiry
+    consumers = expiry.logs.subscribers
+    expiry.logs.subscribers = lambda: (EventSelector(event_type=FRAGMENT, event_version=1),)
+    with pytest.raises(DomainError, match="live consumers"):
+        with schedules.sessions.begin() as db:
+            service.retire_in_transaction(db, context, target)
+    unchanged()
+    expiry.logs.subscribers = consumers
+    # An actual published Outbox row is also a real pin; restore only this
+    # isolated test transaction's delivery marker with its savepoint.
+    from sqlalchemy import update
+
+    with schedules.sessions.begin() as db:
+        point = db.begin_nested()
+        db.execute(
+            update(OutboxEntry)
+            .where(OutboxEntry.event_id == events[0])
+            .values(published_at=schedules.clock())
+        )
+        with pytest.raises(DomainError, match="live consumers"):
+            service.retire_in_transaction(db, context, target)
+        point.rollback()
+    unchanged()
+    for name, referenced, value in (
+        ("fixture_refresh_domain_ref", "usage_coverage_fragments(id)", ids[0]),
+        ("fixture_refresh_core_ref", "domain_events(event_id)", events[0]),
+    ):
+        with schedules.sessions.begin() as db:
+            db.execute(
+                text(f"CREATE TABLE {name}(id varchar(36) PRIMARY KEY REFERENCES {referenced})")
+            )
+            db.execute(text(f"INSERT INTO {name}(id) VALUES(:id)"), {"id": value})
+        with pytest.raises(DBAPIError):
+            with schedules.sessions.begin() as db:
+                service.retire_in_transaction(db, context, target)
+        unchanged()
+        with schedules.sessions.begin() as db:
+            db.execute(text(f"DROP TABLE {name}"))
+    statements = []
+    engine = schedules.sessions.kw["bind"]
+    stale = schedules.sessions() if engine.dialect.name == "postgresql" else None
+    if stale is not None:
+        stale.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+        table = CoverageFragmentRow.__table__
+        old_row = dict(stale.execute(select(*table.c).where(table.c.id == ids[0])).mappings().one())
+        assert stale.scalar(
+            text("SELECT id FROM usage_window_snapshots WHERE id=:id"),
+            {"id": str(target.snapshot_id)},
+        ) == str(target.snapshot_id)
+
+    def latency(conn, cursor, statement, *args):
+        statements.append(statement)
+        if engine.dialect.name == "postgresql" and len(rows) >= 65:
+            sleep(0.1)
+
+    event.listen(engine, "before_cursor_execute", latency)
+    began = monotonic()
+    try:
+        with schedules.sessions.begin() as db:
+            from aris.core.commands.budgets import transaction_budget
+
+            transaction_budget(db, 1000, 3000, 30000)
+            receipt = service.retire_in_transaction(db, context, target).receipt
+    except BaseException:
+        if stale is not None:
+            stale.close()
+        raise
+    finally:
+        elapsed = monotonic() - began
+        event.remove(engine, "before_cursor_execute", latency)
+    assert elapsed < 30
+    record_property("embedded_refresh_count", len(rows))
+    record_property("embedded_refresh_sql", len(statements))
+    record_property("embedded_refresh_seconds", elapsed)
+    if stale is not None:
+        try:
+            old_row["id"] = str(uuid4())
+            with pytest.raises(DBAPIError) as conflict:
+                stale.execute(insert(table).values(**old_row))
+            assert getattr(conflict.value.orig, "sqlstate", None) == "40001"
+        finally:
+            stale.close()
+    with schedules.sessions() as db:
+        assert DayDetailRepository(db).completed(target.snapshot_id) == receipt
+        assert DailyUsageRollupRepository(db).get("node-a", (target.snapshot_id,)) == original
+        header = DayDetailRepository(db).provenance(target.snapshot_id)
+        assert header.consolidated_source.evidence_fingerprint == source.consolidation.fingerprint
+        assert CoverageFragmentRepository(db).get_many(tuple(r.request.id for r in rows)) == {}
+        assert (
+            int(db.scalar(select(func.count()).select_from(CoverageStreamStepRow)))
+            == original_steps
+        )
+        for model in (DomainEvent, OutboxEntry):
+            assert not tuple(db.scalars(select(model.event_id).where(model.event_id.in_(events))))
+        assert not tuple(db.scalars(select(AuditEntry.id).where(AuditEntry.target.in_(ids))))
+        assert db.get(DomainEvent, str(data["state"].plan.event_id)) is not None
+        assert db.scalar(
+            select(AuditEntry.changes).where(AuditEntry.action == "lyra.day_detail.retired")
+        )["retired_refreshes"] == len(rows)
+    with schedules.sessions.begin() as db:
+        assert service.retire_in_transaction(db, context, target).duplicate
+    for request in (rows[0].request, rows[0].request.model_copy(update={"id": uuid4()})):
+        with pytest.raises(DomainError) as expired:
+            data["streams"].fragments.record(CONTEXT, request)
+        assert expired.value.status == 410
+    with pytest.raises(DomainError) as missing:
+        data["streams"].fragments.exact(rows[0].request.id)
+    assert missing.value.status == 404
+    # Database insertion must independently forbid recreating the old exact
+    # body even before separate stream-leaf maintenance creates its own seal.
+    with pytest.raises(DBAPIError):
+        with schedules.sessions.begin() as db:
+            CoverageFragmentRepository(db).append(rows[0])
+            db.flush()
+    monkeypatch.setenv("ARIS_DATABASE_URL", database_url)
+    with pytest.raises(RuntimeError, match="Retired embedded refreshes"):
+        command.downgrade(Config("alembic.ini"), "0098")
