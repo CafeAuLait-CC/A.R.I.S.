@@ -7,12 +7,13 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
-from aris.modules.lyra.build_seal_repo import BuildSealRepository, checked_build_seal
+from aris.modules.lyra.build_seal_repo import BuildSealRepository, check_seal_binding
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.daily_aggregate_schemas import source_summary_fingerprint
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.models import UsageWindowSnapshotRow
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
+from aris.modules.lyra.week_retention_work_models import WeekRetentionWorkRow
 from aris.modules.lyra.week_retention_work_repo import RetentionWorkRepository
 from aris.modules.lyra.window_retirement_models import (
     WindowDetailRetirementRow,
@@ -33,9 +34,20 @@ class WindowDetailRetirementRepository:
     def get(self, id: UUID) -> WindowDetailRetirement | None:
         cap, original = WindowDetailRetirementRow, UsageWindowSnapshotRow
         row = self.db.execute(
-            select(cap, *original.__table__.c)
+            select(
+                cap,
+                WeekRetentionWorkRow,
+                WindowDetailRetirementWorkRow.scope_fingerprint,
+                *original.__table__.c,
+            )
+            .select_from(cap)
             .join(original, original.id == cap.snapshot_id)
+            .outerjoin(WeekRetentionWorkRow, WeekRetentionWorkRow.id == cap.work_id)
+            .outerjoin(
+                WindowDetailRetirementWorkRow, WindowDetailRetirementWorkRow.work_id == cap.work_id
+            )
             .where(cap.snapshot_id == str(id))
+            .execution_options(populate_existing=True)
         ).one_or_none()
         if row is None:
             return None
@@ -98,12 +110,7 @@ class WindowDetailRetirementRepository:
             )
             seal = BuildSealRepository(self.db).get(value.build_plan_id)
             build = CoverageBuildRepository(self.db).get(value.build_plan_id)
-            work = RetentionWorkRepository(self.db).get(value.work_id)
-            scope_fingerprint = self.db.scalar(
-                select(WindowDetailRetirementWorkRow.scope_fingerprint).where(
-                    WindowDetailRetirementWorkRow.work_id == saved.work_id
-                )
-            )
+            work = RetentionWorkRepository.decode(row[1]) if row[1] is not None else None
             if (
                 summary is None
                 or source_summary_fingerprint(summary) != value.rollup_fingerprint
@@ -130,7 +137,7 @@ class WindowDetailRetirementRepository:
                 or seal.snapshot_id != header.snapshot_id
                 or seal.snapshot_fingerprint != header.snapshot_fingerprint
                 or build is None
-                or checked_build_seal(self.db, build, header) != seal
+                or check_seal_binding(build, header, seal) is None
                 or header.query != build.request.query
                 or header.configuration != build.configuration
                 or header.source != build.source
@@ -147,7 +154,7 @@ class WindowDetailRetirementRepository:
                 or work.request.week != value.week
                 or work.request.report_fingerprint != value.report_fingerprint
                 or work.updated_at != value.parent_completed_at
-                or scope_fingerprint != value.plan.fingerprint
+                or row.scope_fingerprint != value.plan.fingerprint
             ):
                 raise ValueError("Retained original summary or parent source differs")
             original_request = CaptureUsageWindow(
