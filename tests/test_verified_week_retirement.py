@@ -740,6 +740,48 @@ def retention_state(archive, source):
         return archive.retention_state_in_transaction(db, source)
 
 
+def test_postgresql_automatic_retirement_yields_to_a_source_reader_without_aborting_it(
+    verified_week,
+):
+    from aris.apps.composition.verified_week_retention import retire_next_verified_week_batch
+    from aris.modules.vega.archive_guard_service import (
+        ArchiveSourceBusy,
+        protect_archive_sources_in_transaction,
+        try_lock_archive_retirement_in_transaction,
+    )
+
+    schedules, definition, incoming, archive, *_ = verified_week
+    if schedules.sessions.kw["bind"].dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL shared source locks")
+    source = incoming.batch.source
+    with schedules.sessions() as reader:
+        protect_archive_sources_in_transaction(reader, source)
+        with pytest.raises(ArchiveSourceBusy):
+            retire_next_verified_week_batch(
+                schedules,
+                definition,
+                PayloadRetirementContext(request_id="fixture-background-yield"),
+                week=incoming.week,
+                expected_report_fingerprint=incoming.expected_report_fingerprint,
+            )
+        # SKIP LOCKED did not time out or poison the foreground transaction.
+        assert reader.scalar(text("SELECT 1")) == 1
+        assert archive.retention_state_in_transaction(reader, source).retired_through_seq == 0
+    result = retire_next_verified_week_batch(
+        schedules,
+        definition,
+        PayloadRetirementContext(request_id="fixture-background-resume"),
+        week=incoming.week,
+        expected_report_fingerprint=incoming.expected_report_fingerprint,
+    )
+    assert result.state == "retired" and result.receipt.retired_payloads > 0
+    with schedules.sessions() as db, pytest.raises(DomainError) as missing:
+        try_lock_archive_retirement_in_transaction(
+            db, source.model_copy(update={"node_id": "not-the-source"})
+        )
+    assert not isinstance(missing.value, ArchiveSourceBusy)
+
+
 @pytest.mark.parametrize("verified_week", [140], indirect=True)
 def test_prepared_batches_are_read_only_bounded_private_and_resumable(
     verified_week, settings, tmp_path, capsys

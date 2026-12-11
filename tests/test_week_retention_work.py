@@ -16,6 +16,7 @@ from aris.modules.lyra.retention_repo import RecordingRegistrationBusy
 from aris.modules.lyra.week_retention_work_models import WeekRetentionWorkRow
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
+from aris.modules.vega.archive_guard_service import ArchiveSourceBusy
 from tests.test_administration import NOW
 from tests.test_trace_consumer import consumer as consumer
 
@@ -132,14 +133,23 @@ def test_retention_work_transient_errors_have_finite_retries_and_pause(work):
         assert db.scalar(select(func.count()).select_from(WeekRetentionWorkRow)) == 1
 
 
-def test_recording_registration_yields_without_losing_progress_or_using_failure_budget(work):
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        (RecordingRegistrationBusy, "WAITING_RECORDING_REGISTRATION"),
+        (ArchiveSourceBusy, "WAITING_SOURCE_READERS"),
+    ],
+)
+def test_recording_registration_yields_without_losing_progress_or_using_failure_budget(
+    work, kind, reason
+):
     service, request, clock = work
     service.register(request)
     committed = {"proof_day_index": 7, "action": "compacted_receipts", "through_seq": 128}
     service.run_once(lambda _: RetentionStep(state="ready", stage="payloads", detail=committed))
 
     def busy(_):
-        raise RecordingRegistrationBusy()
+        raise kind()
 
     def unavailable(_):
         raise DomainError("DEPENDENCY_UNAVAILABLE", "Fixture database failure", 503)
@@ -148,7 +158,8 @@ def test_recording_registration_yields_without_losing_progress_or_using_failure_
     clock[0] += timedelta(seconds=60)
     for _ in range(4):
         tick = service.run_once(busy)
-        assert tick.state == "waiting" and tick.reason == "WAITING_RECORDING_REGISTRATION"
+        assert tick.state == "waiting" and tick.reason == reason
+        assert tick.next_due_at == clock[0] + timedelta(seconds=5)
         saved = service.exact(request.id)
         assert saved.consecutive_failures == 1 and saved.detail == committed
         assert tick.detail == {} and saved.stage == "payloads"

@@ -228,18 +228,36 @@ class VegaRepository:
             raise DomainError("NOT_FOUND", "Archive source is unavailable", 404)
         return value
 
-    def lock_archive_retirement(self, agent_id: str, node_id: str) -> int:
+    def _lock_archive_boundary(
+        self, agent_id: str, node_id: str, *, skip_locked: bool
+    ) -> int | None:
         row = AgentArchiveState
-        retired = self.session.scalar(
+        return self.session.scalar(
             select(row.retired_through_seq)
             .where(
                 row.agent_id == agent_id,
                 row.node_id == node_id,
             )
-            .with_for_update()
+            .with_for_update(skip_locked=skip_locked)
         )
+
+    def lock_archive_retirement(self, agent_id: str, node_id: str) -> int:
+        retired = self._lock_archive_boundary(agent_id, node_id, skip_locked=False)
         if retired is None:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Archive source boundary is missing", 503)
+        return retired
+
+    def try_lock_archive_retirement(self, agent_id: str, node_id: str) -> int | None:
+        retired = self._lock_archive_boundary(agent_id, node_id, skip_locked=True)
+        if retired is None:
+            row = AgentArchiveState
+            present = self.session.scalar(
+                select(row.agent_id).where(row.agent_id == agent_id, row.node_id == node_id)
+            )
+            if present is None:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Archive source boundary is missing", 503
+                )
         return retired
 
     def message(self, agent_id: str, message_id: str) -> MessageAcknowledgment | None:

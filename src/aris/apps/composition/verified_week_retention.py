@@ -24,7 +24,10 @@ from aris.modules.lyra.retention_capture_service import (
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
 from aris.modules.nova.report_calendar import weekly_report_period
-from aris.modules.vega.archive_guard_service import lock_archive_retirement_in_transaction
+from aris.modules.vega.archive_guard_service import (
+    lock_archive_retirement_in_transaction,
+    try_lock_archive_retirement_in_transaction,
+)
 from aris.modules.vega.payload_retirement_schemas import (
     PayloadRetirementContext,
     PayloadRetirementReceipt,
@@ -246,7 +249,7 @@ def retire_next_verified_week_batch(
             elif db.get_bind().dialect.name == "sqlite":
                 db.execute(text("BEGIN IMMEDIATE"))
             transaction_budget(db, 1000, 3000, 30000)
-            lock_archive_retirement_in_transaction(db, source)
+            try_lock_archive_retirement_in_transaction(db, source)
             lock_pending_recording_retirement_in_transaction(db)
             captured = week_retention_in_transaction(
                 db,

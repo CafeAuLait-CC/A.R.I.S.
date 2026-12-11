@@ -28,7 +28,10 @@ from aris.modules.lyra.week_retention_work_schemas import (
     WeekRetentionWork,
     waits_for_review,
 )
+from aris.modules.vega.archive_guard_service import ArchiveSourceBusy
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
+
+SOURCE_WAITS = frozenset({"WAITING_RECORDING_REGISTRATION", "WAITING_SOURCE_READERS"})
 
 
 class RetentionStepHandler(Protocol):
@@ -206,8 +209,8 @@ class WeekRetentionWorkService:
                 previous = repo.get(claim.request.id, for_update=True)
                 if previous is None or previous.request != claim.request:
                     raise DomainError("CONFLICT", "Retention claim input differs", 409)
-                if failures or outcome.reason == "WAITING_RECORDING_REGISTRATION":
-                    # Failed handlers have no new committed cursor. Keep the
+                if failures or outcome.reason in SOURCE_WAITS:
+                    # Failed or busy handlers have no new committed cursor. Keep the
                     # last successful progress without recounting it in the tick.
                     outcome = outcome.model_copy(update={"detail": previous.detail})
                 detail = dict(outcome.detail)
@@ -271,15 +274,17 @@ class WeekRetentionWorkService:
         try:
             result = handler(claim.request)
             result = RetentionStep.model_validate(result.model_dump(mode="json"))
-        except RecordingRegistrationBusy:
-            # The live registrar owns a nonblocking gate. Yield without spending
+        except (RecordingRegistrationBusy, ArchiveSourceBusy) as busy:
+            # A live reader or registrar owns the boundary. Yield without spending
             # the database-failure budget or replacing the last committed cursor.
             failures = claim.consecutive_failures
             result = RetentionStep(
                 state="waiting",
                 stage=claim.stage,
-                next_due_at=self._now() + timedelta(seconds=self.retry_seconds),
-                reason="WAITING_RECORDING_REGISTRATION",
+                next_due_at=self._now() + timedelta(seconds=min(5, self.retry_seconds)),
+                reason="WAITING_RECORDING_REGISTRATION"
+                if isinstance(busy, RecordingRegistrationBusy)
+                else "WAITING_SOURCE_READERS",
             )
         except (DomainError, SQLAlchemyError) as error:
             database_error = error if isinstance(error, DBAPIError) else error.__context__
