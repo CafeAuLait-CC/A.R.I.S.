@@ -182,8 +182,8 @@ def test_result_resource_scope_is_rechecked_after_assessment(mine_api, monkeypat
     availability = surface.queries.reservations.availability
     original = availability.assess_in_transaction
 
-    def changed_resource(session, target):
-        result = original(session, target)
+    def changed_resource(session, target, *, actor_id):
+        result = original(session, target, actor_id=actor_id)
         return result.model_copy(
             update={"resource": result.resource.model_copy(update={"node_id": "node-b"})}
         )
@@ -221,7 +221,7 @@ def test_window_query_database_timeout_is_unavailable_instead_of_available(mine_
     if state[5].dialect.name != "postgresql":
         pytest.skip("PostgreSQL window query budget")
 
-    def slow_assessment(session, target):
+    def slow_assessment(session, target, *, actor_id):
         session.execute(text("SELECT pg_sleep(2)"))
         raise AssertionError("query timeout did not abort assessment")
 

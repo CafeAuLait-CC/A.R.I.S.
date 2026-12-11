@@ -1,7 +1,7 @@
 import copy
 import csv
 import io
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 
 import pytest
@@ -164,7 +164,7 @@ def test_source_span_verifies_original_heartbeats_missing_sequences_and_cutoff(c
         node_id="node-a",
         first_seq=1,
         last_seq=4,
-        as_of=BASE + timedelta(days=20),
+        as_of=max(BASE + timedelta(seconds=60), datetime.now(UTC)),
     )
     with sessions() as db:
         if db.get_bind().dialect.name == "postgresql":
@@ -198,8 +198,11 @@ def test_source_span_verifies_original_heartbeats_missing_sequences_and_cutoff(c
         )
     with sessions() as db:
         assert not reader.span_in_transaction(db, query).healthy_heartbeats
+        last_evidence = max(max(ref.observed_at, ref.received_at) for ref in result.references)
         with pytest.raises(DomainError):
-            reader.span_in_transaction(db, query.model_copy(update={"as_of": BASE}))
+            reader.span_in_transaction(
+                db, query.model_copy(update={"as_of": last_evidence - timedelta(microseconds=1)})
+            )
     with sessions.begin() as db:
         db.execute(delete(AgentMessage).where(AgentMessage.seq == 2))
     with sessions() as db, pytest.raises(DomainError, match="incomplete"):
