@@ -332,6 +332,74 @@ def test_refresh_progress_commits_small_batches_and_resumes_without_repeating_so
     assert service.windows.reverify(second.receipt.snapshot.request.id) == second.receipt.snapshot
 
 
+def test_historical_revision_checkpoints_a_slow_fragment_before_node_contention(
+    fragments, monkeypatch
+):
+    from aris.core.contracts import DomainError
+    from aris.modules.lyra import consolidated_day_service, window_snapshot_service
+    from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
+    from aris.modules.lyra.coverage_fragment_service import CoverageFragmentService
+    from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+    from aris.modules.lyra.weekly_from_daily import DailyWindowReference
+    from tests.test_ledger_segments import measurement
+
+    service, target, _, _ = finalized_day(fragments, monkeypatch)
+    original = service.capture(CONTEXT, target).receipt.snapshot
+    reference = DailyWindowReference(
+        snapshot_id=original.request.id, snapshot_fingerprint=original.fingerprint
+    )
+    count_fragments = select(func.count()).select_from(CoverageFragmentRow)
+    with service.sessions() as db:
+        ledger = UsageLedgerRepository(db)
+        head = ledger.head(target.query.node_id)
+        entry = ledger.revision(target.query.node_id, head.revision)
+        original_count = db.scalar(count_fragments)
+    _, fixed_head = measurement(
+        service, entry, head, service.windows.clock(), start=NOW + timedelta(seconds=40)
+    )
+    revision = target.model_copy(update={"id": uuid4()})
+    service.windows.timeout_ms = 12000
+    record = CoverageFragmentService.record_in_transaction
+    elapsed = 0
+
+    def slow_record(*args, **kwargs):
+        nonlocal elapsed
+        receipt = record(*args, **kwargs)
+        elapsed += 7
+        return receipt
+
+    def capture():
+        return ConsolidatedDayService(service.windows).capture(
+            CONTEXT, revision, revision_of=reference
+        )
+
+    # Two seven-second fragments exceed one worker transaction. Advance the
+    # application clock instead of sleeping, while retaining real DB transactions.
+    with monkeypatch.context() as patch:
+        patch.setattr(CoverageFragmentService, "record_in_transaction", slow_record)
+        patch.setattr(consolidated_day_service, "monotonic", lambda: monotonic() + elapsed)
+        patch.setattr(window_snapshot_service, "monotonic", lambda: monotonic() + elapsed)
+        first = capture()
+        assert first.state == "refreshing" and first.refreshed == 1
+        with service.sessions() as blocker:
+            assert blocker.scalar(count_fragments) == original_count + 1
+            if blocker.get_bind().dialect.name == "postgresql":
+                UsageLedgerRepository(blocker).lock("node", target.query.node_id)
+                with pytest.raises(DomainError, match="database") as waiting:
+                    capture()
+                assert waiting.value.code == "RETRYABLE_DATABASE_ERROR"
+        second = capture()
+        assert second.state == "refreshing" and second.refreshed == 1
+
+    saved = capture()
+    assert saved.state == "saved" and saved.refreshed == 0
+    assert saved.receipt.snapshot.window.ledger == fixed_head
+    assert len(saved.receipt.snapshot.consolidation.refreshes) == 2
+    assert capture().receipt.duplicate
+    with service.sessions() as db:
+        assert db.scalar(count_fragments) == original_count + 2
+
+
 def test_postgresql_duplicate_consolidation_retries_without_duplicate_results(
     fragments, monkeypatch
 ):

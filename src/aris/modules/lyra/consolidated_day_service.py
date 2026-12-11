@@ -94,6 +94,7 @@ class ConsolidatedDayAttempt:
 @dataclass
 class _RefreshWork:
     context: UsageTraceConsumeContext
+    historical_revision: bool
     count: int = 0
     pending: bool = False
 
@@ -377,11 +378,6 @@ class ConsolidatedDayService:
             )
             if selected is None:
                 return None
-            if revision_source is not None and work.count:
-                # Commit the last updated fragments before assembling and verifying
-                # a whole day. A timeout in finalization cannot roll them back.
-                work.pending = True
-                return None
             refreshes = selected
             by_source = {row.fragment.source.id: row for row in refreshes}
             fragments = tuple(by_source.get(row.fragment.source.id, row) for row in fragments)
@@ -533,6 +529,11 @@ class ConsolidatedDayService:
                     .stored
                 )
                 work.count += 1
+                if work.historical_revision:
+                    # Save this receipt before attempting another fragment or assembling
+                    # the day. The next transaction reuses it under the same ledger head.
+                    work.pending = True
+                    return None
             else:
                 work.pending = True
                 continue
@@ -613,7 +614,7 @@ class ConsolidatedDayService:
                     ),
                     after_seq=revision_after,
                 )
-                work = _RefreshWork(context)
+                work = _RefreshWork(context, historical_revision=revision_of is not None)
                 stored = self.prepare_in_transaction(
                     db, target, deadline=deadline, work=work, revision_source=revision_source
                 )
