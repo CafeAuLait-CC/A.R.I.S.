@@ -1811,6 +1811,12 @@
         item.append(el('dt',label,'muted small'),el('dd',count));counts.append(item);
       }
       node.append(counts);
+      const {earliest_observed_at:first,latest_observed_at:last,retained_payloads:count}=retention.storage;
+      if(first && last){
+        node.append(el('p','最早采样 '+stamp(first)+' · 最近采样 '+stamp(last)+'（'+state.session.actor.timezone+'）','muted small'));
+      }else if(count==='0'){
+        node.append(el('p','当前没有保留的原包。','muted small'));
+      }
     } else node.append(el('p','原包数量暂时无法读取。','muted small'));
     if(!retention.jobs.length){node.append(el('p','暂无已闭合周的整理任务。当前周原始采样继续保留。','muted small'));return;}
     const list=el('ol',undefined,'retention-list');

@@ -144,10 +144,13 @@ class VegaUsageArchive:
                     db.execute(text("BEGIN"))
                 transaction_budget(db, 100, self.timeout_ms, self.timeout_ms)
                 state = self.retention_state_in_transaction(db, source)
+                count, first, last = VegaRepository(db).retained_payload_extent(source)
                 return ArchiveRetentionStorage(
                     source=source,
-                    retained_payloads=VegaRepository(db).retained_payload_count(source),
+                    retained_payloads=count,
                     retired_payloads=state.retired_through_seq,
+                    earliest_observed_at=first,
+                    latest_observed_at=last,
                 )
         except DBAPIError as error:
             raise DomainError(

@@ -54,7 +54,8 @@ for(const layout of layouts){
     retentionReads.push(query.node_id);
     if(query.node_id==='node-a')await new Promise(resolve=>{release=resolve;});
     return {body:{node_id:query.node_id,state:'available',automatic_configured:true,
-      read_at:'2026-12-04T12:00:00Z',storage:{retained_payloads:'200',retired_payloads:'10'},
+      read_at:'2026-12-04T12:00:00Z',storage:{retained_payloads:'200',retired_payloads:'10',
+        earliest_observed_at:'2026-11-23T00:00:00Z',latest_observed_at:'2026-12-04T12:00:00Z'},
       jobs:[{report_id:'fixture-report',week:'2026-11-23',state:'waiting',stage:'payloads',reason:'WAITING_DAY_LEDGER_REVIEW'}]}};
   }});
   Object.assign(p.hooks.state.session,{retention_status_available:true,report_correction_nodes:['node-b'],
@@ -68,6 +69,7 @@ for(const layout of layouts){
   assert.deepEqual(retentionReads,['node-a','node-b']);
   const jobs=contents(p.$('retention-jobs'));
   assert(jobs.includes('node-b') && jobs.includes('200') && !jobs.includes('node-a'));
+  assert(jobs.includes('最早采样') && jobs.includes('最近采样'));
   const link=p.$('retention-jobs').querySelector('a');
   assert.match(link.href,/weekly\?node=node-b&week=2026-11-23&report=fixture-report/);
 }

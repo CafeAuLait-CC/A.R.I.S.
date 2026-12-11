@@ -43,6 +43,8 @@ class ArchiveRetentionStorage(UsageFactContract):
     source: UsageArchiveHeadQuery
     retained_payloads: int = Field(ge=0, le=MAX_ARCHIVE_SEQ, strict=True)
     retired_payloads: int = Field(ge=0, le=MAX_ARCHIVE_SEQ, strict=True)
+    earliest_observed_at: AwareDatetime | None
+    latest_observed_at: AwareDatetime | None
 
 
 class UsageArchiveHead(UsageFactContract):

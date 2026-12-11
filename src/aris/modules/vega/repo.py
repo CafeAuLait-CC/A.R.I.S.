@@ -281,12 +281,20 @@ class VegaRepository:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Archive retention binding differs", 503)
         return (row[0], row[1], row[2], row[3]) if row is not None else None
 
-    def retained_payload_count(self, source: UsageArchiveHeadQuery) -> int:
-        return self.session.execute(
-            select(func.count())
-            .select_from(AgentMessage)
-            .where(AgentMessage.agent_id == source.agent_id, AgentMessage.node_id == source.node_id)
-        ).scalar_one()
+    def retained_payload_extent(
+        self, source: UsageArchiveHeadQuery
+    ) -> tuple[int, datetime | None, datetime | None]:
+        row = AgentMessage
+        count, first, last = self.session.execute(
+            select(func.count(), func.min(row.observed_at), func.max(row.observed_at)).where(
+                row.agent_id == source.agent_id, row.node_id == source.node_id
+            )
+        ).one()
+        return (
+            count,
+            utc(first) if first is not None else None,
+            utc(last) if last is not None else None,
+        )
 
     def usage_source_ceiling(self, agent_id: str) -> tuple[str, int, int | None] | None:
         archived = (

@@ -29,6 +29,7 @@ from aris.modules.vega.payload_retirement_schemas import (
     PayloadRetirementContext,
     PayloadRetirementRequest,
 )
+from aris.modules.vega.repo import VegaRepository
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery, UsageArchiveQuery
 from tests.test_administration import admin_state
 from tests.test_mapping_history import history_state
@@ -39,6 +40,16 @@ from tests.test_usage_derivations import derivations
 
 __all__ = ["consumer", "admin_state", "history_state", "derivations"]
 SOURCE = UsageArchiveHeadQuery(agent_id="agent-a", node_id="node-a")
+
+
+def test_retained_extent_uses_observation_time_even_when_samples_arrive_out_of_order(consumer):
+    with consumer.sessions() as db:
+        assert VegaRepository(db).retained_payload_extent(SOURCE) == (0, None, None)
+    seed(consumer, times=(90, 15, 45), skip=(2, 4, 6))
+    saved = consumer.archive.retention_storage(SOURCE)
+    assert saved.retained_payloads == 3
+    assert saved.earliest_observed_at == consumer.base + timedelta(seconds=15)
+    assert saved.latest_observed_at == consumer.base + timedelta(seconds=90)
 
 
 def group_fixture(state, *, initial):

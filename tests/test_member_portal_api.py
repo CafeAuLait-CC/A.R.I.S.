@@ -482,7 +482,8 @@ def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_healt
     )
     query = {"node_id": "node-a", "window": window()}
     with TestClient(app) as client:
-        assert put(client, resource_batch()).status_code == 200
+        payload = resource_batch()
+        assert put(client, payload).status_code == 200
         login(client)
         assert client.get("/internal/members/session").json()["retention_status_available"]
         with monkeypatch.context() as patch:
@@ -495,7 +496,13 @@ def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_healt
         assert status["jobs"][0]["reason"] == "WAITING_SUCCESSOR_CONTEXT"
         assert status["jobs"][0]["report_id"] == str(uuid5(plan, request.week.isoformat()))
         assert status["jobs"][0]["proof_days_completed"] == 7
-        assert status["storage"] == {"retained_payloads": "1", "retired_payloads": "0"}
+        observed = payload["observed_at"].replace("+00:00", "Z")
+        assert status["storage"] == {
+            "retained_payloads": "1",
+            "retired_payloads": "0",
+            "earliest_observed_at": observed,
+            "latest_observed_at": observed,
+        }
         assert not any(value in response.text for value in (str(plan), "aaaaaa", "bbbbbb"))
 
         def dedicated(node):

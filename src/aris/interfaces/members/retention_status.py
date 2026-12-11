@@ -39,6 +39,8 @@ class RetentionJobView(AccessContract):
 class RetentionStorageView(AccessContract):
     retained_payloads: str = Field(pattern=r"^(0|[1-9][0-9]{0,18})$")
     retired_payloads: str = Field(pattern=r"^(0|[1-9][0-9]{0,18})$")
+    earliest_observed_at: AwareDatetime | None
+    latest_observed_at: AwareDatetime | None
 
 
 class RetentionStatusView(AccessContract):
@@ -74,6 +76,8 @@ class RetentionStatusReader:
         return RetentionStorageView(
             retained_payloads=str(saved.retained_payloads),
             retired_payloads=str(saved.retired_payloads),
+            earliest_observed_at=saved.earliest_observed_at,
+            latest_observed_at=saved.latest_observed_at,
         )
 
     def read(self, node_id: str) -> RetentionStatusView | None:
