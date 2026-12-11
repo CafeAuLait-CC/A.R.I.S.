@@ -19,6 +19,7 @@ from aris.modules.vega.payload_retirement_repo import PayloadRetirementRepositor
 from aris.modules.vega.repo import StoredUsageMessage, VegaRepository
 from aris.modules.vega.resource_schemas import ResourceTelemetryBatch
 from aris.modules.vega.storage_schemas import (
+    ArchiveContextSample,
     ObservedWindowStorage,
     RetentionPrefixPreview,
     RetentionPrefixStop,
@@ -208,6 +209,13 @@ class VegaUsageArchive:
                 for value in freezes
             )
         )
+
+    def context_samples_in_transaction(
+        self, session: Session, source: UsageArchiveHeadQuery, first: int, last: int
+    ) -> tuple[ArchiveContextSample, ...]:
+        if not 1 <= first <= last <= MAX_ARCHIVE_SEQ or last - first >= 640:
+            raise ValueError("Read at most 640 consecutive archive metadata rows")
+        return VegaRepository(session).context_samples(source, first, last)
 
     def retention_prefix_in_transaction(
         self,

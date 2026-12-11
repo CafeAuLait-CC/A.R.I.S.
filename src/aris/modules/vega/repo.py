@@ -21,7 +21,11 @@ from aris.modules.vega.models import (
 )
 from aris.modules.vega.receipt_block_repo import ReceiptBlockRepository
 from aris.modules.vega.reports import AgentReport
-from aris.modules.vega.storage_schemas import MessageStorage, ObservedWindowStorage
+from aris.modules.vega.storage_schemas import (
+    ArchiveContextSample,
+    MessageStorage,
+    ObservedWindowStorage,
+)
 from aris.modules.vega.target_schemas import GpuInventoryLabel
 from aris.modules.vega.usage_archive_schemas import (
     MAX_ARCHIVE_MESSAGES,
@@ -502,6 +506,30 @@ class VegaRepository:
         )
         return tuple(
             (seq, node, utc(observed), utc(received)) for seq, node, observed, received in rows
+        )
+
+    def context_samples(
+        self, source: UsageArchiveHeadQuery, first: int, last: int
+    ) -> tuple[ArchiveContextSample, ...]:
+        row, compute = AgentMessage, ArchivedComputeTime
+        rows = self.session.execute(
+            select(row.seq, row.message_kind, row.received_at, compute.observed_at)
+            .outerjoin(compute, compute.message_row_id == row.id)
+            .where(
+                row.agent_id == source.agent_id,
+                row.node_id == source.node_id,
+                row.seq.between(first, last),
+            )
+            .order_by(row.seq)
+        )
+        return tuple(
+            ArchiveContextSample(
+                seq=seq,
+                telemetry=kind == "telemetry",
+                received_at=utc(received),
+                compute_at=utc(observed) if observed is not None else None,
+            )
+            for seq, kind, received, observed in rows
         )
 
     def retired_sequence_count_before(self, agent_id: str, seq: int) -> int:

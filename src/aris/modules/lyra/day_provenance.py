@@ -1,8 +1,9 @@
 """A compact historical source header, never a replacement for interval facts."""
 
 import json
-from collections.abc import Sequence
-from datetime import UTC
+from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -15,6 +16,7 @@ from pydantic import (
     model_validator,
 )
 
+from aris.core.time import utc
 from aris.modules.lyra.consolidated_day_schemas import ConsolidatedDayReference
 from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
@@ -22,11 +24,45 @@ from aris.modules.lyra.source_prefix_schemas import SourcePrefixSelection, prefi
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace, trace_fingerprint
 from aris.modules.lyra.usage_history import calendar_boundaries
 from aris.modules.lyra.usage_intervals import IntervalContract
-from aris.modules.lyra.window_schemas import MICROSECOND, UsageWindowQuery
+from aris.modules.lyra.window_schemas import MAX_WINDOW_CELLS, MICROSECOND, UsageWindowQuery
 from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow, WindowManifestSelection
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHead
 
 MAX_DAY_PROVENANCE_BYTES = 65536
+
+
+class SharedCellInventory(IntervalContract):
+    count: int = Field(ge=0, le=MAX_WINDOW_CELLS)
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    earliest_start: AwareDatetime | None
+
+    @classmethod
+    def of(cls, keys: Iterable[tuple[str, datetime]]) -> "SharedCellInventory":
+        digest = sha256()
+        ordered = sorted(keys)
+        for gpu, start in ordered:
+            encoded = gpu.encode()
+            digest.update(len(encoded).to_bytes(4, "big") + encoded)
+            digest.update(utc(start).isoformat(timespec="microseconds").encode("ascii"))
+        return cls(
+            count=len(ordered),
+            fingerprint=digest.hexdigest(),
+            earliest_start=min((start for _, start in ordered), default=None),
+        )
+
+
+def original_shared_inventory(snapshot: StoredUsageWindow) -> SharedCellInventory | None:
+    window = snapshot.window
+    if (
+        window.configuration.trace.continuity.owner_accounting != "exclusive"
+        or not window.unknown_gpu_microseconds
+    ):
+        return None
+    return SharedCellInventory.of(
+        (cell.gpu_uuid, cell.start_at)
+        for cell in window.cells
+        if cell.state == "unknown" and cell.reason == "MULTIPLE_OWNERS"
+    )
 
 
 class DaySnapshotProvenance(SourcePrefixSelection):
@@ -59,12 +95,15 @@ class DaySnapshotProvenance(SourcePrefixSelection):
     original_canonical_bytes: int = Field(ge=1, le=8388608)
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
     consolidated_source: ConsolidatedDayReference | None = None
+    shared_inventory: SharedCellInventory | None = None
 
     @model_serializer(mode="wrap")
     def preserve_replayed_header(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data = super().serialize_prefix(handler)
         if self.consolidated_source is None:
             data.pop("consolidated_source", None)
+        if self.shared_inventory is None:
+            data.pop("shared_inventory", None)
         return data
 
     def content_fingerprint(self) -> str:
@@ -85,7 +124,23 @@ class DaySnapshotProvenance(SourcePrefixSelection):
             "complete" if complete else "partial" if self.covered_gpu_microseconds else "unknown"
         )
         if (
-            query.owner_id is not None
+            (
+                self.shared_inventory is not None
+                and (
+                    self.configuration.trace.continuity.owner_accounting != "exclusive"
+                    or not self.unknown_gpu_microseconds
+                    or self.shared_inventory.count > self.interval_cells
+                    or (self.shared_inventory.count == 0)
+                    != (self.shared_inventory.earliest_start is None)
+                    or (
+                        self.shared_inventory.earliest_start is not None
+                        and not query.start_at
+                        <= self.shared_inventory.earliest_start
+                        < query.end_at
+                    )
+                )
+            )
+            or query.owner_id is not None
             or (query.start_at, query.end_at) != (bounds[0], bounds[-1])
             or query.node_id != self.configuration.trace.node_id
             or self.ledger.node_id != query.node_id
@@ -170,6 +225,7 @@ def capture_day_provenance(snapshot: StoredUsageWindow) -> DaySnapshotProvenance
         consolidated_source=ConsolidatedDayReference.of(snapshot.consolidation)
         if snapshot.consolidation is not None
         else None,
+        shared_inventory=original_shared_inventory(snapshot),
         fingerprint="0" * 64,
     )
     return DaySnapshotProvenance.model_validate(

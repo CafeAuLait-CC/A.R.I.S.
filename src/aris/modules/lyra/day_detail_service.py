@@ -81,6 +81,8 @@ class DayDetailMaintenance:
         db: Session,
         context: DayDetailMaintenanceContext,
         target: DayDetailTarget,
+        *,
+        checked_shared_source: UUID | None = None,
     ) -> DayDetailRetirementResult:
         if not self.enabled:
             raise DomainError("RETENTION_NOT_CONFIGURED", "Day detail retirement is paused", 503)
@@ -130,6 +132,14 @@ class DayDetailMaintenance:
         if saved is None or saved.fingerprint != target.expected_snapshot_fingerprint:
             raise DomainError("CONFLICT", "Day detail snapshot differs", 409)
         header = capture_day_provenance(saved)
+        if (
+            header.shared_inventory is not None
+            and header.shared_inventory.count
+            and target.snapshot_id != checked_shared_source
+        ):
+            raise DomainError(
+                "SHARED_DAY_DETAIL_REQUIRED", "Shared interval detail still requires review", 409
+            )
         request = RetireDayDetail(
             **target.model_dump(),
             id=uuid5(target.work_id, "day-detail/" + str(target.snapshot_id)),

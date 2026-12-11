@@ -22,6 +22,7 @@ from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
 from aris.modules.nova.report_correction_maintenance import (
     report_correction_maintenance_in_transaction,
 )
+from aris.modules.nova.shared_week_candidates import reviewed_shared_detail_ids_in_transaction
 from aris.modules.vega.archive_guard_service import lock_archive_retirement_in_transaction
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
@@ -55,6 +56,7 @@ def retire_verified_day_detail(
                 definition,
                 target.week,
                 successor_definitions=successor_definitions,
+                freeze_ledger=True,
             )
             _, original = schedules.evidence_review_in_transaction(db, definition, target.week)
             corrections = report_correction_maintenance_in_transaction(
@@ -87,7 +89,19 @@ def retire_verified_day_detail(
                 or captured.observations.messages != 0
             ):
                 raise DomainError("CONFLICT", "Week source maintenance is not complete", 409)
-            result = maintenance.retire_in_transaction(db, context, target)
+            if target.snapshot_id in captured.protected_shared_detail_ids:
+                reviewed_details = reviewed_shared_detail_ids_in_transaction(
+                    db, definition, original, now=schedules.clock()
+                )
+                if target.snapshot_id not in reviewed_details:
+                    raise DomainError(
+                        "SHARED_DAY_DETAIL_REQUIRED",
+                        "Shared report revision still requires this day detail",
+                        409,
+                    )
+            result = maintenance.retire_in_transaction(
+                db, context, target, checked_shared_source=target.snapshot_id
+            )
             commit_owned_transaction(db)
             return result
     except DBAPIError as error:

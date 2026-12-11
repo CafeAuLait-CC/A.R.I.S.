@@ -28,6 +28,13 @@ class ObservedWindowStorage(Contract):
     last_seq: int | None
 
 
+class ArchiveContextSample(Contract):
+    seq: int
+    telemetry: bool
+    received_at: AwareDatetime
+    compute_at: AwareDatetime | None
+
+
 RetentionPrefixStop = Literal[
     "payload_end",
     "batch_limit",

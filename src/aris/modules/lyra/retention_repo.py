@@ -1,5 +1,6 @@
 """Read inventories of Lyra's durable dependencies without returning usage details."""
 
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import JSON, DateTime, cast, func, literal, or_, select, text, union_all
@@ -20,6 +21,7 @@ from aris.modules.lyra.derivation_schemas import (
 from aris.modules.lyra.models import (
     CoverageBuildPlanRow,
     CoverageBuildStepRow,
+    SharedDaySealedCellRow,
     StableRecordingLinkRow,
     StableWindowAcceptanceRow,
     StableWindowPlanRow,
@@ -34,6 +36,7 @@ from aris.modules.lyra.models import (
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository, inconsistent_trace
 from aris.modules.lyra.trace_consumer_schemas import UsageTracePosition
 from aris.modules.lyra.weekly_report_models import WeeklyReportRow
+from aris.modules.lyra.window_schemas import MAX_WINDOW_CELLS
 
 
 class RecordingRegistrationBusy(DomainError):
@@ -46,6 +49,26 @@ class RecordingRegistrationBusy(DomainError):
 class RetentionRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
+
+    def sealed_cell_keys(self, ids: tuple[UUID, ...]) -> dict[UUID, list[tuple[str, datetime]]]:
+        """Read only the immutable PK index for the selected original snapshots."""
+        if not 1 <= len(ids) <= 7:
+            raise ValueError("Select up to seven original shared days")
+        row = SharedDaySealedCellRow
+        rows = self.session.execute(
+            select(row.snapshot_id, row.gpu_uuid, row.start_at)
+            .where(row.snapshot_id.in_(tuple(map(str, ids))))
+            .limit(MAX_WINDOW_CELLS * len(ids) + 1)
+        )
+        result: dict[UUID, list[tuple[str, datetime]]] = {}
+        for id, gpu, start in rows:
+            values = result.setdefault(UUID(id), [])
+            if len(values) == MAX_WINDOW_CELLS:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Shared day index exceeds its source", 503
+                )
+            values.append((gpu, utc(start)))
+        return result
 
     def pending_coverage_stream_ids(self, node_id: str, limit: int) -> tuple[UUID, ...]:
         """Include missing boundaries for validation while selecting unfinished journals."""

@@ -90,6 +90,17 @@ class UsageWindowRepository:
         )
         return {UUID(id): fingerprint for id, fingerprint in selected}
 
+    def retention_bindings(
+        self, node_id: str, ids: tuple[UUID, ...]
+    ) -> dict[UUID, tuple[str, bool]]:
+        row = UsageWindowSnapshotRow
+        rows = self.session.execute(
+            select(row.id, row.fingerprint, self.available_detail()).where(
+                row.id.in_(tuple(map(str, ids))), row.node_id == node_id, row.owner_id.is_(None)
+            )
+        )
+        return {UUID(id): (fingerprint, live) for id, fingerprint, live in rows}
+
     def quota_selections(self, query: QuotaEvidenceListQuery) -> tuple[QuotaEvidenceWindow, ...]:
         """Own-target metadata, including node snapshots projectable to that owner."""
         row = UsageWindowSnapshotRow

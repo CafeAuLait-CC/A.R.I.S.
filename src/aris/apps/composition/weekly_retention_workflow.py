@@ -562,8 +562,12 @@ class WeeklyRetentionWorkflow:
         stored = self.work.exact(request.id)
         index = stored.detail.get("detail_day_index", 0)
         targets = inventory.day_targets(definition, inventory.original)
+        deferred = stored.detail.get("deferred_shared_detail_index")
         if stored.detail.get("detail_inventory") != inventory.fingerprint:
             index = 0
+            deferred = None
+        if deferred is not None and (type(deferred) is not int or not 0 <= deferred < len(targets)):
+            raise DomainError("CONFLICT", "Deferred reporting day cursor is inconsistent", 409)
         if type(index) is not int or not 0 <= index <= len(targets):
             raise DomainError("CONFLICT", "Day detail cursor is inconsistent", 409)
         detail = {
@@ -584,7 +588,18 @@ class WeeklyRetentionWorkflow:
                 next_due_at=eligible,
                 detail=detail,
             )
+        if deferred is not None:
+            detail["deferred_shared_detail_index"] = deferred
         if index == len(targets):
+            if deferred is not None:
+                detail.pop("deferred_shared_detail_index")
+                return RetentionStep(
+                    state="waiting",
+                    stage="details",
+                    reason="WAITING_SHARED_WEEK_REVIEW",
+                    next_due_at=self.schedules.clock() + timedelta(seconds=self.work.retry_seconds),
+                    detail={**detail, "detail_day_index": deferred},
+                )
             return RetentionStep(
                 state="completed",
                 stage="done",
@@ -594,28 +609,42 @@ class WeeklyRetentionWorkflow:
         target, checked = item.target, item.source
         if stored.lease_token is None:
             raise DomainError("CONFLICT", "Day detail source or work lease is unavailable", 409)
-        result = retire_verified_day_detail(
-            self.schedules,
-            definition,
-            self.day_details,
-            DayDetailMaintenanceContext(
-                request_id="weekly-work-" + str(request.id),
-                lease_token=stored.lease_token,
-            ),
-            DayDetailTarget(
-                work_id=request.id,
-                node_id=request.source.node_id,
-                week=request.week,
-                timezone=definition.calendar.timezone,
-                build_plan_id=target.plan_id,
-                snapshot_id=target.snapshot_id,
-                expected_snapshot_fingerprint=checked.snapshot_fingerprint,
-                expected_rollup_fingerprint=checked.rollup_fingerprint,
-                expected_report_fingerprint=request.report_fingerprint,
-            ),
-            transaction_timeout_ms=self.transaction_timeout_ms,
-            successor_definitions=tuple(self.plans.values()),
-        )
+        try:
+            result = retire_verified_day_detail(
+                self.schedules,
+                definition,
+                self.day_details,
+                DayDetailMaintenanceContext(
+                    request_id="weekly-work-" + str(request.id),
+                    lease_token=stored.lease_token,
+                ),
+                DayDetailTarget(
+                    work_id=request.id,
+                    node_id=request.source.node_id,
+                    week=request.week,
+                    timezone=definition.calendar.timezone,
+                    build_plan_id=target.plan_id,
+                    snapshot_id=target.snapshot_id,
+                    expected_snapshot_fingerprint=checked.snapshot_fingerprint,
+                    expected_rollup_fingerprint=checked.rollup_fingerprint,
+                    expected_report_fingerprint=request.report_fingerprint,
+                ),
+                transaction_timeout_ms=self.transaction_timeout_ms,
+                successor_definitions=tuple(self.plans.values()),
+            )
+        except DomainError as error:
+            if error.code != "SHARED_DAY_DETAIL_REQUIRED":
+                raise
+            return RetentionStep(
+                state="ready",
+                stage="details",
+                detail={
+                    **detail,
+                    "detail_day_index": index + 1,
+                    "deferred_shared_detail_index": deferred if deferred is not None else index,
+                    "action": "deferred_shared_day_detail",
+                },
+            )
         return RetentionStep(
             state="ready",
             stage="details",

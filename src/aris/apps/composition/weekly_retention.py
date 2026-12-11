@@ -4,21 +4,27 @@ import json
 from datetime import date, timedelta
 from time import monotonic
 from typing import Literal
+from uuid import UUID
 
 from pydantic import AwareDatetime, Field
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from aris.apps.composition.shared_day_retention import protect_next_shared_context
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import Contract, DomainError
 from aris.modules.lyra.reporting_gap_history_schemas import ReportingGapScanPosition
+from aris.modules.lyra.retained_day_source import (
+    retained_day_sources_in_transaction,
+    unsealed_shared_days_in_transaction,
+)
+from aris.modules.lyra.retention_ledger_sources import changed_retention_days
 from aris.modules.lyra.retention_service import (
     CoverageBuildDependencies,
     TraceRetentionBoundary,
     coverage_build_dependencies_in_transaction,
     reporting_history_position_in_transaction,
-    retained_day_archive_boundary_in_transaction,
     trace_retention_boundaries_in_transaction,
 )
 from aris.modules.lyra.retention_work_service import (
@@ -39,7 +45,7 @@ from aris.modules.nova.report_correction_maintenance import (
 )
 from aris.modules.nova.report_correction_schemas import ReportVersionReference
 from aris.modules.vega.storage_schemas import ObservedWindowStorage, RetentionPrefixPreview
-from aris.modules.vega.usage_archive_schemas import UsageArchiveFreeze, UsageArchiveHeadQuery
+from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
 READ_SECONDS = 10
@@ -57,6 +63,9 @@ class DailyArrivalPreview(Contract):
 class WeeklyRetentionPreview(Contract):
     report_publication: ReportVersionReference | None = None
     revised_days: tuple[date, ...] = Field(default=(), max_length=7)
+    unsealed_shared_days: tuple[date, ...] = Field(default=(), max_length=7)
+    retained_ledger_changed_days: tuple[date, ...] = Field(default=(), max_length=7)
+    protected_shared_detail_ids: tuple[UUID, ...] = Field(default=(), max_length=71)
     pending_corrections: int = Field(default=0, ge=0, le=32)
     node_id: str
     week: date
@@ -172,6 +181,7 @@ def week_retention_in_transaction(
     week: date,
     *,
     successor_definitions: tuple[CoverageScheduleDefinition, ...] = (),
+    freeze_ledger: bool = False,
 ) -> WeeklyRetentionPreview:
     """Capture the same dependencies while the maintenance owner holds the source lock."""
     definition = CoverageScheduleDefinition.model_validate(definition.model_dump(mode="json"))
@@ -204,6 +214,7 @@ def week_retention_in_transaction(
         boundary -= timedelta(seconds=SessionOccupancyRule().maximum_interruption_seconds)
     replay_before = boundary
     successor_fingerprint = None
+    successor_day_sources = None
     # Once the next complete week is checked, earlier raw material is no
     # longer needed for rebuilding that week. Preserve its immutable report
     # and move the replay checkpoint boundary forward independently.
@@ -219,6 +230,7 @@ def week_retention_in_transaction(
                 if error.code != "NOT_FOUND":
                     raise
                 continue
+            successor_day_sources = candidate, following_report
             if (
                 not following.pending_days
                 and all(check.checked_at <= now for check in following.checked_days)
@@ -242,27 +254,52 @@ def week_retention_in_transaction(
     builds = coverage_build_dependencies_in_transaction(db, config.node_id)
     pending_work = recording_source_requirements_in_transaction(db, scope, deadline=deadline)
     targets = {target.day: target for target in daily_coverage_targets(definition, week)}
-    freezes: dict[date, UsageArchiveFreeze] = {}
     candidates = {value.source.snapshot_id: value.target for value in corrections.candidates}
+    refs = {
+        day.snapshot_id: (targets[day.day].query, day.snapshot_fingerprint)
+        for day in report.report.days
+    }
     for day in corrections.report.days:
         target = targets.get(day.day)
         if target is not None and target.snapshot_id != day.snapshot_id:
             target = candidates.get(day.snapshot_id)
         if target is None or target.snapshot_id != day.snapshot_id:
             raise DomainError("CONFLICT", "Report day differs from its fixed target", 409)
-        freeze = retained_day_archive_boundary_in_transaction(
-            db,
-            target.query,
-            day.snapshot_id,
-            day.snapshot_fingerprint,
-            include_session_context=definition.session_occupancy is True,
-        )
-        if freeze is not None and freeze.source != scope:
-            raise DomainError("CONFLICT", "Day archive binding differs", 409)
-        if freeze is not None:
-            freezes[day.day] = freeze
-        if monotonic() >= deadline:
-            raise DomainError("RETRYABLE_DATABASE_ERROR", "Retention preview timed out", 503)
+        refs[day.snapshot_id] = target.query, day.snapshot_fingerprint
+    sources = retained_day_sources_in_transaction(
+        db,
+        config.node_id,
+        refs,
+        include_session_context=definition.session_occupancy is True,
+    )
+    selected_days = {
+        day.day: sources[day.snapshot_id]
+        for day in corrections.report.days
+        if day.snapshot_id in sources
+    }
+    freezes = {day: value.freeze for day, value in selected_days.items()}
+    changed_days = changed_retention_days(
+        db, config.node_id, selected_days, freeze_ledger=freeze_ledger
+    )
+    if any(freeze.source != scope for freeze in freezes.values()):
+        raise DomainError("CONFLICT", "Day archive binding differs", 409)
+    original_days = {
+        day.day: sources[day.snapshot_id]
+        for day in report.report.days
+        if day.snapshot_id in sources
+    }
+    unsealed = unsealed_shared_days_in_transaction(db, original_days.values())
+    unsealed_days = tuple(
+        day for day, source in original_days.items() if source.snapshot_id in unsealed
+    )
+    # A durable candidate is bound to specific original and selected days.
+    # Leave other prepared or previously selected versions subject to their own review.
+    protected_dates = {day for day, old in original_days.items() if old.shared_count}
+    protected_details = {
+        item.source.snapshot_id
+        for item in corrections.day_targets(definition, report)
+        if item.target.day in protected_dates
+    }
     arrival_counts = dict(
         zip(
             freezes,
@@ -284,6 +321,14 @@ def week_retention_in_transaction(
             )
         )
     blockers = []
+    if changed_days:
+        blockers.append("selected_day_ledger_changed")
+    if len(original_days) != len(report.report.days):
+        blockers.append("original_daily_sources_missing")
+    if unsealed_days:
+        blockers.append("historical_shared_cells_unsealed")
+    if observations.messages and any(day.retired_unknown for day in original_days.values()):
+        blockers.append("retired_shared_source_unverifiable")
     if any(day not in corrections.revised_days for day in review.pending_days):
         blockers.append("unsatisfied_daily_evidence_checks")
     if corrections.active_work_ids:
@@ -338,6 +383,13 @@ def week_retention_in_transaction(
         if checked_prefix != prefix:
             blockers.append("reporting_history_not_scanned")
             prefix = checked_prefix
+        if config.continuity.owner_accounting == "exclusive":
+            protected = protect_next_shared_context(
+                db, archive, scope, prefix, period.end_at, successor_day_sources
+            )
+            if protected != prefix:
+                blockers.append("successor_shared_context")
+                prefix = protected
     if last is not None:
         if (
             pending_work.earliest_required_seq is not None
@@ -364,6 +416,9 @@ def week_retention_in_transaction(
     return captured.model_copy(
         update={
             "reviewed": review,
+            "unsealed_shared_days": unsealed_days,
+            "retained_ledger_changed_days": changed_days,
+            "protected_shared_detail_ids": tuple(sorted(protected_details)),
             "observations": observations,
             "daily_arrivals": tuple(daily_arrivals),
             "known_consumers": consumers,

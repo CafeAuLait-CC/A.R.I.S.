@@ -38,6 +38,7 @@ from aris.modules.vega.usage_archive_service import VegaUsageArchive
 PREFIX_LIMITS = frozenset(
     {
         "unprocessed_packets",
+        "successor_shared_context",
         "week_overlaps_required_source",
         "active_trace_or_open_run",
         "checkpoint_replay_anchor",
@@ -125,7 +126,9 @@ def retire_verified_week_batch(
             completed = maintenance.completed_in_transaction(db, context, batch)
             if completed is not None:
                 return completed
-            captured = week_retention_in_transaction(db, schedules, definition, request.week)
+            captured = week_retention_in_transaction(
+                db, schedules, definition, request.week, freeze_ledger=True
+            )
             prefix, reviewed = captured.payload_prefix, captured.reviewed
             if (
                 reviewed is None
@@ -246,7 +249,12 @@ def retire_next_verified_week_batch(
             lock_archive_retirement_in_transaction(db, source)
             lock_pending_recording_retirement_in_transaction(db)
             captured = week_retention_in_transaction(
-                db, schedules, definition, week, successor_definitions=successor_definitions
+                db,
+                schedules,
+                definition,
+                week,
+                successor_definitions=successor_definitions,
+                freeze_ledger=True,
             )
             reviewed, prefix = captured.reviewed, captured.payload_prefix
             if reviewed is None or reviewed.report_fingerprint != expected_report_fingerprint:

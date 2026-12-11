@@ -5,6 +5,7 @@ from itertools import batched
 from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4, uuid5
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
@@ -13,12 +14,13 @@ from aris.core.audit import AuditEntry
 from aris.core.commands.budgets import database_failure
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
-from aris.core.time import utc
+from aris.core.time import calendar_boundaries, utc
 from aris.modules.lyra.build_seal_repo import BuildSealRepository, checked_build_seal
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_rollup import roll_up_saved_coverage
 from aris.modules.lyra.daily_aggregate_schemas import source_summary_fingerprint
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
+from aris.modules.lyra.day_provenance import original_shared_inventory
 from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaintenance
 from aris.modules.lyra.segment_retirement_work_repo import SegmentSetRetirementWorkRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
@@ -182,6 +184,16 @@ class WindowDetailMaintenance:
             or original.window.source.query != plan.source
         ):
             raise DomainError("CONFLICT", "Historical window uses a different source calendar", 409)
+        query = original.window.query
+        local_day = query.start_at.astimezone(ZoneInfo(query.timezone)).date()
+        if (query.start_at, query.end_at) == calendar_boundaries(
+            local_day, local_day, query.timezone
+        ):
+            inventory = original_shared_inventory(original)
+            if inventory is not None and inventory.count:
+                # A different plan's completed week cannot authorize erasing
+                # an independent original day. Its own review may still need both bodies.
+                return None
         seals = BuildSealRepository(db)
         seal = seals.for_snapshot(id)
         if seal is not None:
