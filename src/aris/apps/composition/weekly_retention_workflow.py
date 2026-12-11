@@ -53,7 +53,7 @@ from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.report_calendar import weekly_report_period
 from aris.modules.nova.report_correction_maintenance import (
     ReportCorrectionMaintenance,
-    report_correction_maintenance,
+    review_week_maintenance_sources,
 )
 from aris.modules.vega.payload_retirement_schemas import PayloadRetirementContext
 from aris.modules.vega.receipt_compaction_service import VegaReceiptMaintenance
@@ -333,8 +333,9 @@ class WeeklyRetentionWorkflow:
             or request.source.node_id != definition.configuration.trace.node_id
         ):
             raise DomainError("CONFLICT", "Retention work differs from configured source", 409)
-        reviewed = self.schedules.evidence_review(definition, request.week)
-        inventory = report_correction_maintenance(self.schedules, definition, request.week)
+        reviewed, inventory = review_week_maintenance_sources(
+            self.schedules, definition, request.week
+        )
         stored = self.work.exact(request.id)
         if inventory.active_work_ids:
             return RetentionStep(

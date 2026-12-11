@@ -25,6 +25,7 @@ from aris.interfaces.members.report_corrections import CORRECTION_MEDIA_TYPE
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.web_paths import PUBLIC_PATHS
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+from aris.modules.nova import report_correction_maintenance as maintenance
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.report_correction_commands import (
@@ -214,6 +215,36 @@ def publish(state, action, *, work=None, day=None, expected=None):
     with state.schedules.sessions() as db:
         state.current = ReportPublicationRepository(db).current(state.original.id)
     return state.current
+
+
+@pytest.mark.skipif(
+    not os.environ.get("ARIS_TEST_DATABASE_URL"), reason="PostgreSQL concurrent report publication"
+)
+def test_cleanup_reads_one_report_when_a_revision_is_published_between_checks(
+    corrections, monkeypatch
+):
+    p = corrections
+    add_usage(p, p.original.week)
+    work = ready(p, prepare(p, p.original.week).result["work_id"])
+    read_inventory = maintenance.report_correction_maintenance_in_transaction
+
+    def publish_before_read(*args, **kwargs):
+        publish(p, "use_revision", work=work)
+        return read_inventory(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            maintenance, "report_correction_maintenance_in_transaction", publish_before_read
+        )
+        review, prior = maintenance.review_week_maintenance_sources(
+            p.schedules, p.definition, p.original.week
+        )
+    assert review.report_fingerprint == prior.original.fingerprint == p.original.fingerprint
+    assert prior.publication is None and prior.report == p.original.report
+    _, current = maintenance.review_week_maintenance_sources(
+        p.schedules, p.definition, p.original.week
+    )
+    assert current.publication == p.current.reference and current.revised_days == {p.original.week}
 
 
 def test_preparation_and_confirmed_multi_day_publication_keep_original_and_usage_ledger(

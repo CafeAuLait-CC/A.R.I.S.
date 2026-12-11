@@ -5,14 +5,17 @@ from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
 from aris.modules.lyra.weekly_from_daily import WeeklyFromDaily, WeeklySourceDay
 from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
 from aris.modules.nova.coverage_schedule_schemas import (
     CoverageScheduleDefinition,
     DailyCoveragePeriodResult,
+    WeeklyEvidenceReview,
     schedule_fingerprint,
 )
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
@@ -130,16 +133,35 @@ def report_correction_maintenance_in_transaction(
     )
 
 
+def review_week_maintenance_sources(
+    schedules: CoverageScheduleService, definition: CoverageScheduleDefinition, week: date
+) -> tuple[WeeklyEvidenceReview, ReportCorrectionMaintenance]:
+    """Bind the seven daily checks and the selected corrections to the same read snapshot."""
+    try:
+        with schedules.sessions() as db:
+            dialect = db.get_bind().dialect.name
+            if dialect == "postgresql":
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            elif dialect == "sqlite":
+                db.execute(text("BEGIN"))
+            transaction_budget(db, 100, 1000, 3000)
+            review, original = schedules.evidence_review_in_transaction(db, definition, week)
+            transaction_budget(db, 100, 1000, 10000)
+            inventory = report_correction_maintenance_in_transaction(
+                db, definition, original, now=schedules.clock()
+            )
+            return review, inventory
+    except DBAPIError as error:
+        code = database_failure(error)
+        raise DomainError(
+            code if code == "RETRYABLE_DATABASE_ERROR" else "DEPENDENCY_UNAVAILABLE",
+            "Weekly maintenance sources are unavailable",
+            503,
+        ) from None
+
+
 def report_correction_maintenance(
     schedules: CoverageScheduleService, definition: CoverageScheduleDefinition, week: date
 ) -> ReportCorrectionMaintenance:
-    from aris.core.commands.budgets import transaction_budget
-
-    with schedules.sessions() as db:
-        if db.get_bind().dialect.name == "postgresql":
-            db.execute(text("SET TRANSACTION READ ONLY"))
-        transaction_budget(db, 100, 1000, 10000)
-        _, original = schedules.evidence_review_in_transaction(db, definition, week)
-        return report_correction_maintenance_in_transaction(
-            db, definition, original, now=schedules.clock()
-        )
+    _, inventory = review_week_maintenance_sources(schedules, definition, week)
+    return inventory
