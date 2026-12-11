@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from fastapi.testclient import TestClient
 
 from aris.apps.api.main import create_app
@@ -7,7 +9,6 @@ from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.web_paths import PUBLIC_PATHS
 from aris.modules.lyra.shared_day_seal_repo import SharedDaySealRepository
 from aris.modules.nova.report_correction_schemas import ReportCorrectionChoice
-from aris.modules.nova.shared_week_candidates import SharedWeekCandidateService
 from tests.test_member_portal_core import ADMIN_TOKEN, MEMBER_TOKEN
 from tests.test_sealed_week_reader import closed_shared_week as closed_shared_week
 from tests.test_sealed_week_reader import members as members
@@ -74,16 +75,44 @@ def test_portal_reviews_shared_week_before_publication(closed_shared_week, setti
             )
 
         headers = sign_in(ADMIN_TOKEN)
-        assert read("status", scope).json()["shared_candidate_fingerprint"] is None
+        status = read("status", scope).json()
+        assert (
+            status["shared_candidate_fingerprint"] is None and not status["shared_review_available"]
+        )
         with s.manager.sessions.begin() as db:
             SharedDaySealRepository(db).add(s.proof, s.actor, s.now)
         projection = s.reader.read(s.actor, s.plan.id, s.reference, s.reference)
-        SharedWeekCandidateService(s.sources).review(
-            s.actor, s.plan.id, s.reference, s.reference, projection.fingerprint
+        review_scope = {**scope, "selected": scope["original"]}
+        assert read("status", scope).json()["shared_review_available"]
+        review = read("prepare_shared_review", review_scope)
+        assert review.is_success, review.text
+        assert review.json()["command"] == "usage.review_shared_week"
+        assert review.json()["parameters"] == {
+            **review_scope,
+            "expected_projection_fingerprint": projection.fingerprint,
+        }
+        assert "共享记录确认 12.000 GPU 秒" in " ".join(review.json()["lines"])
+        assert read("status", scope).json()["shared_candidate_fingerprint"] is None
+        command = review.json()
+        submitted = client.post(
+            "/requests",
+            json={"command": command["command"], "parameters": command["parameters"]},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
         )
-        assert (
-            read("status", scope).json()["shared_candidate_fingerprint"] == projection.fingerprint
+        assert submitted.status_code == 202, submitted.text
+        pending = submitted.json()["outcome"]
+        assert pending["state"] == "awaiting_confirmation"
+        assert read("status", scope).json()["shared_review_available"]
+        confirmed = client.post(
+            f"/requests/{pending['command_id']}/confirm",
+            json={"proof": pending["proof"]},
+            headers={**headers, "Idempotency-Key": str(uuid4())},
         )
+        assert confirmed.status_code == 202, confirmed.text
+        assert components.worker.run_once().state == "succeeded"
+        status = read("status", scope).json()
+        assert status["shared_candidate_fingerprint"] == projection.fingerprint
+        assert not status["shared_review_available"]
         selection = {
             **scope,
             "action": "use_shared_candidate",
@@ -103,4 +132,5 @@ def test_portal_reviews_shared_week_before_publication(closed_shared_week, setti
 
         headers = sign_in(MEMBER_TOKEN)
         assert read("status", scope).status_code == 403
+        assert read("prepare_shared_review", review_scope).status_code == 403
         assert read("prepare_publication", selection).status_code == 403

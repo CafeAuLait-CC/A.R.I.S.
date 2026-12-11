@@ -39,8 +39,8 @@
   const isAdminReservation=command=>['reservation.admin_cancel','reservation.admin_release'].includes(command);
   const adminReservationSuccess=intent=>intent.command==='reservation.admin_cancel'?'已取消这笔预约，原记录与历史保留。':'已释放剩余预约时段；不会停止 GPU 程序。';
   const maintenanceSuccess=intent=>'维护日历已保存。'+(Number.isInteger(intent.outcome?.result?.affected_reservations) && intent.outcome.result.affected_reservations>0?' 有 '+intent.outcome.result.affected_reservations+' 笔已有预约与维护时段相交，预约保持不变。':'');
-  const reportSuccess=command=>command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。';
-  const isReportChange=command=>['usage.publish_report_correction','usage.cancel_report_correction'].includes(command);
+  const reportSuccess=command=>command==='usage.review_shared_week'?'共享用量核对结果已保存。':command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。';
+  const isReportChange=command=>['usage.review_shared_week','usage.publish_report_correction','usage.cancel_report_correction'].includes(command);
   const isWorkflow=command=>['plugin.save_read_workflow','plugin.change_read_workflow_state','plugin.restore_read_workflow'].includes(command);
   const isWorkflowBooking=command=>command==='plugin.create_reservation';
   const workflowSuccess=intent=>intent.command==='plugin.restore_read_workflow'?'扩展已恢复为新版本。':intent.command==='plugin.save_read_workflow'?'扩展已保存。':({enabled:'扩展已启用。',disabled:'扩展已停用。',removed:'扩展已移除。'}[intent.parameters.state] || '扩展已保存。');

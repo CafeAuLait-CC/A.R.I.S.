@@ -215,7 +215,11 @@ for(const layout of layouts){
     else {assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert.equal(p.$('review-status').textContent,'节点预约权限已保存。');}
     checks++;
   }
-  for(const command of ['usage.publish_report_correction','usage.cancel_report_correction']){
+  for(const [command,success] of [
+    ['usage.publish_report_correction','报告修订已保存。'],
+    ['usage.cancel_report_correction','准备已停止，原报告保持不变。'],
+    ['usage.review_shared_week','共享用量核对结果已保存。'],
+  ]){
     let refreshed=0;
     const p=await page(layout,{scope:{type:'node',id:'node-a'}});
     p.hooks.begin(command,{day:'2026-11-21',work_id:'fixture-work'},[],null,{title:'确认报告修订',lines:['保留原始结果'],scope:{type:'node',id:'node-a'},onSaved:async()=>{refreshed++;}});
@@ -224,7 +228,7 @@ for(const layout of layouts){
     assert.equal(p.control.confirmed,1);
     p.control.phase='succeeded';await p.tick();
     assert.equal(refreshed,1);
-    assert.equal(p.$('review-status').textContent,command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。');
+    assert.equal(p.$('review-status').textContent,success);
     checks++;
   }
   {

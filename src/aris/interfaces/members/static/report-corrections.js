@@ -42,7 +42,8 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     if(data.next_before_revision)c.history.append(button('更早版本',()=>load(token,data.next_before_revision)));
     c.restore.hidden=!data.current?.selected_days.length;
     c.restoreDay.hidden=!data.current?.selected_days.includes(c.select.value);
-    c.shared.hidden=!data.shared_candidate_fingerprint;
+    c.shared.hidden=!data.shared_review_available && !data.shared_candidate_fingerprint;
+    c.shared.textContent=data.shared_review_available?'核对共享时段':'采用共享 GPU 用量';
     controls();
   }
   async function prepare(token){
@@ -80,7 +81,12 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     if(!active(token) || busy || held() || !context.data)return;
     busy=true;controls();note('正在核对修订…');
     try {
-      const c=context,prepared=await read('prepare_publication',{plan_id:c.view.plan_id,original:c.view.original,expected_current:c.data.current?.reference || null,...action});
+      const c=context,current=c.data.current?.reference || null;
+      const review=action.action==='review_shared_week';
+      const prepared=await read(review?'prepare_shared_review':'prepare_publication',{
+        plan_id:c.view.plan_id,original:c.view.original,
+        ...(review?{selected:current || c.view.original}:{expected_current:current,...action}),
+      });
       if(!active(token))return;
       busy=false;controls();note('请在确认窗口核对后保存。');
       begin(prepared.command,prepared.parameters,[],null,{title:prepared.title,lines:prepared.lines,scope:prepared.scope,onSaved:async()=>{if(c.epoch===session().epoch && session().session)await c.reload();}});
@@ -104,8 +110,9 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     const panel=text('details',undefined,'report-corrections-panel'),summary=text('summary','报告修订 · 管理员'),content=text('div'),noteEl=text('p','正在读取修订状态…','muted'),select=text('select'),label=text('label','日期'),prepareButton=button('核对所选日',()=>prepare(token));
     const current=text('p'),works=text('div'),history=text('div'),actions=text('div',undefined,'export-actions'),restore=button('恢复原始周报',()=>choose({action:'use_original_week'},token)),restoreDay=button('恢复所选日原始结果',()=>choose({action:'use_original_day',day:select.value},token));
     const token=generation;
-    const shared=button('核对共享 GPU 用量',()=>{
+    const shared=button('核对共享时段',()=>{
       if(!active(token))return;
+      if(context.data?.shared_review_available){choose({action:'review_shared_week'},token);return;}
       const fingerprint=context.data?.shared_candidate_fingerprint;
       if(fingerprint)choose({action:'use_shared_candidate',candidate_fingerprint:fingerprint},token);
     });

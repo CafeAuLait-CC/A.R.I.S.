@@ -27,8 +27,19 @@ from aris.modules.nova.shared_week_candidates import SharedWeekCandidateService
 CORRECTION_MEDIA_TYPE = "application/vnd.aris.report-corrections+json"
 
 
+def _amount(microseconds: int, *, signed: bool = False) -> str:
+    scale, unit = (
+        (1_000_000, "秒") if abs(microseconds) < 3_600_000_000 else (3_600_000_000, "小时")
+    )
+    value = microseconds / scale
+    amount = f"{value:+,.3f}" if signed else f"{value:,.3f}"
+    return f"{amount} GPU {unit}"
+
+
 class CorrectionPortalInput(AccessContract):
-    action: Literal["status", "prepare", "prepare_publication", "prepare_cancellation"]
+    action: Literal[
+        "status", "prepare", "prepare_shared_review", "prepare_publication", "prepare_cancellation"
+    ]
     query: dict[str, JsonValue]
 
 
@@ -36,6 +47,12 @@ class CorrectionStatusInput(AccessContract):
     plan_id: UUID
     original: ReportVersionReference
     before_revision: int | None = Field(default=None, ge=1)
+
+
+class SharedReviewInput(AccessContract):
+    plan_id: UUID
+    original: ReportVersionReference
+    selected: ReportVersionReference
 
 
 class CorrectionWorkView(AccessContract):
@@ -65,6 +82,7 @@ class CorrectionWorkspaceView(AccessContract):
     week: date
     days: tuple[date, ...]
     current: ReportPublicationView | None
+    shared_review_available: bool
     shared_candidate_fingerprint: str | None
     works: tuple[CorrectionWorkView, ...]
     history: tuple[ReportPublicationView, ...]
@@ -77,6 +95,7 @@ class PreparedReportChange(AccessContract):
         "usage.prepare_report_correction",
         "usage.publish_report_correction",
         "usage.cancel_report_correction",
+        "usage.review_shared_week",
     ]
     parameters: dict[str, JsonValue]
     scope: dict[str, str]
@@ -168,6 +187,13 @@ class ReportCorrectionPortal:
                             self.work.can_stop_in_transaction(db, value, plan, original),
                         )
                     )
+                review_available, fingerprint = self.shared.availability_in_transaction(
+                    db,
+                    actor,
+                    plan.id,
+                    query.original,
+                    current.reference if current else query.original,
+                )
                 return CorrectionWorkspaceView(
                     plan_id=plan.id,
                     original=query.original,
@@ -175,16 +201,41 @@ class ReportCorrectionPortal:
                     week=original.week,
                     days=tuple(day.day for day in original.report.days),
                     current=publication_view(current) if current else None,
-                    shared_candidate_fingerprint=self.shared.available_fingerprint_in_transaction(
-                        db,
-                        actor,
-                        plan.id,
-                        query.original,
-                        current.reference if current else query.original,
-                    ),
+                    shared_review_available=review_available,
+                    shared_candidate_fingerprint=fingerprint,
                     works=tuple(works),
                     history=tuple(publication_view(v) for v in view.history),
                     next_before_revision=view.next_before_revision,
+                )
+            if request.action == "prepare_shared_review":
+                review = SharedReviewInput.model_validate(request.query)
+                projection, revisions = self.shared.reader.review_material_in_transaction(
+                    db, actor, review.plan_id, review.original, review.selected
+                )
+                plan = self.sources.definition(review.plan_id)
+                day_totals = []
+                for revision in revisions:
+                    verified = revision.verified_microseconds
+                    shared = verified - revision.selected_verified_microseconds
+                    day_totals.append(
+                        f"{revision.selected.day} · 已核实 {_amount(verified)}，"
+                        f"其中共享记录确认 {_amount(shared)}"
+                    )
+                return PreparedReportChange(
+                    node_id=plan.calendar.scope.id,
+                    command="usage.review_shared_week",
+                    parameters={
+                        **review.model_dump(mode="json"),
+                        "expected_projection_fingerprint": projection.fingerprint,
+                    },
+                    scope=plan.calendar.scope.model_dump(mode="json"),
+                    title="保存共享用量核对结果",
+                    lines=(
+                        f"{plan.calendar.scope.id} · {projection.query.week} 起自然周",
+                        *day_totals,
+                        "每位成员按驻留时间计量，同一张卡的重叠时段在节点合计中只计一次。",
+                        "保存后可在本页选择是否将结果用于正式周报。",
+                    ),
                 )
             if request.action == "prepare":
                 prepare = PrepareReportCorrection.model_validate(request.query)
@@ -259,11 +310,7 @@ class ReportCorrectionPortal:
                 - baseline.verified_usage_microseconds
                 + shared_delta
             )
-            # Small corrections often cover only one or two samples.
-            if abs(verified_delta) < 3600000000:
-                difference = f"{verified_delta / 1000000:+,.3f} GPU 秒"
-            else:
-                difference = f"{verified_delta / 3600000000:+,.3f} GPU 小时"
+            difference = _amount(verified_delta, signed=True)
             return PreparedReportChange(
                 node_id=plan.calendar.scope.id,
                 command="usage.publish_report_correction",
