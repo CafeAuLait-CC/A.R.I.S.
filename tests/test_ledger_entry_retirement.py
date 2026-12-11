@@ -30,7 +30,7 @@ from aris.modules.lyra.entry_retirement_schemas import LedgerEntryRetirement
 from aris.modules.lyra.entry_retirement_service import LedgerEntryArtifactMaintenance
 from aris.modules.lyra.ledger_commands import ReverseUsageMeasurementCommand
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
-from aris.modules.lyra.ledger_schemas import ReversedMeasurement, canonical_ledger
+from aris.modules.lyra.ledger_schemas import ReversedMeasurement, UsageLedgerHead, canonical_ledger
 from aris.modules.lyra.ledger_segment_repo import LedgerSegmentRepository
 from aris.modules.lyra.ledger_segment_schemas import CaptureLedgerSegment, ledger_read_configuration
 from aris.modules.lyra.ledger_segment_service import LedgerSegmentService
@@ -152,6 +152,24 @@ def test_entry_retirement_keeps_original_replay_reverse_next_sampling_and_saved_
     with schedules.sessions() as db:
         restored = LedgerEntryRetirementRepository(db).get_many(ids)
         assert len(restored) == len(ids)
+        anchors = tuple(
+            UsageLedgerHead(node_id=e.node_id, revision=e.revision, fingerprint=e.fingerprint)
+            for e in tuple(originals.values())[:7]
+        )
+        UsageLedgerRepository(db).require_open_day_heads(head.node_id, anchors)
+        get_many = LedgerEntryRetirementRepository.get_many
+        sizes = []
+
+        def oversized_group(repository, ids):
+            sizes.append(len(ids))
+            if len(ids) > 1:
+                raise DomainError("USAGE_SOURCE_TOO_LARGE", "Split retired entry dependencies", 503)
+            return get_many(repository, ids)
+
+        with monkeypatch.context() as group_limit:
+            group_limit.setattr(LedgerEntryRetirementRepository, "get_many", oversized_group)
+            UsageLedgerRepository(db).require_open_day_heads(head.node_id, anchors)
+            assert len(anchors) > 1 and sizes == [len(anchors), *([1] * len(anchors))]
         assert UsageLedgerRepository(db).entries(ids) == originals
         assert UsageLedgerRepository(db).head(head.node_id) == head
         assert db.scalar(select(func.count()).select_from(LedgerPostingConfigurationRow)) == 1

@@ -11,6 +11,7 @@ from aris.core.contracts import DomainError
 from aris.modules.lyra.captured_ledger_repo import CapturedLedgerRepository
 from aris.modules.lyra.captured_ledger_schemas import CapturedLedgerWindow
 from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
+from aris.modules.lyra.closed_ledger_schemas import expired_ledger_detail
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
 from aris.modules.lyra.window_schemas import UsageWindowQuery
@@ -46,7 +47,7 @@ def changed_retention_days(
         ledger.lock("node", node_id, timeout_ms=None)
     head = ledger.head(node_id)
     closed = ClosedLedgerRepository(db).boundary(node_id)
-    checked_heads: set[tuple[int, str | None]] = set()
+    open_heads: list[UsageLedgerHead] = []
     days: list[date] = []
     windows: list[CapturedLedgerWindow] = []
     for day, source in sorted(selected_days.items()):
@@ -65,7 +66,6 @@ def changed_retention_days(
             )
         if anchor == head:
             continue
-        key = (anchor.revision, anchor.fingerprint)
         # The day fingerprint binds the original head. When that head predates a
         # closed prefix, its removed rows all end by sealed_before. A later day
         # therefore still has every overlapping row even though the head row is gone.
@@ -74,9 +74,12 @@ def changed_retention_days(
             raise DomainError(
                 "USAGE_DETAIL_EXPIRED", "Selected day overlaps a closed ledger prefix", 410
             )
-        if not predates_closed and anchor.revision and key not in checked_heads:
-            ledger.require_head(anchor)
-            checked_heads.add(key)
+        if not predates_closed and anchor.revision:
+            if closed is not None and anchor.revision == closed.segment.head.revision:
+                if anchor != closed.segment.head:
+                    raise expired_ledger_detail()
+            else:
+                open_heads.append(anchor)
         for gpu in source.gpu_uuids:
             windows.append(
                 CapturedLedgerWindow(
@@ -84,5 +87,6 @@ def changed_retention_days(
                 )
             )
             days.append(day)
+    ledger.require_open_day_heads(node_id, tuple(open_heads))
     positions = CapturedLedgerRepository(db).changed_windows(node_id, tuple(windows), head.revision)
     return tuple(sorted({days[index] for index in positions}))

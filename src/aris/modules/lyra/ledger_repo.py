@@ -134,7 +134,11 @@ class UsageLedgerRepository:
         return decode_ledger_entry(row)
 
     def _decoded_entries(
-        self, rows: tuple[dict[str, Any], ...], *, max_bytes: int
+        self,
+        rows: tuple[dict[str, Any], ...],
+        *,
+        max_bytes: int,
+        max_entry_bytes: int | None = None,
     ) -> tuple[UsageLedgerEntry, ...]:
         result, consumed = [], 0
         for offset in range(0, len(rows), 128):
@@ -150,8 +154,9 @@ class UsageLedgerRepository:
             for row in batch:
                 saved = restored.get(UUID(row["id"]))
                 entry = saved.original if saved is not None else self._entry(row)
-                consumed += len(canonical_ledger(entry).encode())
-                if consumed > max_bytes:
+                size = len(canonical_ledger(entry).encode())
+                consumed += size
+                if consumed > max_bytes or (max_entry_bytes is not None and size > max_entry_bytes):
                     raise DomainError(
                         "USAGE_SOURCE_TOO_LARGE", "Split original ledger entry dependencies", 503
                     )
@@ -177,6 +182,40 @@ class UsageLedgerRepository:
                 UsageLedgerEntryRow.node_id == node_id, UsageLedgerEntryRow.revision == revision
             )
         )
+
+    def require_open_day_heads(self, node_id: str, heads: tuple[UsageLedgerHead, ...]) -> None:
+        """Verify day anchors newer than the boundary already read in this transaction."""
+        if len(heads) > 7 or any(head.node_id != node_id or not head.revision for head in heads):
+            raise ValueError("Expected at most seven historical day heads for one node")
+        if not heads:
+            return
+        revisions = {head.revision for head in heads}
+        row = UsageLedgerEntryRow
+        rows = self.session.execute(
+            select(*row.__table__.c).where(row.node_id == node_id, row.revision.in_(revisions))
+        ).mappings()
+        # The single-head verifier applies its byte limit to each original,
+        # including originals reconstructed from compact retirement receipts.
+        originals = tuple(dict(value) for value in rows)
+        try:
+            points = self._decoded_entries(
+                originals,
+                max_bytes=len(revisions) * MAX_LEDGER_BYTES,
+                max_entry_bytes=MAX_LEDGER_BYTES,
+            )
+        except DomainError as error:
+            if error.code != "USAGE_SOURCE_TOO_LARGE" or len(originals) <= 1:
+                raise
+            # Large retirement proofs can fit the original per-point budget separately.
+            points = tuple(
+                self._decoded_entries((value,), max_bytes=MAX_LEDGER_BYTES)[0]
+                for value in originals
+            )
+        found = {point.revision: point.fingerprint for point in points}
+        if any(
+            head.revision not in found or found[head.revision] != head.fingerprint for head in heads
+        ):
+            raise DomainError("CONFLICT", "Ledger snapshot has different content", 409)
 
     def entries(self, entry_ids: tuple[UUID, ...]) -> dict[UUID, UsageLedgerEntry]:
         if len(entry_ids) > 128 or len(set(entry_ids)) != len(entry_ids):

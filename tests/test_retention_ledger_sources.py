@@ -2,6 +2,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 
 from aris.core.contracts import DomainError
@@ -58,7 +59,37 @@ def test_late_ledger_entries_hold_only_the_selected_day_and_gpu(adjustments):
             changed_retention_days(db, node, {next_day: selected})
     assert confirm(adjustments, pending(adjustments)).state == "succeeded"
     with service.sessions() as db:
-        assert changed_retention_days(db, node, {day: selected}, freeze_ledger=True) == (day,)
+        week = {
+            day + timedelta(days=i): replace(
+                selected,
+                query=UsageWindowQuery(
+                    node_id=node,
+                    start_at=start + timedelta(days=i),
+                    end_at=start + timedelta(days=i + 1),
+                ),
+            )
+            for i in range(7)
+        }
+        statements = []
+
+        def collect(conn, cursor, statement, *args):
+            statements.append(" ".join(statement.lower().split()))
+
+        event.listen(db.get_bind(), "before_cursor_execute", collect)
+        try:
+            assert changed_retention_days(db, node, week, freeze_ledger=True) == (day,)
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", collect)
+        assert sum("from usage_closed_ledger_boundaries" in sql for sql in statements) == 1
+        assert sum("usage_ledger_entries.revision in (" in sql for sql in statements) == 1
+        wrong = first.head.model_copy(update={"fingerprint": "0" * 64})
+        with pytest.raises(DomainError, match="Ledger snapshot has different content"):
+            changed_retention_days(
+                db, node, {**week, next_day: replace(week[next_day], ledger=wrong)}
+            )
+        unknown = wrong.model_copy(update={"revision": 999})
+        with pytest.raises(DomainError, match="Ledger snapshot has different content"):
+            UsageLedgerRepository(db).require_open_day_heads(node, (unknown,))
         if db.get_bind().dialect.name == "postgresql":
             # A writer on another connection cannot insert a new entry between
             # the retirement decision and the removal of the source rows.

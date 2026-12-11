@@ -18,7 +18,7 @@ from aris.modules.lyra.closed_ledger_models import ClosedLedgerDeletionRow, Clos
 from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
 from aris.modules.lyra.closed_ledger_service import ClosedLedgerMaintenance
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
-from aris.modules.lyra.ledger_schemas import UsagePostingContext, canonical_ledger
+from aris.modules.lyra.ledger_schemas import UsageLedgerHead, UsagePostingContext, canonical_ledger
 from aris.modules.lyra.ledger_segment_repo import LedgerSegmentRepository
 from aris.modules.lyra.ledger_segment_schemas import ledger_read_configuration
 from aris.modules.lyra.ledger_window_read import LedgerWindowQuery
@@ -31,6 +31,8 @@ from aris.modules.lyra.models import (
 )
 from aris.modules.lyra.recording_job_schemas import recording_request_adapter
 from aris.modules.lyra.recording_order_repo import RecordingReceiptOrderRepository
+from aris.modules.lyra.retention_ledger_sources import changed_retention_days
+from aris.modules.lyra.window_schemas import UsageWindowQuery
 from tests.test_daily_aggregate_retirement import (
     admin_state,
     derivations,
@@ -44,6 +46,7 @@ from tests.test_daily_aggregate_retirement import (
     verified_week,
 )
 from tests.test_ledger_operation_retirement import append_future_sampling
+from tests.test_retention_ledger_sources import DaySource
 
 __all__ = [
     "admin_state",
@@ -177,6 +180,31 @@ def test_real_week_full_rows_exit_with_retained_head_and_summary_alternative(
             len(UsageLedgerRepository(db).prefix(posted_head))
             == posted_head.revision - head.revision
         )
+        day = boundary.sealed_before.date()
+        query = UsageWindowQuery(
+            node_id=head.node_id,
+            start_at=boundary.sealed_before,
+            end_at=boundary.sealed_before + timedelta(days=1),
+        )
+        gpu = definition.configuration.gpu_uuids[0]
+        selected_day = DaySource(query, head, (gpu,))
+        expected_changes = changed_retention_days(db, head.node_id, {day: selected_day})
+        empty_head = UsageLedgerHead(node_id=head.node_id, revision=0)
+        assert (
+            changed_retention_days(db, head.node_id, {day: DaySource(query, empty_head, (gpu,))})
+            == expected_changes
+        )
+        wrong = head.model_copy(update={"fingerprint": "0" * 64})
+        prior_query = query.model_copy(
+            update={"start_at": query.start_at - timedelta(days=1), "end_at": query.start_at}
+        )
+        for selected in (
+            DaySource(query, wrong, (gpu,)),
+            DaySource(prior_query, empty_head, (gpu,)),
+        ):
+            with pytest.raises(DomainError) as expired:
+                changed_retention_days(db, head.node_id, {selected.query.start_at.date(): selected})
+            assert expired.value.code == "USAGE_DETAIL_EXPIRED"
         order = RecordingReceiptOrderRepository(db)
         assert order.head("node-a") > receipt_order
         assert not tuple(
