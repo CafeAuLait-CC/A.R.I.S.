@@ -56,7 +56,7 @@ for(const layout of layouts){
     return {body:{node_id:query.node_id,state:'available',automatic_configured:true,
       read_at:'2026-12-04T12:00:00Z',storage:{retained_payloads:'200',retired_payloads:'10',
         earliest_observed_at:'2026-11-23T00:00:00Z',latest_observed_at:'2026-12-04T12:00:00Z'},
-      jobs:[{report_id:'fixture-report',week:'2026-11-23',state:'waiting',stage:'payloads',reason:'WAITING_DAY_LEDGER_REVIEW'}]}};
+      jobs:[{report_id:'fixture-report',week:'2026-11-23',state:'waiting',stage:'payloads',reason:'WAITING_EARLIER_WEEK'}]}};
   }});
   Object.assign(p.hooks.state.session,{retention_status_available:true,report_correction_nodes:['node-b'],
     usage_access:{daily_weekly_reports_available:true,nodes:[{node_id:'node-b',node:true}]}});

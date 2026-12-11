@@ -1869,7 +1869,7 @@
       if(job.report_id && state.session.report_correction_nodes?.includes(nodeId)
         && state.session.usage_access?.daily_weekly_reports_available
         && state.session.usage_access.nodes.some(node=>node.node_id===nodeId && node.node)
-        && (job.state==='failed' || ['WAITING_DAY_LEDGER_REVIEW','WAITING_SHARED_SOURCE_SEAL','WAITING_SHARED_WEEK_REVIEW'].includes(job.reason))){
+        && job.state!=='completed'){
         const link=el('a','查看本周报告修订');
         const params=new URLSearchParams({node:nodeId,week:job.week,report:job.report_id});
         link.href=usageUrl('weekly?'+params).href;
