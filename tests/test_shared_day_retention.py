@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
@@ -169,9 +170,9 @@ def test_day_exit_requires_the_current_candidate_for_that_exact_snapshot(
         details, "reviewed_shared_detail_ids_in_transaction", lambda *a, **kw: frozenset()
     )
 
-    def retire():
+    def retire(selected=target):
         return details.retire_verified_day_detail(
-            schedules, plan, maintenance, context, target, transaction_timeout_ms=30000
+            schedules, plan, maintenance, context, selected, transaction_timeout_ms=30000
         )
 
     with pytest.raises(DomainError) as absent:
@@ -182,6 +183,41 @@ def test_day_exit_requires_the_current_candidate_for_that_exact_snapshot(
         assert UsageWindowRepository(db).get(target.snapshot_id) is not None
     monkeypatch.setattr(
         details, "reviewed_shared_detail_ids_in_transaction", lambda *a, **kw: {target.snapshot_id}
+    )
+    # A compatible review for the old selection alone cannot release the original
+    # once a same-day ordinary revision also needs those shared intervals.
+    from aris.modules.nova.report_correction_maintenance import CorrectionDayMaintenance
+
+    real_inventory = details.report_correction_maintenance_in_transaction
+    later_snapshot = uuid4()
+
+    def with_ordinary_candidate(db, definition, original, **kwargs):
+        result = real_inventory(db, definition, original, **kwargs)
+        item = next(
+            item
+            for item in result.day_targets(definition, original)
+            if item.target.snapshot_id == target.snapshot_id
+        )
+        candidate = CorrectionDayMaintenance(
+            target=item.target.model_copy(update={"snapshot_id": later_snapshot}),
+            source=item.source.model_copy(update={"snapshot_id": later_snapshot}),
+        )
+        return replace(result, candidates=(candidate,))
+
+    monkeypatch.setattr(
+        details, "report_correction_maintenance_in_transaction", with_ordinary_candidate
+    )
+    preview = preview.model_copy(
+        update={"protected_shared_detail_ids": (target.snapshot_id, later_snapshot)}
+    )
+    for departure in (target, target.model_copy(update={"snapshot_id": later_snapshot})):
+        with pytest.raises(DomainError) as old_review:
+            retire(departure)
+        assert old_review.value.code == "SHARED_DAY_DETAIL_REQUIRED"
+    monkeypatch.setattr(
+        details,
+        "reviewed_shared_detail_ids_in_transaction",
+        lambda *a, **kw: {target.snapshot_id, later_snapshot},
     )
     assert not retire().duplicate and retire().duplicate
     monkeypatch.setattr(

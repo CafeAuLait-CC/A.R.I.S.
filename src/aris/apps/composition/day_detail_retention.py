@@ -93,7 +93,20 @@ def retire_verified_day_detail(
                 reviewed_details = reviewed_shared_detail_ids_in_transaction(
                     db, definition, original, now=schedules.clock()
                 )
-                if target.snapshot_id not in reviewed_details:
+                required = {target.snapshot_id}
+                original_day = next(
+                    (day for day in original.report.days if day.snapshot_id == target.snapshot_id),
+                    None,
+                )
+                if original_day is not None:
+                    # Recomputing a prepared ordinary correction with the sealed
+                    # shared use needs this same original and that candidate's body.
+                    required.update(
+                        candidate.source.snapshot_id
+                        for candidate in corrections.candidates
+                        if candidate.source.day == original_day.day
+                    )
+                if not required.issubset(reviewed_details):
                     raise DomainError(
                         "SHARED_DAY_DETAIL_REQUIRED",
                         "Shared report revision still requires this day detail",
