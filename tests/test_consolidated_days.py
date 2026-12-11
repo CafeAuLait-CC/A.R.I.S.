@@ -181,7 +181,10 @@ def test_late_ledger_change_disables_reuse_without_rewriting_the_old_day(fragmen
     assert put(state.ledger[4], later).status_code == 200
     assert service.capture(CONTEXT, revision).state == "unavailable"
     attempt = service.capture(CONTEXT, revision, revision_of=reference)
-    assert attempt.state == "saved"
+    assert attempt.state == "refreshing" and attempt.refreshed == 1
+    assert service.saved_day(revision) is None
+    attempt = service.capture(CONTEXT, revision, revision_of=reference)
+    assert attempt.state == "saved" and attempt.refreshed == 0
     assert attempt.receipt.snapshot.window.verified_usage_microseconds == 0
     assert attempt.receipt.snapshot.window.source == original.window.source
     assert len(attempt.receipt.snapshot.consolidation.refreshes) == 1

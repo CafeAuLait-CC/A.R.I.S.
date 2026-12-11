@@ -377,6 +377,11 @@ class ConsolidatedDayService:
             )
             if selected is None:
                 return None
+            if revision_source is not None and work.count:
+                # Commit the last updated fragments before assembling and verifying
+                # a whole day. A timeout in finalization cannot roll them back.
+                work.pending = True
+                return None
             refreshes = selected
             by_source = {row.fragment.source.id: row for row in refreshes}
             fragments = tuple(by_source.get(row.fragment.source.id, row) for row in fragments)
@@ -613,6 +618,12 @@ class ConsolidatedDayService:
                     db, target, deadline=deadline, work=work, revision_source=revision_source
                 )
                 if stored is None:
+                    if revision_of is not None and work.pending and not work.count:
+                        raise DomainError(
+                            "RETRYABLE_DATABASE_ERROR",
+                            "No revision fragment fit the capture budget",
+                            503,
+                        )
                     if work.count:
                         self.windows._deadline(deadline)
                         commit_owned_transaction(db)

@@ -162,7 +162,9 @@ def _build_day(
     reused = None
     if reuse_stream and not status_only:
         assert graph.service is not None
-        attempt = ConsolidatedDayService(graph.service.windows).capture(
+        attempt = ConsolidatedDayService(
+            graph.service.windows, refresh_limit=2 if revision_of is not None else 4
+        ).capture(
             UsageTraceConsumeContext(request_id="daily-consolidated-capture"),
             AdmitCoverageWindow(
                 id=current.plan_id,
