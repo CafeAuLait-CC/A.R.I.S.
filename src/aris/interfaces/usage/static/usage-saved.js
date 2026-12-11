@@ -105,13 +105,15 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
     clearSummary();
     const view=result.view;const gpuLabel=id=>Object.hasOwn(result.gpu_indices||{},id)?`GPU ${result.gpu_indices[id]}`:id;
     el('saved-detail').hidden=false;
+    el('saved-detail').dataset.scope=view.detail_scope;
     el('saved-title').textContent=`${view.query.node_id} · ${view.detail_scope==='mine' ? '我的统计':'节点统计'}`;
     el('saved-period').textContent=`${format(view.query.start_at)} 至 ${format(view.query.end_at)} · ${timezone()}`;
     el('saved-status').textContent=names[view.coverage];el('saved-status').className=`coverage-badge ${view.coverage}`;
-    el('saved-recorded').textContent=hours(view.recorded_microseconds);
+    el('saved-recorded').textContent=hours(view.recorded_microseconds)+' GPU 小时';
     el('saved-verified').textContent=hours(view.verified_usage_microseconds);
-    el('saved-total').textContent=view.total_usage_microseconds===null ? '暂不可用':hours(view.total_usage_microseconds);
-    el('saved-total-note').textContent=view.total_usage_microseconds===null ? '仍有待处理或缺失区间':'GPU 小时';
+    el('saved-total').textContent=view.total_usage_microseconds===null?'未知':hours(view.total_usage_microseconds)+' GPU 小时';
+    el('saved-total-unknown').hidden=view.total_usage_microseconds!==null;
+    el('saved-coverage').open=view.detail_scope==='node';
     el('saved-quality').textContent=`节点采样已覆盖 ${duration(view.covered_gpu_microseconds)} · 未知 ${duration(view.unknown_gpu_microseconds)} · 未覆盖 ${duration(view.uncovered_gpu_microseconds)}`;
     el('saved-generated').textContent=`生成于 ${format(view.created_at)}`;
     el('saved-interval-title').textContent=view.detail_scope==='mine' ? '本人的已验证区间':'GPU 时间区间';
@@ -135,10 +137,15 @@ window.createSavedUsage = function ({el, request, lock, message, isBusy, selecti
   function summaryDetail(result) {
     const view=result.summary, amount=value=>value===null?'尚未评估':hours(value);
     el('saved-detail').hidden=true;el('saved-empty').hidden=true;el('saved-summary-detail').hidden=false;
+    el('saved-summary-detail').dataset.scope=view.scope;
+    el('saved-summary-heading').textContent=view.scope==='mine'?'按 GPU 合计':'按 GPU 与用户合计';
     el('saved-summary-title').textContent=view.query.node_id+' · '+(view.scope==='mine'?'我的日汇总':'节点日汇总');
     const stamp=new Intl.DateTimeFormat('zh-CN',{timeZone:view.query.timezone,dateStyle:'short',timeStyle:'medium'});el('saved-summary-period').textContent=stamp.format(new Date(view.query.start_at))+' – '+stamp.format(new Date(view.query.end_at))+' · '+view.query.timezone;
     el('saved-summary-status').textContent=names[view.coverage];el('saved-summary-status').className='coverage-badge '+view.coverage;
-    el('saved-summary-usage').textContent=hours(view.verified_usage_microseconds);el('saved-summary-session').textContent=amount(view.verified_session_microseconds);el('saved-summary-total').textContent=view.total_usage_microseconds===null?'未知':hours(view.total_usage_microseconds);
+    el('saved-summary-usage').textContent=hours(view.verified_usage_microseconds);el('saved-summary-session').textContent=view.verified_session_microseconds===null?'尚未评估':hours(view.verified_session_microseconds)+' GPU 小时';
+    el('saved-summary-total').textContent=view.total_usage_microseconds===null?'未知':hours(view.total_usage_microseconds)+' GPU 小时';
+    el('saved-summary-unknown').hidden=view.total_usage_microseconds!==null;
+    el('saved-summary-coverage').open=view.scope==='node';
     el('saved-summary-gaps').textContent='核实短空档 '+amount(view.verified_retained_gap_microseconds)+(view.session_evidence_state==='not_assessed'?'':' GPU 小时')+(view.session_evidence_state==='partial'?' · 部分短空档仍待核实。':'');
     const rows=view.durations.map(value=>{const row=node('tr',''),gpu=Object.hasOwn(result.gpu_indices,value.gpu_uuid)?'GPU '+result.gpu_indices[value.gpu_uuid]:'GPU ?';row.append(node('td',gpu),node('td',result.labels[value.owner_id] || 'Unknown'),node('td',hours(value.microseconds),'number'));return row;});
     if(!rows.length){const row=node('tr',''),cell=node('td','这份日汇总没有已核实的使用。','muted');cell.colSpan=3;row.append(cell);rows.push(row);}el('saved-summary-rows').replaceChildren(...rows);

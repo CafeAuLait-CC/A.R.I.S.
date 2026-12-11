@@ -124,3 +124,17 @@
   border:0; border-radius:0; border-top:1px solid var(--aris-border);
 }
 #usage-module .summary-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));}
+
+.weekly-charts:has(#weekly-owner-panel[hidden]) {grid-template-columns:minmax(0,1fr);}
+#weekly-trend .weekly-daily-usage {margin:0;padding:0;border:0;}
+.usage-surface .usage-measure {margin:1rem 0;color:var(--aris-muted);}
+.usage-measure span {display:block;margin-bottom:.2rem;}
+.usage-measure strong {color:var(--aris-text);font-size:1.8rem;line-height:1.15;}
+.usage-disclosure {margin:1rem 0;border-block-start:1px solid var(--aris-border);}
+.usage-disclosure summary {padding:.7rem 0;cursor:pointer;font-weight:600;}
+.usage-disclosure dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:.35rem 1rem;margin:.25rem 0;}
+.usage-disclosure dd {margin:0;}
+#weekly-note:empty,#weekly-total-note:empty {display:none;}
+#results[data-scope="mine"] .records-panel tr > :first-child,
+#saved-detail[data-scope="mine"] tr > :nth-child(2),
+#saved-summary-detail[data-scope="mine"] tr > :nth-child(2) {display:none;}

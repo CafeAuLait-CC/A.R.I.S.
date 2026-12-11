@@ -5,7 +5,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   const node=(tag,value,className)=>{const item=document.createElement(tag);item.textContent=value;if(className)item.className=className;return item;};
   const hours=value=>(value/3600000000).toLocaleString('zh-CN',{maximumFractionDigits:3});
   const format=(value,zone)=>new Intl.DateTimeFormat('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value));
-  function reset(){clearRetention();version++;cursor={recorded:null,daily_rollups:null};selectedQuery=null;chosen=null;directory.clear();for(const id of ['weekly-title','weekly-period','weekly-total','weekly-gpus','weekly-segments','weekly-generated','weekly-session'])el(id).textContent='';el('weekly-session').hidden=true;el('weekly-list').replaceChildren();el('weekly-days').replaceChildren();el('weekly-owners').replaceChildren();el('weekly-plan-list').replaceChildren();el('weekly-plans').hidden=true;el('weekly-detail').hidden=true;el('weekly-more').hidden=true;el('weekly-empty').hidden=true;}
+  function reset(){clearRetention();version++;cursor={recorded:null,daily_rollups:null};selectedQuery=null;chosen=null;directory.clear();for(const id of ['weekly-title','weekly-period','weekly-total','weekly-gpus','weekly-generated','weekly-session'])el(id).textContent='';el('weekly-session').hidden=true;el('weekly-list').replaceChildren();el('weekly-days').replaceChildren();el('weekly-owners').replaceChildren();el('weekly-plan-list').replaceChildren();el('weekly-plans').hidden=true;el('weekly-detail').hidden=true;el('weekly-more').hidden=true;el('weekly-empty').hidden=true;}
   function renderPlans(page){
     el('weekly-plans').hidden=false;
     el('weekly-plan-heading').textContent=page ? `周报计划 · ${page.items.length} 项`:'周报计划 · 状态暂不可用';
@@ -31,15 +31,17 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   }
   function render(report){
     el('weekly-status').textContent='已记录用量';el('weekly-status').className='coverage-badge';
-    el('weekly-days-title').textContent='每日用量';el('weekly-days-unit').textContent='GPU 小时';
-    el('weekly-segments-label').textContent='使用记录段';el('weekly-segments-note').textContent='按计量区间整理';el('weekly-session').hidden=true;
-    el('weekly-total-label').textContent='已记录 GPU 小时';el('weekly-total-note').textContent='驻留时间累加';
-    el('weekly-note').textContent='用量为本周已核实的时长。';
+    el('weekly-owner-panel').hidden=report.request.mode==='mine';
+    el('weekly-recorded-days').hidden=false;
+    el('weekly-coverage').hidden=true;
+    el('weekly-session').hidden=true;
+    el('weekly-total-label').textContent='已记录 GPU 小时';el('weekly-total-note').textContent='';
+    el('weekly-note').textContent='完整用量未知。';
     const history=report.history;
     el('weekly-detail').hidden=false;
     el('weekly-title').textContent=`${history.node_id} · ${report.request.mode==='mine' ? '我的周报':'节点周报'}`;
     el('weekly-period').textContent=`${format(history.start_at,history.timezone)} 至 ${format(history.end_at,history.timezone)} · ${history.timezone}`;
-    el('weekly-total').textContent=hours(history.recorded_microseconds);el('weekly-gpus').textContent=history.gpu_count;el('weekly-segments').textContent=history.segment_count;
+    el('weekly-total').textContent=hours(history.recorded_microseconds);el('weekly-gpus').textContent=history.gpu_count;
     el('weekly-generated').textContent=`生成于 ${format(report.created_at,history.timezone)}`;
     const maximum=Math.max(1,...history.days.map(day=>day.recorded_microseconds));
     el('weekly-days').replaceChildren(...history.days.map(day=>{
@@ -56,12 +58,15 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-detail').hidden=false;el('weekly-title').textContent=report.node_id+' · '+(report.scope==='mine'?'我的周报':'节点周报');
     el('weekly-period').textContent=format(report.start_at,report.timezone)+' 至 '+format(report.end_at,report.timezone)+' · '+report.timezone;
     el('weekly-status').textContent=coverage[report.coverage];el('weekly-status').className='coverage-badge '+report.coverage;
-    el('weekly-total').textContent=hours(report.verified_usage_microseconds);el('weekly-gpus').textContent=new Set(rows.map(row=>row.gpu_uuid)).size;el('weekly-segments').textContent=rows.length;
+    el('weekly-total').textContent=hours(report.verified_usage_microseconds);el('weekly-gpus').textContent=new Set(rows.map(row=>row.gpu_uuid)).size;
     el('weekly-total-label').textContent=report.scope==='node'?'已核实节点占用':'已核实个人用量';
     el('weekly-total-note').textContent=report.scope==='node'?'GPU 小时 · 同卡同时段只计一次':'GPU 小时';
-    el('weekly-segments-label').textContent='使用汇总项';el('weekly-segments-note').textContent='按 GPU 与归属组合统计';
-    el('weekly-days-title').textContent='每日覆盖';el('weekly-days-unit').textContent='采样完整性';
-    el('weekly-days').replaceChildren(...report.days.map(day=>{const row=node('div','','weekly-day');row.append(node('span',day.day.slice(5)),node('span',coverage[day.coverage],'coverage-badge '+day.coverage));return row;}));
+    el('weekly-owner-panel').hidden=report.scope==='mine';
+    el('weekly-recorded-days').hidden=true;
+    el('weekly-coverage').hidden=false;
+    el('weekly-coverage').open=report.scope==='node';
+    el('weekly-sources-error').hidden=true;
+    el('weekly-coverage-days').replaceChildren(...report.days.map(day=>{const row=node('div','','weekly-day');row.append(node('span',day.day.slice(5)),node('span',coverage[day.coverage],'coverage-badge '+day.coverage));return row;}));
     const owners=new Map();
     for(const row of rows){
       const members=row.owner_id?[row.owner_id,...(row.shared_owner_ids || [])]:(row.shared_owner_ids || []);
@@ -71,7 +76,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-generated').textContent='保存于 '+format(report.saved_at,report.timezone);
     el('weekly-session').hidden=report.verified_session_microseconds===null;
     el('weekly-session').textContent=report.verified_session_microseconds===null?'':'已核实会话占用 '+hours(report.verified_session_microseconds)+' GPU 小时 · 其中核实短空档 '+hours(report.verified_retained_gap_microseconds)+' GPU 小时';
-    el('weekly-note').textContent=report.total_usage_microseconds===null?'部分时段的使用情况待核实。':'本周合计 '+hours(report.total_usage_microseconds)+' GPU 小时。';
+    el('weekly-note').textContent=report.total_usage_microseconds===null?'完整用量未知。':'';
     if(rows.some(row=>row.shared_owner_ids?.length))el('weekly-note').textContent+=' 共享时段分别计入每位已核实成员的用量。';
   }
   async function openItem(item,input,ticket){
@@ -102,20 +107,20 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
         if(ticket!==version || chosen?.id!==query.id || chosen?.mode!==query.mode)return;
         if(links.id!==query.id || links.node_id!==query.node_id || links.scope!==query.mode)throw new Error('Day links differ from the selected report');
         const byDate=new Map(links.days.map(day=>[day.day,day]));
-        el('weekly-days').replaceChildren(...report.view.days.map(day=>{
+        el('weekly-coverage-days').replaceChildren(...report.view.days.map(day=>{
           const row=node('div','','weekly-day daily-linked'),actions=node('span','','weekly-day-actions'),saved=byDate.get(day.day);
           row.append(node('span',day.day.slice(5)),node('span',coverage[day.coverage],'coverage-badge '+day.coverage));
           for(const [kind,available,label] of [['intervals',saved?.storage?.intervals_available,'明细'],['daily_summary',saved?.storage?.daily_summary_available,'汇总']])if(available){const button=node('button',label,'secondary');button.type='button';button.title=day.day+' · '+label;button.addEventListener('click',()=>{if(!isBusy())openSavedDay({node_id:query.node_id,mode:query.mode,id:saved.snapshot_id,source:kind});});actions.append(button);}
           if(!actions.children.length)actions.append(node('small','无日明细','muted'));row.append(actions);return row;
         }));
-      }catch(error){if(ticket===version && chosen?.id===query.id)el('weekly-days-unit').textContent='日明细入口暂不可用';}
+      }catch(error){if(ticket===version && chosen?.id===query.id)el('weekly-sources-error').hidden=false;}
     }
 
   }
 
   function clearRetention(){window.arisReportCorrections?.clear();for(const selector of ['.day-retention-panel','.weekly-daily-usage','.report-corrections-panel','.report-versions-panel'])el('weekly-detail').querySelector(selector)?.remove();}
   function dailyUsagePanel(query,ticket){
-    const panel=node('section','','weekly-daily-usage'),button=node('button','查看每日用量','secondary'),download=node('button','导出每日 CSV','secondary'),actions=node('div','','export-actions'),content=node('div','');button.type='button';download.type='button';download.dataset.export='daily-csv';actions.append(button,download);panel.append(actions,content);el('weekly-detail').append(panel);
+    const panel=node('section','','weekly-daily-usage'),button=node('button','查看每日用量','secondary'),download=node('button','导出每日 CSV','secondary'),actions=node('div','','export-actions'),content=node('div','');button.type='button';download.type='button';download.dataset.export='daily-csv';actions.append(button,download);panel.append(actions,content);el('weekly-trend').append(panel);
     download.addEventListener('click',async()=>{
       if(isBusy() || ticket!==version)return;lock(true);button.disabled=true;download.disabled=true;
       try{const blob=await(await request('weekly/csv',{...query,source:'daily_usage'})).blob();if(ticket!==version || chosen?.id!==query.id)return;const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='aris-weekly-daily-usage.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message('已导出已保存日汇总，缺失日保留为空值。');}

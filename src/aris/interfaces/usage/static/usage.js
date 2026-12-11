@@ -80,7 +80,8 @@
     $('trend').replaceChildren(svg); $('trend').setAttribute('aria-label',report.days.map(day=>`${day.date} ${duration(day.recorded_microseconds)}`).join('；')); $('trend-note').textContent=report.days.length > 31 ? '按日汇总，日期标签已简化显示。点击或用键盘选择某日，重新查询当天记录。' : '按所选时区的自然日汇总。点击或用键盘选择某日，重新查询当天记录。';
   }
   function render() {
-    const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; if(!staging)$('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count; $('segment-count').textContent=count;$('segment-label').textContent=continuous?'连续使用时段':'原始记账分段';$('segment-note').textContent=continuous?'按用户和设备合并':'按记录开始时间排列';$('records-title').textContent=continuous?'连续使用记录':'逐段记录'; drawTrend(report);
+    const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; if(!staging)$('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count;$('records-title').textContent=continuous?'连续使用记录':'逐段记录'; drawTrend(report);
+    $('results').dataset.scope=selection.mode;
     $('owner-summary').closest('section').hidden=selection.mode==='mine';
     const occupancy=current.session_occupancy;
     $('session-summary').hidden=!occupancy;$('record-duration-label').textContent=occupancy?'会话占用时长':'已记录时长';
