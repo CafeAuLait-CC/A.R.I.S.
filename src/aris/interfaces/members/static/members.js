@@ -1250,8 +1250,13 @@
     const current=()=>epoch===state.epoch && version===bookingVersion && $('booking-dialog').open;
     const rules=state.session.reservation_booking,now=Date.now(),preferred=Math.ceil((now+Math.max(rules.min_notice_seconds+60,600)*1000)/60000)*60000;
     const earliest=Math.ceil((now+rules.min_notice_seconds*1000)/1000)*1000,latest=Math.floor((now+rules.max_advance_seconds*1000)/1000)*1000;
-    const start=new Date(Math.max(earliest,selection?.earliest ?? earliest,Math.min(preferred,latest,selection?.latest ?? latest)));
-    $('booking-start').value=localDateInput(start);$('booking-end').value=localDateInput(new Date(start.getTime()+Math.min(3600,rules.max_duration_seconds)*1000));
+    const start=new Date(Math.max(earliest,selection?.earliest ?? earliest,Math.min(selection?.start ?? preferred,latest,selection?.latest ?? latest)));
+    const duration=Math.min(3600,rules.max_duration_seconds)*1000;
+    const end=new Date(Math.min(start.getTime()+duration,selection?.end ?? Infinity));
+    $('booking-start').value=localDateInput(start);$('booking-end').value=localDateInput(end);
+    // datetime-local cannot encode which occurrence of a repeated DST hour was
+    // picked. Preserve the exact calendar instant while its field is unchanged.
+    bookingContext.initialTimes={start:{value:$('booking-start').value,instant:start.getTime()},end:{value:$('booking-end').value,instant:end.getTime()}};
     bookingBusy=true;bookingControls();$('booking-message').textContent='正在读取可预约设备…';
     try {
       const result=await request('/internal/members/general',{intent:'reservation_choices'},'POST',null,'application/vnd.aris.workspace+json');
@@ -1259,7 +1264,10 @@
       const labels=result.facts.labels.filter(label=>rules.create_nodes.includes(label.node_id) && (!selection || label.node_id===selection.node));
       bookingContext.labels=new Map(labels.map(label=>[label.gpu_uuid,label]));
       $('booking-target').replaceChildren(...labels.map(label=>new Option(label.node_id+' · GPU '+label.index+' · '+label.model,label.gpu_uuid)));
+      const selected=selection?.gpuIndex===undefined?null:labels.find(label=>label.index===selection.gpuIndex);
+      if(selection?.gpuIndex!==undefined)$('booking-target').value=selected?.gpu_uuid || '';
       $('booking-message').textContent=result.facts.truncated?'设备列表未完整载入，请按设备编号核对。':labels.length?'选择设备和时段后核对预约。':'当前没有可创建预约的设备。';
+      if(selection?.gpuIndex!==undefined && !selected)$('booking-message').textContent='所选 GPU 现已不可预约，请重新选择设备。';
     } catch(error) {if(current())$('booking-message').textContent=error.status===403?'当前账号没有创建预约的权限。':'暂时无法读取设备，请关闭后重试。';}
     finally {if(current()){bookingBusy=false;bookingControls();}}
   }
@@ -1274,7 +1282,8 @@
     if(!bookingContext || bookingBusy)throw new Error('请等待设备读取完成。');
     const extending=bookingContext.kind==='extend',label=extending?bookingContext.label:bookingContext.labels.get($('booking-target').value);
     if(!label)throw new Error('请选择可预约设备。');
-    const start=new Date(extending?bookingContext.row.start_at:$('booking-start').value),end=new Date($('booking-end').value);
+    const inputTime=key=>{const value=$('booking-'+key).value,initial=bookingContext.initialTimes?.[key];return new Date(initial?.value===value?initial.instant:value);};
+    const start=extending?new Date(bookingContext.row.start_at):inputTime('start'),end=inputTime('end');
     if(!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end<=start)throw new Error('结束时间需要晚于开始时间。');
     if(extending && end<=new Date(bookingContext.row.end_at))throw new Error('新的结束时间需要晚于原结束时间。');
     const utc=value=>value.toISOString().replace('.000Z','Z');

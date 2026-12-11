@@ -240,15 +240,16 @@
     </section>
     <section id="reservations-panel" aria-labelledby="reservations-title" hidden>
       <header class="workbench-page-heading overview-heading"><h1 id="reservations-title">预约日历</h1><div class="overview-actions">
-        <button id="calendar-create" type="button" hidden>新建预约</button>
           <button id="overview-reservations" class="quiet" type="button" aria-controls="reservation-dialog" hidden>我的预约</button>
       </div></header>
       <div id="calendar-body"><div class="calendar-toolbar"><label>节点<select id="calendar-node"></select></label>
         <h2 id="calendar-caption"></h2>
+        <button id="calendar-create" type="button" hidden>新建预约</button>
         <div class="overview-actions"><button type="button" class="quiet" id="calendar-prev">上一周</button><button type="button" class="quiet" id="calendar-today">本周</button><button type="button" class="quiet" id="calendar-next">下一周</button><button type="button" class="quiet" id="calendar-refresh">刷新</button></div>
       </div>
       <div class="calendar-meta">
         <p id="calendar-status" class="muted small" role="status"></p>
+        <p id="calendar-create-hint" class="muted small" hidden>双击空白时段可新建预约</p>
         <div id="calendar-legend" hidden><span class="calendar-key own-booking">我的预约</span><span class="calendar-key other-booking">其他预约</span></div>
       </div>
       <div id="calendar-days" class="calendar-days" role="region" tabindex="0" aria-label="一周预约时间表"></div>

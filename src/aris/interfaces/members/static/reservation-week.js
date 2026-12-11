@@ -16,6 +16,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     generation++;
     visibleWeek = null;
     $('calendar-create').disabled = true;
+    $('calendar-create-hint').hidden = true;
     monday = '';
     $('calendar-days').replaceChildren();
     $('calendar-selection').textContent = '';
@@ -89,6 +90,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     };
     const sheet = block('div','calendar-sheet');
     const {reference, days: slots} = weekScale(bounds, clock);
+    $('calendar-create-hint').hidden = !bookingWindow(node, bounds[0], bounds[7]) || week.truncated;
     sheet.style.setProperty('--gpu-count', tracks.length);
     sheet.style.setProperty('--slot-count', reference.length);
     const axis = block('div','calendar-axis');
@@ -131,6 +133,40 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
         headers.append(block('span','calendar-gpu-label','GPU ' + gpu));
         const lane = block('div','calendar-track');
         lane.dataset.gpuIndex = gpu;
+        const hover = block('div','calendar-slot-hover');
+        hover.hidden = true;
+        hover.setAttribute('aria-hidden','true');
+        lane.append(hover);
+        const bookings = week.bookings.filter(booking => booking.gpu_index === gpu)
+          .map(booking => ({start:Date.parse(booking.start_at),end:Date.parse(booking.end_at)}));
+        const emptySlot = e => {
+          if (stamp !== generation || week.truncated || e.target !== lane) return null;
+          const rect = lane.getBoundingClientRect();
+          if (!rect.height) return null;
+          const row = Math.floor((e.clientY - rect.top) * reference.length / rect.height);
+          const slot = slots[index].find(value => value.row === row);
+          if (!slot || bookings.some(booking => booking.start < slot.end && booking.end > slot.instant)) return null;
+          const window = bookingWindow(node, slot.instant, slot.end);
+          return window?.earliest === slot.instant ? {slot, selection:{...window,start:slot.instant,end:slot.end,gpuIndex:gpu}} : null;
+        };
+        const highlight = e => {
+          const empty = emptySlot(e);
+          hover.hidden = !empty;
+          lane.classList.toggle('calendar-can-create',Boolean(empty));
+          lane.title = empty ? node + ' · GPU ' + gpu + ' · ' + fullTime.format(empty.slot.instant) + ' · 双击新建预约' : '';
+          if (empty) position(hover, empty.slot.row, 1);
+          return empty;
+        };
+        lane.addEventListener('mousemove',highlight);
+        lane.addEventListener('mouseleave',() => {
+          hover.hidden = true; lane.classList.toggle('calendar-can-create',false); lane.title = '';
+        });
+        lane.addEventListener('dblclick',e => {
+          const empty = highlight(e);
+          if (!empty) return;
+          e.preventDefault();
+          openBooking(empty.selection);
+        });
         for (let row = 0; row < reference.length; row++) {
           if (occupiedRows.has(row)) continue;
           const missing = block('div','calendar-clock-gap');
@@ -185,6 +221,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     visibleWeek = null;
     $('calendar-create').disabled = true;
     const days = $('calendar-days'), status = $('calendar-status');
+    $('calendar-create-hint').hidden = true;
     days.replaceChildren();
     $('calendar-selection').textContent = '';
     $('calendar-legend').hidden = true;
@@ -198,7 +235,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
       if (week.monday !== monday || week.node_id !== node || week.day_boundaries.length !== 8) throw Error();
       const bounds = week.day_boundaries.map(Date.parse);
       visibleWeek = {node, bounds};
-      $('calendar-create').disabled = !bookingWindow(node, bounds[0], bounds[7]);
+      $('calendar-create').disabled = !identity.reservation_booking?.create_nodes.includes(node);
       renderWeek(week, bounds, stamp);
     } catch {
       if (stamp === generation) status.textContent = '暂时无法读取预约，请刷新重试。';
@@ -216,7 +253,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     if (!visibleWeek) return;
     const {node, bounds} = visibleWeek;
     const selection = bookingWindow(node, bounds[0], bounds[7]);
-    if (selection) openBooking(selection);
+    if (session().session?.reservation_booking?.create_nodes.includes(node)) openBooking(selection || {node});
     else load();
   });
   return {clear, configure, load};

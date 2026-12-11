@@ -6,6 +6,7 @@ import {Element} from './helpers/member_page.mjs';
 class GridElement extends Element {
   style = {setProperty(name, value) { this[name] = value; }};
   get lastElementChild() { return this.children.at(-1); }
+  getBoundingClientRect() { return {top:0,height:this.height}; }
 }
 
 const source = fs.readFileSync(new URL('../../src/aris/interfaces/members/static/reservation-week.js', import.meta.url), 'utf8');
@@ -22,13 +23,17 @@ for (const [monday, midnights, events, expected] of [
   };
   $('calendar-legend').append(new GridElement(),new GridElement());
   const window = {arisCalendarRange: () => [monday]};
-  vm.runInNewContext(source, {window, document:{createElement: tag => new GridElement(tag)}, Intl, Date, Option:GridElement});
+  let now = Date.parse(monday + 'T00:00Z');
+  class Clock extends Date {static now() {return now;}}
+  vm.runInNewContext(source, {window, document:{createElement: tag => new GridElement(tag)}, Intl, Date:Clock, Option:GridElement});
   const dayMs = 86400000, day = Date.parse(monday + 'T00:00Z');
   const bounds = midnights.map((hour, i) => new Date(day + dayMs * i + hour * 3600000).toISOString());
-  const identity = {actor:{timezone:'America/Toronto'},nodes:['one'],reservation_history_available:true};
+  const identity = {actor:{timezone:'America/Toronto'},nodes:['one'],reservation_history_available:true,
+    reservation_booking:{create_nodes:['one'],min_notice_seconds:0,max_advance_seconds:14*86400}};
   const week = {monday,timezone:identity.actor.timezone,node_id:'one',gpu_indices:[0,2],day_boundaries:bounds,
     bookings:events.map(([start_at,end_at]) => ({start_at,end_at,gpu_index:2,mine:true})),includes_other_bookings:true};
-  const view = window.ARISReservationWeek({$, session:() => ({session:identity}), request:async () => week});
+  const opened = [];
+  const view = window.ARISReservationWeek({$, session:() => ({session:identity}), request:async () => week,openBooking:value=>opened.push(value)});
   view.configure(identity); $('calendar-node').value = 'one'; await view.load();
   const grid = $('calendar-days'), days = grid.querySelectorAll('.calendar-day');
   assert.equal(days.length, 7);
@@ -41,4 +46,30 @@ for (const [monday, midnights, events, expected] of [
   assert.deepEqual(buttons.map(el => [fraction(el.style.top),fraction(el.style.height)]), expected);
   buttons[0].listeners.click[0]();
   assert.match($('calendar-selection').textContent, /GPU 2.*我的预约/);
+  const lane=tracks[0];lane.height=count*10;
+  const event=(row,target=lane)=>({target,clientY:row*10+5,preventDefault(){}});
+  const hover=lane.querySelector('.calendar-slot-hover');
+  lane.listeners.mousemove[0](event(3));assert(!hover.hidden,'empty cell highlights');
+  lane.listeners.dblclick[0](event(3));
+  assert.equal(opened.length,1);assert.equal(opened[0].gpuIndex,0);
+  assert.equal(opened[0].start,Date.parse(bounds[6])+3*1800000,'DST occurrence is an exact instant');
+  assert.equal(opened[0].end-opened[0].start,1800000);
+  const booked=tracks[1];booked.height=count*10;
+  booked.listeners.dblclick[0](event(3,booked));
+  booked.listeners.mousemove[0](event(3,booked));
+  assert(booked.querySelector('.calendar-slot-hover').hidden,'even a partially occupied cell stays unhighlighted');
+  assert.equal(opened.length,1,'occupied cell does not prepare another booking');
+  lane.listeners.dblclick[0](event(3,buttons[0]));assert.equal(opened.length,1,'event double-click keeps its existing detail action');
+  lane.listeners.mouseleave[0]();assert(hover.hidden);
+  if(monday==='2026-03-02'){
+    lane.listeners.dblclick[0](event(4));assert.equal(opened.length,1,'skipped wall-clock hour cannot be booked');
+  }
+  identity.reservation_booking.create_nodes=[];
+  lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'no create permission');
+  identity.reservation_booking.create_nodes=['one'];week.truncated=true;
+  lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'incomplete week cannot identify an empty cell');
+  week.truncated=false;now=Date.parse(bounds[7]);
+  lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'past cell is inactive');
+  now=Date.parse(bounds[0]);view.clear();
+  lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'discarded week cannot open a stale draft');
 }
