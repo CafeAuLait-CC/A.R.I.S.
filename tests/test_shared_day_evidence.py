@@ -1,20 +1,28 @@
 """Read the actual archived packets behind a saved exclusive-method day in an isolated DB."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import DBAPIError
 
 from aris.core.access.models import Permission, Role, RoleBinding, RolePermission
+from aris.core.audit import AuditEntry
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
 from aris.modules.lyra.coverage_service import ProcessingCoverageService
 from aris.modules.lyra.ledger_schemas import UsagePostingConfiguration
+from aris.modules.lyra.models import SharedDaySealedCellRow, SharedDaySealRow
 from aris.modules.lyra.residency_sessions import residency_fingerprint
 from aris.modules.lyra.saved_day_sources import SavedDaySourcesService
 from aris.modules.lyra.shared_day_evidence import SharedDayEvidence, SharedDayEvidenceRequest
+from aris.modules.lyra.shared_day_seal import SharedDaySealRequest, SharedDaySealService
 from aris.modules.lyra.trace_attestation_service import TraceAttestationService
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeRequest
 from aris.modules.lyra.trace_consumer_service import UsageTraceConsumerService
@@ -26,6 +34,7 @@ from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 from aris.modules.vega.usage_service import VegaUsageObservations
 from tests.test_administration import NOW, admin_state
+from tests.test_heartbeat import beat, heartbeat
 from tests.test_historical_usage_facts import owner, ownership
 from tests.test_mapping_history import assign, history_state
 from tests.test_processing_coverage import attest, capture_request, head
@@ -75,6 +84,12 @@ def test_exact_shared_day_sources_preserve_personal_time_after_packet_retirement
         ownership(batch, people)
         assert put(client, batch).status_code == 200
 
+    assert (
+        beat(
+            client, heartbeat(seq=10, observed_at=(NOW + timedelta(seconds=76)).isoformat())
+        ).status_code
+        == 200
+    )
     captured_at = max(datetime.now(UTC), NOW + timedelta(days=2))
     clock["now"] = captured_at
 
@@ -92,7 +107,7 @@ def test_exact_shared_day_sources_preserve_personal_time_after_packet_retirement
             id=uuid4(),
             expected_configuration_fingerprint=cfg.fingerprint,
             expected_revision=0,
-            through_seq=9,
+            through_seq=10,
         ),
     )
     proofs = TraceAttestationService(sessions, trace, clock=now)
@@ -174,11 +189,75 @@ def test_exact_shared_day_sources_preserve_personal_time_after_packet_retirement
     assert result == read(actor, request)
     encoded = result.model_dump_json()
     assert "linux-a" not in encoded and "linux-b" not in encoded
+    seals = SharedDaySealService(sessions, clock=now)
+    reviewer = ActorContext(actor_id=actor, request_id="seal-reviewed-day")
+    member = ActorContext(actor_id=personal, request_id="own-usage")
+    spec = SharedDaySealRequest(source=request, expected_evidence_fingerprint=result.fingerprint)
+    wrong = spec.model_copy(update={"expected_evidence_fingerprint": "f" * 64})
+    with pytest.raises(DomainError) as unauthorized:
+        seals.seal(member, spec)
+    assert unauthorized.value.code == "PERMISSION_DENIED"
+    with pytest.raises(DomainError) as changed:
+        seals.seal(reviewer, wrong)
+    assert changed.value.code == "CONFLICT"
+    if sessions.kw["bind"].dialect.name == "postgresql" and second_member == 1:
+        gate = Barrier(2)
+
+        def concurrent_seal(_):
+            gate.wait(timeout=10)
+            return seals.seal(reviewer, spec)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_seal, second_seal = pool.map(concurrent_seal, range(2))
+        assert first_seal == second_seal
+    else:
+        first_seal = seals.seal(reviewer, spec)
+    assert first_seal.evidence == result
+    assert first_seal == seals.seal(reviewer, spec)
+    expanded = request.model_copy(update={"last_seq": 10})
+    second_range = read(actor, expanded)
+    assert second_range.fingerprint != result.fingerprint
+    with pytest.raises(DomainError) as overlap:
+        seals.seal(
+            reviewer,
+            SharedDaySealRequest(
+                source=expanded, expected_evidence_fingerprint=second_range.fingerprint
+            ),
+        )
+    assert overlap.value.code == "CONFLICT"
+    with sessions() as db:
+        assert db.scalar(select(func.count()).select_from(SharedDaySealRow)) == 1
+        assert db.scalar(select(func.count()).select_from(SharedDaySealedCellRow)) == 1
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(AuditEntry)
+                .where(AuditEntry.action == "lyra.shared_day_evidence.sealed")
+            )
+            == 1
+        )
+    for operation in (
+        update(SharedDaySealRow).values(canonical_evidence="{}"),
+        delete(SharedDaySealedCellRow),
+    ):
+        with pytest.raises(DBAPIError), sessions.begin() as db:
+            db.execute(operation)
     with sessions.begin() as db:
         db.execute(delete(AgentMessage).where(AgentMessage.seq == 5))
     with pytest.raises(DomainError) as missing:
         read(actor, request)
     assert missing.value.code == "DEPENDENCY_UNAVAILABLE"
+    assert seals.seal(reviewer, spec) == first_seal
+    with sessions() as db:
+        assert seals.read_in_transaction(db, reviewer, spec) == first_seal
+        with pytest.raises(DomainError) as unauthorized_read:
+            seals.read_in_transaction(db, member, spec)
+        assert unauthorized_read.value.code == "PERMISSION_DENIED"
+    if second_member == 1:
+        with pytest.raises(
+            RuntimeError, match="historical shared residency evidence prevents downgrade"
+        ):
+            command.downgrade(Config("alembic.ini"), "0095")
     assert SharedDayEvidence.model_validate_json(encoded) == result
     with pytest.raises(ValueError, match="differs from its captured intervals"):
         SharedDayEvidence.model_validate(

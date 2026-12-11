@@ -757,3 +757,42 @@ class LedgerSegmentRow(Base):
     fingerprint: Mapped[str] = mapped_column(String(64))
     canonical_segment: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SharedDaySealRow(Base):
+    __tablename__ = "usage_shared_day_seals"
+    __table_args__ = (
+        UniqueConstraint("snapshot_id", "first_seq", "last_seq", name="uq_shared_day_seal_range"),
+        UniqueConstraint("fingerprint", "snapshot_id", name="uq_shared_day_seal_snapshot"),
+        CheckConstraint(
+            "length(fingerprint)=64 AND first_seq>0 AND last_seq>=first_seq "
+            "AND last_seq-first_seq<512",
+            name="ck_shared_day_seal_source",
+        ),
+        CheckConstraint(
+            "length(canonical_evidence) BETWEEN 1 AND 2097152", name="ck_shared_day_seal_size"
+        ),
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(ForeignKey("usage_window_snapshots.id"))
+    node_id: Mapped[str] = mapped_column(String(128))
+    first_seq: Mapped[int] = mapped_column(BigInteger)
+    last_seq: Mapped[int] = mapped_column(BigInteger)
+    sealed_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    sealed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    canonical_evidence: Mapped[str] = mapped_column(Text)
+    audit_id: Mapped[str] = mapped_column(ForeignKey("audit_logs.id"), unique=True)
+
+
+class SharedDaySealedCellRow(Base):
+    __tablename__ = "usage_shared_day_sealed_cells"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ("seal_fingerprint", "snapshot_id"),
+            ("usage_shared_day_seals.fingerprint", "usage_shared_day_seals.snapshot_id"),
+        ),
+    )
+    snapshot_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    gpu_uuid: Mapped[str] = mapped_column(String(128), primary_key=True)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    seal_fingerprint: Mapped[str] = mapped_column(String(64), index=True)

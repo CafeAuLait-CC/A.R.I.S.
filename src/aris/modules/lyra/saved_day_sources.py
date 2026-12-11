@@ -72,17 +72,23 @@ class SavedDaySourcesService:
         self.sessions, self.access = sessions, AccessService(sessions)
         self.clock = clock or (lambda: datetime.now(UTC))
 
+    def require_shared_review(self, db: Session, actor: ActorContext, node_id: str) -> None:
+        scope = AccessScope(type="node", id=node_id)
+        for permission in ("usage.read_all", "usage.correct_reports"):
+            self.access.require_in_transaction(
+                db, AccessRequest(user_id=actor.actor_id, permission=permission, scope=scope)
+            )
+
     def shared_evidence_in_transaction(
-        self, db: Session, actor: ActorContext, request: SharedDayEvidenceRequest
+        self,
+        db: Session,
+        actor: ActorContext,
+        request: SharedDayEvidenceRequest,
+        *,
+        protect_originals: bool = False,
     ) -> SharedDayEvidence:
         request = SharedDayEvidenceRequest.model_validate(request.model_dump())
-        scope = AccessScope(type="node", id=request.node_id)
-        requirements = [
-            AccessRequest(user_id=actor.actor_id, permission=permission, scope=scope)
-            for permission in ("usage.read_all", "usage.correct_reports")
-        ]
-        for requirement in requirements:
-            self.access.require_in_transaction(db, requirement)
+        self.require_shared_review(db, actor, request.node_id)
         saved = UsageWindowRepository(db).retained(request.snapshot_id)
         if saved is None:
             raise DomainError("NOT_FOUND", "Saved reporting day was not found", 404)
@@ -92,16 +98,22 @@ class SavedDaySourcesService:
             )
         if saved.created_at > self.clock():
             raise DomainError("CONFLICT", "The review clock precedes the original capture", 409)
+        archive = VegaUsageArchive(self.sessions, clock=self.clock)
+        if protect_originals:
+            if saved.window.query.node_id != request.node_id:
+                raise DomainError("CONFLICT", "Original day belongs to another node", 409)
+            archive.protect_source_in_transaction(
+                db, saved.window.source.query, after_seq=request.first_seq - 1
+            )
         identities = NodeUserHistoryService(self.sessions, clock=self.clock)
         result = collect_shared_day_evidence(
             db,
             request,
             saved,
-            VegaUsageArchive(self.sessions, clock=self.clock),
+            archive,
             ResidencyAttributionService(self.sessions, identities),
         )
-        for requirement in requirements:
-            self.access.require_in_transaction(db, requirement)
+        self.require_shared_review(db, actor, request.node_id)
         return result
 
     def read_in_transaction(
