@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from time import monotonic
 from uuid import uuid4, uuid5
@@ -18,6 +19,7 @@ from aris.modules.lyra.build_abandonment_service import (
     abandon_coverage_build_in_transaction,
     can_abandon_coverage_build_in_transaction,
 )
+from aris.modules.lyra.build_inventory_repo import BuildInventoryRepository
 from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
 from aris.modules.lyra.build_seal_repo import BuildSealRepository
 from aris.modules.lyra.build_seal_schemas import (
@@ -40,6 +42,7 @@ from aris.modules.lyra.models import CoverageBuildPlanRow
 from aris.modules.lyra.reporting_status import reporting_day_progress
 from aris.modules.lyra.retention_service import coverage_build_dependencies_in_transaction
 from aris.modules.lyra.retention_work_service import recording_source_requirements_in_transaction
+from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from tests.test_administration import NOW
 from tests.test_coverage_builds import (
     acceptance,
@@ -237,6 +240,14 @@ def test_retention_batches_builds_and_keeps_sealed_and_missing_sources_distinct(
                 db, plan.source.query, deadline=monotonic() + 5
             )
 
+    full_reads = []
+    retained = UsageWindowRepository.retained
+
+    def record_full_read(repo, id):
+        full_reads.append(id)
+        return retained(repo, id)
+
+    monkeypatch.setattr(UsageWindowRepository, "retained", record_full_read)
     statements = []
     engine = build.sessions.kw["bind"]
 
@@ -253,6 +264,33 @@ def test_retention_batches_builds_and_keeps_sealed_and_missing_sources_distinct(
     for table, key in (("coverage_build_plans", "id"), ("completed_build_seals", "plan_id")):
         selection = f"from usage_{table} where usage_{table}.{key} in ("
         assert sum(selection in sql for sql in statements) == 2
+
+    assert plan.window_id not in full_reads
+    assert len(full_reads) == BUILD_READ_BATCH
+    assert sum("json_extract" in sql and "usage_window_snapshots" in sql for sql in statements) == 1
+    statements.clear()
+    event.listen(engine, "before_cursor_execute", collect)
+    try:
+        assert inspect() == result and plan.window_id not in full_reads
+    finally:
+        event.remove(engine, "before_cursor_execute", collect)
+    assert not any("json_extract" in sql and "usage_window_snapshots" in sql for sql in statements)
+    with build.sessions() as db:
+        repo = BuildInventoryRepository(db)
+        binding = repo.live_sealed_bindings((plan.window_id,))[plan.window_id]
+        assert binding.matches(plan, seal)
+        assert not replace(binding, request_hash="0" * 64).matches(plan, seal)
+        assert not replace(binding, index=replace(binding.index, node_id="another-node")).matches(
+            plan, seal
+        )
+        assert not replace(
+            binding, index=replace(binding.index, start_at=binding.index.end_at)
+        ).matches(plan, seal)
+        with pytest.raises(ValueError, match="distinct"):
+            repo.live_sealed_bindings((plan.window_id, plan.window_id))
+    with monkeypatch.context() as no_positive:
+        no_positive.setattr(BuildInventoryRepository, "live_sealed_bindings", lambda *_: {})
+        assert inspect() == result and plan.window_id in full_reads
 
     original = CoverageBuildRepository.get_many
     with monkeypatch.context() as missing:
@@ -276,6 +314,17 @@ def test_retention_batches_builds_and_keeps_sealed_and_missing_sources_distinct(
                 )
 
         mismatch.setattr(BuildSealRepository, "for_plans", wrong_binding)
+        with pytest.raises(DomainError, match="seal is inconsistent"):
+            inspect()
+
+    with monkeypatch.context() as wrong_manifest:
+        wrong = seal.proofs[0].model_copy(update={"manifest_fingerprint": "0" * 64})
+        forged = seal.model_copy(update={"proofs": (wrong, *seal.proofs[1:])})
+        wrong_manifest.setattr(
+            BuildSealRepository,
+            "for_plans",
+            lambda repo, ids: (forged if id == seal.plan_id else None for id in ids),
+        )
         with pytest.raises(DomainError, match="seal is inconsistent"):
             inspect()
 

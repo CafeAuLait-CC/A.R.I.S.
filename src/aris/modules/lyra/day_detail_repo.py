@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
@@ -50,8 +50,22 @@ class DayDetailRepository:
         ).one_or_none()
         if row is None:
             return None
+        return self._provenance(*row._tuple())
+
+    @staticmethod
+    def _provenance(
+        saved: DaySnapshotProvenanceRow,
+        event_id: str,
+        node_id: str,
+        owner_id: str | None,
+        start_at: datetime,
+        end_at: datetime,
+        created_at: datetime,
+        fp: str,
+        snapshot_fp: str,
+        rollup_fp: str,
+    ) -> DaySnapshotProvenance:
         try:
-            saved = row[0]
             if len(saved.canonical_provenance.encode()) > 65536:
                 raise ValueError("oversized provenance")
             value = DaySnapshotProvenance.model_validate_json(saved.canonical_provenance)
@@ -72,15 +86,15 @@ class DayDetailRepository:
                     saved.rollup_fingerprint,
                 )
                 != (
-                    row[1],
-                    row[2],
-                    row[3],
-                    utc(row[4]),
-                    utc(row[5]),
-                    utc(row[6]),
-                    row[7],
-                    row[8],
-                    row[9],
+                    event_id,
+                    node_id,
+                    owner_id,
+                    utc(start_at),
+                    utc(end_at),
+                    utc(created_at),
+                    fp,
+                    snapshot_fp,
+                    rollup_fp,
                 )
                 or saved.node_id != value.query.node_id
                 or utc(saved.saved_at) < value.created_at
@@ -97,15 +111,70 @@ class DayDetailRepository:
     def completed_with_provenance(
         self, snapshot_id: UUID
     ) -> tuple[DayDetailRetirementReceipt, DaySnapshotProvenance] | None:
+        return self.completed_batch((snapshot_id,)).get(snapshot_id)
+
+    def completed_batch(
+        self, ids: tuple[UUID, ...]
+    ) -> dict[UUID, tuple[DayDetailRetirementReceipt, DaySnapshotProvenance]]:
+        if not ids:
+            return {}
+        if len(ids) > 8 or len(set(ids)) != len(ids):
+            raise ValueError("Select at most eight distinct day retirement receipts")
         r, w = DayDetailRetirementRow, UsageWindowSnapshotRow
-        row = self.db.execute(
-            select(r, w.canonical_snapshot, w.fingerprint, w.node_id)
+        p, d = DaySnapshotProvenanceRow, DailyUsageRollupRow
+        rows = self.db.execute(
+            select(
+                r,
+                func.substr(w.canonical_snapshot, 1, 1025),  # schema bounds a tombstone to 1024
+                p,
+                w.event_id,
+                w.node_id,
+                w.owner_id,
+                w.start_at,
+                w.end_at,
+                w.created_at,
+                w.fingerprint,
+                d.snapshot_fingerprint,
+                d.fingerprint,
+            )
             .join(w, w.id == r.snapshot_id)
-            .where(r.snapshot_id == str(snapshot_id))
-        ).one_or_none()
-        if row is None:
-            return None
-        saved = row[0]
+            .outerjoin(p, p.snapshot_id == r.snapshot_id)
+            .outerjoin(d, d.snapshot_id == r.snapshot_id)
+            .where(r.snapshot_id.in_(tuple(map(str, ids))))
+        )
+        result = {}
+        for row in rows:
+            (
+                saved,
+                tombstone,
+                header,
+                event_id,
+                node,
+                owner,
+                start,
+                end,
+                created,
+                fp,
+                snapshot_fp,
+                rollup_fp,
+            ) = row
+            if header is None or snapshot_fp is None or rollup_fp is None:
+                raise inconsistent_day_retirement()
+            provenance = self._provenance(
+                header, event_id, node, owner, start, end, created, fp, snapshot_fp, rollup_fp
+            )
+            receipt = self._receipt(saved, tombstone, fp, node, provenance)
+            result[receipt.request.snapshot_id] = receipt, provenance
+        return result
+
+    @staticmethod
+    def _receipt(
+        saved: DayDetailRetirementRow,
+        tombstone: str,
+        fp: str,
+        node: str,
+        provenance: DaySnapshotProvenance,
+    ) -> DayDetailRetirementReceipt:
         try:
             if len(saved.canonical_receipt.encode()) > 8192:
                 raise ValueError("oversized day retirement receipt")
@@ -141,19 +210,17 @@ class DayDetailRepository:
                     utc(saved.retired_at),
                     saved.lease_token,
                 )
-                or row[1] != saved.canonical_tombstone
-                or row[2] != request.expected_snapshot_fingerprint
-                or row[3] != request.node_id
+                or tombstone != saved.canonical_tombstone
+                or fp != request.expected_snapshot_fingerprint
+                or node != request.node_id
             ):
                 raise ValueError("retirement receipt binding differs")
-            provenance = self.provenance(snapshot_id)
             if (
-                provenance is None
-                or provenance.fingerprint != request.expected_provenance_fingerprint
+                provenance.fingerprint != request.expected_provenance_fingerprint
                 or provenance.original_canonical_bytes != value.original_canonical_bytes
             ):
                 raise ValueError("retired provenance is unavailable")
-            return value, provenance
+            return value
         except (ValueError, TypeError, KeyError, RecursionError):
             raise inconsistent_day_retirement() from None
 

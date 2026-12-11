@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.modules.lyra.build_abandonment_service import checked_abandoned_build_in_transaction
+from aris.modules.lyra.build_inventory_repo import BuildInventoryRepository, LiveBuildBinding
 from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
 from aris.modules.lyra.build_seal_repo import BuildSealRepository, check_seal_binding
 from aris.modules.lyra.build_seal_schemas import CompletedBuildSeal
@@ -15,6 +16,8 @@ from aris.modules.lyra.coverage_build_repo import BUILD_READ_BATCH, CoverageBuil
 from aris.modules.lyra.coverage_build_schemas import StoredCoverageBuild
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.coverage_stream_sources import stream_source_floor
+from aris.modules.lyra.day_detail_repo import DayDetailRepository
+from aris.modules.lyra.day_provenance import DaySnapshotProvenance
 from aris.modules.lyra.recording_job_repo import RecordingJobRepository
 from aris.modules.lyra.recording_plan_repo import RecordingPlanRepository
 from aris.modules.lyra.residency_state import ResidencyRun
@@ -185,7 +188,14 @@ def recording_source_requirements_in_transaction(
         for id in BuildLifecycleRepository(db).abandoned_ids(batch)
     )
 
-    def reviewed_builds() -> Iterator[tuple[StoredCoverageBuild, CompletedBuildSeal | None]]:
+    def reviewed_builds() -> Iterator[
+        tuple[
+            StoredCoverageBuild,
+            CompletedBuildSeal | None,
+            LiveBuildBinding | None,
+            DaySnapshotProvenance | None,
+        ]
+    ]:
         for keys in batched(builds, BUILD_READ_BATCH):
             check_deadline()
             plans = CoverageBuildRepository(db).get_many(keys)
@@ -197,17 +207,37 @@ def recording_source_requirements_in_transaction(
                 if key not in stopped and plans[key].start_revision != plans[key].target_revision
             )
             seals = BuildSealRepository(db).for_plans(seal_keys)
+            bindings = BuildInventoryRepository(db).live_sealed_bindings(
+                tuple(plans[key].window_id for key in seal_keys)
+            )
+            retired = DayDetailRepository(db).completed_batch(
+                tuple(
+                    plans[key].window_id
+                    for key in keys
+                    if key not in stopped and plans[key].window_id not in bindings
+                )
+            )
             for key in keys:
                 check_deadline()
-                yield plans[key], next(seals) if key in seal_keys else None
+                plan = plans[key]
+                evidence = retired.get(plan.window_id)
+                yield (
+                    plan,
+                    next(seals) if key in seal_keys else None,
+                    bindings.get(plan.window_id),
+                    evidence[1] if evidence else None,
+                )
 
-    for build, seal in reviewed_builds():
+    for build, seal, binding, retired_day in reviewed_builds():
         if build.request.id in stopped:
             if checked_abandoned_build_in_transaction(db, build) is None:
                 raise DomainError("CONFLICT", "Abandoned build inventory differs", 409)
             abandoned += 1
             continue
-        saved = UsageWindowRepository(db).retained(build.window_id)
+        if binding is not None and seal is not None and binding.matches(build, seal):
+            sealed += 1
+            continue
+        saved = retired_day or UsageWindowRepository(db).retained(build.window_id)
         if saved is not None and build.target_revision == build.start_revision:
             window = saved.window if isinstance(saved, StoredUsageWindow) else saved
             if (

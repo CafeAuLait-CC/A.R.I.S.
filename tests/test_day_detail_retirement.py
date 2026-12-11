@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from datetime import timedelta
 from uuid import uuid4
 
@@ -8,6 +9,7 @@ from sqlalchemy.exc import DBAPIError
 from aris.apps.composition.weekly_retention_workflow import WeeklyRetentionWorkflow
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
+from aris.modules.lyra.build_inventory_repo import BuildInventoryRepository
 from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext, SealCompletedBuild
 from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
@@ -143,8 +145,22 @@ def test_day_detail_exit_keeps_summary_source_keys_and_idempotent_proof_reads(ve
             saved.fingerprint,
             include_session_context=False,
         )
-    with schedules.sessions.begin() as db:
-        result = service.retire_in_transaction(db, context, target)
+    ids = (target.snapshot_id,)
+    with ExitStack() as stack:
+        if schedules.sessions.kw["bind"].dialect.name == "postgresql":
+            reader = stack.enter_context(schedules.sessions())
+            reader.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            assert ids[0] in BuildInventoryRepository(reader).live_sealed_bindings(ids)
+            assert not DayDetailRepository(reader).completed_batch(ids)
+        with schedules.sessions.begin() as db:
+            result = service.retire_in_transaction(db, context, target)
+        if schedules.sessions.kw["bind"].dialect.name == "postgresql":
+            assert ids[0] in BuildInventoryRepository(reader).live_sealed_bindings(ids)
+            assert not DayDetailRepository(reader).completed_batch(ids)
+    with schedules.sessions() as fresh:
+        assert not BuildInventoryRepository(fresh).live_sealed_bindings(ids)
+        receipt, header = DayDetailRepository(fresh).completed_batch(ids)[ids[0]]
+        assert receipt == result.receipt and header.snapshot_fingerprint == saved.fingerprint
     assert (
         not result.duplicate
         and result.receipt.original_canonical_bytes > result.receipt.replacement_canonical_bytes
