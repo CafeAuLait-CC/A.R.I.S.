@@ -134,6 +134,31 @@ def apply(windows, saved, config, query, cells):
     return result
 
 
+def test_directly_captured_handoff_has_no_working_build_to_retire(windows):
+    from aris.modules.lyra.build_seal_schemas import BuildProofMaintenanceContext
+    from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
+    from aris.modules.lyra.handoff_proof_maintenance import HandoffProofMaintenance
+
+    saved, config, _, _ = setup_handoff(windows)
+    end = saved.window.query.end_at
+    cutoff = (end + timedelta(days=7 - end.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    maintenance = CompletedBuildMaintenance(
+        windows.service.sessions, clock=lambda: cutoff + timedelta(days=1)
+    )
+    assert (
+        HandoffProofMaintenance(maintenance).step(
+            BuildProofMaintenanceContext(request_id="fixture-manual-handoff"),
+            config,
+            before=cutoff,
+            timezone="UTC",
+        )
+        is None
+    )
+    assert windows.service.exact(saved.request.id) == saved
+
+
 def test_saved_predecessor_carries_exact_old_time_and_keeps_new_suffix(windows):
     saved, config, query, cells = setup_handoff(windows)
     combined = apply(windows, saved, config, query, cells)

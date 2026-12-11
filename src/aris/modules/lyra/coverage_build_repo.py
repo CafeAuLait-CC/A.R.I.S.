@@ -34,6 +34,16 @@ class CoverageBuildRepository:
     def lock(self, id: UUID) -> None:
         UsageTraceRepository(self.session).lock("coverage_build", str(id))
 
+    def manifest_plan(self, manifest_id: UUID) -> UUID | None:
+        row = CoverageBuildStepRow
+        plan_id = self.session.scalar(
+            select(row.plan_id).where(row.manifest_id == str(manifest_id))
+        )
+        try:
+            return UUID(plan_id) if plan_id is not None else None
+        except (ValueError, TypeError):
+            raise inconsistent_build() from None
+
     def get(self, id: UUID) -> StoredCoverageBuild | None:
         row = (
             self.session.execute(

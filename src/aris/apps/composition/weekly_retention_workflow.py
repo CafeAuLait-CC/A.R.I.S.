@@ -33,6 +33,7 @@ from aris.modules.lyra.day_detail_service import DayDetailMaintenance
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
 from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMaintenance
 from aris.modules.lyra.entry_retirement_service import LedgerEntryArtifactMaintenance
+from aris.modules.lyra.handoff_proof_maintenance import HandoffProofMaintenance
 from aris.modules.lyra.operation_retirement_service import LedgerOperationArtifactMaintenance
 from aris.modules.lyra.pipeline_retirement_service import PipelineBatchRowMaintenance
 from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
@@ -446,6 +447,22 @@ class WeeklyRetentionWorkflow:
             else:
                 continuation["correction_proof_index"] = correction_index + 1
             return RetentionStep(state="ready", stage="proofs", detail=continuation)
+        handoff = HandoffProofMaintenance(self.builds).step(
+            BuildProofMaintenanceContext(request_id="weekly-handoff-" + str(request.id)),
+            definition.configuration,
+            before=period.end_at,
+            timezone=definition.calendar.timezone,
+        )
+        if handoff is not None:
+            return RetentionStep(
+                state="ready",
+                stage="proofs",
+                detail={
+                    **continuation,
+                    "action": handoff.action,
+                    "retired_steps": handoff.retired_steps,
+                },
+            )
         pending = self.receipts.prepare(request.source, UUID(int=0))
         if pending is not None:
             operation = uuid5(

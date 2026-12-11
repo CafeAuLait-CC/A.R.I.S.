@@ -101,6 +101,35 @@ class UsageWindowRepository:
         )
         return {UUID(id): (fingerprint, live) for id, fingerprint, live in rows}
 
+    def build_references(
+        self, node_id: str, id: UUID, expected_fingerprint: str
+    ) -> tuple[UUID | None, UUID | None]:
+        """Read fixed build hints without fetching a window's interval body."""
+        row = UsageWindowSnapshotRow
+        if self.session.get_bind().dialect.name == "postgresql":
+            body = cast(row.canonical_snapshot, JSONB)
+            build_id = func.jsonb_extract_path_text(body, "consolidation", "build_plan_id")
+            manifest_id = func.jsonb_extract_path_text(body, "request", "manifests", "0", "id")
+        else:
+            build_id = func.json_extract(row.canonical_snapshot, "$.consolidation.build_plan_id")
+            manifest_id = func.json_extract(row.canonical_snapshot, "$.request.manifests[0].id")
+        found = self.session.execute(
+            select(row.fingerprint, self.available_detail(), build_id, manifest_id).where(
+                row.id == str(id), row.node_id == node_id, row.owner_id.is_(None)
+            )
+        ).one_or_none()
+        if found is None or found[0] != expected_fingerprint or not found[1]:
+            raise DomainError("CONFLICT", "Preserved window binding is unavailable", 409)
+        try:
+            return (
+                UUID(found[2]) if found[2] is not None else None,
+                UUID(found[3]) if found[3] is not None else None,
+            )
+        except (ValueError, TypeError):
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Preserved build binding differs", 503
+            ) from None
+
     def quota_selections(self, query: QuotaEvidenceListQuery) -> tuple[QuotaEvidenceWindow, ...]:
         """Own-target metadata, including node snapshots projectable to that owner."""
         row = UsageWindowSnapshotRow
