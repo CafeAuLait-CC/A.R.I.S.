@@ -2,7 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const embedded = Boolean($('usage-module'));
-  let portalActor = null, navigate = null, expired = null;
+  let portalActor = null, correctionNodes = [], navigate = null, expired = null;
   let csrf = '', token = '', session = null, current = null, selection = null;
   let busy = false, epoch = 0, drillParent = null, activeTab = null, staging = false;
   let pendingMessage = null, preparedForm = null;
@@ -166,23 +166,34 @@
   function destination(hash) {
     if(!session)return {target:'records',view:'records',ready:true};
     const [name,query]=hash.split('?',2);
-    const requestedNode=new URLSearchParams(query).get('node');
+    const params=new URLSearchParams(query),requestedNode=params.get('node');
     const allowed=embedded && portalActor?.role!=='admin'?[]:session.activity_preview_nodes;
     const target=tabs.includes(name) && (name==='activity'?allowed.length:!$('tab-'+name).hidden)?name:'records';
     const archiveNode=target==='activity' && allowed.includes(requestedNode)?requestedNode:null;
+    let review=null;
+    if(target==='weekly' && correctionNodes.includes(requestedNode) && session.daily_weekly_reports_available
+      && session.nodes.some(node=>node.node_id===requestedNode && node.node)){
+      const week=params.get('week') || '',id=params.get('report') || '';
+      const monday=new Date(week+'T00:00:00Z');
+      if(/^\d{4}-\d\d-\d\d$/.test(week) && monday.getUTCDay()===1 && monday.toISOString().slice(0,10)===week
+        && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)){
+        monday.setUTCDate(monday.getUTCDate()+6);
+        review={node:requestedNode,week,end:monday.toISOString().slice(0,10),id};
+      }
+    }
     const cached=views.get(target);
     return {
-      target,archiveNode,allowed,
+      target,archiveNode,allowed,review,
       view:target==='activity'?'activity':'records',
-      ready:Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node),
+      ready:!review && Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node),
     };
   }
   async function prepare(hash, stillCurrent=()=>true) {
     while(busy || staging)await new Promise(resolve=>waiting.push(resolve));
     if(!session || !stillCurrent())return 'records';
-    const {target,archiveNode,allowed}=destination(hash);
+    const {target,archiveNode,allowed,review}=destination(hash);
     const cached=views.get(target);
-    if(activeTab===target && (!archiveNode || archiveNode===filter('node')))return target;
+    if(!review && activeTab===target && (!archiveNode || archiveNode===filter('node')))return target;
     if(activeTab)views.get(activeTab).form=preparedForm || form();
     saved.active=target==='saved';weekly.active=target==='weekly';group.active=target==='group';activity.active=target==='activity';
     activeTab=target;
@@ -195,11 +206,12 @@
     if(target==='activity' && !allowed.includes(values.node))values.node=allowed[0];
     const changeNode=archiveNode && archiveNode!==values.node;
     if(changeNode)values.node=archiveNode;
+    if(review)Object.assign(values,{node:review.node,mode:'node',range:'custom',start:review.week,end:review.end});
     const enabled=target==='group'?session.nodes:session.nodes.filter(node=>node.node_id===values.node);
     const possible=enabled.some(node=>node[values.mode]);
     if(!possible)values.mode=enabled.some(node=>node.mine)?'mine':'node';
-    preparedForm={...base,values};
-    if(cached && !changeNode)return target;
+    preparedForm=review?{...base,values,owner:''}:{...base,values};
+    if(cached && !changeNode && !review)return target;
     const operation=epoch;
     staging=true;
     pendingMessage=null;
@@ -210,7 +222,7 @@
         await activity.load();
       }
       else if(group.active){group.refreshNodes();await group.load();}
-      else if(weekly.active)await weekly.load();
+      else if(weekly.active)await weekly.load(false,review);
       else if(saved.active)await saved.load();
       else await load();
     } finally {
@@ -262,7 +274,7 @@
     modes();dates();
   }
   function clearConnection() {
-    epoch++;token='';csrf='';session=null;portalActor=null;current=null;selection=null;activeTab=null;staging=false;pendingMessage=null;preparedForm=null;views.clear();
+    epoch++;token='';csrf='';session=null;portalActor=null;correctionNodes=[];current=null;selection=null;activeTab=null;staging=false;pendingMessage=null;preparedForm=null;views.clear();
     clearDrill();$('export-dialog').close();
     saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();
     $('trend').replaceChildren();$('owner-summary').replaceChildren();$('records').replaceChildren();
@@ -341,6 +353,7 @@
     window.arisUsage={
       configure(identity,go,onExpired){
         navigate=go;expired=onExpired;csrf=identity.csrf_token;
+        correctionNodes=identity.report_correction_nodes || [];
         configure(identity.usage_access,identity.actor);
         if(!session)message(identity.usage_unavailable?'暂时无法读取用量权限。请稍后重试。':'当前账号没有用量读取权限。',true);
       },

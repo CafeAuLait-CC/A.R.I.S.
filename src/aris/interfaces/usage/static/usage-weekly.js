@@ -79,10 +79,14 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-note').textContent=report.total_usage_microseconds===null?'完整用量未知。':'';
     if(rows.some(row=>row.shared_owner_ids?.length))el('weekly-note').textContent+=' 共享时段分别计入每位已核实成员的用量。';
   }
-  async function openItem(item,input,ticket){
+  async function openItem(item,input,ticket,review=null){
     clearRetention();
     const source=item.source || 'recorded',query={node_id:input.node_id,mode:input.mode,id:item.id,source,...(item.version?{version:item.version}:{})};
     const report=await (await request('weekly/read',{...query,...(source==='daily_rollups'?{include_labels:true}:{})})).json();if(ticket!==version)return;
+    if(review && (report.view?.original?.id!==review.id || report.view.scope!=='node' ||
+      report.view.node_id!==review.node || report.view.week!==review.week)){
+      throw new Error('未找到与这项整理任务对应的节点周报。');
+    }
     if(source==='daily_rollups' && report.view.version)query.version=report.view.version;
     chosen=query;source==='daily_rollups'?renderDaily(report):render(report);
     if(source==='daily_rollups') {
@@ -168,7 +172,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   }
 
   async function open(item,input){if(isBusy())return;const ticket=version;lock(true);message('正在读取周报…');try{await openItem(item,input,ticket);if(ticket===version)message('');}catch(error){if(ticket===version){el('weekly-detail').hidden=true;chosen=null;message(error.message,true);}}finally{if(ticket===version)lock(false);}}
-  async function load(more=false){
+  async function load(more=false,review=null){
     if(isBusy())return;lock(true);message('正在读取已保存的周报…');if(!more)reset();const ticket=version;
     const {owner_id,...base}=selection();const input=more && selectedQuery ? selectedQuery:{...base,limit:16};
     const planResponse=!more && plansAvailable() ? request('weekly/plans',{node_id:input.node_id,mode:input.mode}).then(response=>response.json()).catch(()=>null):null;
@@ -180,7 +184,9 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
       const ordered=[...directory.values()].sort((a,b)=>b.week.localeCompare(a.week) || a.source.localeCompare(b.source) || b.id.localeCompare(a.id));
       el('weekly-list').replaceChildren(...ordered.map(item=>{const li=node('li',''),button=node('button','');button.type='button';button.dataset.report=item.id;button.dataset.source=item.source;button.setAttribute('aria-current',String(chosen?.id===item.id && chosen?.source===item.source));button.append(node('strong',item.week+' 当周'),node('span',item.coverage?coverage[item.coverage]:'已记录用量','coverage-badge '+(item.coverage || '')),node('small',hours(item.recorded_microseconds)+' GPU 小时 · '+item.timezone));button.addEventListener('click',()=>open(item,input));li.append(button);return li;}));
       el('weekly-empty').hidden=ordered.length!==0;el('weekly-more').hidden=!Object.values(cursor).some(Boolean);
-      if(!more && ordered.length)await openItem(ordered[0],input,ticket);
+      if(review){
+        await openItem({id:review.id,source:'daily_rollups'},input,ticket,review);
+      }else if(!more && ordered.length)await openItem(ordered[0],input,ticket);
       if(planResponse){const plans=await planResponse;if(ticket===version)renderPlans(plans);}if(ticket===version)message('');
     }catch(error){if(ticket===version)message(error.message,true);}finally{if(ticket===version)lock(false);}
   }

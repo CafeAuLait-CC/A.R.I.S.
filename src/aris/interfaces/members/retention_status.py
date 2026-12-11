@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from pydantic import AwareDatetime, Field
 from sqlalchemy.orm import Session, sessionmaker
@@ -23,6 +23,7 @@ from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
 class RetentionJobView(AccessContract):
     work_id: UUID
+    report_id: UUID
     attempts: int = Field(ge=0)
     week: date
     state: WorkState
@@ -95,6 +96,7 @@ class RetentionStatusReader:
                     "jobs": tuple(
                         RetentionJobView(
                             work_id=row.request.id,
+                            report_id=uuid5(row.request.plan_id, row.request.week.isoformat()),
                             attempts=row.attempts,
                             week=row.request.week,
                             state=row.state,

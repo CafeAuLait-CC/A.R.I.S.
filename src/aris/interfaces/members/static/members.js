@@ -293,6 +293,9 @@
         const heading=isUsage?$('usage-title'):$(route.module+'-panel').querySelector('h1');
         window.scrollTo(0,0);if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
       }
+      if(isUsage && tab==='weekly' && destination.review){
+        window.arisReportCorrections.reveal(destination.review.node,destination.review.id);
+      }
       controls();
     } catch(error){
       if(version!==routeVersion)return;
@@ -1780,6 +1783,11 @@
       WAITING_SUCCESSOR_CONTEXT:'保留跨周采样，等待后续一周核对完成。',
       WAITING_EARLIER_WEEK:'更早一周尚未整理，当前原始采样继续保留。',
       WAITING_SOURCE_PROGRESS:'仍有正在使用这些采样的任务，原始数据继续保留。',
+      WAITING_DAY_LEDGER_REVIEW:'有新的记账结果，请核对本周受影响的日报。',
+      WAITING_SHARED_SOURCE_SEAL:'有共享 GPU 时段需要核对并保存原始采样依据。',
+      WAITING_SHARED_WEEK_REVIEW:'有共享 GPU 时段需要核对，请查看本周的报告修订。',
+      WAITING_REPORT_CORRECTIONS:'本周的修订正在准备中。',
+      RETRYABLE_DATABASE_ERROR:'上次整理时数据库操作未能完成，可重试整理。',
       WAITING_DETAIL_RETENTION_PERIOD:'保留当前周及前一个完整自然周的逐时段明细，到期后仅保留日、周汇总。',
       WEEK_EVIDENCE_REVIEW_REQUIRED:'发现需要复核的原始采样，暂不继续清理。',
       RETENTION_INVENTORY_INCOMPLETE:'尚未完整核对关联数据，暂不继续清理。',
@@ -1813,6 +1821,15 @@
           row.append(el('p','到期逐时段明细已整理 '+job.detail_days_retired+' / 7 天，日、周汇总保留。','muted small'));
         }
         if(job.reason)row.append(el('p',reasons[job.reason] || '本次整理尚未完成，原始数据继续保留。','muted small'));
+        if(job.report_id && state.session.report_correction_nodes?.includes(hardware.node_id)
+          && state.session.usage_access?.daily_weekly_reports_available
+          && state.session.usage_access.nodes.some(node=>node.node_id===hardware.node_id && node.node)
+          && (job.state==='failed' || ['WAITING_DAY_LEDGER_REVIEW','WAITING_SHARED_SOURCE_SEAL','WAITING_SHARED_WEEK_REVIEW'].includes(job.reason))){
+          const link=el('a','查看本周报告修订');
+          const params=new URLSearchParams({node:hardware.node_id,week:job.week,report:job.report_id});
+          link.href=usageUrl('weekly?'+params).href;
+          row.append(link);
+        }
         if(job.state==='waiting' && job.next_due_at)row.append(el('p','下次检查 '+stamp(job.next_due_at),'muted small'));
         if(job.can_retry===true && typeof job.work_id==='string' && Number.isSafeInteger(job.attempts) && job.attempts>0){
           const retry=el('button','重试整理','secondary');retry.type='button';

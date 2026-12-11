@@ -179,5 +179,11 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     select.addEventListener('change',()=>{if(active(token)){resetSources();context.selectedDay=select.value;controls();restoreDay.hidden=!context.data?.current?.selected_days.includes(select.value);}});
     panel.addEventListener('toggle',()=>{if(active(token) && panel.open && !context.data)load(token);});
   }
-  return {attach,clear,controls};
+  function reveal(node,id){
+    if(!context || context.view.node_id!==node || context.view.original.id!==id)return false;
+    context.panel.open=true;
+    context.panel.querySelector('summary')?.focus();
+    return true;
+  }
+  return {attach,clear,controls,reveal};
 };

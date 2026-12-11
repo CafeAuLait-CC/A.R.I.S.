@@ -8,6 +8,8 @@ class Element {
   append(...items){this.children.push(...items);}
   replaceChildren(...items){this.children=items;if(this.tag==='select')this.value=items[0]?.value || '';}
   setAttribute(){}
+  focus(){this.focused=true;}
+  querySelector(tag){return this.children.find(child=>child.tag===tag);}
   addEventListener(name,fn){this.listeners[name]=fn;}
   querySelectorAll(){return this.children.flatMap(child=>[...(['button','select'].includes(child.tag)?[child]:[]),...child.querySelectorAll()]);}
 }
@@ -35,7 +37,14 @@ for(const layout of layouts){
   const workspace=window.ARISReportCorrections({request,begin:(...args)=>intents.push(args),session:()=>session,held:()=>held});
   workspace.attach({container:panel,view,reload:async()=>{reloaded++;},openVersion(){}});
   assert.equal(calls.length,0,'a closed auxiliary panel does not query');
-  const details=panel.children[0];details.open=true;details.listeners.toggle();await settle();
+  const details=panel.children[0];
+  assert.equal(workspace.reveal('node-b','original'),false);
+  assert.equal(workspace.reveal('node-a','different'),false);
+  assert(!details.open);
+  assert.equal(workspace.reveal('node-a','original'),true);
+  assert(details.open && details.querySelector('summary').focused);
+  assert.equal(intents.length,0);
+  details.listeners.toggle();await settle();
   assert.equal(calls.length,1);assert.equal(timers.size,1,'only active work schedules another status read');
   const shared=details.querySelectorAll().find(item=>item.textContent==='采用共享 GPU 用量');
   assert.equal(shared.hidden,true);

@@ -1,5 +1,5 @@
 from datetime import timedelta
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import pytest
 from fastapi.testclient import TestClient
@@ -492,6 +492,7 @@ def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_healt
         status = response.json()["retention"]
         assert status["automatic_configured"] is True and status["state"] == "available"
         assert status["jobs"][0]["reason"] == "WAITING_SUCCESSOR_CONTEXT"
+        assert status["jobs"][0]["report_id"] == str(uuid5(plan, request.week.isoformat()))
         assert status["jobs"][0]["proof_days_completed"] == 7
         assert status["storage"] == {"retained_payloads": "1", "retired_payloads": "0"}
         assert not any(value in response.text for value in (str(plan), "aaaaaa", "bbbbbb"))
