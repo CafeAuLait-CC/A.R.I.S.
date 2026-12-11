@@ -239,6 +239,51 @@ class SharedWeekCandidateService:
             raise DomainError("CONFLICT", "The selected weekly report changed", 409)
         return selection
 
+    def availability_in_transaction(
+        self,
+        db: Session,
+        actor: ActorContext,
+        plan_id: UUID,
+        original: ReportVersionReference,
+        selected: ReportVersionReference,
+    ) -> tuple[bool, str | None]:
+        """Read the next available action without opening day detail or recalculating usage."""
+        selection = self._current_selection(db, actor, plan_id, original, selected)
+        key, refs = _current_inputs(db, selection)
+        repo = SharedWeekCandidateRepository(db)
+        candidate = repo.by_source(key) if refs else None
+        current = selection.shared_days
+        needs_review = False
+        publishable = None
+        if candidate is not None:
+            if any(
+                d.selected.day not in current
+                or current[d.selected.day].revision_fingerprint != d.fingerprint
+                for d in candidate.revisions
+            ):
+                publishable = candidate.projection_fingerprint
+        elif refs:
+            selected_seals: set[str] = set()
+            for fingerprint in sorted({d.candidate_fingerprint for d in current.values()}):
+                previous = repo.exact(original.id, fingerprint)
+                if previous is None or previous.original != original:
+                    raise DomainError("CONFLICT", "Published shared candidate is missing", 409)
+                for revision in previous.revisions:
+                    day = current.get(revision.selected.day)
+                    if day is not None and day.candidate_fingerprint == fingerprint:
+                        if (
+                            day.source != revision.selected
+                            or day.revision_fingerprint != revision.fingerprint
+                        ):
+                            raise DomainError(
+                                "CONFLICT", "Published shared day differs from its review", 409
+                            )
+                        selected_seals.update(revision.evidence_fingerprints)
+            needs_review = selected_seals != {r.expected_evidence_fingerprint for r in refs}
+        _recheck_current(db, selection, key, self.sources.now())
+        self.sources.require(db, actor, selection.report.query.node_id)
+        return needs_review, publishable
+
     def available_fingerprint_in_transaction(
         self,
         db: Session,
@@ -247,20 +292,21 @@ class SharedWeekCandidateService:
         original: ReportVersionReference,
         expected_selected: ReportVersionReference,
     ) -> str | None:
-        """Find a reviewed change for the exact current sources without rebuilding the week."""
-        selection = self._current_selection(db, actor, plan_id, original, expected_selected)
-        key, _ = _current_inputs(db, selection)
-        candidate = SharedWeekCandidateRepository(db).by_source(key)
-        _recheck_current(db, selection, key, self.sources.now())
-        self.sources.require(db, actor, selection.report.query.node_id)
-        current = selection.shared_days
-        if candidate is not None and any(
-            d.selected.day not in current
-            or current[d.selected.day].revision_fingerprint != d.fingerprint
-            for d in candidate.revisions
-        ):
-            return candidate.projection_fingerprint
-        return None
+        _, fingerprint = self.availability_in_transaction(
+            db, actor, plan_id, original, expected_selected
+        )
+        return fingerprint
+
+    def review_available_in_transaction(
+        self,
+        db: Session,
+        actor: ActorContext,
+        plan_id: UUID,
+        original: ReportVersionReference,
+        selected: ReportVersionReference,
+    ) -> bool:
+        needs_review, _ = self.availability_in_transaction(db, actor, plan_id, original, selected)
+        return needs_review
 
     def _current(
         self,
@@ -299,53 +345,63 @@ class SharedWeekCandidateService:
                 else:
                     db.execute(text("BEGIN IMMEDIATE"))
                 with owned_transaction_budget(db, 1000, 3000, 30000):
-                    plan, period = self.sources.original(db, actor, plan_id, original)
-                    ReportPublicationRepository(db).lock(period.id)
-                    now = self.sources.now()
-                    selection = checked_report_selection(
-                        period, self.sources.current(db, period), now=now
+                    result = self.review_in_transaction(
+                        db, actor, plan_id, original, selected, expected_projection_fingerprint
                     )
-                    if (selected.id, selected.fingerprint) != (selection.id, selection.fingerprint):
-                        raise DomainError("CONFLICT", "The selected weekly report changed", 409)
-                    key, refs = _current_inputs(db, selection)
-                    repo = SharedWeekCandidateRepository(db)
-                    candidate = repo.by_source(key)
-                    if candidate is None:
-                        result, revisions = self.reader.review_material_in_transaction(
-                            db, actor, plan_id, original, selected
-                        )
-                        candidate = ReviewedSharedWeek(
-                            original=original,
-                            selected=selected,
-                            revisions=revisions,
-                            reviewed_by=actor.actor_id,
-                            reviewed_at=self.sources.now(),
-                            projection_fingerprint=result.fingerprint,
-                        )
-                        if (
-                            candidate.source_key != key
-                            or result.fingerprint != expected_projection_fingerprint
-                        ):
-                            raise DomainError(
-                                "CONFLICT", "The reviewed sources or displayed results changed", 409
-                            )
-                        repo.add(candidate, actor.request_id)
-                    else:
-                        if candidate.projection_fingerprint != expected_projection_fingerprint:
-                            raise DomainError(
-                                "CONFLICT",
-                                "Displayed week differs from its reviewed candidate",
-                                409,
-                            )
-                        result, _ = _replay(db, selection, candidate, refs, now)
-                    _recheck_current(db, selection, key, self.sources.now())
-                    self.sources.require(db, actor, plan.calendar.scope.id)
                     commit_owned_transaction(db)
                     return result
         except DBAPIError as error:
             raise DomainError(
                 database_failure(error), "Cannot save the weekly candidate", 503
             ) from None
+
+    def review_in_transaction(
+        self,
+        db: Session,
+        actor: ActorContext,
+        plan_id: UUID,
+        original: ReportVersionReference,
+        selected: ReportVersionReference,
+        expected_projection_fingerprint: str,
+    ) -> SharedWeekProjection:
+        """Caller owns the write transaction, its timeout and commit."""
+        plan, period = self.sources.original(db, actor, plan_id, original)
+        ReportPublicationRepository(db).lock(period.id)
+        now = self.sources.now()
+        selection = checked_report_selection(period, self.sources.current(db, period), now=now)
+        if (selected.id, selected.fingerprint) != (selection.id, selection.fingerprint):
+            raise DomainError("CONFLICT", "The selected weekly report changed", 409)
+        key, refs = _current_inputs(db, selection)
+        repo = SharedWeekCandidateRepository(db)
+        candidate = repo.by_source(key)
+        if candidate is None:
+            result, revisions = self.reader.review_material_in_transaction(
+                db, actor, plan_id, original, selected
+            )
+            candidate = ReviewedSharedWeek(
+                original=original,
+                selected=selected,
+                revisions=revisions,
+                reviewed_by=actor.actor_id,
+                reviewed_at=self.sources.now(),
+                projection_fingerprint=result.fingerprint,
+            )
+            if candidate.source_key != key or result.fingerprint != expected_projection_fingerprint:
+                raise DomainError(
+                    "CONFLICT", "The reviewed sources or displayed results changed", 409
+                )
+            repo.add(candidate, actor.request_id)
+        else:
+            if candidate.projection_fingerprint != expected_projection_fingerprint:
+                raise DomainError(
+                    "CONFLICT",
+                    "Displayed week differs from its reviewed candidate",
+                    409,
+                )
+            result, _ = _replay(db, selection, candidate, refs, now)
+        _recheck_current(db, selection, key, self.sources.now())
+        self.sources.require(db, actor, plan.calendar.scope.id)
+        return result
 
     def read_in_transaction(
         self,

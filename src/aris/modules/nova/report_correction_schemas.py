@@ -23,6 +23,13 @@ class ReportVersionReference(AccessContract):
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class ReviewSharedWeek(AccessContract):
+    plan_id: UUID
+    original: ReportVersionReference
+    selected: ReportVersionReference
+    expected_projection_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class PrepareReportCorrection(AccessContract):
     plan_id: UUID
     original: ReportVersionReference

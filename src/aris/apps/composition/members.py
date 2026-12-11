@@ -100,6 +100,7 @@ from aris.modules.nova.report_correction_commands import (
     CancelReportCorrectionCommand,
     PrepareReportCorrectionCommand,
     PublishReportCorrectionCommand,
+    ReviewSharedWeekCommand,
 )
 from aris.modules.nova.report_correction_sources import ReportCorrectionSources
 from aris.modules.nova.report_correction_work import ReportCorrectionWorkService
@@ -631,6 +632,7 @@ def build_member_components(
             (
                 PrepareReportCorrectionCommand(correction_work),
                 PublishReportCorrectionCommand(correction_publication),
+                ReviewSharedWeekCommand(correction_work),
                 CancelReportCorrectionCommand(correction_work),
             )
         )

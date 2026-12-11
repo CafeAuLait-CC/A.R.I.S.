@@ -471,6 +471,10 @@ def test_confirmed_shared_publication_is_scoped_versioned_and_reversible(
     with s.manager.sessions() as db:
         current = ReportPublicationRepository(db).current(s.period.id)
         assert current.revision == 1 and current.report == s.period.report
+        assert candidate.availability_in_transaction(
+            db, s.actor, s.plan.id, s.reference, current.reference
+        ) == (False, None)
+
         assert current.shared_days[0].candidate_fingerprint == prepared.fingerprint
         version = ReportVersionRead(source="published", reference=current.reference)
         assert reviewed_shared_detail_ids_in_transaction(db, s.plan, s.period, now=s.now) == {
@@ -535,6 +539,9 @@ def test_confirmed_shared_publication_is_scoped_versioned_and_reversible(
     with s.manager.sessions.begin() as db:
         SharedDaySealRepository(db).add(s.second, s.actor, s.now)
         assert not reviewed_shared_detail_ids_in_transaction(db, s.plan, s.period, now=s.now)
+        assert candidate.availability_in_transaction(
+            db, s.actor, s.plan.id, s.reference, current.reference
+        ) == (True, None)
     restore = ReportCorrectionChoice(
         plan_id=s.plan.id,
         original=s.reference,
