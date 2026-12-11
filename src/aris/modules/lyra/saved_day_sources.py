@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, Field, model_validator
 from sqlalchemy.orm import Session, sessionmaker
 
+from aris.core.access.history_service import NodeUserHistoryService
 from aris.core.access.schemas import AccessRequest, AccessScope
 from aris.core.access.service import AccessService
 from aris.core.commands.schemas import ActorContext
@@ -15,12 +16,19 @@ from aris.modules.lyra.captured_ledger_schemas import CapturedLedgerCheck, Captu
 from aris.modules.lyra.captured_ledger_service import check_captured_ledger
 from aris.modules.lyra.day_provenance import DaySnapshotProvenance, capture_day_provenance
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+from aris.modules.lyra.residency_attribution import ResidencyAttributionService
 from aris.modules.lyra.retention_service import daily_archive_freeze
+from aris.modules.lyra.shared_day_evidence import (
+    SharedDayEvidence,
+    SharedDayEvidenceRequest,
+    collect_shared_day_evidence,
+)
 from aris.modules.lyra.usage_intervals import IntervalContract
 from aris.modules.lyra.window_provenance import WindowSnapshotProvenance
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
 from aris.modules.vega.usage_archive_schemas import UsageArchiveFreeze
+from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
 
 class SavedDaySourceQuery(IntervalContract):
@@ -63,6 +71,38 @@ class SavedDaySourcesService:
     ) -> None:
         self.sessions, self.access = sessions, AccessService(sessions)
         self.clock = clock or (lambda: datetime.now(UTC))
+
+    def shared_evidence_in_transaction(
+        self, db: Session, actor: ActorContext, request: SharedDayEvidenceRequest
+    ) -> SharedDayEvidence:
+        request = SharedDayEvidenceRequest.model_validate(request.model_dump())
+        scope = AccessScope(type="node", id=request.node_id)
+        requirements = [
+            AccessRequest(user_id=actor.actor_id, permission=permission, scope=scope)
+            for permission in ("usage.read_all", "usage.correct_reports")
+        ]
+        for requirement in requirements:
+            self.access.require_in_transaction(db, requirement)
+        saved = UsageWindowRepository(db).retained(request.snapshot_id)
+        if saved is None:
+            raise DomainError("NOT_FOUND", "Saved reporting day was not found", 404)
+        if not isinstance(saved, StoredUsageWindow):
+            raise DomainError(
+                "USAGE_DETAIL_EXPIRED", "The original shared intervals have expired", 410
+            )
+        if saved.created_at > self.clock():
+            raise DomainError("CONFLICT", "The review clock precedes the original capture", 409)
+        identities = NodeUserHistoryService(self.sessions, clock=self.clock)
+        result = collect_shared_day_evidence(
+            db,
+            request,
+            saved,
+            VegaUsageArchive(self.sessions, clock=self.clock),
+            ResidencyAttributionService(self.sessions, identities),
+        )
+        for requirement in requirements:
+            self.access.require_in_transaction(db, requirement)
+        return result
 
     def read_in_transaction(
         self,
