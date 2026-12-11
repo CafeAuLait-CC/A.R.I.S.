@@ -158,15 +158,33 @@ def closed_day(request, monkeypatch):
             assert previous.through_revision == state.position.source.revision
             from aris.modules.lyra.coverage_build_schemas import AdmitCoverageWindow
 
-            direct = ConsolidatedDayService(graph.service.windows).capture(
-                CONTEXT,
-                AdmitCoverageWindow(
-                    id=day.plan_id,
-                    query=day.query,
-                    expected_configuration_fingerprint=definition.configuration.fingerprint,
-                ),
+            target = AdmitCoverageWindow(
+                id=day.plan_id,
+                query=day.query,
+                expected_configuration_fingerprint=definition.configuration.fingerprint,
             )
-            assert direct.receipt is not None, direct
+            fixed = getattr(request, "param", None) == "fixed"
+            if fixed:
+                from aris.modules.lyra.coverage_build_schemas import AdvanceCoverageBuildBatch
+                from aris.modules.lyra.coverage_build_service import CoverageBuildService
+
+                build = CoverageBuildService(coverage, graph.service.windows, clock=schedules.clock)
+                plan = build.admit_current(CONTEXT, target)
+                for revision in range(plan.start_revision, plan.target_revision, 8):
+                    build.advance_batch(
+                        CONTEXT,
+                        AdvanceCoverageBuildBatch(
+                            id=plan.request.id,
+                            expected_plan_fingerprint=plan.fingerprint,
+                            expected_revision=revision,
+                            max_steps=8,
+                        ),
+                    )
+                saved = build.finish(CONTEXT, plan.request.id)
+                assert saved.snapshot.consolidation is None
+            else:
+                direct = ConsolidatedDayService(graph.service.windows).capture(CONTEXT, target)
+                assert direct.receipt is not None, direct
             from aris.apps.composition.daily_coverage import daily_coverage_step
 
             for _ in range(8):
@@ -184,7 +202,7 @@ def closed_day(request, monkeypatch):
                 with schedules.sessions() as db:
                     original = UsageWindowRepository(db).get(day.snapshot_id)
                 if original is not None:
-                    assert original.consolidation is not None, saved
+                    assert (original.consolidation is None) == fixed, saved
                     break
             else:
                 pytest.fail("Original consolidated day did not save: " + str(saved))
@@ -193,6 +211,7 @@ def closed_day(request, monkeypatch):
                 state=state,
                 day=day,
                 consolidated=ConsolidatedDayService(graph.service.windows),
+                fixed=fixed,
             )
         return old_tick(config, schedules, **kwargs)
 
@@ -306,11 +325,32 @@ def test_same_week_closed_completion_rediscovers_a_previously_finished_scan(
     assert len(scans) == before and result["discovered_coverage_days"] == 0
 
 
+@pytest.mark.parametrize("closed_day", ["consolidated", "fixed"], indirect=True)
 def test_real_closed_day_full32_atomic_expiry_saved_reads_and_new_source(
-    closed_day, record_property, monkeypatch
+    closed_day, record_property, monkeypatch, database_url
 ):
     owner, schedules, definition, data, week = closed_day
     streams, state = data["streams"], data["state"]
+    if data["fixed"]:
+        from aris.modules.lyra.build_seal_repo import BuildSealRepository
+        from aris.modules.lyra.day_detail_repo import DayDetailRepository
+
+        with schedules.sessions() as db:
+            header = DayDetailRepository(db).provenance(data["day"].snapshot_id)
+            assert owner.reader._saved_source(db, header, state, data["day"].plan_id)
+            with monkeypatch.context() as patch:
+                patch.setattr(BuildSealRepository, "for_snapshot", lambda *args: None)
+                assert not owner.reader._saved_source(db, header, state, data["day"].plan_id)
+            for changes in (
+                {"identity_revision": header.identity_revision + 1},
+                {"read_at": state.position.updated_at - timedelta(seconds=1)},
+                {"ledger": header.ledger.model_copy(update={"revision": 0})},
+                {"source": header.source.model_copy(update={"highest_committed_seq": 0})},
+            ):
+                assert not owner.reader._saved_source(
+                    db, header.model_copy(update=changes), state, data["day"].plan_id
+                )
+            assert not owner.reader._saved_source(db, header, state, uuid4())
     with schedules.sessions() as db:
         before = {
             m.__tablename__: int(db.scalar(select(func.count()).select_from(m)))
@@ -506,8 +546,15 @@ def test_real_closed_day_full32_atomic_expiry_saved_reads_and_new_source(
 
     event.listen(engine, "before_cursor_execute", read_only)
     try:
-        saved = data["consolidated"].saved_day(target_day)
-        assert saved.consolidated_source.position_fingerprint == state.position.fingerprint
+        if data["fixed"]:
+            from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
+
+            with schedules.sessions() as db:
+                saved = UsageWindowRepository(db).retained(data["day"].snapshot_id)
+            assert saved.consolidated_source is None
+        else:
+            saved = data["consolidated"].saved_day(target_day)
+            assert saved.consolidated_source.position_fingerprint == state.position.fingerprint
     finally:
         event.remove(engine, "before_cursor_execute", read_only)
     assert owner.run_once()["state"] == "idle"
@@ -524,6 +571,16 @@ def test_real_closed_day_full32_atomic_expiry_saved_reads_and_new_source(
         old_head = UsageLedgerRepository(db).head("node-a")
     head = append_future_sampling(schedules, definition, week[5], week[4], week[6], monkeypatch)
     assert head.revision > old_head.revision
+    # Downgrading direct-source seals remains possible, but a real fixed-day
+    # successor cannot be passed to the old, incompatible reader/SQL guard.
+    monkeypatch.setenv("ARIS_DATABASE_URL", database_url)
+    config = Config("alembic.ini")
+    if data["fixed"]:
+        with pytest.raises(RuntimeError, match="Fixed-day successor seals"):
+            command.downgrade(config, "0097")
+    else:
+        command.downgrade(config, "0097")
+        command.upgrade(config, "head")
 
 
 def test_coverage_day_empty_migration_roundtrip_and_metadata(database_url, monkeypatch):

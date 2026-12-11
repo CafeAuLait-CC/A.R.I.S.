@@ -7,12 +7,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
+from aris.modules.lyra.build_seal_repo import BuildSealRepository, check_seal_binding
 from aris.modules.lyra.closed_ledger_reader import ClosedLedgerRetentionReader
+from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_day_retirement_schemas import CoverageDaySeal
 from aris.modules.lyra.coverage_stream_calendar import coverage_day_id, coverage_day_query
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
+from aris.modules.lyra.coverage_stream_schemas import CoverageStreamState
 from aris.modules.lyra.day_detail_models import DaySnapshotProvenanceRow
 from aris.modules.lyra.day_detail_repo import DayDetailRepository
+from aris.modules.lyra.day_provenance import DaySnapshotProvenance
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
 from aris.modules.lyra.models import UsageWindowSnapshotRow
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
@@ -45,7 +49,7 @@ class ClosedCoverageDayReader:
     ) -> CoverageDaySeal | None:
         days = DayDetailRepository(db)
         header, detail = days.provenance(snapshot_id), days.completed(snapshot_id)
-        if header is None or detail is None or header.consolidated_source is None:
+        if header is None or detail is None:
             return None
         parent = RetentionWorkRepository(db).get(detail.request.work_id)
         if (
@@ -63,13 +67,9 @@ class ClosedCoverageDayReader:
             or header.source.query != plan.source
         ):
             return None
-        source = header.consolidated_source
-        state = CoverageStreamRepository(db).get(source.stream_id)
-        if (
-            state is None
-            or source.stream_fingerprint != state.plan.fingerprint
-            or source.position_fingerprint != state.position.fingerprint
-        ):
+        stream_id = coverage_day_id(header.configuration.fingerprint, header.query)
+        state = CoverageStreamRepository(db).get(stream_id)
+        if state is None or not self._saved_source(db, header, state, detail.request.build_plan_id):
             return None
         if (
             state.plan.configuration != header.configuration
@@ -83,7 +83,7 @@ class ClosedCoverageDayReader:
             query.node_id,
             query.start_at.astimezone(ZoneInfo(query.timezone)).date(),
             query.timezone,
-        ) or source.stream_id != coverage_day_id(header.configuration.fingerprint, query):
+        ):
             return None
         position = state.position
         if (
@@ -147,10 +147,7 @@ class ClosedCoverageDayReader:
             header is None
             or detail is None
             or header.fingerprint != seal.provenance_fingerprint
-            or header.consolidated_source is None
-            or header.consolidated_source.stream_id != seal.state.plan.request.id
-            or header.consolidated_source.stream_fingerprint != seal.state.plan.fingerprint
-            or header.consolidated_source.position_fingerprint != seal.state.position.fingerprint
+            or not self._saved_source(db, header, seal.state, detail.request.build_plan_id)
             or detail.request.work_id != seal.work_id
             or parent is None
             or parent.state != "completed"
@@ -166,3 +163,44 @@ class ClosedCoverageDayReader:
         # Always decode genuine stored proof objects; no synthetic position or ID map.
         if canonical_trace(header.configuration.trace) != canonical_trace(seal.scope.trace):
             raise DomainError("CONFLICT", "Original coverage source differs", 409)
+
+    @staticmethod
+    def _saved_source(
+        db: Session, header: DaySnapshotProvenance, state: CoverageStreamState, build_id: UUID
+    ) -> bool:
+        if (
+            state.plan.configuration != header.configuration
+            or state.plan.request.query != header.query
+            or state.plan.request.id
+            != coverage_day_id(header.configuration.fingerprint, header.query)
+        ):
+            return False
+        direct = header.consolidated_source
+        if direct is not None:
+            return (
+                direct.stream_id == state.plan.request.id
+                and direct.stream_fingerprint == state.plan.fingerprint
+                and direct.position_fingerprint == state.position.fingerprint
+            )
+        # A genuine fixed build supersedes auxiliary work; it never claims that
+        # the old stream was an input to the saved report.
+        seal = BuildSealRepository(db).for_snapshot(header.snapshot_id)
+        plan = CoverageBuildRepository(db).get(build_id)
+        source = state.position.source
+        if seal is None or plan is None or source is None:
+            return False
+        if (
+            plan.request.id != seal.plan_id
+            or plan.window_id != header.snapshot_id
+            or plan.configuration != header.configuration
+            or plan.request.query != header.query
+            or plan.source != header.source
+            or plan.request.ledger != header.ledger
+            or plan.identity_revision != header.identity_revision
+            or plan.request.prefix_checkpoint != header.prefix_checkpoint
+            or plan.target_revision < source.revision
+            or header.source.highest_committed_seq < source.last_seq
+            or header.read_at < max(plan.read_at, state.position.updated_at)
+        ):
+            return False
+        return check_seal_binding(plan, header, seal) is not None

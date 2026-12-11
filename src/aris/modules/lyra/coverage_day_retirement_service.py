@@ -133,10 +133,9 @@ class CoverageDayMaintenance:
                 self.reader.verify(db, seal)
                 fragments = CurrentPeriodCoverageRepository(db).fragments(seal.state)
                 header = DayDetailRepository(db).provenance(id)
-                if (
-                    header is None
-                    or header.consolidated_source is None
-                    or len(fragments) != header.consolidated_source.fragments
+                if header is None or (
+                    header.consolidated_source is not None
+                    and len(fragments) != header.consolidated_source.fragments
                 ):
                     raise DomainError("CONFLICT", "Original saved coverage chain differs", 409)
                 db.add(
