@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from time import monotonic
 from uuid import uuid4, uuid5
 
 import pytest
@@ -18,6 +19,7 @@ from aris.modules.lyra.build_abandonment_service import (
     can_abandon_coverage_build_in_transaction,
 )
 from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
+from aris.modules.lyra.build_seal_repo import BuildSealRepository
 from aris.modules.lyra.build_seal_schemas import (
     BuildProofMaintenanceContext,
     CompletedBuildSeal,
@@ -28,12 +30,16 @@ from aris.modules.lyra.build_seal_schemas import (
     unpack_build_proofs,
 )
 from aris.modules.lyra.build_seal_service import CompletedBuildMaintenance
+from aris.modules.lyra.coverage_build_repo import BUILD_READ_BATCH, CoverageBuildRepository
 from aris.modules.lyra.coverage_build_schemas import (
+    MAX_BUILD_PLAN_BYTES,
     AdmitCoverageWindow,
     completed_coverage_window_id,
 )
+from aris.modules.lyra.models import CoverageBuildPlanRow
 from aris.modules.lyra.reporting_status import reporting_day_progress
 from aris.modules.lyra.retention_service import coverage_build_dependencies_in_transaction
+from aris.modules.lyra.retention_work_service import recording_source_requirements_in_transaction
 from tests.test_administration import NOW
 from tests.test_coverage_builds import (
     acceptance,
@@ -216,6 +222,76 @@ def batch(seal, *, first=None, last=None):
     )
 
 
+def test_retention_batches_builds_and_keeps_sealed_and_missing_sources_distinct(
+    stable_recording, monkeypatch
+):
+    build, plan, maintenance, cutoff = setup(stable_recording)
+    saved = drain(build, plan).snapshot
+    seal = maintenance.seal(CONTEXT, seal_request(plan, saved, cutoff))
+    for _ in range(BUILD_READ_BATCH):
+        build.create(POST, plan.request.model_copy(update={"id": uuid4()}))
+
+    def inspect():
+        with build.sessions() as db:
+            return recording_source_requirements_in_transaction(
+                db, plan.source.query, deadline=monotonic() + 5
+            )
+
+    statements = []
+    engine = build.sessions.kw["bind"]
+
+    def collect(conn, cursor, statement, *args):
+        statements.append(" ".join(statement.lower().split()))
+
+    event.listen(engine, "before_cursor_execute", collect)
+    try:
+        result = inspect()
+    finally:
+        event.remove(engine, "before_cursor_execute", collect)
+    assert result.inspected_builds == BUILD_READ_BATCH + 1
+    assert result.sealed_builds == 1 and result.earliest_required_seq is not None
+    for table, key in (("coverage_build_plans", "id"), ("completed_build_seals", "plan_id")):
+        selection = f"from usage_{table} where usage_{table}.{key} in ("
+        assert sum(selection in sql for sql in statements) == 2
+
+    original = CoverageBuildRepository.get_many
+    with monkeypatch.context() as missing:
+
+        def without_bound_plan(repo, ids):
+            plans = original(repo, ids)
+            plans.pop(plan.request.id, None)
+            return plans
+
+        missing.setattr(CoverageBuildRepository, "get_many", without_bound_plan)
+        with pytest.raises(DomainError, match="Coverage build source differs"):
+            inspect()
+    with monkeypatch.context() as mismatch:
+
+        def wrong_binding(repo, ids):
+            for id in ids:
+                yield (
+                    seal.model_copy(update={"plan_fingerprint": "0" * 64})
+                    if id == seal.plan_id
+                    else None
+                )
+
+        mismatch.setattr(BuildSealRepository, "for_plans", wrong_binding)
+        with pytest.raises(DomainError, match="seal is inconsistent"):
+            inspect()
+
+    def oversized(mapper, conn, row):
+        row.canonical_plan += " " * MAX_BUILD_PLAN_BYTES
+
+    event.listen(CoverageBuildPlanRow, "before_insert", oversized)
+    try:
+        bad = build.create(POST, plan.request.model_copy(update={"id": uuid4()}))
+    finally:
+        event.remove(CoverageBuildPlanRow, "before_insert", oversized)
+    with build.sessions() as db:
+        with pytest.raises(DomainError, match="coverage build is inconsistent"):
+            CoverageBuildRepository(db).get_many((plan.request.id, bad.request.id))
+
+
 def test_completed_proof_exit_keeps_fixed_result_progress_and_later_build(stable_recording):
     build, plan, maintenance, cutoff = setup(stable_recording)
     with pytest.raises(DomainError, match="Save the completed"):
@@ -239,8 +315,6 @@ def test_completed_proof_exit_keeps_fixed_result_progress_and_later_build(stable
     pending = maintenance.inspect(request)
     assert pending.state == "pending" and pending == maintenance.inspect(request)
     assert len(seal.proofs) >= 2 and maintenance.seal(CONTEXT, request) == seal
-    from aris.modules.lyra.build_seal_repo import BuildSealRepository
-
     with build.sessions() as db:
         assert BuildSealRepository(db).snapshot_references(seal.node_id, (seal.snapshot_id,)) == {
             seal.snapshot_id

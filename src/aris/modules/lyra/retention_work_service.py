@@ -1,5 +1,6 @@
 """Bounded original-source requirements of work that can still execute."""
 
+from collections.abc import Iterator
 from itertools import batched
 from time import monotonic
 
@@ -8,8 +9,10 @@ from sqlalchemy.orm import Session
 from aris.core.contracts import DomainError
 from aris.modules.lyra.build_abandonment_service import checked_abandoned_build_in_transaction
 from aris.modules.lyra.build_lifecycle_repo import BuildLifecycleRepository
-from aris.modules.lyra.build_seal_repo import checked_build_seal
-from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
+from aris.modules.lyra.build_seal_repo import BuildSealRepository, check_seal_binding
+from aris.modules.lyra.build_seal_schemas import CompletedBuildSeal
+from aris.modules.lyra.coverage_build_repo import BUILD_READ_BATCH, CoverageBuildRepository
+from aris.modules.lyra.coverage_build_schemas import StoredCoverageBuild
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.coverage_stream_sources import stream_source_floor
 from aris.modules.lyra.recording_job_repo import RecordingJobRepository
@@ -181,12 +184,25 @@ def recording_source_requirements_in_transaction(
         for batch in batched(builds, 128)
         for id in BuildLifecycleRepository(db).abandoned_ids(batch)
     )
-    for id in builds:
-        check_deadline()
-        build = CoverageBuildRepository(db).get(id)
-        if build is None or build.source.query != source:
-            raise DomainError("CONFLICT", "Coverage build source differs", 409)
-        if id in stopped:
+
+    def reviewed_builds() -> Iterator[tuple[StoredCoverageBuild, CompletedBuildSeal | None]]:
+        for keys in batched(builds, BUILD_READ_BATCH):
+            check_deadline()
+            plans = CoverageBuildRepository(db).get_many(keys)
+            if any(key not in plans or plans[key].source.query != source for key in keys):
+                raise DomainError("CONFLICT", "Coverage build source differs", 409)
+            seal_keys = tuple(
+                key
+                for key in keys
+                if key not in stopped and plans[key].start_revision != plans[key].target_revision
+            )
+            seals = BuildSealRepository(db).for_plans(seal_keys)
+            for key in keys:
+                check_deadline()
+                yield plans[key], next(seals) if key in seal_keys else None
+
+    for build, seal in reviewed_builds():
+        if build.request.id in stopped:
             if checked_abandoned_build_in_transaction(db, build) is None:
                 raise DomainError("CONFLICT", "Abandoned build inventory differs", 409)
             abandoned += 1
@@ -205,7 +221,7 @@ def recording_source_requirements_in_transaction(
                 raise DomainError("CONFLICT", "Empty saved build binding differs", 409)
             empty += 1
             continue
-        if saved is not None and checked_build_seal(db, build, saved) is not None:
+        if saved is not None and check_seal_binding(build, saved, seal) is not None:
             sealed += 1
             continue
         prefix = build.request.prefix_checkpoint
@@ -227,6 +243,7 @@ def recording_source_requirements_in_transaction(
             if anchor is not None:
                 first = min(first, anchor)
         consider(source.agent_id, source.node_id, first)
+    check_deadline()
     return RecordingSourceRequirements(
         source=source,
         inspected_jobs=len(jobs),

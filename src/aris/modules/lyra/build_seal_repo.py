@@ -1,5 +1,6 @@
 """Lyra-owned bounded seal and working-proof queries."""
 
+from collections.abc import Iterator
 from typing import cast
 from uuid import UUID
 
@@ -15,6 +16,7 @@ from aris.modules.lyra.build_seal_schemas import (
     pack_build_proofs,
     unpack_build_proofs,
 )
+from aris.modules.lyra.coverage_build_repo import BUILD_READ_BATCH
 from aris.modules.lyra.coverage_build_schemas import StoredCoverageBuild
 from aris.modules.lyra.day_provenance import DaySnapshotProvenance, selected_manifests_fingerprint
 from aris.modules.lyra.models import (
@@ -50,8 +52,24 @@ class BuildSealRepository:
 
     def get(self, plan_id: UUID) -> CompletedBuildSeal | None:
         row = self.session.get(CompletedBuildSealRow, str(plan_id))
-        if row is None:
-            return None
+        return self._decode(row) if row is not None else None
+
+    def for_plans(self, ids: tuple[UUID, ...]) -> Iterator[CompletedBuildSeal | None]:
+        if not ids:
+            return
+        if len(ids) > BUILD_READ_BATCH or len(set(ids)) != len(ids):
+            raise ValueError("Build seal reads require a bounded set of distinct plans")
+        statement = select(CompletedBuildSealRow).where(
+            CompletedBuildSealRow.plan_id.in_([str(id) for id in ids])
+        )
+        rows = {row.plan_id: row for row in self.session.scalars(statement)}
+        # Each packed seal can contain 4096 proofs. Decode just the current plan.
+        for id in ids:
+            row = rows.get(str(id))
+            yield self._decode(row) if row is not None else None
+
+    @staticmethod
+    def _decode(row: CompletedBuildSealRow) -> CompletedBuildSeal:
         try:
             value = CompletedBuildSeal(
                 plan_id=row.plan_id,
@@ -201,6 +219,14 @@ def checked_build_seal(
     saved: StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance,
 ) -> CompletedBuildSeal | None:
     seal = BuildSealRepository(session).get(plan.request.id)
+    return check_seal_binding(plan, saved, seal)
+
+
+def check_seal_binding(
+    plan: StoredCoverageBuild,
+    saved: StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance,
+    seal: CompletedBuildSeal | None,
+) -> CompletedBuildSeal | None:
     fingerprint = (
         saved.fingerprint if isinstance(saved, StoredUsageWindow) else saved.snapshot_fingerprint
     )

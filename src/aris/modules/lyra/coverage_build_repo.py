@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import LargeBinary, case, cast, func, select
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,8 @@ from aris.modules.lyra.models import CoverageBuildPlanRow, CoverageBuildStepRow
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.window_schemas import MAX_WINDOW_MANIFESTS
+
+BUILD_READ_BATCH = 8
 
 
 def inconsistent_build() -> DomainError:
@@ -40,8 +42,32 @@ class CoverageBuildRepository:
             .mappings()
             .one_or_none()
         )
-        if row is None:
-            return None
+        return self._decode_plan(row) if row is not None else None
+
+    def get_many(self, ids: tuple[UUID, ...]) -> dict[UUID, StoredCoverageBuild]:
+        if not ids:
+            return {}
+        if len(ids) > BUILD_READ_BATCH or len(set(ids)) != len(ids):
+            raise ValueError("Coverage build reads require a bounded set of distinct plans")
+        row = CoverageBuildPlanRow
+        # A corrupt oversized body must fail validation without fetching the entire value.
+        size = (
+            func.octet_length(row.canonical_plan)
+            if self.session.get_bind().dialect.name == "postgresql"
+            else func.length(cast(row.canonical_plan, LargeBinary))
+        )
+        body = case((size.between(1, MAX_BUILD_PLAN_BYTES), row.canonical_plan), else_="").label(
+            "canonical_plan"
+        )
+        columns = [column for column in row.__table__.c if column.name != "canonical_plan"]
+        rows = self.session.execute(
+            select(*columns, body).where(row.id.in_([str(id) for id in ids]))
+        )
+        plans = (self._decode_plan(item) for item in rows.mappings())
+        return {plan.request.id: plan for plan in plans}
+
+    @staticmethod
+    def _decode_plan(row: RowMapping) -> StoredCoverageBuild:
         try:
             raw = row["canonical_plan"]
             if len(raw.encode()) > MAX_BUILD_PLAN_BYTES:
