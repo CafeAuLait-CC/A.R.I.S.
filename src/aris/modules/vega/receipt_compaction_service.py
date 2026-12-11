@@ -11,6 +11,7 @@ from aris.core.audit import AuditEntry
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
+from aris.modules.vega.archive_guard_service import try_lock_archive_retirement_in_transaction
 from aris.modules.vega.models import AgentArchiveState, AgentMessage, AgentReceiptBlock
 from aris.modules.vega.payload_retirement_repo import PayloadRetirementRepository
 from aris.modules.vega.payload_retirement_schemas import PayloadRetirementContext
@@ -59,11 +60,17 @@ class VegaReceiptMaintenance:
             )
 
     def compact(
-        self, context: PayloadRetirementContext, request: ReceiptCompactionRequest
+        self,
+        context: PayloadRetirementContext,
+        request: ReceiptCompactionRequest,
+        *,
+        wait_for_source: bool = True,
     ) -> ReceiptCompactionResult:
         try:
             with self.sessions() as db:
                 transaction_budget(db, 1000, 3000, 15000)
+                if not wait_for_source:
+                    try_lock_archive_retirement_in_transaction(db, request.source)
                 result = self.compact_in_transaction(db, context, request)
                 commit_owned_transaction(db)
                 return result

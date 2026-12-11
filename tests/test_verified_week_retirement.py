@@ -775,6 +775,22 @@ def test_postgresql_automatic_retirement_yields_to_a_source_reader_without_abort
         expected_report_fingerprint=incoming.expected_report_fingerprint,
     )
     assert result.state == "retired" and result.receipt.retired_payloads > 0
+    from aris.modules.vega.receipt_compaction_service import VegaReceiptMaintenance
+
+    receipts = VegaReceiptMaintenance(schedules.sessions)
+    pending = receipts.prepare(source, uuid4())
+    assert pending is not None
+    context = PayloadRetirementContext(request_id="fixture-compaction-yield")
+    with schedules.sessions() as reader:
+        protect_archive_sources_in_transaction(reader, source)
+        with pytest.raises(ArchiveSourceBusy):
+            receipts.compact(context, pending, wait_for_source=False)
+        assert reader.scalar(text("SELECT 1")) == 1
+        assert (
+            archive.retention_state_in_transaction(reader, source).receipts_compacted_through_seq
+            == 0
+        )
+    assert receipts.compact(context, pending, wait_for_source=False).compacted_receipts > 0
     with schedules.sessions() as db, pytest.raises(DomainError) as missing:
         try_lock_archive_retirement_in_transaction(
             db, source.model_copy(update={"node_id": "not-the-source"})

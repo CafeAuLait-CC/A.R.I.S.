@@ -471,7 +471,9 @@ class WeeklyRetentionWorkflow:
                 f"{pending.first_seq}/{pending.through_seq}/{pending.block_fingerprint}",
             )
             pending = pending.model_copy(update={"id": operation})
-            compaction_receipt = self.receipts.compact(payload_context, pending)
+            compaction_receipt = self.receipts.compact(
+                payload_context, pending, wait_for_source=False
+            )
             return RetentionStep(
                 state="ready",
                 stage="payloads",
