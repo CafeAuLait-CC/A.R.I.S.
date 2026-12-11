@@ -1831,6 +1831,7 @@
       WAITING_SUCCESSOR_CONTEXT:'保留跨周采样，等待后续一周核对完成。',
       WAITING_EARLIER_WEEK:'更早一周尚未整理，当前原始采样继续保留。',
       WAITING_SOURCE_PROGRESS:'仍有正在使用这些采样的任务，原始数据继续保留。',
+      WAITING_RECORDING_REGISTRATION:'实时记账正在登记来源，整理将在稍后继续。',
       WAITING_DAY_LEDGER_REVIEW:'有新的记账结果，请核对本周受影响的日报。',
       WAITING_SHARED_SOURCE_SEAL:'有共享 GPU 时段需要核对并保存原始采样依据。',
       WAITING_SHARED_WEEK_REVIEW:'有共享 GPU 时段需要核对，请查看本周的报告修订。',

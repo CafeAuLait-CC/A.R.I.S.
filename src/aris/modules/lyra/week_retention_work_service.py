@@ -15,6 +15,7 @@ from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
+from aris.modules.lyra.retention_repo import RecordingRegistrationBusy
 from aris.modules.lyra.week_retention_work_repo import RetentionWorkRepository
 from aris.modules.lyra.week_retention_work_schemas import (
     REVIEW_WAIT_REASONS,
@@ -205,7 +206,7 @@ class WeekRetentionWorkService:
                 previous = repo.get(claim.request.id, for_update=True)
                 if previous is None or previous.request != claim.request:
                     raise DomainError("CONFLICT", "Retention claim input differs", 409)
-                if failures:
+                if failures or outcome.reason == "WAITING_RECORDING_REGISTRATION":
                     # Failed handlers have no new committed cursor. Keep the
                     # last successful progress without recounting it in the tick.
                     outcome = outcome.model_copy(update={"detail": previous.detail})
@@ -270,6 +271,16 @@ class WeekRetentionWorkService:
         try:
             result = handler(claim.request)
             result = RetentionStep.model_validate(result.model_dump(mode="json"))
+        except RecordingRegistrationBusy:
+            # The live registrar owns a nonblocking gate. Yield without spending
+            # the database-failure budget or replacing the last committed cursor.
+            failures = claim.consecutive_failures
+            result = RetentionStep(
+                state="waiting",
+                stage=claim.stage,
+                next_due_at=self._now() + timedelta(seconds=self.retry_seconds),
+                reason="WAITING_RECORDING_REGISTRATION",
+            )
         except (DomainError, SQLAlchemyError) as error:
             database_error = error if isinstance(error, DBAPIError) else error.__context__
             getLogger(__name__).warning(
