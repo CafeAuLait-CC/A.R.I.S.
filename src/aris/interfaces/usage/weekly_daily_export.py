@@ -2,6 +2,7 @@
 
 import csv
 import io
+import json
 from html import escape
 
 from aris.interfaces.usage.report import hours
@@ -15,6 +16,9 @@ def weekly_daily_csv(
 ) -> bytes:
     stream = io.StringIO(newline="")
     writer = csv.writer(stream)
+    shared = any(row.shared_owner_ids for row in view.durations)
+    shared_headers = ("shared_owner_ids", "shared_display_names") if shared else ()
+    padding = ("",) * len(shared_headers)
     writer.writerow(
         (
             "record_type",
@@ -35,6 +39,7 @@ def weekly_daily_csv(
             "microseconds",
             "verified_retained_gap_microseconds",
             "verified_session_microseconds",
+            *shared_headers,
         )
     )
     context = (str(view.id), csv_text(view.node_id), view.scope, view.week, view.timezone)
@@ -54,14 +59,38 @@ def weekly_daily_csv(
             "",
             view.verified_retained_gap_microseconds,
             view.verified_session_microseconds,
+            *padding,
         )
     )
     for day in view.days:
         writer.writerow(
-            ("day", *context, day.coverage, "", "", day.day, "", "", "", "", "", "", "", "")
+            (
+                "day",
+                *context,
+                day.coverage,
+                "",
+                "",
+                day.day,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                *padding,
+            )
         )
     for row in view.durations:
         owner = str(row.owner_id or "")
+        additional = padding
+        if row.shared_owner_ids:
+            ids = [str(value) for value in row.shared_owner_ids]
+            additional = (
+                json.dumps(ids),
+                json.dumps([labels.get(value, "名称未知") for value in ids], ensure_ascii=False),
+            )
         writer.writerow(
             (
                 "duration",
@@ -78,6 +107,7 @@ def weekly_daily_csv(
                 row.microseconds,
                 "",
                 "",
+                *additional,
             )
         )
     return ("\ufeff" + stream.getvalue()).encode("utf-8")
@@ -93,12 +123,23 @@ def weekly_daily_html(
         "<tr><td>"
         + escape(gpu_labels.get(row.gpu_uuid, row.gpu_uuid))
         + "</td><td>"
-        + (escape(labels.get(str(row.owner_id), "Unknown")) if row.owner_id else "—")
+        + (
+            "、".join(
+                escape(labels.get(str(owner), "名称未知")) for owner in row.credited_owner_ids
+            )
+            or "—"
+        )
         + f"</td><td>{STATES[row.state]}</td><td>{hours(row.microseconds)}</td></tr>"
         for row in view.durations
     )
     if not rows:
         rows = '<tr><td colspan="4">该视图没有可展示的用量。</td></tr>'
+    shared_note = (
+        "<p>节点占用按每张 GPU 的已核实时段累计。"
+        "共享时段每行列出一次，每位已核实成员各计该行时长。</p>"
+        if any(row.shared_owner_ids for row in view.durations)
+        else ""
+    )
     total = (
         "未知" if view.total_usage_microseconds is None else hours(view.total_usage_microseconds)
     )
@@ -124,7 +165,7 @@ def weekly_daily_html(
         f"<p>已核实用量 {hours(view.verified_usage_microseconds)} GPU 小时 · 总用量 {total}</p>"
         f"{session}"
         f"<h2>每日覆盖</h2><ul>{dates}</ul>"
-        "<h2>按 GPU 汇总</h2><table><thead><tr>"
-        "<th>GPU</th><th>用户</th><th>状态</th><th>GPU 小时</th></tr></thead>"
+        f"<h2>按 GPU 汇总</h2>{shared_note}<table><thead><tr>"
+        "<th>GPU</th><th>已核实成员</th><th>状态</th><th>GPU 小时</th></tr></thead>"
         f"<tbody>{rows}</tbody></table></main></body></html>"
     ).encode()

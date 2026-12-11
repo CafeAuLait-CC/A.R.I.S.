@@ -1,6 +1,10 @@
 """Independent user hours and one physical GPU timeline across durable reporting."""
 
+import csv
+import io
+import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -11,6 +15,8 @@ from aris.core.access.schemas import AccessScope
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.scheduler.schemas import SchedulerContext
+from aris.interfaces.usage.weekly_daily_export import weekly_daily_csv, weekly_daily_html
+from aris.interfaces.usage.weekly_service import WeeklyUsageRead, _daily_report
 from aris.modules.lyra.coverage_rollup import roll_up_saved_coverage
 from aris.modules.lyra.coverage_schemas import (
     CoverageMethodHandoff,
@@ -44,6 +50,7 @@ from aris.modules.lyra.trace_consumer_schemas import (
 )
 from aris.modules.lyra.trace_consumer_service import UsageTraceConsumerService
 from aris.modules.lyra.trace_state import UsageContinuityRule, advance_usage_trace
+from aris.modules.lyra.usage_history_service import UsageHistoryService
 from aris.modules.lyra.usage_intervals import _reference
 from aris.modules.lyra.weekly_from_daily import DailyWindowReference, WeeklyFromDailyReader
 from aris.modules.lyra.window_reader import UsageWindowReader
@@ -483,6 +490,15 @@ def test_original_shared_sources_post_independent_claims_and_preserve_physical_d
         assert all(
             row.owner_id == UUID(user) and not row.shared_owner_ids for row in own_week.durations
         )
+        labels = {owner: f"Fixture member {index}" for index, owner in enumerate(users)}
+        own_csv = weekly_daily_csv(own_week, labels, {}).decode("utf-8-sig")
+        own_html = weekly_daily_html(own_week, labels, {}).decode()
+        assert "shared_owner_ids" not in own_csv
+        assert all(
+            other not in own_csv and labels[other] not in own_html and labels[other] not in own_csv
+            for other in users
+            if other != user
+        )
     with sessions() as db:
         node_week = weekly.report_in_transaction(
             db,
@@ -496,3 +512,55 @@ def test_original_shared_sources_post_independent_claims_and_preserve_physical_d
     assert [row.recorded_microseconds for row in node_week.owner_usage] == [60_000_000] * len(
         expected_users
     )
+    if alias:
+        return
+    surface = SimpleNamespace(
+        history=UsageHistoryService(sessions, clock=now), coverage_plans=weekly, gpu_labels=None
+    )
+    with sessions() as db:
+        detail = _daily_report(
+            surface,
+            db,
+            ActorContext(actor_id=actor, request_id="shared-week-display"),
+            WeeklyUsageRead(
+                node_id="node-a",
+                mode="node",
+                id=report.id,
+                source="daily_rollups",
+                include_labels=True,
+            ),
+            "json",
+        )
+    assert set(detail.labels) == set(users)
+    credited = next(row for row in node_week.durations if row.shared_owner_ids)
+    primary, secondary = map(str, credited.credited_owner_ids)
+    labels = {primary: "Alex", secondary: "<Bo, Jr.>"}
+    for state in ("recorded", "unknown"):
+        row = (
+            credited
+            if state == "recorded"
+            else credited.model_copy(
+                update={
+                    "state": "unknown",
+                    "owner_id": None,
+                    "shared_owner_ids": (UUID(secondary),),
+                }
+            )
+        )
+        view = node_week.model_copy(
+            update={
+                "durations": (row,),
+                "verified_usage_microseconds": 60_000_000 if state == "recorded" else 0,
+            }
+        )
+        exported = list(
+            csv.DictReader(io.StringIO(weekly_daily_csv(view, labels, {}).decode("utf-8-sig")))
+        )
+        [duration] = [entry for entry in exported if entry["record_type"] == "duration"]
+        assert duration["owner_id"] == (primary if state == "recorded" else "")
+        assert json.loads(duration["shared_owner_ids"]) == [secondary]
+        assert json.loads(duration["shared_display_names"]) == ["<Bo, Jr.>"]
+        assert duration["state"] == state and duration["microseconds"] == "60000000"
+        html = weekly_daily_html(view, labels, {}).decode()
+        assert "&lt;Bo, Jr.&gt;" in html and "<Bo, Jr.>" not in html
+        assert ("Alex" in html) == (state == "recorded")

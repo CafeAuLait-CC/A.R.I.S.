@@ -33,6 +33,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-status').textContent='已记录用量';el('weekly-status').className='coverage-badge';
     el('weekly-days-title').textContent='每日用量';el('weekly-days-unit').textContent='GPU 小时';
     el('weekly-segments-label').textContent='使用记录段';el('weekly-segments-note').textContent='按计量区间整理';el('weekly-session').hidden=true;
+    el('weekly-total-label').textContent='已记录 GPU 小时';el('weekly-total-note').textContent='驻留时间累加';
     el('weekly-note').textContent='用量为本周已核实的时长。';
     const history=report.history;
     el('weekly-detail').hidden=false;
@@ -51,20 +52,27 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     }):[node('p','这个时段没有已记录用量；不代表 GPU 未被使用。','muted')]));
   }
   function renderDaily(detail) {
-    const report=detail.view, rows=report.durations.filter(row=>row.state==='recorded');
+    const report=detail.view, rows=report.durations.filter(row=>row.owner_id || row.shared_owner_ids?.length);
     el('weekly-detail').hidden=false;el('weekly-title').textContent=report.node_id+' · '+(report.scope==='mine'?'我的周报':'节点周报');
     el('weekly-period').textContent=format(report.start_at,report.timezone)+' 至 '+format(report.end_at,report.timezone)+' · '+report.timezone;
     el('weekly-status').textContent=coverage[report.coverage];el('weekly-status').className='coverage-badge '+report.coverage;
     el('weekly-total').textContent=hours(report.verified_usage_microseconds);el('weekly-gpus').textContent=new Set(rows.map(row=>row.gpu_uuid)).size;el('weekly-segments').textContent=rows.length;
-    el('weekly-segments-label').textContent='使用汇总项';el('weekly-segments-note').textContent='按 GPU 与用户合计';
+    el('weekly-total-label').textContent=report.scope==='node'?'已核实节点占用':'已核实个人用量';
+    el('weekly-total-note').textContent=report.scope==='node'?'GPU 小时 · 同卡同时段只计一次':'GPU 小时';
+    el('weekly-segments-label').textContent='使用汇总项';el('weekly-segments-note').textContent='按 GPU 与归属组合统计';
     el('weekly-days-title').textContent='每日覆盖';el('weekly-days-unit').textContent='采样完整性';
     el('weekly-days').replaceChildren(...report.days.map(day=>{const row=node('div','','weekly-day');row.append(node('span',day.day.slice(5)),node('span',coverage[day.coverage],'coverage-badge '+day.coverage));return row;}));
-    const owners=new Map();for(const row of rows)owners.set(row.owner_id,(owners.get(row.owner_id)||0)+row.microseconds);
-    el('weekly-owners').replaceChildren(...(owners.size?[...owners].map(([id,amount])=>{const row=node('div','','owner-row');row.append(node('span',detail.labels[id] || 'Unknown','owner-name'),node('span',hours(amount)+' GPU 小时','owner-value'));return row;}):[node('p','这份报告没有本人的已核实用量。','muted')]));
+    const owners=new Map();
+    for(const row of rows){
+      const members=row.owner_id?[row.owner_id,...(row.shared_owner_ids || [])]:(row.shared_owner_ids || []);
+      for(const id of members)owners.set(id,(owners.get(id) || 0)+row.microseconds);
+    }
+    el('weekly-owners').replaceChildren(...(owners.size?[...owners].map(([id,amount])=>{const row=node('div','','owner-row');row.append(node('span',detail.labels[id] || '名称未知','owner-name'),node('span',hours(amount)+' GPU 小时','owner-value'));return row;}):[node('p','当前视图没有已核实的成员用量。','muted')]));
     el('weekly-generated').textContent='保存于 '+format(report.saved_at,report.timezone);
     el('weekly-session').hidden=report.verified_session_microseconds===null;
     el('weekly-session').textContent=report.verified_session_microseconds===null?'':'已核实会话占用 '+hours(report.verified_session_microseconds)+' GPU 小时 · 其中核实短空档 '+hours(report.verified_retained_gap_microseconds)+' GPU 小时';
-    el('weekly-note').textContent=report.total_usage_microseconds===null?'部分时段缺少采样，以上为已核实的用量。':'本周合计 '+hours(report.total_usage_microseconds)+' GPU 小时。';
+    el('weekly-note').textContent=report.total_usage_microseconds===null?'部分时段的使用情况待核实。':'本周合计 '+hours(report.total_usage_microseconds)+' GPU 小时。';
+    if(rows.some(row=>row.shared_owner_ids?.length))el('weekly-note').textContent+=' 共享时段分别计入每位已核实成员的用量。';
   }
   async function openItem(item,input,ticket){
     clearRetention();

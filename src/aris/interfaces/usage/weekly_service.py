@@ -179,7 +179,9 @@ def _daily_report(
         raise DomainError("VALIDATION_ERROR", "Detailed labels are for on-screen reports", 422)
     result: WeeklyCoverageReportView | WeeklyCoverageDetail | bytes = view
     if output != "json" or query.include_labels:
-        owners = tuple(sorted({row.owner_id for row in view.durations if row.owner_id}, key=str))
+        owners = tuple(
+            sorted({owner for row in view.durations for owner in row.credited_owner_ids})
+        )
         labels = {}
         for offset in range(0, len(owners), 128):
             labels.update(
