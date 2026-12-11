@@ -147,7 +147,7 @@ button.gpu-row:hover:not(:disabled) { background: var(--aris-selected); }
 .vega-system[open] .system-inline { display:none; }
 .node-panel { container-type:inline-size; }
 .system-resources { display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.35fr);align-items:start;gap:9px 18px;margin-top:9px;font-size:.75rem; }
-.system-facts { display:grid;gap:6px;margin:0; }
+.system-facts { display:grid;gap:6px;margin:0;padding-top:12px; }
 .system-facts > div { display:flex;align-items:baseline;gap:8px; }
 .system-facts dt { color:var(--aris-quiet); }
 .system-facts dd { margin:0;font-family:var(--aris-mono);font-size:.75rem; }
@@ -160,7 +160,7 @@ button.gpu-row:hover:not(:disabled) { background: var(--aris-selected); }
 .system-disk meter::-webkit-meter-bar { border:0;background:var(--aris-offline-bg); }
 .system-disk meter::-webkit-meter-optimum-value { background:var(--aris-available); }
 .system-disk meter::-moz-meter-bar { background:var(--aris-available); }
-.system-timing { display:grid;grid-column:1;gap:4px;margin:0;font-size:.65rem;color:var(--aris-quiet); }
+.system-timing { display:grid;grid-column:1;align-self:end;gap:4px;margin:0;font-size:.65rem;color:var(--aris-quiet); }
 @container (max-width:420px) {
   .system-resources { grid-template-columns:minmax(0,1fr); }
   .system-disks { grid-column:auto;grid-row:auto; }
