@@ -17,6 +17,7 @@ from aris.modules.lyra.day_detail_models import DayDetailRetirementRow, DaySnaps
 from aris.modules.lyra.day_detail_repo import DayDetailRepository
 from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, DayDetailTarget
 from aris.modules.lyra.day_detail_service import DayDetailMaintenance
+from aris.modules.lyra.retained_day_source import retained_day_sources_in_transaction
 from aris.modules.lyra.retention_service import retained_day_archive_boundary_in_transaction
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
@@ -129,7 +130,9 @@ def prepare(state, *, eligible=True):
     )
 
 
-def test_day_detail_exit_keeps_summary_source_keys_and_idempotent_proof_reads(verified_week):
+def test_day_detail_exit_keeps_summary_source_keys_and_idempotent_proof_reads(
+    verified_week, monkeypatch
+):
     schedules, definition, work, claim, target, context, service, builds, seal_request, _ = prepare(
         verified_week
     )
@@ -161,6 +164,17 @@ def test_day_detail_exit_keeps_summary_source_keys_and_idempotent_proof_reads(ve
         assert not BuildInventoryRepository(fresh).live_sealed_bindings(ids)
         receipt, header = DayDetailRepository(fresh).completed_batch(ids)[ids[0]]
         assert receipt == result.receipt and header.snapshot_fingerprint == saved.fingerprint
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                UsageWindowRepository, "retained", lambda *_: pytest.fail("reread retired detail")
+            )
+            sources = retained_day_sources_in_transaction(
+                fresh,
+                target.node_id,
+                {target.snapshot_id: (saved.window.query, saved.fingerprint)},
+                include_session_context=False,
+            )
+            assert sources[target.snapshot_id].freeze == freeze
     assert (
         not result.duplicate
         and result.receipt.original_canonical_bytes > result.receipt.replacement_canonical_bytes

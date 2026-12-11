@@ -4,6 +4,7 @@ from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import batched
 from threading import Lock
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
+from aris.modules.lyra.day_detail_repo import DayDetailRepository
 from aris.modules.lyra.day_provenance import (
     DaySnapshotProvenance,
     SharedCellInventory,
@@ -63,6 +65,13 @@ def retained_day_sources_in_transaction(
         raise ValueError("Select at most the original and current seven reporting days")
     repo = UsageWindowRepository(db)
     bindings = repo.retention_bindings(node_id, tuple(references))
+    retired = (id for id, (_, live) in bindings.items() if not live)
+    receipts = DayDetailRepository(db)
+    day_headers = {
+        id: header
+        for batch in batched(retired, 8)
+        for id, (_, header) in receipts.completed_batch(batch).items()
+    }
     result = {}
     for id, (fingerprint, live) in bindings.items():
         query, expected = references[id]
@@ -72,7 +81,7 @@ def retained_day_sources_in_transaction(
         with _lock:
             value = _live.get(key) if live else None
         if value is None:
-            saved = repo.retained(id)
+            saved = day_headers.get(id) or repo.retained(id)
             if saved is None:
                 raise DomainError("CONFLICT", "Retention snapshot is no longer available", 409)
             detailed = isinstance(saved, StoredUsageWindow)
