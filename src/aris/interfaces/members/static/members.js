@@ -39,8 +39,8 @@
   const isAdminReservation=command=>['reservation.admin_cancel','reservation.admin_release'].includes(command);
   const adminReservationSuccess=intent=>intent.command==='reservation.admin_cancel'?'已取消这笔预约，原记录与历史保留。':'已释放剩余预约时段；不会停止 GPU 程序。';
   const maintenanceSuccess=intent=>'维护日历已保存。'+(Number.isInteger(intent.outcome?.result?.affected_reservations) && intent.outcome.result.affected_reservations>0?' 有 '+intent.outcome.result.affected_reservations+' 笔已有预约与维护时段相交，预约保持不变。':'');
-  const reportSuccess=command=>command==='usage.review_shared_week'?'共享用量核对结果已保存。':command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。';
-  const isReportChange=command=>['usage.review_shared_week','usage.publish_report_correction','usage.cancel_report_correction'].includes(command);
+  const reportSuccess=command=>command==='usage.seal_shared_day'?'所选共享时段的来源已保存。':command==='usage.review_shared_week'?'共享用量核对结果已保存。':command==='usage.cancel_report_correction'?'准备已停止，原报告保持不变。':'报告修订已保存。';
+  const isReportChange=command=>['usage.seal_shared_day','usage.review_shared_week','usage.publish_report_correction','usage.cancel_report_correction'].includes(command);
   const isWorkflow=command=>['plugin.save_read_workflow','plugin.change_read_workflow_state','plugin.restore_read_workflow'].includes(command);
   const isWorkflowBooking=command=>command==='plugin.create_reservation';
   const workflowSuccess=intent=>intent.command==='plugin.restore_read_workflow'?'扩展已恢复为新版本。':intent.command==='plugin.save_read_workflow'?'扩展已保存。':({enabled:'扩展已启用。',disabled:'扩展已停用。',removed:'扩展已移除。'}[intent.parameters.state] || '扩展已保存。');
@@ -815,11 +815,11 @@
     const reservationChange=command.startsWith('reservation.') || isWorkflowBooking(command);
     const policyChange=command.startsWith('policy.') || isReminder(command) || isReportChange(command) || isNodeAccess(command) || isMaintenance(command) || isWorkflow(command);
     $('review-dialog').lang=reservationChange || policyChange?'zh-CN':'en';
-    $('review-title').textContent=isWorkflow(command)?'确认扩展变更':isReminder(command)?'确认提醒':isAdminReservation(command)?'确认管理员预约操作':isMaintenance(command)?'确认维护日历':isNodeAccess(command)?'确认节点预约权限':reservationChange?'确认预约变更':isReportChange(command)?(command==='usage.cancel_report_correction'?'确认停止准备':'确认报告修订'):policyChange?'确认策略变更':'Confirm changes';
+    $('review-title').textContent=isWorkflow(command)?'确认扩展变更':isReminder(command)?'确认提醒':isAdminReservation(command)?'确认管理员预约操作':isMaintenance(command)?'确认维护日历':isNodeAccess(command)?'确认节点预约权限':reservationChange?'确认预约变更':isReportChange(command)?(command==='usage.seal_shared_day'?'确认保存共享来源':command==='usage.cancel_report_correction'?'确认停止准备':'确认报告修订'):policyChange?'确认策略变更':'Confirm changes';
     $('confirm-review').textContent=reservationChange || policyChange?'确认变更':'Confirm changes';
     $('withdraw-review').textContent=reservationChange || policyChange?'取消':'Cancel';
     const content=$('review-content');content.replaceChildren();describeReview(content,state.intent,parameters);
-    reviewView('confirmation',isWorkflow(command)?'核对扩展内容和所需能力后确认。':isReminder(command)?'核对提醒内容和时间后确认。':isAdminReservation(command)?'核对成员、GPU 和预约时段后确认。':isMaintenance(command)?'核对范围和维护安排后确认。':isNodeAccess(command)?'核对所选成员和节点后确认。':reservationChange?'核对这笔预约后确认。':isReportChange(command)?'核对报告修订后确认。':policyChange?'核对策略及操作范围后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
+    reviewView('confirmation',isWorkflow(command)?'核对扩展内容和所需能力后确认。':isReminder(command)?'核对提醒内容和时间后确认。':isAdminReservation(command)?'核对成员、GPU 和预约时段后确认。':isMaintenance(command)?'核对范围和维护安排后确认。':isNodeAccess(command)?'核对所选成员和节点后确认。':reservationChange?'核对这笔预约后确认。':command==='usage.seal_shared_day'?'核对所选日期和共享时段后确认。':isReportChange(command)?'核对报告修订后确认。':policyChange?'核对策略及操作范围后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
     $('review-dialog').showModal();controls();
   }
   function reviewMemberChanges(selected,values) {
@@ -841,7 +841,7 @@
     const delay=immediate?250:Math.min(5000,500*2**Math.min(intent.pollCount++,4));
     reviewTimer=setTimeout(()=>{reviewTimer=null;advanceReview();},delay);
   }
-  function savingText(intent) {if(isWorkflow(intent.command))return '正在保存扩展…';if(isReminder(intent.command))return '正在保存提醒…';if(isAdminReservation(intent.command))return '正在保存预约变更…';if(isMaintenance(intent.command))return '正在保存维护日历…';if(isNodeAccess(intent.command))return '正在保存节点预约权限…';if(isReportChange(intent.command))return intent.command==='usage.cancel_report_correction'?'正在停止准备…':'正在保存报告修订…';if(intent.command.startsWith('policy.'))return '正在保存策略变更…';if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
+  function savingText(intent) {if(isWorkflow(intent.command))return '正在保存扩展…';if(isReminder(intent.command))return '正在保存提醒…';if(isAdminReservation(intent.command))return '正在保存预约变更…';if(isMaintenance(intent.command))return '正在保存维护日历…';if(isNodeAccess(intent.command))return '正在保存节点预约权限…';if(isReportChange(intent.command))return intent.command==='usage.seal_shared_day'?'正在保存共享时段来源…':intent.command==='usage.cancel_report_correction'?'正在停止准备…':'正在保存报告修订…';if(intent.command.startsWith('policy.'))return '正在保存策略变更…';if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
   function safeTarget(change,intent) {
     if(change.type==='register_identity')return change.subject.provider==='slack' && change.subject.namespace===state.session.workspace_namespace && intent.selected.includes(change.subject.external_id) && change.mappings.every(link=>state.session.nodes.includes(link.node_id));
     if(change.type==='remove_node_user')return intent.users.has(change.expected_user_id) && state.session.nodes.includes(change.node_id);

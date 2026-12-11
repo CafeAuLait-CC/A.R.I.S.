@@ -219,6 +219,7 @@ for(const layout of layouts){
     ['usage.publish_report_correction','报告修订已保存。'],
     ['usage.cancel_report_correction','准备已停止，原报告保持不变。'],
     ['usage.review_shared_week','共享用量核对结果已保存。'],
+    ['usage.seal_shared_day','所选共享时段的来源已保存。'],
   ]){
     let refreshed=0;
     const p=await page(layout,{scope:{type:'node',id:'node-a'}});
@@ -230,6 +231,13 @@ for(const layout of layouts){
     assert.equal(refreshed,1);
     assert.equal(p.$('review-status').textContent,success);
     checks++;
+  }
+  {
+    const p=await page(layout,{scope:{type:'node',id:'node-a'}});
+    p.hooks.begin('usage.seal_shared_day',{day:'2026-11-21',first_seq:103456,last_seq:103499},[],null,{title:'保存共享来源',lines:['所选时段'],scope:{type:'node',id:'node-a'}});
+    assert.equal(p.$('review-title').textContent,'确认保存共享来源');
+    p.hooks.operate('withdraw');await settle();
+    assert.equal(p.control.submitted,0);assert.equal(p.control.confirmed,0);checks++;
   }
   {
     const p=await page(layout,{scope:{type:'node',id:'node-a'},changeReport:true});
