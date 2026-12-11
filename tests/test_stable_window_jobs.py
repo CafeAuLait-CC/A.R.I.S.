@@ -139,6 +139,56 @@ def test_fixed_job_metadata_cannot_override_first_acceptance(stable_jobs):
     assert queued.job.request == request and queued.job.state == "queued"
 
 
+@pytest.mark.parametrize("recovery_succeeds", [True, False])
+def test_exhausted_stable_job_gets_one_reviewed_attempt(
+    stable_jobs, monkeypatch, recovery_succeeds
+):
+    queue, request, service, app, _, selection = stable_jobs
+    queue.limits = LIMITS.model_copy(update={"max_attempts": 1})
+    queue.enqueue(POST, request)
+    before = counts(app)
+
+    def unavailable(*args):
+        raise DomainError("DEPENDENCY_UNAVAILABLE", "fixture loss of source", 503)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "record_in_transaction", unavailable)
+        assert queue.execute(POST, queue.claim(POST, selection=selection)).state == "failed"
+    failed = queue.exact(request.id)
+    target = RecordingJobTarget(
+        id=request.id,
+        expected_version=failed.version,
+        expected_request_fingerprint=failed.request_fingerprint,
+    )
+    assert queue.claim(POST, selection=selection) is None
+    with pytest.raises(DomainError, match="not eligible"):
+        queue.recover_failed_stable_job(POST, target.model_copy(update={"expected_version": 1}))
+    with monkeypatch.context() as patch:
+        patch.setattr(app, "verified_in_transaction", unavailable)
+        with pytest.raises(DomainError, match="loss of source"):
+            queue.recover_failed_stable_job(POST, target)
+    assert queue.exact(request.id) == failed and counts(app)[-2:] == before[-2:]
+
+    claim = queue.recover_failed_stable_job(POST, target)
+    assert claim.attempt == failed.attempts + 1 and claim.id == failed.request.id
+    with pytest.raises(DomainError, match="not eligible"):
+        queue.recover_failed_stable_job(POST, target)
+    if recovery_succeeds:
+        assert queue.execute(POST, claim).state == "completed"
+        assert counts(app)[-2:] == tuple(n + 1 for n in before[-2:])
+    else:
+        monkeypatch.setattr(service, "record_in_transaction", unavailable)
+        assert queue.execute(POST, claim).state == "failed"
+        again = queue.exact(request.id)
+        # Even a later change of retry limits cannot authorize another recovery.
+        queue.limits = LIMITS.model_copy(update={"max_attempts": again.attempts})
+        with pytest.raises(DomainError, match="not eligible"):
+            queue.recover_failed_stable_job(
+                POST, target.model_copy(update={"expected_version": again.version})
+            )
+        assert queue.exact(request.id) == again and counts(app)[-2:] == before[-2:]
+
+
 def test_failure_after_measurement_rolls_back_execution_and_retries_same_job(
     stable_jobs, monkeypatch
 ):

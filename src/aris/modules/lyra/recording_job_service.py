@@ -304,22 +304,78 @@ class RecordingJobService:
                         self._stored(repo, UUID(row.id))
                     )
                 else:
-                    row.state = "running"
-                    row.attempts += 1
-                    row.lease_token = str(uuid4())
-                    row.lease_expires_at = now + timedelta(seconds=limits.lease_seconds)
-                    row.last_error_code = None
-                    self._emit(session, context, row, "claimed")
-                    session.flush()
-                    result = RecordingJobClaim(
-                        id=row.id,
-                        version=row.version,
-                        attempt=row.attempts,
-                        lease_token=row.lease_token,
-                        lease_expires_at=row.lease_expires_at,
-                    )
+                    result = self._lease(session, context, row, limits, now, "claimed")
                 commit_owned_transaction(session)
                 return result
+            except DBAPIError as error:
+                raise self._failure(error) from None
+
+    def _lease(
+        self,
+        session: Session,
+        context: UsagePostingContext,
+        row: UsageRecordingJobRow,
+        limits: RecordingJobLimits,
+        now: datetime,
+        transition: str,
+    ) -> RecordingJobClaim:
+        row.state = "running"
+        row.attempts += 1
+        row.lease_token = str(uuid4())
+        row.lease_expires_at = now + timedelta(seconds=limits.lease_seconds)
+        row.last_error_code = None
+        row.finished_at = None
+        self._emit(session, context, row, transition)
+        session.flush()
+        return RecordingJobClaim(
+            id=row.id,
+            version=row.version,
+            attempt=row.attempts,
+            lease_token=row.lease_token,
+            lease_expires_at=row.lease_expires_at,
+        )
+
+    def recover_failed_stable_job(
+        self, context: UsagePostingContext, target: RecordingJobTarget
+    ) -> RecordingJobClaim:
+        """Explicitly lease one exhausted job after rechecking its original evidence."""
+        context = UsagePostingContext.model_validate(context.model_dump(mode="json"))
+        target = RecordingJobTarget.model_validate(target.model_dump(mode="json"))
+        limits = self._active()
+        if self.stable_recorder is None:
+            raise DomainError("USAGE_NOT_CONFIGURED", "Stable recording is not configured", 503)
+        with self.sessions() as session:
+            try:
+                transaction_budget(session, 100, 1000, limits.transaction_timeout_ms)
+                repo = RecordingJobRepository(session)
+                row = repo.locked(target.id)
+                job = self._stored(repo, target.id)
+                if (
+                    row is None
+                    or not isinstance(job.request, StableWindowJobRequest)
+                    or job.version != target.expected_version
+                    or job.request_fingerprint != target.expected_request_fingerprint
+                    or job.state != "failed"
+                    or job.last_error_code
+                    not in {"RETRYABLE_DATABASE_ERROR", "DEPENDENCY_UNAVAILABLE"}
+                    or job.attempts != limits.max_attempts
+                    or job.attempts >= 20
+                    or repo.has_recovery_claim(target.id)
+                ):
+                    raise DomainError("CONFLICT", "Recording job is not eligible for recovery", 409)
+                accepted = self.stable_recorder.acceptances.verified_in_transaction(
+                    session, job.request.key
+                )
+                if job.request != StableWindowJobRequest.from_acceptance(accepted):
+                    raise DomainError("CONFLICT", "Stable recovery input differs", 409)
+                now = self._now()
+                if now < job.updated_at or self._active() != limits:
+                    raise DomainError("CONFLICT", "Job clock or limits changed", 409)
+                row.version += 1
+                row.updated_at = now
+                claim = self._lease(session, context, row, limits, now, "recovery_claimed")
+                commit_owned_transaction(session)
+                return claim
             except DBAPIError as error:
                 raise self._failure(error) from None
 
@@ -469,7 +525,11 @@ class RecordingJobService:
         session: Session, context: UsagePostingContext, row: UsageRecordingJobRow, transition: str
     ) -> None:
         action = "lyra.usage.recording_job." + transition
-        event_id = str(uuid4())
+        event_id = (
+            RecordingJobRepository.recovery_event_id(UUID(row.id))
+            if transition == "recovery_claimed"
+            else str(uuid4())
+        )
         payload = {
             "job_id": row.id,
             "state": row.state,

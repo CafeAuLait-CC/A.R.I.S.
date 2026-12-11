@@ -3,12 +3,13 @@
 import hashlib
 import json
 from datetime import datetime
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from sqlalchemy import and_, false, or_, select, text
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
+from aris.core.events import DomainEvent
 from aris.core.time import utc
 from aris.modules.lyra.models import UsageRecordingJobRow
 from aris.modules.lyra.recording_job_schemas import (
@@ -86,6 +87,13 @@ class RecordingJobRepository:
         return self.session.scalar(
             select(UsageRecordingJobRow).where(UsageRecordingJobRow.id == str(id)).with_for_update()
         )
+
+    @staticmethod
+    def recovery_event_id(id: UUID) -> str:
+        return str(uuid5(id, "aris.lyra.recording_job.recovery_claimed"))
+
+    def has_recovery_claim(self, id: UUID) -> bool:
+        return self.session.get(DomainEvent, self.recovery_event_id(id)) is not None
 
     def next(
         self,
