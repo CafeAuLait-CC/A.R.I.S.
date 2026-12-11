@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from logging import getLogger
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -270,6 +271,15 @@ class WeekRetentionWorkService:
             result = handler(claim.request)
             result = RetentionStep.model_validate(result.model_dump(mode="json"))
         except (DomainError, SQLAlchemyError) as error:
+            database_error = error if isinstance(error, DBAPIError) else error.__context__
+            getLogger(__name__).warning(
+                "Weekly cleanup failed node=%s week=%s stage=%s code=%s database_state=%s",
+                claim.request.source.node_id,
+                claim.request.week,
+                claim.stage,
+                error.code if isinstance(error, DomainError) else "DEPENDENCY_UNAVAILABLE",
+                getattr(getattr(database_error, "orig", None), "sqlstate", None),
+            )
             failures = min(3, claim.consecutive_failures + 1)
             retry = isinstance(error, SQLAlchemyError) or error.status >= 500
             waiting = retry and failures < 3
