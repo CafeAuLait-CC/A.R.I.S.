@@ -5,9 +5,12 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete, select
 
+from aris.core.access.models import Permission, Role, RolePermission
 from aris.interfaces.members.api import HARDWARE_MEDIA_TYPE, RESERVATION_WEEK_MEDIA_TYPE
 from aris.modules.nova.models import Reservation
+from aris.modules.vega.models import GpuDevice
 from tests.test_member_booking import BOOKING, prepare
 from tests.test_member_portal_api import MEMBER_TOKEN, NOW, issue, login, post, register
 from tests.test_member_portal_api import portal as portal
@@ -25,19 +28,44 @@ def test_calendar_masks_other_members_and_excludes_cancelled_or_outside_records(
     monday = date(2026, 11, 2)
     noon = datetime(2026, 11, 2, 12, tzinfo=UTC)
     with manager.sessions.begin() as db:
-        for gpu in ("a", "b"):
-            for offset, owner, status in (
-                (-48, member, "completed"),
-                (0, member, "confirmed"),
-                (4, admin, "confirmed"),
-                (8, admin, "cancelled"),
-                (200, admin, "confirmed"),
-            ):
+        for uuid, node, index, present in (
+            ("GPU-empty-a", "node-a", 7, True),
+            ("GPU-absent-a", "node-a", 3, False),
+            ("GPU-replaced-a", "node-a", 0, False),
+            ("GPU-removed-a", "node-a", 12, False),
+            ("GPU-empty-b", "node-b", 9, True),
+        ):
+            db.add(
+                GpuDevice(
+                    gpu_uuid=uuid,
+                    node_id=node,
+                    index=index,
+                    present=present,
+                    model="Fixture",
+                    memory_total_mib=2048,
+                    memory_used_mib=0,
+                    utilization_percent=0,
+                )
+            )
+        active_bookings = [
+            (-48, member, "completed"),
+            (0, member, "confirmed"),
+            (4, admin, "confirmed"),
+            (8, admin, "cancelled"),
+            (200, admin, "confirmed"),
+        ]
+        for uuid, bookings in (
+            ("GPU-bookable-a", active_bookings),
+            ("GPU-bookable-b", active_bookings),
+            ("GPU-absent-a", [(5, member, "completed")]),
+            ("GPU-replaced-a", [(6, admin, "completed")]),
+        ):
+            for offset, owner, status in bookings:
                 db.add(
                     Reservation(
                         id=str(uuid4()),
                         owner_id=str(owner),
-                        gpu_uuid="GPU-bookable-" + gpu,
+                        gpu_uuid=uuid,
                         start_at=noon + timedelta(hours=offset),
                         end_at=noon + timedelta(hours=offset + 1),
                         status=status,
@@ -60,18 +88,42 @@ def test_calendar_masks_other_members_and_excludes_cancelled_or_outside_records(
         node = calendar("node-a")
         assert node.status_code == 200, node.text
         report = node.json()
+        assert report["gpu_indices"] == [0, 3, 7]
         assert len(report["day_boundaries"]) == 8 and report["includes_other_bookings"]
-        assert [row["mine"] for row in report["bookings"]] == [True, False]
+        assert [(row["gpu_index"], row["mine"]) for row in report["bookings"]] == [
+            (0, True),
+            (0, False),
+            (3, True),
+            (0, False),
+        ]
         assert all(
             set(row) == {"mine", "start_at", "end_at", "gpu_index"} for row in report["bookings"]
         )
         assert "Private research topic" not in node.text and str(admin) not in node.text
         own = calendar("node-b").json()
+        assert own["gpu_indices"] == [0, 9]
         assert not own["includes_other_bookings"] and [row["mine"] for row in own["bookings"]] == [
             True
         ]
         assert calendar("unconfigured").status_code == 403
+        quiet = calendar("node-a", monday + timedelta(days=21)).json()
+        assert quiet["gpu_indices"] == [0, 7] and quiet["bookings"] == []
         assert calendar("node-a", monday + timedelta(days=1)).status_code == 422
+        with manager.sessions.begin() as db:
+            db.execute(
+                delete(RolePermission).where(
+                    RolePermission.role_id
+                    == select(Role.id).where(Role.name == "member").scalar_subquery(),
+                    RolePermission.permission_id
+                    == select(Permission.id)
+                    .where(Permission.name == "usage.read_general")
+                    .scalar_subquery(),
+                )
+            )
+        private = calendar("node-a").json()
+        assert not private["includes_other_bookings"] and private["gpu_indices"] == [0, 3]
+        assert all(row["mine"] for row in private["bookings"])
+        assert calendar("node-b", monday + timedelta(days=21)).json()["gpu_indices"] == []
 
 
 def test_overview_hardware_is_independent_of_usage_and_workspace(portal, monkeypatch):

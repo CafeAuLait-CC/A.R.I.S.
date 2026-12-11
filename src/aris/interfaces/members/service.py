@@ -316,28 +316,33 @@ class MemberPortalSurface:
             permission="reservation.create",
             scope=AccessScope(type="node", id=query.node_id),
         )
+        hardware = AccessRequest(
+            user_id=actor.user_id, permission="usage.read_general", scope=scoped.scope
+        )
         with access.sessions() as db:
             transaction_budget(db, 100, 1000, 5000)
             access.require_in_transaction(db, own)
-            try:
-                access.require_in_transaction(db, scoped)
-            except DomainError as error:
-                if error.code != "PERMISSION_DENIED":
-                    raise
-                shared = False
-            else:
-                shared = True
+            granted = []
+            for request in (hardware, scoped):
+                try:
+                    access.require_in_transaction(db, request)
+                except DomainError as error:
+                    if error.code != "PERMISSION_DENIED":
+                        raise
+                else:
+                    granted.append(request)
             result = read_reservation_week(
                 db,
                 VegaTargetService(self.hardware.sessions, self.hardware.settings),
                 query,
                 actor.user_id,
                 timezone=actor.timezone,
-                include_others=shared,
+                include_others=hardware in granted and scoped in granted,
+                include_inventory=hardware in granted,
             )
             access.require_in_transaction(db, own)
-            if shared:
-                access.require_in_transaction(db, scoped)
+            for request in granted:
+                access.require_in_transaction(db, request)
         after = self.login.current(token)
         if after.subject != current.subject or after.principal.user_id != actor.user_id:
             raise DomainError("PERMISSION_DENIED", "Session changed", 403)
