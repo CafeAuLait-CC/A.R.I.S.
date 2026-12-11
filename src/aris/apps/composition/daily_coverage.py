@@ -144,6 +144,7 @@ def _build_day(
     prefix_proofs_per_tick: int,
     transaction_timeout_ms: int,
     reuse_stream: bool = False,
+    revision_of: DailyWindowReference | None = None,
 ) -> dict[str, JsonValue]:
     graph = build_lyra_coverage_components(
         sessions,
@@ -168,6 +169,7 @@ def _build_day(
                 query=current.query,
                 expected_configuration_fingerprint=definition.configuration.fingerprint,
             ),
+            revision_of=revision_of,
         )
         if attempt.state == "refreshing":
             return {
@@ -252,6 +254,8 @@ def prepare_day_revision(
                 clock=schedules.clock,
                 prefix_proofs_per_tick=prefix_proofs_per_tick,
                 transaction_timeout_ms=transaction_timeout_ms,
+                reuse_stream=True,
+                revision_of=next(source for source in official.report.days if source.day == day),
             ),
         }
     candidate = _revision_week(reports, actor, official, proposed, known[proposed.snapshot_id])

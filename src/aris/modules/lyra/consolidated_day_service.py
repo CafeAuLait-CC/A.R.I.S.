@@ -4,7 +4,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from time import monotonic
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
@@ -70,10 +70,14 @@ from aris.modules.lyra.window_snapshot_schemas import (
 from aris.modules.lyra.window_snapshot_service import UsageWindowSnapshotService
 from aris.modules.vega.usage_archive_schemas import (
     UsageArchiveFreeze,
+    UsageArchiveHead,
     UsageArchiveHeadQuery,
     UsageArchiveQuery,
 )
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
+
+if TYPE_CHECKING:
+    from aris.modules.lyra.weekly_from_daily import DailyWindowReference
 
 
 class _Cells(IntervalContract):
@@ -219,6 +223,7 @@ class ConsolidatedDayService:
         *,
         deadline: float,
         work: _RefreshWork | None = None,
+        revision_source: UsageArchiveHead | None = None,
     ) -> StoredUsageWindow | None:
         config = self.windows.configuration
         if (
@@ -272,6 +277,37 @@ class ConsolidatedDayService:
         source_cursor = state.position.source
         if source_cursor.last_seq > source.highest_committed_seq:
             raise DomainError("CONFLICT", "Consolidated source exceeds the committed archive", 409)
+        if revision_source is not None:
+            if (
+                revision_source.query != source.query
+                or revision_source.highest_committed_seq > source.highest_committed_seq
+            ):
+                raise DomainError("CONFLICT", "Original day exceeds the current archive", 409)
+            if (
+                revision_source.highest_committed_seq < source_cursor.last_seq
+                or revision_source.read_at < query.end_at + padding
+            ):
+                return None
+            # Corrections must still see all late arrivals affecting the day or its edges.
+            # Traffic for subsequent days need not be replayed into the original report.
+            freeze = UsageArchiveFreeze(
+                source=source.query,
+                start_at=query.start_at - padding,
+                end_at=query.end_at + padding,
+                read_at=revision_source.read_at,
+                through_seq=revision_source.highest_committed_seq,
+            )
+            archive = VegaUsageArchive(self.sessions, clock=self.windows.clock)
+            (arrivals,) = archive.arrivals_outside_freezes_in_transaction(db, (freeze,))
+            if arrivals:
+                return None
+            prefix = state.plan.request.prefix_checkpoint
+            archive.protect_source_in_transaction(
+                db,
+                source.query,
+                after_seq=prefix.last_seq if prefix else config.trace.initial_after_seq,
+            )
+            source = revision_source
         source_tails = []
         after = source_cursor.last_seq
         if source.highest_committed_seq - after > 4096:
@@ -506,7 +542,11 @@ class ConsolidatedDayService:
         return None if work.pending else tuple(result)
 
     def capture(
-        self, context: UsageTraceConsumeContext, target: AdmitCoverageWindow
+        self,
+        context: UsageTraceConsumeContext,
+        target: AdmitCoverageWindow,
+        *,
+        revision_of: "DailyWindowReference | None" = None,
     ) -> ConsolidatedDayAttempt:
         if self.windows.configuration is None:
             raise DomainError("USAGE_NOT_CONFIGURED", "Consolidated capture is paused", 503)
@@ -523,6 +563,18 @@ class ConsolidatedDayService:
                 builds.lock(target.id)
                 BuildLifecycleRepository(db).require_active(target.id, locked=True)
                 repo = UsageWindowRepository(db)
+                revision_source = None
+                if revision_of is not None:
+                    original = repo.get(revision_of.snapshot_id)
+                    if (
+                        original is None
+                        or original.fingerprint != revision_of.snapshot_fingerprint
+                        or original.request.query != target.query
+                        or original.window.configuration.fingerprint
+                        != target.expected_configuration_fingerprint
+                    ):
+                        raise DomainError("CONFLICT", "Original day reference differs", 409)
+                    revision_source = original.window.source
                 prior = repo.get(completed_coverage_window_id(target.id))
                 if prior is not None:
                     if (
@@ -535,6 +587,8 @@ class ConsolidatedDayService:
                         )
                     if prior.consolidation is None or target.prefix_checkpoint is not None:
                         return ConsolidatedDayAttempt("unavailable")
+                    if revision_source is not None and prior.window.source != revision_source:
+                        raise DomainError("CONFLICT", "Saved revision source differs", 409)
                     return ConsolidatedDayAttempt(
                         "saved", UsageWindowReceipt(snapshot=prior, duplicate=True)
                     )
@@ -552,7 +606,9 @@ class ConsolidatedDayService:
                     ),
                 )
                 work = _RefreshWork(context)
-                stored = self.prepare_in_transaction(db, target, deadline=deadline, work=work)
+                stored = self.prepare_in_transaction(
+                    db, target, deadline=deadline, work=work, revision_source=revision_source
+                )
                 if stored is None:
                     if work.count:
                         self.windows._deadline(deadline)

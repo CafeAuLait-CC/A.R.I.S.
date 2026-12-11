@@ -159,8 +159,11 @@ def test_closed_day_reuses_journal_without_replaying_packets_and_matches_fixed_b
 
 
 def test_late_ledger_change_disables_reuse_without_rewriting_the_old_day(fragments, monkeypatch):
+    from aris.core.contracts import DomainError
     from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+    from aris.modules.lyra.weekly_from_daily import DailyWindowReference
     from tests.test_ledger_window_reading import reverse
+    from tests.test_resource_telemetry import put, resource_batch
 
     service, target, state, _ = finalized_day(fragments, monkeypatch)
     original = service.capture(CONTEXT, target).receipt.snapshot
@@ -169,11 +172,37 @@ def test_late_ledger_change_disables_reuse_without_rewriting_the_old_day(fragmen
         head = repo.head(target.query.node_id)
         entry = repo.revision(target.query.node_id, head.revision)
     reverse(service, entry, head, service.windows.clock())
-    attempt = service.capture(CONTEXT, target.model_copy(update={"id": uuid4()}))
+    reference = DailyWindowReference(
+        snapshot_id=original.request.id, snapshot_fingerprint=original.fingerprint
+    )
+    revision = target.model_copy(update={"id": uuid4()})
+    # Subsequent traffic exceeds the journal's 4096-envelope tail budget.
+    later = resource_batch(seq=5000, observed_at=target.query.end_at + timedelta(minutes=5))
+    assert put(state.ledger[4], later).status_code == 200
+    assert service.capture(CONTEXT, revision).state == "unavailable"
+    attempt = service.capture(CONTEXT, revision, revision_of=reference)
     assert attempt.state == "saved"
     assert attempt.receipt.snapshot.window.verified_usage_microseconds == 0
+    assert attempt.receipt.snapshot.window.source == original.window.source
     assert len(attempt.receipt.snapshot.consolidation.refreshes) == 1
+    assert service.capture(CONTEXT, revision, revision_of=reference).receipt.duplicate
+    assert service.windows.reverify(attempt.receipt.snapshot.request.id) == attempt.receipt.snapshot
     assert service.windows.reverify(original.request.id) == original
+    with pytest.raises(DomainError, match="Original day reference differs"):
+        service.capture(
+            CONTEXT,
+            revision,
+            revision_of=reference.model_copy(update={"snapshot_fingerprint": "f" * 64}),
+        )
+    # A delayed edge sample could change verified short gaps across midnight.
+    late = resource_batch(seq=5001, observed_at=target.query.end_at + timedelta(seconds=20))
+    assert put(state.ledger[4], late).status_code == 200
+    assert (
+        service.capture(
+            CONTEXT, target.model_copy(update={"id": uuid4()}), revision_of=reference
+        ).state
+        == "unavailable"
+    )
 
 
 @pytest.mark.parametrize("kind", ["later_day", "late_day", "gap"])
