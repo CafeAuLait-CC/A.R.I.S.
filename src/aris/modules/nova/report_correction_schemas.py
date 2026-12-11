@@ -1,17 +1,27 @@
 """Closed-week correction work and immutable explicit report selections."""
 
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
-from pydantic import AwareDatetime, Field, JsonValue, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BeforeValidator,
+    Field,
+    JsonValue,
+    PlainSerializer,
+    field_validator,
+    model_validator,
+)
 
 from aris.core.access.admin_schemas import IdentityNamespace
 from aris.core.access.schemas import AccessContract
 from aris.core.scheduler.schemas import canonical
+from aris.modules.lyra.shared_day_evidence import MAX_SOURCE_REPORTS
 from aris.modules.lyra.weekly_from_daily import WeeklyFromDaily
 from aris.modules.nova.coverage_schedule_schemas import schedule_canonical, schedule_fingerprint
 from aris.modules.nova.published_shared_day import PublishedSharedDay
+from aris.modules.vega.usage_archive_schemas import MAX_ARCHIVE_SEQ
 
 MAX_CORRECTION_JOBS_PER_REPORT = 32
 MAX_CORRECTION_PUBLICATION_BYTES = 524288
@@ -28,6 +38,49 @@ class ReviewSharedWeek(AccessContract):
     original: ReportVersionReference
     selected: ReportVersionReference
     expected_projection_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class SharedReportDay(AccessContract):
+    plan_id: UUID
+    original: ReportVersionReference
+    selected: ReportVersionReference
+    day: date
+
+
+def _parse_packet_sequence(value: object) -> object:
+    if (
+        isinstance(value, str)
+        and 1 <= len(value) <= 19
+        and value.isascii()
+        and value.isdecimal()
+        and not value.startswith("0")
+    ):
+        return int(value)
+    return value
+
+
+# Browser numbers cannot represent the full archive sequence space exactly.
+PacketSequence = Annotated[
+    int,
+    Field(ge=1, le=MAX_ARCHIVE_SEQ, strict=True),
+    BeforeValidator(_parse_packet_sequence),
+    PlainSerializer(str, return_type=str, when_used="json"),
+]
+
+
+class SharedReportRange(SharedReportDay):
+    first_seq: PacketSequence
+    last_seq: PacketSequence
+
+    @model_validator(mode="after")
+    def bounded_range(self) -> "SharedReportRange":
+        if not 1 <= self.last_seq - self.first_seq + 1 <= MAX_SOURCE_REPORTS:
+            raise ValueError("Select one bounded shared source range")
+        return self
+
+
+class SealReportSharedDay(SharedReportRange):
+    expected_evidence_fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class PrepareReportCorrection(AccessContract):

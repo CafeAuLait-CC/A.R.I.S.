@@ -105,6 +105,7 @@ from aris.modules.nova.report_correction_commands import (
 from aris.modules.nova.report_correction_sources import ReportCorrectionSources
 from aris.modules.nova.report_correction_work import ReportCorrectionWorkService
 from aris.modules.nova.report_publication_service import ReportPublicationService
+from aris.modules.nova.report_shared_day_command import SealReportSharedDayCommand
 from aris.modules.nova.reservation_admin_commands import (
     CancelWorkspaceReservationCommand,
     ReleaseWorkspaceReservationCommand,
@@ -633,6 +634,7 @@ def build_member_components(
                 PrepareReportCorrectionCommand(correction_work),
                 PublishReportCorrectionCommand(correction_publication),
                 ReviewSharedWeekCommand(correction_work),
+                SealReportSharedDayCommand(correction_work),
                 CancelReportCorrectionCommand(correction_work),
             )
         )

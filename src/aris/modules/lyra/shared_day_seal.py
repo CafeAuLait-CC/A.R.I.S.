@@ -43,8 +43,6 @@ class SharedDaySealService:
 
     def seal(self, actor: ActorContext, request: SharedDaySealRequest) -> SharedDaySeal:
         """The caller supplies a reviewed fingerprint; the payload always comes from the archive."""
-        actor = ActorContext(actor_id=actor.actor_id, request_id=actor.request_id)
-        request = SharedDaySealRequest.model_validate(request.model_dump())
         try:
             with self.sessions() as db:
                 if db.get_bind().dialect.name == "postgresql":
@@ -52,37 +50,48 @@ class SharedDaySealService:
                 else:
                     db.execute(text("BEGIN IMMEDIATE"))
                 with owned_transaction_budget(db, 1000, 3000, 30000):
-                    self.sources.require_shared_review(db, actor, request.source.node_id)
-                    repo = SharedDaySealRepository(db)
-                    prior = repo.existing(request)
-                    if prior is not None:
-                        self.sources.require_shared_review(db, actor, request.source.node_id)
-                        return prior
-                    evidence = self.sources.shared_evidence_in_transaction(
-                        db, actor, request.source, protect_originals=True
-                    )
-                    if evidence.fingerprint != request.expected_evidence_fingerprint:
-                        raise DomainError(
-                            "CONFLICT",
-                            "The recomputed shared evidence differs from the reviewed result",
-                            409,
-                        )
-                    # Original source protection precedes the snapshot lock. Concurrent seals of
-                    # the same day then compare against the preceding commit under READ COMMITTED.
-                    repo.lock_day(request.source)
-                    prior = repo.existing(request)
-                    self.sources.require_shared_review(db, actor, request.source.node_id)
-                    if prior is not None:
-                        return prior
-                    now = self.clock()
-                    if now.utcoffset() is None or now < evidence.as_of:
-                        raise DomainError(
-                            "CONFLICT", "Seal time precedes its original evidence", 409
-                        )
-                    repo.require_live_detail(request.source)
-                    result = repo.add(evidence, actor, now)
+                    result = self.seal_in_transaction(db, actor, request)
                     commit_owned_transaction(db)
                     return result
+        except DBAPIError as error:
+            raise DomainError(
+                database_failure(error), "Shared evidence storage is unavailable", 503
+            ) from None
+
+    def seal_in_transaction(
+        self, db: Session, actor: ActorContext, request: SharedDaySealRequest
+    ) -> SharedDaySeal:
+        """Validate and store the evidence atomically with the caller's audit and confirmation."""
+        actor = ActorContext(actor_id=actor.actor_id, request_id=actor.request_id)
+        request = SharedDaySealRequest.model_validate(request.model_dump())
+        self.sources.require_shared_review(db, actor, request.source.node_id)
+        repo = SharedDaySealRepository(db)
+        prior = repo.existing(request)
+        if prior is not None:
+            self.sources.require_shared_review(db, actor, request.source.node_id)
+            return prior
+        evidence = self.sources.shared_evidence_in_transaction(
+            db, actor, request.source, protect_originals=True
+        )
+        if evidence.fingerprint != request.expected_evidence_fingerprint:
+            raise DomainError(
+                "CONFLICT",
+                "The recomputed shared evidence differs from the reviewed result",
+                409,
+            )
+        # Original source protection precedes the snapshot lock. Concurrent seals of
+        # the same day then compare against the preceding commit under READ COMMITTED.
+        repo.lock_day(request.source)
+        prior = repo.existing(request)
+        self.sources.require_shared_review(db, actor, request.source.node_id)
+        if prior is not None:
+            return prior
+        now = self.clock()
+        if now.utcoffset() is None or now < evidence.as_of:
+            raise DomainError("CONFLICT", "Seal time precedes its original evidence", 409)
+        repo.require_live_detail(request.source)
+        try:
+            return repo.add(evidence, actor, now)
         except IntegrityError as error:
             constraint = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
             if (
@@ -94,8 +103,4 @@ class SharedDaySealService:
                 ) from None
             raise DomainError(
                 database_failure(error), "Shared evidence could not be sealed", 503
-            ) from None
-        except DBAPIError as error:
-            raise DomainError(
-                database_failure(error), "Shared evidence storage is unavailable", 503
             ) from None

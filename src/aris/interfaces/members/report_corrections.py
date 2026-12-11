@@ -1,6 +1,6 @@
 """Administrator report correction previews over the existing authenticated read route."""
 
-from datetime import date
+from datetime import date, timedelta
 from time import monotonic
 from typing import Literal, cast
 from uuid import UUID
@@ -15,13 +15,18 @@ from aris.core.contracts import DomainError
 from aris.modules.nova.report_correction_schemas import (
     CancelReportCorrection,
     CorrectionState,
+    PacketSequence,
     PrepareReportCorrection,
     ReportCorrectionChoice,
     ReportCorrectionWork,
     ReportVersionReference,
+    SealReportSharedDay,
+    SharedReportDay,
+    SharedReportRange,
     StoredReportPublication,
 )
 from aris.modules.nova.report_publication_service import ReportPublicationService
+from aris.modules.nova.shared_day_source_locator import SharedDaySourceLocator
 from aris.modules.nova.shared_week_candidates import SharedWeekCandidateService
 
 CORRECTION_MEDIA_TYPE = "application/vnd.aris.report-corrections+json"
@@ -38,7 +43,13 @@ def _amount(microseconds: int, *, signed: bool = False) -> str:
 
 class CorrectionPortalInput(AccessContract):
     action: Literal[
-        "status", "prepare", "prepare_shared_review", "prepare_publication", "prepare_cancellation"
+        "status",
+        "prepare",
+        "shared_day_sources",
+        "prepare_shared_seal",
+        "prepare_shared_review",
+        "prepare_publication",
+        "prepare_cancellation",
     ]
     query: dict[str, JsonValue]
 
@@ -53,6 +64,19 @@ class SharedReviewInput(AccessContract):
     plan_id: UUID
     original: ReportVersionReference
     selected: ReportVersionReference
+
+
+class SharedRangeView(AccessContract):
+    first_seq: PacketSequence
+    last_seq: PacketSequence
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+    cell_count: int
+
+
+class SharedDayRangesView(AccessContract):
+    node_id: str
+    ranges: tuple[SharedRangeView, ...]
 
 
 class CorrectionWorkView(AccessContract):
@@ -96,6 +120,7 @@ class PreparedReportChange(AccessContract):
         "usage.publish_report_correction",
         "usage.cancel_report_correction",
         "usage.review_shared_week",
+        "usage.seal_shared_day",
     ]
     parameters: dict[str, JsonValue]
     scope: dict[str, str]
@@ -125,6 +150,7 @@ class ReportCorrectionPortal:
         self.login, self.publication = login, publication
         self.work, self.sources = publication.work, publication.sources
         self.shared = SharedWeekCandidateService(self.sources)
+        self.shared_days = SharedDaySourceLocator(self.sources)
 
     def available_nodes(self, actor: ActorContext) -> tuple[str, ...]:
         nodes = sorted({plan.calendar.scope.id for plan in self.sources.plans.values()})
@@ -164,9 +190,71 @@ class ReportCorrectionPortal:
 
     def _read(
         self, actor: ActorContext, request: CorrectionPortalInput
-    ) -> CorrectionWorkspaceView | PreparedReportChange:
+    ) -> CorrectionWorkspaceView | PreparedReportChange | SharedDayRangesView:
         with self.work.sessions() as db:
             transaction_budget(db, 100, 2000, 6000)
+            if request.action == "shared_day_sources":
+                scope_day = SharedReportDay.model_validate(request.query)
+                ranges = self.shared_days.locate_in_transaction(
+                    db,
+                    actor,
+                    scope_day.plan_id,
+                    scope_day.original,
+                    scope_day.selected,
+                    scope_day.day,
+                )
+                return SharedDayRangesView(
+                    node_id=self.sources.definition(scope_day.plan_id).calendar.scope.id,
+                    ranges=tuple(
+                        SharedRangeView(
+                            first_seq=r.request.first_seq,
+                            last_seq=r.request.last_seq,
+                            start_at=r.start_at,
+                            end_at=r.end_at,
+                            cell_count=r.cell_count,
+                        )
+                        for r in ranges
+                    ),
+                )
+            if request.action == "prepare_shared_seal":
+                selection = SharedReportRange.model_validate(request.query)
+                proof = self.shared_days.preview_in_transaction(
+                    db,
+                    actor,
+                    selection.plan_id,
+                    selection.original,
+                    selection.selected,
+                    selection.day,
+                    selection.first_seq,
+                    selection.last_seq,
+                )
+                scope = self.sources.definition(selection.plan_id).calendar.scope
+                params = SealReportSharedDay(
+                    plan_id=selection.plan_id,
+                    original=selection.original,
+                    selected=selection.selected,
+                    day=selection.day,
+                    first_seq=proof.request.first_seq,
+                    last_seq=proof.request.last_seq,
+                    expected_evidence_fingerprint=proof.fingerprint,
+                )
+                duration = sum(
+                    (s.end_at - s.start_at) // timedelta(microseconds=1)
+                    for s in proof.intervals
+                    if s.confirmed_members
+                )
+                return PreparedReportChange(
+                    node_id=scope.id,
+                    scope=scope.model_dump(mode="json"),
+                    command="usage.seal_shared_day",
+                    parameters=params.model_dump(mode="json"),
+                    title="保存共享时段来源",
+                    lines=(
+                        f"{scope.id} · {selection.day} · {len(proof.original_cells)} 个共享时段",
+                        f"核实有成员驻留的设备时间：{_amount(duration)}",
+                        "保存后可核对整周的用量差异，再决定是否采用。",
+                    ),
+                )
             if request.action == "status":
                 query = CorrectionStatusInput.model_validate(request.query)
                 view = self.work.workspace_in_transaction(
