@@ -13,6 +13,7 @@ from aris.core.access.service import AccessService
 from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.gateway_schemas import ExternalCommandActor
 from aris.core.contracts import DomainError
+from aris.modules.vega.disk_schemas import DiskObservation
 from aris.modules.vega.resource_schemas import ResourceStatus
 from aris.modules.vega.service import VegaService
 
@@ -27,6 +28,25 @@ class GeneralGpu(AccessContract):
     temperature_c: float | None
 
 
+class GeneralDisk(AccessContract):
+    mount_points: tuple[str, ...]
+    total_bytes: int | None
+    used_bytes: int | None
+
+
+def general_disks(disks: DiskObservation | None, *, current: bool) -> tuple[GeneralDisk, ...]:
+    if disks is None:
+        return ()
+    return tuple(
+        GeneralDisk(
+            mount_points=tuple(volume.mount_points),
+            total_bytes=volume.total_bytes if current and volume.quality == "ok" else None,
+            used_bytes=volume.used_bytes if current and volume.quality == "ok" else None,
+        )
+        for volume in disks.volumes
+    )
+
+
 class GeneralNode(AccessContract):
     node_id: str
     status: str
@@ -38,6 +58,10 @@ class GeneralNode(AccessContract):
     cpu_percent: float | None = None
     memory_total_bytes: int | None = None
     memory_available_bytes: int | None = None
+    disks_freshness: Literal["CURRENT", "STALE", "MISSING"] = "MISSING"
+    disks_observed_at: AwareDatetime | None = None
+    disks_truncated: bool = False
+    disks: tuple[GeneralDisk, ...] = ()
     gpus: tuple[GeneralGpu, ...] = ()
 
 
@@ -62,6 +86,12 @@ def general_node(snapshot: ResourceStatus, node_id: str) -> GeneralNode:
         else None,
         memory_total_bytes=memory.total_bytes if memory else None,
         memory_available_bytes=memory.available_bytes if memory else None,
+        disks_freshness=item.disks_freshness,
+        disks_observed_at=item.disks_observed_at,
+        disks_truncated=item.disks.truncated if item.disks else False,
+        disks=general_disks(
+            item.disks, current=node.status == "ONLINE" and item.disks_freshness == "CURRENT"
+        ),
         gpus=tuple(
             GeneralGpu(
                 index=gpu.index,

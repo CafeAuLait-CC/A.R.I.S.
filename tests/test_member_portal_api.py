@@ -371,13 +371,25 @@ def test_general_response_is_anonymous_while_own_queries_exclude_other_users(por
     original = UsageLedgerHead(node_id="node-a", revision=0)
     one = raw_append(components.portal.usage.history, first, original)
     raw_append(components.portal.usage.history, second, one)
+    payload = ownership(resource_batch(), [owner(username="other-private-linux-user")])
+    payload["resources"]["disks"] = {
+        "observed_at": payload["observed_at"],
+        "quality": "ok",
+        "volumes": [
+            {
+                "device_id": "8:1",
+                "source": "/dev/private-disk",
+                "fs_type": "ext4",
+                "mount_points": ["/mnt/data"],
+                "quality": "ok",
+                "total_bytes": 1000,
+                "used_bytes": 700,
+                "available_bytes": 250,
+            }
+        ],
+    }
     with TestClient(app) as client:
-        assert (
-            put(
-                client, ownership(resource_batch(), [owner(username="other-private-linux-user")])
-            ).status_code
-            == 200
-        )
+        assert put(client, payload).status_code == 200
         login(client, MEMBER_TOKEN)
         result = post(
             client,
@@ -395,10 +407,14 @@ def test_general_response_is_anonymous_while_own_queries_exclude_other_users(por
         assert hardware["system_observed_at"] is not None
         assert hardware["system_freshness"] in {"CURRENT", "STALE"}
         assert "heartbeat_at" in hardware
+        assert hardware["disks"] == [
+            {"mount_points": ["/mnt/data"], "total_bytes": 1000, "used_bytes": 700}
+        ]
         assert not any(
             value in result.text
             for value in (
                 "other-private-linux-user",
+                "/dev/private-disk",
                 "owner_id",
                 "username",
                 "identity_id",

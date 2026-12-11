@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from aris.core.access.schemas import AccessContract, Identifier
 from aris.core.contracts import DomainError
-from aris.interfaces.members.general_hardware import GeneralGpu, GeneralNode
+from aris.interfaces.members.general_hardware import GeneralGpu, GeneralNode, general_disks
 from aris.interfaces.members.service import MemberPortalSurface
 from aris.modules.vega.live_schemas import LiveNode, LiveSnapshot
 
@@ -73,6 +73,12 @@ def public_node(node: LiveNode) -> GeneralNode:
         else None,
         memory_total_bytes=memory.total_bytes if memory else None,
         memory_available_bytes=memory.available_bytes if memory else None,
+        disks_freshness=node.disks_freshness,
+        disks_observed_at=node.disks_observed_at,
+        disks_truncated=node.disks.truncated if node.disks else False,
+        disks=general_disks(
+            node.disks, current=node.connected and node.disks_freshness == "CURRENT"
+        ),
         gpus=tuple(
             GeneralGpu(
                 index=gpu.index,

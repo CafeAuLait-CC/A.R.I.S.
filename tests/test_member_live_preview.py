@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from aris.interfaces.members import live
 from aris.interfaces.members.api import COOKIE
+from aris.modules.vega.disk_schemas import DiskObservation
 from aris.modules.vega.live_schemas import LiveNode, LiveSnapshot
 from tests.resource_fixtures import resource_observation
 from tests.test_member_portal_api import login, post
@@ -14,6 +15,59 @@ from tests.test_member_portal_api import portal as portal
 from tests.test_member_portal_core import members as members
 
 HOST = "http://127.0.0.1:53384"
+
+
+@pytest.mark.parametrize(
+    ("connected", "freshness", "expected_used"),
+    [(True, "CURRENT", 700), (True, "STALE", None), (False, "CURRENT", None)],
+)
+def test_public_disk_projection_omits_device_identity_and_expired_counters(
+    connected, freshness, expected_used
+):
+    now = datetime.now(UTC)
+    disks = DiskObservation(
+        observed_at=now,
+        quality="partial",
+        volumes=[
+            {
+                "device_id": "8:1",
+                "source": "/dev/private-source",
+                "fs_type": "ext4",
+                "mount_points": ["/", "/mnt/alias"],
+                "quality": "ok",
+                "total_bytes": 1000,
+                "used_bytes": 700,
+                "available_bytes": 250,
+            },
+            {
+                "device_id": "8:2",
+                "source": "/dev/private-other",
+                "fs_type": "ext4",
+                "mount_points": ["/mnt/unavailable"],
+                "quality": "error",
+                "error": "unavailable",
+            },
+        ],
+    )
+    node = LiveNode(
+        node_id="node-a",
+        agent_id="private-agent",
+        hostname="private-host",
+        connected=connected,
+        quality="live" if connected else "offline",
+        session_id=uuid4(),
+        system_freshness="MISSING",
+        compute_freshness="MISSING",
+        disks_freshness=freshness,
+        disks_observed_at=now,
+        disks=disks,
+    )
+    public = live.public_node(node)
+    assert public.disks[0].mount_points == ("/", "/mnt/alias")
+    assert public.disks[0].used_bytes == expected_used
+    assert public.disks[1].used_bytes is public.disks[1].total_bytes is None
+    assert public.disks_observed_at == now
+    assert "private" not in public.model_dump_json()
 
 
 @pytest.mark.parametrize(

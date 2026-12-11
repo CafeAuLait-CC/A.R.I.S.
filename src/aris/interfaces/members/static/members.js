@@ -1674,6 +1674,50 @@
     });
     return row;
   }
+  function systemResources(hardware,live) {
+    const content=el('div',undefined,'system-resources');
+    const available=hardware.memory_available_bytes;
+    const used=available===null?null:hardware.memory_total_bytes-available;
+    const facts=el('dl',undefined,'system-facts');
+    for(const [label,value] of [
+      ['CPU',percent(hardware.cpu_percent)],
+      ['内存',memory(used,hardware.memory_total_bytes,2**30)],
+    ]) {
+      const item=el('div');item.append(el('dt',label),el('dd',value));facts.append(item);
+    }
+    content.append(facts);
+    const disks=el('div',undefined,'system-disks');
+    for(const volume of hardware.disks || []) {
+      const row=el('div',undefined,'system-disk');
+      const mount=volume.mount_points.join(' · '),total=volume.total_bytes,used=volume.used_bytes;
+      const known=used!==null && total>0;
+      const scale=total>=2**40?2**40:2**30,unit=scale===2**40?'TB':'GB';
+      const capacity=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:unit==='TB'?2:1});
+      const label=el('span',mount,'system-mount');label.title=mount;
+      row.append(label,el('span',known?capacity.format(used/scale)+' / '+capacity.format(total/scale)+' '+unit:'暂不可用','system-disk-size'));
+      if(known) {
+        const meter=el('meter');meter.value=used/total;
+        meter.setAttribute('aria-label',mount+' 磁盘使用比例');
+        row.append(meter,el('span',percent(used/total*100),'system-disk-percent'));
+      }
+      disks.append(row);
+    }
+    if(!disks.childElementCount)disks.append(el('span','暂无磁盘采样','muted'));
+    if(hardware.disks_truncated)disks.append(el('span','仅显示部分磁盘','muted'));
+    if(hardware.disks_freshness==='STALE')disks.append(el('span','磁盘采样已过期','muted'));
+    content.append(disks);
+    const timing=el('p',undefined,'system-timing');
+    const clock=new Intl.DateTimeFormat('zh-CN',{timeZone:state.session.actor.timezone,timeStyle:'medium'});
+    const samples=[['系统采样',hardware.system_observed_at],
+      [live?'归档心跳':'心跳',hardware.heartbeat_at],['磁盘采样',hardware.disks_observed_at]];
+    for(const [label,at] of samples) {
+      if(!at)continue;
+      const sample=el('span',label+' '+clock.format(new Date(at)));sample.title=stamp(at);timing.append(sample);
+    }
+    if(hardware.system_freshness!=='CURRENT')timing.prepend(el('span',telemetryStates[hardware.system_freshness] || '采样状态未知'));
+    content.append(timing);
+    return content;
+  }
   function nodeCard(hardware,live) {
     const node=el('section',undefined,'panel node-panel');
     node.dataset.nodeId=hardware.node_id;
@@ -1704,16 +1748,7 @@
       hardware.memory_total_bytes,2**30,
     )}`,'system-inline'));
     system.append(line);
-    const systemValues=el('div',undefined,'overview-metrics system-metrics');
-    const available=hardware.memory_available_bytes;
-    const used=available===null?null:hardware.memory_total_bytes-available;
-    systemValues.append(
-      metric('CPU 利用率',percent(hardware.cpu_percent),telemetryStates[hardware.system_freshness]),
-      metric('系统内存',memory(used,hardware.memory_total_bytes,2**30),available===null?'可用量未知':'可用 '+number.format(available/2**30)+' GB（内核估计）'),
-      metric('系统采样',stamp(hardware.system_observed_at),telemetryStates[hardware.system_freshness]),
-      metric(live?'归档心跳':'最近心跳',stamp(hardware.heartbeat_at),'Vega 节点'),
-    );
-    system.append(systemValues);
+    system.append(systemResources(hardware,live));
     node.append(system);
     return node;
   }

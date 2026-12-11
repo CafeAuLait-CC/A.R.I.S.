@@ -114,7 +114,6 @@ input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0; ac
 .overview-stat > small { grid-column: 1 / -1; margin-top: 2px; }
 .node-symbol { display:inline-grid; place-items:center; width:32px; height:32px; border-radius:8px; background:var(--aris-selected); color:var(--aris-action); }
 .node-grid.is-multi { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
-.is-multi .system-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .node-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; padding: 13px 16px; }
 .node-name { font: 700 1.04rem/1.25 var(--aris-mono); letter-spacing: -.025em; overflow-wrap: anywhere; }
 .node-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -145,9 +144,23 @@ button.gpu-row:hover:not(:disabled) { background: var(--aris-selected); }
 .vega-system summary span:first-child { margin-left: 5px; }
 .system-inline { float: right; color: var(--aris-quiet); font-size: .75rem; font-weight: 500; }
 .vega-system summary::after { content: ""; display: block; clear: both; }
-.system-metrics { margin: 10px 0 1px; }
-.system-metrics .overview-metric { background: var(--aris-canvas); box-shadow: none; }
-.system-metrics .overview-metric strong, .gpu-detail-metrics .overview-metric strong { font-size: 1rem; }
+.vega-system[open] .system-inline { display:none; }
+.system-resources { margin-top:9px;font-size:.75rem; }
+.system-facts { display:flex;flex-wrap:wrap;gap:5px 22px;margin:0 0 9px; }
+.system-facts > div { display:flex;align-items:baseline;gap:8px; }
+.system-facts dt { color:var(--aris-quiet); }
+.system-facts dd { margin:0;font-family:var(--aris-mono);font-size:.75rem; }
+.system-disks { display:grid;gap:8px; }
+.system-disk { display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 10px; }
+.system-mount { font-family:var(--aris-mono);overflow-wrap:anywhere; }
+.system-disk-size,.system-disk-percent { font:500 .72rem/1.4 var(--aris-mono);text-align:right; }
+.system-disk-percent { color:var(--aris-quiet); }
+.system-disk meter { display:block;width:100%;height:7px; }
+.system-disk meter::-webkit-meter-bar { border:0;background:var(--aris-offline-bg); }
+.system-disk meter::-webkit-meter-optimum-value { background:var(--aris-available); }
+.system-disk meter::-moz-meter-bar { background:var(--aris-available); }
+.system-timing { display:flex;flex-wrap:wrap;gap:2px 12px;margin:9px 0 0;font-size:.65rem;color:var(--aris-quiet); }
+.gpu-detail-metrics .overview-metric strong { font-size: 1rem; }
 .gpu-detail-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .gpu-detail-name { display: flex; justify-content: space-between; align-items: center; gap: 9px; margin-bottom: 16px; }
 .archive-link { display: inline-block; margin-top: 14px; font-weight: 650; }
