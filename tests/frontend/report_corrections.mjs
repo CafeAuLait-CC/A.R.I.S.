@@ -18,13 +18,13 @@ for(const layout of layouts){
   const panel=new Element(), view={plan_id:'plan',original:{id:'original',fingerprint:'source'},node_id:'node-a',scope:'node'};
   const session={epoch:1,session:{report_correction_nodes:['node-a']}};
   const calls=[],intents=[];let phase='pending', delayed=null, conflictingDay=false, held=false, sourcesMissing=false, currentReport=null;
-  let ranges=[{first_seq:103456,last_seq:103499,cell_count:3,start_at:'2026-11-21T06:00:00Z',end_at:'2026-11-21T06:00:20Z'}];
+  let ranges=[{first_seq:'9007199254740993',last_seq:'9007199254741037',cell_count:3,start_at:'2026-11-21T06:00:00Z',end_at:'2026-11-21T06:00:20Z'}];
   const request=async(path,{action,query})=>{
     calls.push({path,action,query});
     if(delayed)return new Promise(resolve=>{delayed=resolve;});
     if(action==='status')return {current:currentReport,days:['2026-11-21','2026-11-22'],shared_review_available:phase==='no_changes',shared_candidate_fingerprint:phase==='ready'?'shared-week':null,works:[{id:'work',day:'2026-11-21',state:phase,verified_fingerprint:'verified',can_stop:phase==='failed',state_fingerprint:'work-state'}],history:[],next_before_revision:null};
     if(action==='shared_day_sources'){if(sourcesMissing)throw {code:'DEPENDENCY_UNAVAILABLE'};return {ranges};}
-    if(action==='prepare_shared_seal')return {command:'usage.seal_shared_day',parameters:{...query,source_fingerprint:'bound-source'},scope:{type:'node',id:'node-a'},title:'保存共享时段来源',lines:['核对所选日']};
+    if(action==='prepare_shared_seal')return {command:'usage.seal_shared_day',parameters:{...query,expected_evidence_fingerprint:'bound-source'},scope:{type:'node',id:'node-a'},title:'保存共享时段来源',lines:['核对所选日']};
     if(action==='prepare_shared_review')return {command:'usage.review_shared_week',parameters:{...query,expected_projection_fingerprint:'shown-result'},scope:{type:'node',id:'node-a'},title:'保存共享用量核对结果',lines:['核实用量']};
     if(action==='prepare_cancellation')return {command:'usage.cancel_report_correction',parameters:query,scope:{type:'node',id:'node-a'},title:'确认停止准备',lines:['原报告保持不变']};
     if(action==='prepare_publication' && conflictingDay)throw {code:'REPORT_SHARED_DAY_CONFLICT'};
@@ -90,15 +90,15 @@ for(const layout of layouts){
   sourceButton.listeners.click();await settle();
   assert.equal(calls.at(-1).action,'shared_day_sources');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).query)),{plan_id:'plan',original:view.original,selected:view.original,day:'2026-11-22'});
-  assert(!pageText(sourceDetails).includes('103456'));assert(pageText(sourceDetails).includes('3 个共享记录区间'));
+  assert(!pageText(sourceDetails).includes('9007199254740993'));assert(pageText(sourceDetails).includes('3 个共享记录区间'));
   const oldButton=find('核对并保存来源'),beforePrepare=intents.length;
   delayed=true;oldButton.listeners.click();await settle();assert(select.disabled);
   const oldSeal=delayed;delayed=null;select.value='2026-11-21';select.listeners.change();
   oldSeal({command:'usage.seal_shared_day',scope:{type:'node',id:'node-a'}});await settle();
   assert.equal(intents.length,beforePrepare,'a late preparation cannot reopen a confirmation for another date');
   sourceButton.listeners.click();await settle();find('核对并保存来源').listeners.click();await settle();
-  assert.equal(calls.at(-1).action,'prepare_shared_seal');assert.equal(calls.at(-1).query.first_seq,103456);assert.equal(calls.at(-1).query.last_seq,103499);
-  const saved=intents.at(-1);assert.equal(saved[0],'usage.seal_shared_day');assert.equal(saved[1].source_fingerprint,'bound-source');
+  assert.equal(calls.at(-1).action,'prepare_shared_seal');assert.equal(calls.at(-1).query.first_seq,'9007199254740993');assert.equal(calls.at(-1).query.last_seq,'9007199254741037');
+  const saved=intents.at(-1);assert.equal(saved[0],'usage.seal_shared_day');assert.equal(saved[1].expected_evidence_fingerprint,'bound-source');
   currentReport={revision:2,reference:{id:'reviewed-version',fingerprint:'reviewed'},published_at:'2026-11-25T12:00:00Z',selected_days:[]};
   ranges=[];const beforeSaved=calls.length;held=true;await saved[4].onSaved();held=false;workspace.controls();
   assert.deepEqual(calls.slice(beforeSaved).map(call=>call.action),['status','shared_day_sources']);
