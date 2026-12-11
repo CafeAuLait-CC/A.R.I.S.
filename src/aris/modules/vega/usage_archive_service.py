@@ -210,6 +210,16 @@ class VegaUsageArchive:
             )
         )
 
+    def nearby_compute_times_in_transaction(
+        self, session: Session, source: UsageArchiveHeadQuery, instant: datetime, ceiling: int
+    ) -> tuple[tuple[int, datetime], ...]:
+        if instant.utcoffset() is None or not 1 <= ceiling <= MAX_ARCHIVE_SEQ:
+            raise ValueError("Compute lookup requires an exact time and frozen source ceiling")
+        repo = VegaRepository(session)
+        if repo.usage_source_node(source.agent_id) != source.node_id:
+            raise DomainError("CONFLICT", "Archived usage source binding differs", 409)
+        return repo.nearby_compute_times(source, instant, ceiling)
+
     def context_samples_in_transaction(
         self, session: Session, source: UsageArchiveHeadQuery, first: int, last: int
     ) -> tuple[ArchiveContextSample, ...]:

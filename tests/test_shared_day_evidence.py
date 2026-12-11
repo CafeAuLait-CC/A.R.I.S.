@@ -23,9 +23,11 @@ from aris.modules.lyra.residency_sessions import residency_fingerprint
 from aris.modules.lyra.saved_day_sources import SavedDaySourcesService
 from aris.modules.lyra.shared_day_evidence import SharedDayEvidence, SharedDayEvidenceRequest
 from aris.modules.lyra.shared_day_seal import SharedDaySealRequest, SharedDaySealService
+from aris.modules.lyra.shared_day_source_ranges import locate_day_source_ranges
 from aris.modules.lyra.trace_attestation_service import TraceAttestationService
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeRequest
 from aris.modules.lyra.trace_consumer_service import UsageTraceConsumerService
+from aris.modules.lyra.weekly_from_daily import WeeklySourceDay
 from aris.modules.lyra.window_schemas import UsageWindowQuery
 from aris.modules.lyra.window_snapshot_schemas import CaptureUsageWindow, WindowManifestSelection
 from aris.modules.lyra.window_snapshot_service import UsageWindowSnapshotService
@@ -44,13 +46,8 @@ from tests.test_trace_consumer import CONTEXT, configuration
 __all__ = ["admin_state", "history_state"]
 
 
-@pytest.mark.parametrize(
-    "second_member", [1, 0, None], ids=["separate_members", "same_member", "unresolved_member"]
-)
-def test_exact_shared_day_sources_preserve_personal_time_after_packet_retirement(
-    history_state, client, second_member
-):
-    _, sessions, _, actor, users, clock, identities = history_state
+def capture_archived_shared_day(history_state, client, second_member):
+    _, sessions, _, actor, _, clock, identities = history_state
     assign(history_state, 0, user=0, username="linux-a")
     if second_member is not None:
         assign(history_state, 0, user=second_member, username="linux-b")
@@ -90,7 +87,7 @@ def test_exact_shared_day_sources_preserve_personal_time_after_packet_retirement
         ).status_code
         == 200
     )
-    captured_at = max(datetime.now(UTC), NOW + timedelta(days=2))
+    captured_at = max(datetime.now(UTC), NOW + timedelta(days=8))
     clock["now"] = captured_at
 
     def now():
@@ -153,6 +150,19 @@ def test_exact_shared_day_sources_preserve_personal_time_after_packet_retirement
         ),
     ).snapshot
 
+    return windows, saved, archive, now
+
+
+@pytest.mark.parametrize(
+    "second_member", [1, 0, None], ids=["separate_members", "same_member", "unresolved_member"]
+)
+def test_exact_shared_day_sources_preserve_personal_time_after_packet_retirement(
+    history_state, client, second_member
+):
+    _, sessions, _, actor, users, _, _ = history_state
+    _, saved, archive, now = capture_archived_shared_day(history_state, client, second_member)
+    config = saved.window.configuration
+    start = saved.window.query.start_at
     request = SharedDayEvidenceRequest(
         node_id="node-a",
         snapshot_id=saved.request.id,
@@ -180,6 +190,32 @@ def test_exact_shared_day_sources_preserve_personal_time_after_packet_retirement
     ):
         with pytest.raises(DomainError):
             read(actor, request.model_copy(update=changes))
+    original = WeeklySourceDay(
+        day=start.date(),
+        snapshot_id=request.snapshot_id,
+        snapshot_fingerprint=request.expected_snapshot_fingerprint,
+        rollup_fingerprint="a" * 64,
+        coverage=saved.window.coverage,
+    )
+
+    def locate(db):
+        return locate_day_source_ranges(
+            db, archive, original, config, saved.window.query.timezone, now()
+        )
+
+    with sessions() as db:
+        (located,) = locate(db)
+        assert located.request == request
+        assert (located.start_at, located.end_at, located.cell_count) == (
+            NOW + timedelta(seconds=15),
+            NOW + timedelta(seconds=60),
+            1,
+        )
+        # Sequence continuity is checked for the whole chosen range, not just both ends.
+        db.execute(delete(AgentMessage).where(AgentMessage.seq == 6))
+        with pytest.raises(DomainError, match="incomplete"):
+            locate(db)
+        db.rollback()
     result = read(actor, request)
     (interval,) = result.intervals
     assert interval.all_owners_confirmed is (second_member is not None)
@@ -249,6 +285,7 @@ def test_exact_shared_day_sources_preserve_personal_time_after_packet_retirement
     assert missing.value.code == "DEPENDENCY_UNAVAILABLE"
     assert seals.seal(reviewer, spec) == first_seal
     with sessions() as db:
+        assert locate(db) == ()
         assert seals.read_in_transaction(db, reviewer, spec) == first_seal
         with pytest.raises(DomainError) as unauthorized_read:
             seals.read_in_transaction(db, member, spec)

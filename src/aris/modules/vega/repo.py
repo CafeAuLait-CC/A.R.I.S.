@@ -508,6 +508,43 @@ class VegaRepository:
             (seq, node, utc(observed), utc(received)) for seq, node, observed, received in rows
         )
 
+    def nearby_compute_times(
+        self, source: UsageArchiveHeadQuery, instant: datetime, ceiling: int
+    ) -> tuple[tuple[int, datetime], ...]:
+        """Seek using the envelope index; return only actual compute timestamps near an edge."""
+        row = AgentMessage
+        base = select(row.id).where(row.agent_id == source.agent_id, row.node_id == source.node_id)
+        before = base.where(row.observed_at < instant).order_by(row.observed_at.desc()).limit(32)
+        after = base.where(row.observed_at >= instant).order_by(row.observed_at).limit(32)
+        ids = tuple(self.session.scalars(before)) + tuple(self.session.scalars(after))
+        if not ids:
+            return ()
+        # Older envelopes predate the component-time index. Select only the original
+        # scalar; an envelope timestamp is never a substitute for a compute observation.
+        indexed = ArchivedComputeTime
+        original = row.payload["resources"]["compute"]["observed_at"].as_string()
+        rows = self.session.execute(
+            select(row.seq, indexed.observed_at, original)
+            .outerjoin(indexed, indexed.message_row_id == row.id)
+            .where(row.id.in_(ids), row.seq <= ceiling, row.message_kind == "telemetry")
+            .order_by(row.seq)
+        )
+        times = []
+        for seq, stamp, body in rows:
+            try:
+                value = datetime.fromisoformat(body) if body is not None else None
+                if value is not None and value.utcoffset() is None:
+                    raise ValueError("missing offset")
+                if stamp is not None and (value is None or utc(stamp) != value):
+                    raise ValueError("component index differs")
+            except (TypeError, ValueError):
+                raise DomainError(
+                    "CONFLICT", "Archived compute timestamps are inconsistent", 409
+                ) from None
+            if value is not None:
+                times.append((seq, utc(value)))
+        return tuple(times)
+
     def context_samples(
         self, source: UsageArchiveHeadQuery, first: int, last: int
     ) -> tuple[ArchiveContextSample, ...]:
