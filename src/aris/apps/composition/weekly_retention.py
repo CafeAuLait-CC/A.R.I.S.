@@ -320,7 +320,7 @@ def week_retention_in_transaction(
             through = min(
                 through,
                 consumer.processed_through_seq,
-                consumer.checkpoint_through_seq or 0,
+                consumer.replay_after_seq,
             )
             if consumer.earliest_protected_seq is not None:
                 through = min(through, consumer.earliest_protected_seq - 1)
@@ -346,10 +346,7 @@ def week_retention_in_transaction(
             blockers.append("pending_recording_or_retained_build_source")
         if any(last > consumer.processed_through_seq for consumer in consumers):
             blockers.append("unprocessed_packets")
-        if any(
-            consumer.checkpoint_through_seq is None or last > consumer.checkpoint_through_seq
-            for consumer in consumers
-        ):
+        if any(last > consumer.replay_after_seq for consumer in consumers):
             blockers.append("week_overlaps_required_source")
         if any(
             consumer.active_protected_seq is not None and last >= consumer.active_protected_seq

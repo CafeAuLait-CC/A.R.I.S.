@@ -73,11 +73,19 @@ class LyraRetentionInventory(Contract):
 
 class TraceRetentionBoundary(Contract):
     consumer_id: str
+    initial_after_seq: int = Field(default=0, ge=0)
     processed_through_seq: int
     checkpoint_through_seq: int | None
     active_protected_seq: int | None
     checkpoint_protected_seq: int | None
     earliest_protected_seq: int | None
+
+    @property
+    def replay_after_seq(self) -> int:
+        """Without a sealed checkpoint, replay starts at the configured initial cursor."""
+        if self.checkpoint_through_seq is None:
+            return self.initial_after_seq
+        return self.checkpoint_through_seq
 
 
 class CoverageBuildDependencies(Contract):
@@ -204,6 +212,7 @@ def trace_retention_boundaries_in_transaction(
         boundaries.append(
             TraceRetentionBoundary(
                 consumer_id=config.consumer_id,
+                initial_after_seq=config.initial_after_seq,
                 processed_through_seq=position.after_seq,
                 checkpoint_through_seq=checkpoint_seq,
                 active_protected_seq=active_anchor,

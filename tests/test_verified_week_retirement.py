@@ -323,6 +323,47 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
     return schedules, definition, incoming, archive, graph, clock, state[2][4], state[1]
 
 
+def test_consumer_without_checkpoint_protects_only_its_replay_input(
+    verified_week, on_time_weekly_recording
+):
+    from aris.modules.lyra.trace_consumer_service import UsageTraceConsumerService
+
+    schedules, definition, incoming, *_ = verified_week
+    records = on_time_weekly_recording[0].evidence.records
+    start = incoming.batch.reports[1].seq
+    assert start < incoming.batch.reports[-1].seq
+    config = records.configuration.model_copy(
+        update={"consumer_id": "later-consumer", "initial_after_seq": start}
+    )
+    later = UsageTraceConsumerService(
+        schedules.sessions,
+        records.archive,
+        records.observations,
+        configuration=config,
+        clock=schedules.clock,
+    )
+    later.consume(
+        UsageTraceConsumeContext(request_id="fixture-later-consumer"),
+        UsageTraceConsumeRequest(
+            id=uuid4(),
+            expected_configuration_fingerprint=config.fingerprint,
+            expected_revision=0,
+            through_seq=start + 1,
+            limit=1,
+        ),
+    )
+    preview = preview_week_retention(schedules, definition, incoming.week)
+    (boundary,) = (
+        item for item in preview.known_consumers if item.consumer_id == config.consumer_id
+    )
+    assert boundary.checkpoint_through_seq is None
+    assert "week_overlaps_required_source" in preview.blockers
+    assert (preview.payload_prefix.first_seq, preview.payload_prefix.through_seq) == (
+        incoming.batch.reports[0].seq,
+        start,
+    )
+
+
 @pytest.mark.parametrize(
     "verified_week,split_calendar",
     [(0, False), ({"interleaved": True}, False), (0, True)],

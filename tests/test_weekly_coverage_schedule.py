@@ -473,9 +473,9 @@ def test_disabled_validate_and_status_do_not_create_plans_or_databases(
 
 
 def test_restart_resumes_original_steps_and_saved_snapshot_cursor_without_promoting_quality(
-    partition_recording, settings
+    on_time_weekly_recording, settings
 ):
-    schedules, config, definition, clock, _ = setup(partition_recording, settings)
+    schedules, config, definition, clock, _ = setup(on_time_weekly_recording, settings)
     assert schedules.select(CONTEXT, definition, status_only=True) is None
     for _ in range(2):
         schedules = CoverageScheduleService(
@@ -1780,16 +1780,16 @@ def test_empty_report_migrations_roundtrip_and_metadata_drift(database_url, monk
 
 
 def test_configured_status_tracks_due_dates_saved_quality_and_personal_scope_without_writing(
-    partition_recording, settings
+    on_time_weekly_recording, settings
 ):
-    schedules, config, definition, clock, _ = setup(partition_recording, settings)
+    schedules, config, definition, clock, _ = setup(on_time_weekly_recording, settings)
     actor = ActorContext(actor_id=definition.calendar.owner_id, request_id="fixture-status")
     schedules.select(CONTEXT, definition)
     personal = definition.model_copy(
         update={"calendar": definition.calendar.model_copy(update={"report_type": "usage.mine"})}
     )
     schedules.select(CONTEXT, personal)
-    other = UUID(partition_recording[2][2][2][4][1])
+    other = UUID(on_time_weekly_recording[2][2][2][4][1])
     with schedules.sessions.begin() as db:
         role = db.scalar(
             select(Role.id)
