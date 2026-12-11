@@ -49,11 +49,11 @@ __all__ = [
 ]
 
 
-def finalized_day(fragments, monkeypatch):
+def finalized_day(fragments, monkeypatch, *, days_after=0):
     capture, state = fragments
     state.writer.record(POST, state.incoming)
     config = capture.coverage.configuration
-    query = coverage_day_query(config.trace.node_id, NOW.date(), "UTC")
+    query = coverage_day_query(config.trace.node_id, NOW.date() + timedelta(days=days_after), "UTC")
     at = max(state.service.clock(), query.end_at + timedelta(seconds=120)) + timedelta(seconds=1)
     for obj in (
         state.service,
@@ -243,6 +243,63 @@ def test_source_tail_uses_metadata_and_never_skips_late_packets_or_sequence_gaps
         )
     else:
         assert outcome.state == "unavailable" and outcome.receipt is None
+
+
+def test_revision_protects_the_published_days_verified_prefix(fragments, monkeypatch):
+    from aris.modules.lyra.source_prefix_schemas import AdvanceSourcePrefix
+    from aris.modules.lyra.source_prefix_service import SourcePrefixService
+    from aris.modules.lyra.weekly_from_daily import DailyWindowReference
+    from aris.modules.vega.usage_archive_service import VegaUsageArchive
+
+    service, target, state, stream = finalized_day(fragments, monkeypatch, days_after=1)
+    trace = stream.plan.configuration.trace
+    prefixes = SourcePrefixService(
+        service.sessions,
+        state.service.attestations,
+        configuration=trace,
+        clock=service.windows.clock,
+    )
+    prefix = prefixes.advance(
+        CONTEXT,
+        AdvanceSourcePrefix(
+            id=uuid4(), expected_configuration_fingerprint=trace.fingerprint, limit=1
+        ),
+    ).reference()
+    assert (
+        stream.plan.request.prefix_checkpoint is None
+        and prefix.max_observed_at < target.query.start_at
+    )
+    replay = CoverageBuildService(
+        service.windows.coverage, service.windows, clock=service.windows.clock
+    )
+    plan = replay.admit_current(CONTEXT, target.model_copy(update={"prefix_checkpoint": prefix}))
+    replay.advance_batch(
+        CONTEXT,
+        AdvanceCoverageBuildBatch(
+            id=plan.request.id,
+            expected_plan_fingerprint=plan.fingerprint,
+            expected_revision=plan.start_revision,
+            max_steps=8,
+        ),
+    )
+    original = replay.finish(CONTEXT, plan.request.id).snapshot
+    floors = []
+    protect = VegaUsageArchive.protect_source_in_transaction
+
+    def observe(archive, db, source, *, after_seq=None):
+        floors.append(after_seq)
+        return protect(archive, db, source, after_seq=after_seq)
+
+    monkeypatch.setattr(VegaUsageArchive, "protect_source_in_transaction", observe)
+    result = service.capture(
+        CONTEXT,
+        target.model_copy(update={"id": uuid4()}),
+        revision_of=DailyWindowReference(
+            snapshot_id=original.request.id, snapshot_fingerprint=original.fingerprint
+        ),
+    )
+    assert result.state == "saved" and floors == [prefix.last_seq]
+    assert result.receipt.snapshot.window.source == original.window.source
 
 
 def test_refresh_progress_commits_small_batches_and_resumes_without_repeating_sources(

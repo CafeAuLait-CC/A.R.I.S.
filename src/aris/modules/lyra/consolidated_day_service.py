@@ -301,12 +301,6 @@ class ConsolidatedDayService:
             (arrivals,) = archive.arrivals_outside_freezes_in_transaction(db, (freeze,))
             if arrivals:
                 return None
-            prefix = state.plan.request.prefix_checkpoint
-            archive.protect_source_in_transaction(
-                db,
-                source.query,
-                after_seq=prefix.last_seq if prefix else config.trace.initial_after_seq,
-            )
             source = revision_source
         source_tails = []
         after = source_cursor.last_seq
@@ -564,6 +558,7 @@ class ConsolidatedDayService:
                 BuildLifecycleRepository(db).require_active(target.id, locked=True)
                 repo = UsageWindowRepository(db)
                 revision_source = None
+                revision_after = None
                 if revision_of is not None:
                     original = repo.get(revision_of.snapshot_id)
                     if (
@@ -575,6 +570,13 @@ class ConsolidatedDayService:
                     ):
                         raise DomainError("CONFLICT", "Original day reference differs", 409)
                     revision_source = original.window.source
+                    # The published day may have a newer verified prefix than the
+                    # stream that fed it. Earlier raw packets are outside this revision.
+                    prefix = original.window.prefix_checkpoint
+                    trace = original.window.configuration.trace
+                    if prefix is not None:
+                        SourcePrefixRepository(db).checked(prefix, trace, target.query.start_at)
+                    revision_after = prefix.last_seq if prefix else trace.initial_after_seq
                 prior = repo.get(completed_coverage_window_id(target.id))
                 if prior is not None:
                     if (
@@ -604,6 +606,7 @@ class ConsolidatedDayService:
                     UsageArchiveHeadQuery(
                         agent_id=config.trace.agent_id, node_id=config.trace.node_id
                     ),
+                    after_seq=revision_after,
                 )
                 work = _RefreshWork(context)
                 stored = self.prepare_in_transaction(
