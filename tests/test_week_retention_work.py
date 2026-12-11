@@ -16,6 +16,7 @@ from aris.modules.lyra.week_retention_work_models import WeekRetentionWorkRow
 from aris.modules.lyra.week_retention_work_schemas import RetentionStep, WeekRetentionRequest
 from aris.modules.lyra.week_retention_work_service import WeekRetentionWorkService
 from tests.test_administration import NOW
+from tests.test_trace_consumer import consumer as consumer
 
 
 @pytest.fixture
@@ -187,3 +188,103 @@ def test_postgresql_retention_work_has_one_claim_winner(work):
         claims = list(pool.map(lambda _: claim(), range(2)))
     assert sum(claim is not None for claim in claims) == 1
     assert service.exact(request.id).attempts == 1
+
+
+def test_finished_source_wakes_only_its_next_waiting_week(work):
+    initial, original, clock = work
+    next_plan, foreign_plan, held_plan = uuid4(), uuid4(), uuid4()
+    service = WeekRetentionWorkService(
+        initial.sessions,
+        (original.plan_id, next_plan, foreign_plan, held_plan),
+        enabled=True,
+        clock=initial.clock,
+    )
+    following = original.model_copy(
+        update={"plan_id": next_plan, "week": original.week + timedelta(weeks=1)}
+    )
+    foreign = following.model_copy(
+        update={
+            "plan_id": foreign_plan,
+            "source": original.source.model_copy(
+                update={"node_id": "node-b", "agent_id": "agent-b"}
+            ),
+        }
+    )
+    held = following.model_copy(update={"plan_id": held_plan})
+    later = following.model_copy(update={"week": following.week + timedelta(weeks=1)})
+    due = clock[0] + timedelta(days=3)
+    for req in (following, foreign, held, later):
+        service.register(req)
+        waiting = service.claim()
+        assert waiting is not None and waiting.request == req
+        assert service.finish(
+            waiting,
+            RetentionStep(
+                state="waiting",
+                stage="payloads",
+                next_due_at=due,
+                reason="WAITING_SUCCESSOR_CONTEXT" if req == held else "WAITING_EARLIER_WEEK",
+                detail={"proof_day_index": 7},
+            ),
+        )
+    before = service.exact(following.id)
+    service.register(original)
+    claim = service.claim()
+    assert claim is not None and claim.request == original
+    assert service.finish(
+        claim, RetentionStep(state="ready", stage="payloads", detail={"action": "retired_payloads"})
+    )
+    assert service.exact(following.id) == before
+    # A lost lease cannot release a later week, even with a valid-looking result.
+    completed = RetentionStep(
+        state="completed",
+        stage="done",
+        detail={"action": "verified_week_payloads_and_receipts_complete"},
+    )
+    assert not service.finish(claim, completed)
+    next_claim = service.claim()
+    assert next_claim is not None and next_claim.request == original
+    assert service.finish(next_claim, completed)
+    assert service.exact(following.id) == before.model_copy(update={"available_at": clock[0]})
+    for req in (foreign, held, later):
+        assert service.exact(req.id).available_at == due
+    assert service.claim().request == following
+
+
+def test_waiting_result_rechecks_the_original_archive_cursor(work, consumer):
+    from aris.modules.vega.payload_retirement_service import VegaPayloadMaintenance
+    from tests.test_payload_retirement import MAINTENANCE, prepare
+    from tests.test_trace_consumer import seed
+
+    service, request, clock = work
+    seed(consumer)
+    service.register(request)
+    claim = service.claim()
+    assert claim is not None
+    due = clock[0] + timedelta(days=2)
+    wait = RetentionStep(
+        state="waiting",
+        stage="payloads",
+        reason="WAITING_EARLIER_WEEK",
+        next_due_at=due,
+        detail={"earlier_week_seq": 2, "proof_day_index": 7},
+    )
+    assert service.finish(claim, wait)
+    assert service.next_due_at() == due
+    clock[0] = due
+    claim = service.claim()
+    assert claim is not None
+    # While a successor holds its lease, an independent retirement commits
+    # the exact packet seen by its earlier preview. The old waiting result
+    # must not park it for days after that commit.
+    retired = VegaPayloadMaintenance(consumer.sessions).retire(MAINTENANCE, prepare(consumer))
+    assert retired.through_seq == 2
+    assert service.finish(claim, wait.model_copy(update={"next_due_at": due + timedelta(days=2)}))
+    assert service.next_due_at() == clock[0]
+    claim = service.claim()
+    assert claim is not None and claim.request == request
+    still_blocked = wait.model_copy(
+        update={"next_due_at": due + timedelta(days=2), "detail": {"earlier_week_seq": 3}}
+    )
+    assert service.finish(claim, still_blocked)
+    assert service.next_due_at() == still_blocked.next_due_at

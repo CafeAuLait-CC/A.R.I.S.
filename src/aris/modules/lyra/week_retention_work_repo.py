@@ -1,7 +1,7 @@
 """Queries only for Lyra's scoped, recoverable maintenance work."""
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import func, select, update
@@ -133,6 +133,48 @@ class RetentionWorkRepository:
             )
         )
         return utc(due) if due else None
+
+    def wake_following_week(
+        self, request: WeekRetentionRequest, plan_ids: tuple[UUID, ...], now: datetime
+    ) -> None:
+        row = WeekRetentionWorkRow
+        # A finishing successor may still appear as running to this transaction.
+        # Serialize with its final cursor check before deciding whether to wake it.
+        successors = self.session.scalars(
+            select(row)
+            .where(
+                row.plan_id.in_(tuple(map(str, plan_ids))),
+                row.week == request.week + timedelta(weeks=1),
+                row.state.in_(("waiting", "running")),
+            )
+            .order_by(row.plan_id)
+            .with_for_update()
+        )
+        for successor in successors:
+            work = self.decode(successor)
+            if (
+                work.request.source == request.source
+                and work.state == "waiting"
+                and work.stage == "payloads"
+                and work.reason == "WAITING_EARLIER_WEEK"
+                and work.available_at is not None
+                and work.available_at > max(now, work.updated_at)
+            ):
+                successor.available_at = max(now, work.updated_at)
+
+    def wake_waiting_prefix(self, work_id: UUID, now: datetime) -> None:
+        """Caller has just completed the lease and still holds the work row."""
+        row = WeekRetentionWorkRow
+        self.session.execute(
+            update(row)
+            .where(
+                row.id == str(work_id),
+                row.state == "waiting",
+                row.reason == "WAITING_EARLIER_WEEK",
+                row.available_at > now,
+            )
+            .values(available_at=now)
+        )
 
     def retry_failed(self, request: RetryWeekRetention, now: datetime) -> bool:
         row = WeekRetentionWorkRow

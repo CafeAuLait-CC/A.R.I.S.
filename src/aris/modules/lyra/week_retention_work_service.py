@@ -23,6 +23,7 @@ from aris.modules.lyra.week_retention_work_schemas import (
     WeekRetentionRequest,
     WeekRetentionWork,
 )
+from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
 
 class RetentionStepHandler(Protocol):
@@ -197,9 +198,26 @@ class WeekRetentionWorkService:
                     # last successful progress without recounting it in the tick.
                     outcome = outcome.model_copy(update={"detail": previous.detail})
                 saved = repo.finish(claim, outcome, now, failures)
-                if saved and (
-                    outcome.stage != claim.stage or outcome.state in {"completed", "failed"}
+                if not saved:
+                    return False
+                seq = outcome.detail.get("earlier_week_seq")
+                if outcome.reason == "WAITING_EARLIER_WEEK" and type(seq) is int and seq > 0:
+                    # The lease update holds this row until commit. If the preceding
+                    # source retirement committed before it, catch that change here.
+                    archive = VegaUsageArchive(self.sessions)
+                    state = archive.retention_state_in_transaction(db, claim.request.source)
+                    if state.retired_through_seq >= seq:
+                        repo.wake_waiting_prefix(claim.request.id, now)
+                if not failures and (
+                    outcome.state,
+                    outcome.stage,
+                    outcome.detail.get("action"),
+                ) in (
+                    ("ready", "details", "verified_week_source_complete"),
+                    ("completed", "done", "verified_week_payloads_and_receipts_complete"),
                 ):
+                    repo.wake_following_week(claim.request, self.plan_ids, now)
+                if outcome.stage != claim.stage or outcome.state in {"completed", "failed"}:
                     db.add(
                         AuditEntry(
                             id=str(uuid4()),
@@ -217,7 +235,7 @@ class WeekRetentionWorkService:
                         )
                     )
                 commit_owned_transaction(db)
-                return saved
+                return True
         except DBAPIError as error:
             raise self._database_failure(error) from None
 

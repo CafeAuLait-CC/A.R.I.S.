@@ -543,12 +543,15 @@ class WeeklyRetentionWorkflow:
                 )
                 due = max(due, following.scheduled_for)
                 reason = "WAITING_SUCCESSOR_CONTEXT"
+        wait_detail = {**continuation, "blockers": list(preview.blockers)}
+        if reason == "WAITING_EARLIER_WEEK" and prefix is not None:
+            wait_detail["earlier_week_seq"] = prefix.stopped_before_seq
         return RetentionStep(
             state="waiting",
             stage="payloads",
             reason=reason,
             next_due_at=due,
-            detail={**continuation, "blockers": list(preview.blockers)},
+            detail=wait_detail,
         )
 
     def _retire_day(
