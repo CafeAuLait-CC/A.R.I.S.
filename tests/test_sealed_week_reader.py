@@ -1,11 +1,17 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 from uuid import uuid4, uuid5
 
 import pytest
-from sqlalchemy import select
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from aris.core.access.models import Permission, Role, RolePermission
 from aris.core.access.schemas import AccessScope
+from aris.core.audit import AuditEntry
 from aris.core.commands.models import CommandRecord
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
@@ -21,6 +27,7 @@ from aris.modules.nova.coverage_schedule_schemas import (
     DailyCoveragePeriodResult,
 )
 from aris.modules.nova.report_calendar import WeeklyReportPlan
+from aris.modules.nova.report_correction_models import SharedWeekCandidateRow
 from aris.modules.nova.report_correction_repo import ReportPublicationRepository
 from aris.modules.nova.report_correction_schemas import (
     ReportCorrectionChoice,
@@ -29,6 +36,11 @@ from aris.modules.nova.report_correction_schemas import (
     StoredReportPublication,
 )
 from aris.modules.nova.report_correction_sources import ReportCorrectionSources
+from aris.modules.nova.shared_week_candidate_repo import ACTION
+from aris.modules.nova.shared_week_candidates import (
+    SharedWeekCandidateService,
+    reviewed_shared_detail_ids_in_transaction,
+)
 from aris.modules.nova.shared_week_reader import SharedWeekRevisionReader
 from tests import test_shared_day_revision as daily
 from tests.test_member_portal_core import members as members
@@ -68,6 +80,14 @@ def test_reader_revises_only_audited_days_of_the_current_closed_week(members, mo
         if i == 2:
             reviewed = saved
             proof = daily.proof(reviewed, "GPU-A")
+            other = daily.proof(reviewed, "GPU-B")
+            second = daily.hashed(
+                other.model_copy(
+                    update={
+                        "request": other.request.model_copy(update={"first_seq": 8, "last_seq": 12})
+                    }
+                )
+            )
             newer = daily.selection(daily.snapshot(revised=True))
     plan = CoverageScheduleDefinition(
         calendar=WeeklyReportPlan(
@@ -129,6 +149,35 @@ def test_reader_revises_only_audited_days_of_the_current_closed_week(members, mo
         sum(r.microseconds for r in result.days[2].durations if r.state == "recorded") == 12_000_000
     )
     assert result == reader.read(actor, plan.id, reference, reference)
+    candidates = SharedWeekCandidateService(sources)
+
+    def maintenance_ids():
+        with manager.sessions() as db:
+            return reviewed_shared_detail_ids_in_transaction(db, plan, period, now=now)
+
+    assert not maintenance_ids()
+    with pytest.raises(DomainError) as changed:
+        candidates.review(actor, plan.id, reference, reference, "e" * 64)
+    assert changed.value.code == "CONFLICT"
+    with manager.sessions() as db:
+        assert not db.scalar(select(func.count()).select_from(SharedWeekCandidateRow))
+        assert not db.scalar(
+            select(func.count()).select_from(AuditEntry).where(AuditEntry.action == ACTION)
+        )
+    if manager.sessions.kw["bind"].dialect.name == "postgresql":
+        gate = Barrier(2)
+
+        def review_once(_):
+            gate.wait(timeout=10)
+            return candidates.review(actor, plan.id, reference, reference, result.fingerprint)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert list(pool.map(review_once, range(2))) == [result, result]
+    else:
+        assert candidates.review(actor, plan.id, reference, reference, result.fingerprint) == result
+    assert maintenance_ids() == {reviewed.request.id}
+    with manager.sessions() as db:
+        assert not ReportPublicationRepository(db).current(period.id)
     with pytest.raises(DomainError) as stale:
         reader.read(
             actor, plan.id, reference, ReportVersionReference(id=uuid4(), fingerprint="f" * 64)
@@ -207,3 +256,69 @@ def test_reader_revises_only_audited_days_of_the_current_closed_week(members, mo
         sum(r.microseconds for r in selected.days[2].durations if r.state == "recorded")
         == 22_000_000
     )
+    assert not maintenance_ids()
+    assert (
+        candidates.review(actor, plan.id, reference, publication.reference, selected.fingerprint)
+        == selected
+    )
+
+    def missing_detail(*args):
+        pytest.fail("A reviewed weekly candidate reread historical day intervals")
+
+    monkeypatch.setattr(UsageWindowRepository, "get", missing_detail)
+    assert maintenance_ids() == {reviewed.request.id, newer["selected"].request.id}
+    assert (
+        candidates.review(actor, plan.id, reference, publication.reference, selected.fingerprint)
+        == selected
+    )
+    with manager.sessions() as db:
+        assert (
+            candidates.current_in_transaction(db, actor, plan.id, reference, publication.reference)
+            == selected
+        )
+        assert (
+            candidates.read_in_transaction(db, actor, plan.id, reference, result.fingerprint)
+            == result
+        )
+        assert (
+            candidates.read_in_transaction(db, actor, plan.id, reference, selected.fingerprint)
+            == selected
+        )
+        assert db.scalar(select(func.count()).select_from(SharedWeekCandidateRow)) == 2
+        assert (
+            db.scalar(
+                select(func.count()).select_from(AuditEntry).where(AuditEntry.action == ACTION)
+            )
+            == 2
+        )
+        with pytest.raises(DomainError) as unauthorized:
+            candidates.read_in_transaction(
+                db,
+                ActorContext(actor_id=uuid4(), request_id="denied"),
+                plan.id,
+                reference,
+                result.fingerprint,
+            )
+        assert unauthorized.value.code == "PERMISSION_DENIED"
+    with manager.sessions.begin() as db:
+        SharedDaySealRepository(db).add(second, actor, now)
+    assert not maintenance_ids()
+    with manager.sessions() as db:
+        with pytest.raises(DomainError) as incomplete:
+            candidates.current_in_transaction(db, actor, plan.id, reference, publication.reference)
+        assert incomplete.value.code == "NOT_FOUND"
+        assert (
+            candidates.read_in_transaction(db, actor, plan.id, reference, selected.fingerprint)
+            == selected
+        )
+    mutations = [
+        update(SharedWeekCandidateRow).values(canonical_candidate="{}"),
+        delete(SharedWeekCandidateRow),
+    ]
+    if manager.sessions.kw["bind"].dialect.name == "postgresql":
+        mutations.append(text("TRUNCATE report_shared_week_candidates"))
+    for mutation in mutations:
+        with pytest.raises(DBAPIError), manager.sessions.begin() as db:
+            db.execute(mutation)
+    with pytest.raises(RuntimeError, match="reviewed shared week candidates prevent downgrade"):
+        command.downgrade(Config("alembic.ini"), "0096")

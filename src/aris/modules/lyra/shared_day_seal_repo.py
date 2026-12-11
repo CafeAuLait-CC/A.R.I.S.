@@ -54,16 +54,22 @@ class SharedDaySealRepository:
         self.db = db
 
     def references_for_days(
-        self, node_id: str, days: dict[UUID, str]
+        self, node_id: str, days: dict[UUID, str], *, fingerprints: tuple[str, ...] | None = None
     ) -> tuple[SharedDaySealRequest, ...]:
         if not 1 <= len(days) <= 7:
             raise ValueError("Select a bounded set of original report days")
         row = SharedDaySealRow
+        query = select(row.snapshot_id, row.first_seq, row.last_seq, row.fingerprint).where(
+            row.node_id == node_id, row.snapshot_id.in_(tuple(map(str, days)))
+        )
+        if fingerprints is not None:
+            if not 1 <= len(fingerprints) <= len(days) * MAX_DAY_EVIDENCE:
+                raise ValueError("Invalid sealed reporting source count")
+            query = query.where(row.fingerprint.in_(fingerprints))
         rows = self.db.execute(
-            select(row.snapshot_id, row.first_seq, row.last_seq, row.fingerprint)
-            .where(row.node_id == node_id, row.snapshot_id.in_(tuple(map(str, days))))
-            .order_by(row.snapshot_id, row.first_seq, row.last_seq)
-            .limit(len(days) * MAX_DAY_EVIDENCE + 1)
+            query.order_by(row.snapshot_id, row.first_seq, row.last_seq).limit(
+                len(days) * MAX_DAY_EVIDENCE + 1
+            )
         )
         requests = []
         per_day: dict[UUID, int] = {}

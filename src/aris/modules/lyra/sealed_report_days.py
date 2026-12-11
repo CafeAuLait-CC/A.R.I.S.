@@ -17,6 +17,55 @@ from aris.modules.lyra.weekly_from_daily import WeeklySourceDay
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 
 
+def report_day_seal_references_in_transaction(
+    db: Session,
+    node_id: str,
+    original: tuple[WeeklySourceDay, ...],
+    *,
+    fingerprints: tuple[str, ...] | None = None,
+) -> tuple[SharedDaySealRequest, ...]:
+    """Internal report maintenance source identifiers, restricted to seven original days."""
+    if len(original) != 7 or len({d.snapshot_id for d in original}) != 7:
+        raise DomainError("CONFLICT", "Expected seven unique original report sources", 409)
+    return SharedDaySealRepository(db).references_for_days(
+        node_id,
+        {day.snapshot_id: day.snapshot_fingerprint for day in original},
+        fingerprints=fingerprints,
+    )
+
+
+def reviewed_report_rollups_in_transaction(
+    db: Session,
+    node_id: str,
+    selected: tuple[WeeklySourceDay, ...],
+    references: tuple[SharedDaySealRequest, ...],
+    revisions: tuple[SharedDayRevision, ...],
+    *,
+    reviewed_at: datetime,
+) -> tuple[DailyRollup, ...]:
+    """Reverify a previously reviewed source using only permanent seals and daily summaries."""
+    if len(selected) != 7 or not 1 <= len(revisions) <= 7:
+        raise DomainError("CONFLICT", "Invalid reviewed reporting week", 409)
+    refs = {r.expected_evidence_fingerprint: r for r in references}
+    repo = SharedDaySealRepository(db)
+    for day in revisions:
+        for fingerprint in day.evidence_fingerprints:
+            ref = refs.get(fingerprint)
+            if ref is None or (
+                ref.source.snapshot_id,
+                ref.source.expected_snapshot_fingerprint,
+            ) != (day.original.snapshot_id, day.original.snapshot_fingerprint):
+                raise DomainError("CONFLICT", "A reviewed shared source is no longer present", 409)
+            seal = repo.existing(ref)
+            if seal is None or seal.sealed_at > reviewed_at:
+                raise DomainError("CONFLICT", "A reviewed seal differs from its saved source", 409)
+    ids = tuple(d.snapshot_id for d in selected)
+    rollups = DailyUsageRollupRepository(db).get(node_id, ids)
+    if len(rollups) != 7 or rollups.keys() != set(ids):
+        raise DomainError("CONFLICT", "A reviewed daily summary is missing", 409)
+    return tuple(rollups[id] for id in ids)
+
+
 def sealed_report_days_in_transaction(
     db: Session,
     actor: ActorContext,

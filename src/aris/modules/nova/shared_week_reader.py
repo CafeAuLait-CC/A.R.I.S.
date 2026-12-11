@@ -10,6 +10,7 @@ from aris.core.commands.budgets import database_failure, owned_transaction_budge
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.sealed_report_days import sealed_report_days_in_transaction
+from aris.modules.lyra.shared_day_revision import SharedDayRevision
 from aris.modules.lyra.shared_day_seal import SharedDaySealService
 from aris.modules.nova.report_correction_schemas import ReportVersionReference
 from aris.modules.nova.report_correction_sources import ReportCorrectionSources
@@ -52,6 +53,19 @@ class SharedWeekRevisionReader:
         original: ReportVersionReference,
         expected_selected: ReportVersionReference,
     ) -> SharedWeekProjection:
+        projection, _ = self.review_material_in_transaction(
+            db, actor, plan_id, original, expected_selected
+        )
+        return projection
+
+    def review_material_in_transaction(
+        self,
+        db: Session,
+        actor: ActorContext,
+        plan_id: UUID,
+        original: ReportVersionReference,
+        expected_selected: ReportVersionReference,
+    ) -> tuple[SharedWeekProjection, tuple[SharedDayRevision, ...]]:
         now = self.sources.now()
         plan, period = self.sources.original(db, actor, plan_id, original)
         publication = self.sources.current(db, period)
@@ -86,4 +100,4 @@ class SharedWeekRevisionReader:
         if self.sources.current(db, period) != publication:
             raise DomainError("CONFLICT", "The selected weekly report changed", 409)
         self.sources.require(db, actor, plan.calendar.scope.id)
-        return result
+        return result, revisions

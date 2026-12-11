@@ -20,6 +20,22 @@ from sqlalchemy.orm import Mapped, mapped_column
 from aris.core.db import Base
 
 
+class SharedWeekCandidateRow(Base):
+    __tablename__ = "report_shared_week_candidates"
+    __table_args__ = (
+        CheckConstraint(
+            "length(fingerprint)=64 AND length(source_key)=64 AND "
+            "length(canonical_candidate) BETWEEN 1 AND 2097152",
+            name="ck_reviewed_shared_week",
+        ),
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_key: Mapped[str] = mapped_column(String(64), unique=True)
+    original_report_id: Mapped[str] = mapped_column(ForeignKey("weekly_daily_coverage_results.id"))
+    audit_id: Mapped[str] = mapped_column(ForeignKey("audit_logs.id"), unique=True)
+    canonical_candidate: Mapped[str] = mapped_column(Text)
+
+
 class ReportCorrectionWorkRow(Base):
     __tablename__ = "report_correction_work"
     __table_args__ = (
