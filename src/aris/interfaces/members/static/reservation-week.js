@@ -18,6 +18,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     $('calendar-create').disabled = true;
     monday = '';
     $('calendar-days').replaceChildren();
+    $('calendar-selection').textContent = '';
+    $('calendar-legend').hidden = true;
     $('calendar-status').textContent = '';
     $('calendar-caption').textContent = '';
     $('calendar-node').replaceChildren();
@@ -35,6 +37,146 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
     $('calendar-node').replaceChildren(...identity.nodes.map(node => new Option(node, node)));
   }
+  // Match local half-hours across the week. On clock-change days a wall-clock
+  // label can be skipped or repeated, even though instants remain ordered.
+  function weekScale(bounds, clock) {
+    const halfHour = 1800000;
+    const daySlots = bounds.slice(0, 7).map((start, day) => {
+      const seen = new Map(), slots = [];
+      for (let instant = start; instant < bounds[day + 1]; instant += halfHour) {
+        const label = clock.format(instant);
+        const count = (seen.get(label) || 0) + 1;
+        seen.set(label, count);
+        slots.push({key: label + '/' + count, label, count, instant, end: Math.min(instant + halfHour, bounds[day + 1])});
+      }
+      return slots;
+    });
+    const reference = daySlots.reduce((longest, slots) => slots.length > longest.length ? slots : longest);
+    const positions = new Map(reference.map((slot, i) => [slot.key, i]));
+    return {reference, days: daySlots.map(slots => slots.map(slot => ({...slot, row: positions.get(slot.key)})))};
+  }
+
+  function intervals(start, end, slots) {
+    const parts = [];
+    for (const slot of slots) {
+      if (start >= slot.end || end <= slot.instant) continue;
+      const span = slot.end - slot.instant;
+      const top = slot.row + (Math.max(slot.instant, start) - slot.instant) / span;
+      const bottom = slot.row + (Math.min(slot.end, end) - slot.instant) / span;
+      const last = parts[parts.length - 1];
+      if (last && last.bottom === top) last.bottom = bottom;
+      else parts.push({top, bottom});
+    }
+    return parts;
+  }
+
+  function renderWeek(week, bounds, stamp) {
+    const zone = week.timezone, node = week.node_id, tracks = week.gpu_indices;
+    const days = $('calendar-days'), status = $('calendar-status'), legend = $('calendar-legend');
+    const selectionText = $('calendar-selection');
+    const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:zone, hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+    const fullTime = new Intl.DateTimeFormat('zh-CN', {timeZone:zone, month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZoneName:'shortOffset'});
+    const today = new Intl.DateTimeFormat('en-CA',{timeZone:zone, year:'numeric', month:'2-digit', day:'2-digit'}).format(new Date());
+    const text = [week.includes_other_bookings ? '节点预约' : '仅本人预约', zone];
+    if (week.truncated) text.push('本周仅展示前 256 条');
+    else if (!week.bookings.length) text.push(week.includes_other_bookings ? '本周无预约' : '本周无本人预约');
+    status.textContent = text.join(' · ');
+    if (!tracks.length) return;
+    legend.hidden = false;
+    legend.lastElementChild.hidden = !week.includes_other_bookings;
+    const block = (tag, className, value = '') => {
+      const el = element(tag, value); el.className = className; return el;
+    };
+    const sheet = block('div','calendar-sheet');
+    const {reference, days: slots} = weekScale(bounds, clock);
+    sheet.style.setProperty('--gpu-count', tracks.length);
+    sheet.style.setProperty('--slot-count', reference.length);
+    const axis = block('div','calendar-axis');
+    axis.append(block('div','calendar-axis-head','时间'));
+    const ticks = block('div','calendar-axis-body');
+    const position = (el, row, size) => {
+      el.style.top = (row * 100 / reference.length) + '%';
+      if (size !== undefined) el.style.height = (size * 100 / reference.length) + '%';
+    };
+    for (const [i, slot] of reference.entries()) {
+      if (!slot.label.endsWith(':00')) continue;
+      const tick = block('span','calendar-tick', slot.label + (slot.count > 1 ? ' ②' : ''));
+      position(tick, i); ticks.append(tick);
+    }
+    ticks.append(block('span','calendar-tick last','24:00'));
+    axis.append(ticks); sheet.append(axis);
+    const weekdays = ['周一','周二','周三','周四','周五','周六','周日'];
+    let selected;
+    weekdays.forEach((name, index) => {
+      const col = block('section','calendar-day'), date = atDay(monday, index);
+      const head = block('div','calendar-day-head'), title = element('h3','');
+      const from = bounds[index], until = bounds[index + 1];
+      const canBook = bookingWindow(node, from, until);
+      const label = block(canBook ? 'button' : 'span', 'calendar-day-label', name);
+      label.append(element('b', date.slice(5).replace('-', '/')));
+      if (canBook) {
+        label.type = 'button';
+        label.setAttribute('aria-label', '预约 ' + node + ' · ' + date);
+        label.addEventListener('click', () => {
+          const selection = bookingWindow(node, from, until);
+          if (selection && stamp === generation) openBooking(selection);
+        });
+      }
+      if (date === today) title.setAttribute('aria-current','date');
+      title.append(label); head.append(title);
+      const headers = block('div','calendar-gpu-headings'), lanes = block('div','calendar-lanes');
+      const occupiedRows = new Set(slots[index].map(slot => slot.row));
+      const byGpu = new Map();
+      for (const gpu of tracks) {
+        headers.append(block('span','calendar-gpu-label','GPU ' + gpu));
+        const lane = block('div','calendar-track');
+        lane.dataset.gpuIndex = gpu;
+        for (let row = 0; row < reference.length; row++) {
+          if (occupiedRows.has(row)) continue;
+          const missing = block('div','calendar-clock-gap');
+          missing.title = '当日无此时刻'; position(missing, row, 1); lane.append(missing);
+        }
+        // A five-minute booking is only a few pixels tall. A tap just outside
+        // its painted block selects the closest booking in this GPU lane.
+        lane.addEventListener('click', e => {
+          if (e.target !== lane) return;
+          let closest, distance = 12;
+          for (const button of lane.querySelectorAll('.calendar-event')) {
+            const rect = button.getBoundingClientRect();
+            const delta = Math.max(rect.top - e.clientY, e.clientY - rect.bottom, 0);
+            if (delta < distance) { closest = button; distance = delta; }
+          }
+          closest?.click();
+        });
+        lanes.append(lane); byGpu.set(gpu, lane);
+      }
+      for (const booking of week.bookings) {
+        const start = Date.parse(booking.start_at), end = Date.parse(booking.end_at);
+        if (end <= from || start >= until) continue;
+        const lane = byGpu.get(booking.gpu_index);
+        const who = booking.mine ? '我的预约' : '已预约';
+        const detail = node + ' · GPU ' + booking.gpu_index + ' · ' + fullTime.format(start) + ' — ' + fullTime.format(end) + ' · ' + who;
+        for (const part of intervals(start, end, slots[index])) {
+          const event = block('button','calendar-event ' + (booking.mine ? 'own-booking' : 'other-booking'));
+          event.type = 'button'; event.title = detail; event.setAttribute('aria-label',detail);
+          event.setAttribute('aria-pressed','false');
+          const length = part.bottom - part.top;
+          if (length >= 0.85) event.append(element('span', clock.format(Math.max(from, start))));
+          if (length >= 2) event.append(element('small', end >= until ? '24:00' : clock.format(end)));
+          position(event, part.top, part.bottom - part.top);
+          event.addEventListener('click', () => {
+            selected?.setAttribute('aria-pressed','false');
+            selected = event; event.setAttribute('aria-pressed','true');
+            selectionText.textContent = detail;
+          });
+          lane.append(event);
+        }
+      }
+      head.append(headers); col.append(head, lanes); sheet.append(col);
+    });
+    days.replaceChildren(sheet);
+  }
+
   async function load() {
     const identity = session().session;
     if (!identity?.reservation_history_available || !monday) return;
@@ -44,6 +186,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     $('calendar-create').disabled = true;
     const days = $('calendar-days'), status = $('calendar-status');
     days.replaceChildren();
+    $('calendar-selection').textContent = '';
+    $('calendar-legend').hidden = true;
     $('calendar-caption').textContent = monday + ' — ' + atDay(monday, 6);
     if (!node) { status.textContent = '暂无可查看的节点。'; return; }
     status.textContent = '正在读取预约…';
@@ -55,45 +199,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
       const bounds = week.day_boundaries.map(Date.parse);
       visibleWeek = {node, bounds};
       $('calendar-create').disabled = !bookingWindow(node, bounds[0], bounds[7]);
-      const time = new Intl.DateTimeFormat('zh-CN', {timeZone:week.timezone, hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
-      const texts = ['周一','周二','周三','周四','周五','周六','周日'];
-      const today = new Intl.DateTimeFormat('en-CA',{timeZone:week.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-      const columns = texts.map((name, index) => {
-        const col = document.createElement('section'), date = atDay(monday, index);
-        const title = document.createElement('h3');
-        const canBook = bookingWindow(node, bounds[index], bounds[index+1]);
-        const label = element(canBook ? 'button' : 'span', name);
-        label.className = 'calendar-day-label';
-        label.append(element('b', date.slice(5).replace('-', '/')));
-        if (canBook) {
-          label.type = 'button';
-          label.setAttribute('aria-label', '预约 ' + node + ' · ' + date);
-          label.addEventListener('click', () => {
-            const selection = bookingWindow(node, bounds[index], bounds[index+1]);
-            if (selection && stamp === generation) openBooking(selection);
-          });
-        }
-        title.append(label);
-        if (date === today) title.setAttribute('aria-current','date');
-        col.append(title);
-        const list = document.createElement('ul');
-        for (const booking of week.bookings) {
-          const start = Date.parse(booking.start_at), end = Date.parse(booking.end_at);
-          if (start >= bounds[index+1] || end <= bounds[index]) continue;
-          const item = document.createElement('li');
-          item.className = booking.mine ? 'own-booking' : 'other-booking';
-          item.append(element('strong', 'GPU ' + booking.gpu_index), element('span',
-            (start <= bounds[index] ? '00:00' : time.format(start)) + '–' +
-            (end >= bounds[index+1] ? '24:00' : time.format(end))), element('small',booking.mine ? '我的预约' : '已预约'));
-          list.append(item);
-        }
-        if (list.childElementCount) col.append(list);
-        else col.append(element('p',week.truncated ? '—' : week.includes_other_bookings ? '无预约' : '无本人预约'));
-        return col;
-      });
-      days.replaceChildren(...columns);
-      status.textContent = (week.includes_other_bookings ? '节点预约' : '仅本人预约') + ' · ' + week.timezone +
-        (week.truncated ? ' · 预约较多，本周仅展示前 256 条。' : '');
+      renderWeek(week, bounds, stamp);
     } catch {
       if (stamp === generation) status.textContent = '暂时无法读取预约，请刷新重试。';
     }

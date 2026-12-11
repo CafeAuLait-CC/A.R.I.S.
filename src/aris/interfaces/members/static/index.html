@@ -243,8 +243,12 @@
         <h2 id="calendar-caption"></h2>
         <div class="overview-actions"><button type="button" class="quiet" id="calendar-prev">上一周</button><button type="button" class="quiet" id="calendar-today">本周</button><button type="button" class="quiet" id="calendar-next">下一周</button><button type="button" class="quiet" id="calendar-refresh">刷新</button></div>
       </div>
-      <p id="calendar-status" class="muted small" role="status"></p>
-      <div id="calendar-days" class="calendar-days" aria-label="一周预约"></div></div>
+      <div class="calendar-meta">
+        <p id="calendar-status" class="muted small" role="status"></p>
+        <div id="calendar-legend" hidden><span class="calendar-key own-booking">我的预约</span><span class="calendar-key other-booking">其他预约</span></div>
+      </div>
+      <div id="calendar-days" class="calendar-days" role="region" tabindex="0" aria-label="一周预约时间表"></div>
+      <p id="calendar-selection" class="calendar-selection" role="status"></p></div>
       <div class="overview-actions calendar-secondary">
           <button id="open-maintenance" class="quiet" type="button" aria-controls="maintenance-dialog" hidden>维护日历</button>
           <button id="open-reservation-admin" class="quiet" type="button" aria-controls="reservation-admin-dialog" hidden>管理预约</button>
