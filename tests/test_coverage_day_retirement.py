@@ -78,7 +78,12 @@ def closed_day(request, monkeypatch):
     def with_stream(config, schedules, **kwargs):
         if not captured:
             many = getattr(request, "param", None) == "refresh65"
-            steps = 80 if many else 32
+            boundary = getattr(request, "param", None) in {
+                "boundary",
+                "boundary_fixed",
+                "boundary_before_closed",
+            }
+            steps = 31 if boundary else 80 if many else 32
             definition = config.plans[0]
             day = daily_coverage_targets(definition, definition.calendar.first_week)[0]
             graph = finite(schedules, definition, definition.calendar.first_week)
@@ -103,38 +108,41 @@ def closed_day(request, monkeypatch):
                     at = schedules.clock()
                     return at.astimezone(tz) if tz else at.replace(tzinfo=None)
 
+            def append_source(at):
+                seq = records.position().after_seq + 1
+                payload = resource_batch(seq=seq, observed_at=at)
+                payload["resources"]["compute"].update(reported_processes=0, gpus=[])
+                payload["sent_at"] = schedules.clock().isoformat()
+                with monkeypatch.context() as patch:
+                    patch.setattr(vega_service, "datetime", ReceivedClock)
+                    response = put(source_client, payload)
+                assert response.status_code == 200, response.json()
+                receipt = records.consume(
+                    CONTEXT,
+                    UsageTraceConsumeRequest(
+                        id=uuid4(),
+                        expected_configuration_fingerprint=records.configuration.fingerprint,
+                        expected_revision=records.position().revision,
+                        through_seq=seq,
+                        limit=1,
+                    ),
+                )
+                record = records.exact(receipt.id)
+                proofs.record(
+                    CONTEXT,
+                    TraceAttestationRequest(
+                        id=uuid4(),
+                        record_id=record.request.id,
+                        expected_record_fingerprint=record.fingerprint,
+                        source_cutoff=schedules.clock(),
+                    ),
+                )
+
             for revision in range(1, steps + 1):
                 if revision > base:
-                    seq = records.position().after_seq + 1
                     origin = state.position.max_observed_at or day.query.start_at
                     at = origin + (day.query.end_at - origin) / (steps + 1 - revision)
-                    payload = resource_batch(seq=seq, observed_at=at)
-                    payload["resources"]["compute"].update(reported_processes=0, gpus=[])
-                    payload["sent_at"] = schedules.clock().isoformat()
-                    with monkeypatch.context() as patch:
-                        patch.setattr(vega_service, "datetime", ReceivedClock)
-                        response = put(source_client, payload)
-                    assert response.status_code == 200, response.json()
-                    receipt = records.consume(
-                        CONTEXT,
-                        UsageTraceConsumeRequest(
-                            id=uuid4(),
-                            expected_configuration_fingerprint=records.configuration.fingerprint,
-                            expected_revision=records.position().revision,
-                            through_seq=seq,
-                            limit=1,
-                        ),
-                    )
-                    record = records.exact(receipt.id)
-                    proofs.record(
-                        CONTEXT,
-                        TraceAttestationRequest(
-                            id=uuid4(),
-                            record_id=record.request.id,
-                            expected_record_fingerprint=record.fingerprint,
-                            source_cutoff=schedules.clock(),
-                        ),
-                    )
+                    append_source(at)
                 advance = streams.advance(CONTEXT, incoming(state))
                 assert advance.status == "advanced"
                 state = advance.state
@@ -157,7 +165,9 @@ def closed_day(request, monkeypatch):
                     ),
                 )
                 previous = checkpoint.reference()
-            assert previous.through_revision == state.position.source.revision
+            assert previous.through_revision == (
+                state.position.source.revision - 7 if boundary else state.position.source.revision
+            )
             from aris.modules.lyra.coverage_build_schemas import AdmitCoverageWindow
 
             target = AdmitCoverageWindow(
@@ -165,7 +175,7 @@ def closed_day(request, monkeypatch):
                 query=day.query,
                 expected_configuration_fingerprint=definition.configuration.fingerprint,
             )
-            fixed = getattr(request, "param", None) == "fixed"
+            fixed = getattr(request, "param", None) in {"fixed", "boundary_fixed"}
             if fixed:
                 from aris.modules.lyra.coverage_build_schemas import AdvanceCoverageBuildBatch
                 from aris.modules.lyra.coverage_build_service import CoverageBuildService
@@ -249,6 +259,28 @@ def closed_day(request, monkeypatch):
                     break
             else:
                 pytest.fail("Original consolidated day did not save: " + str(saved))
+            if boundary:
+                from aris.modules.lyra.source_prefix_service import SourcePrefixService
+
+                # Save the real day first, then verify a later original source.
+                # Its eight-proof checkpoint contains, but ends beyond, the day.
+                append_source(day.query.end_at + timedelta(seconds=30))
+                covering = SourcePrefixService(
+                    schedules.sessions,
+                    proofs,
+                    configuration=records.configuration,
+                    clock=schedules.clock,
+                ).advance(
+                    CONTEXT,
+                    AdvanceSourcePrefix(
+                        id=uuid4(),
+                        expected_configuration_fingerprint=records.configuration.fingerprint,
+                        previous=previous,
+                        limit=8,
+                    ),
+                )
+                assert covering.reference().through_revision == state.position.source.revision + 1
+                captured["covering_prefix"] = covering
             captured.update(
                 streams=streams,
                 state=state,
@@ -284,7 +316,7 @@ def closed_day(request, monkeypatch):
             clock=lambda: schedules.clock() + timedelta(days=7),
         )
 
-    if getattr(request, "param", None) == "before_closed":
+    if getattr(request, "param", None) in {"before_closed", "boundary_before_closed"}:
         return maintenance(), schedules, definition, captured, week
     errors = []
 
@@ -304,7 +336,7 @@ def closed_day(request, monkeypatch):
     return maintenance(), schedules, definition, captured, week
 
 
-@pytest.mark.parametrize("closed_day", ["before_closed"], indirect=True)
+@pytest.mark.parametrize("closed_day", ["before_closed", "boundary_before_closed"], indirect=True)
 def test_same_week_closed_completion_rediscovers_a_previously_finished_scan(
     closed_day, settings, monkeypatch
 ):
@@ -327,6 +359,14 @@ def test_same_week_closed_completion_rediscovers_a_previously_finished_scan(
     assert owner.finished
     with schedules.sessions() as db:
         assert CoverageDayRetirementRepository(db).row(data["state"].plan.request.id) is None
+        if "covering_prefix" in data:
+            from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
+
+            source = data["state"].position.source
+            checkpoint = SourcePrefixRepository(db).latest(
+                definition.configuration.trace, source.revision
+            )
+            assert checkpoint.reference().through_revision < source.revision
     runner = automatic_retention_runner(
         WeeklyRetentionConfig(
             enabled=True,
@@ -368,6 +408,40 @@ def test_same_week_closed_completion_rediscovers_a_previously_finished_scan(
     runner.notify()
     result, _ = runner.drain()
     assert len(scans) == before and result["discovered_coverage_days"] == 0
+
+
+@pytest.mark.parametrize("closed_day", ["boundary", "boundary_fixed"], indirect=True)
+def test_real_closed_day_captures_exact_boundary_from_a_longer_verified_checkpoint(closed_day):
+    from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
+
+    owner, schedules, definition, data, _ = closed_day
+    state, covering = data["state"], data["covering_prefix"]
+    target = state.position.source
+    with schedules.sessions() as db:
+        previous = SourcePrefixRepository(db).latest(
+            definition.configuration.trace, target.revision
+        )
+        assert previous.reference().through_revision < target.revision
+        assert (
+            owner.reader.original(
+                db, data["day"].snapshot_id, owner.plans, owner._before(), owner.clock()
+            )
+            is None
+        )
+    discovered = 0
+    for _ in range(8):
+        discovered += owner.discover()
+        if not owner.discovery_more:
+            break
+    assert discovered == 1
+    with schedules.sessions() as db:
+        seal = CoverageDayRetirementRepository(db).seal(state.plan.request.id)
+        boundary = SourcePrefixRepository(db).get(seal.source_prefix.id)
+        assert boundary.reference().through_revision == target.revision
+        assert boundary.max_observed_at == covering.max_observed_at
+        assert boundary.proofs == covering.proofs[:-1]
+    assert owner.run_once()["state"] == "completed"
+    assert owner.run_once()["state"] == "idle"
 
 
 @pytest.mark.parametrize("closed_day", ["consolidated", "fixed"], indirect=True)

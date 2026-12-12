@@ -31,6 +31,7 @@ from aris.modules.lyra.coverage_stream_schemas import (
 )
 from aris.modules.lyra.current_period_repo import CurrentPeriodCoverageRepository
 from aris.modules.lyra.day_detail_repo import DayDetailRepository
+from aris.modules.lyra.source_prefix_boundary import capture_source_boundary_in_transaction
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 
@@ -119,7 +120,31 @@ class CoverageDayMaintenance:
                 # Recheck the preliminary proof behind the producer gate and original stream lock.
                 seal = self.reader.original(db, id, self.plans, before, utc(self.clock()))
                 if seal is None:
-                    continue
+                    candidate = self.reader.source_candidate(
+                        db, id, self.plans, before, utc(self.clock())
+                    )
+                    if candidate is None or candidate.state.position.source is None:
+                        continue
+                    lock_coverage_day_source(
+                        db, candidate.state.plan.configuration.fingerprint, shared=False
+                    )
+                    CoverageStreamRepository(db).lock(candidate.state.plan.request.id)
+                    # Authority can change while waiting for the original gates.
+                    candidate = self.reader.source_candidate(
+                        db, id, self.plans, before, utc(self.clock())
+                    )
+                    if candidate is None or candidate.state.position.source is None:
+                        continue
+                    boundary = capture_source_boundary_in_transaction(
+                        db, candidate.plan.trace, candidate.state.position.source, utc(self.clock())
+                    )
+                    if boundary is None:
+                        continue
+                    seal = self.reader.original(db, id, self.plans, before, utc(self.clock()))
+                    if seal is None:
+                        raise DomainError(
+                            "CONFLICT", "Captured coverage source boundary differs", 409
+                        )
                 repo = CoverageDayRetirementRepository(db)
                 stream = seal.state.plan.request.id
                 if repo.row(stream) is not None:

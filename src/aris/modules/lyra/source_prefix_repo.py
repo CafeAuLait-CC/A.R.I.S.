@@ -7,6 +7,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
+from aris.core.events import DomainEvent
 from aris.core.time import utc
 from aris.modules.lyra.models import SourcePrefixCheckpointRow
 from aris.modules.lyra.source_prefix_schemas import (
@@ -122,6 +123,23 @@ class SourcePrefixRepository:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Source prefix disappeared", 503)
         self.checked(value.reference(), config, start_at)
         return value
+
+    def covering(self, config: UsageTraceConfiguration, revision: int) -> StoredSourcePrefix | None:
+        """Only an original verified checkpoint can authorize a shorter boundary."""
+        row = SourcePrefixCheckpointRow
+        id = self.session.scalar(
+            select(row.id)
+            .join(DomainEvent, DomainEvent.event_id == row.event_id)
+            .where(
+                row.consumer_id == config.consumer_id,
+                row.configuration_fingerprint == config.fingerprint,
+                row.through_revision.between(revision, revision + 7),
+                DomainEvent.event_type == "lyra.usage.source_prefix_checkpointed",
+            )
+            .order_by(row.through_revision, row.id)
+            .limit(1)
+        )
+        return self.get(UUID(id)) if id is not None else None
 
     def append(self, value: StoredSourcePrefix) -> None:
         self.session.add(

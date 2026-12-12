@@ -1,5 +1,6 @@
 """Positive original saved-day/source-prefix authority; dates alone authorize nothing."""
 
+from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
@@ -8,7 +9,10 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.modules.lyra.build_seal_repo import BuildSealRepository, check_seal_binding
-from aris.modules.lyra.closed_ledger_reader import ClosedLedgerRetentionReader
+from aris.modules.lyra.closed_ledger_reader import (
+    ClosedLedgerPrefixProof,
+    ClosedLedgerRetentionReader,
+)
 from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_day_retirement_schemas import CoverageDaySeal
 from aris.modules.lyra.coverage_stream_calendar import coverage_day_id, coverage_day_query
@@ -23,6 +27,16 @@ from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 from aris.modules.lyra.week_retention_work_repo import RetentionWorkRepository
+from aris.modules.lyra.week_retention_work_schemas import WeekRetentionWork
+
+
+@dataclass(frozen=True)
+class ClosedDaySourceCandidate:
+    header: DaySnapshotProvenance
+    state: CoverageStreamState
+    parent: WeekRetentionWork
+    plan: TraceRetentionPlan
+    proof: ClosedLedgerPrefixProof
 
 
 class ClosedCoverageDayReader:
@@ -39,14 +53,14 @@ class ClosedCoverageDayReader:
             query = query.where(p.snapshot_id > after)
         return tuple(UUID(v) for v in db.scalars(query.order_by(p.snapshot_id).limit(2)))
 
-    def original(
+    def source_candidate(
         self,
         db: Session,
         snapshot_id: UUID,
         plans: tuple[TraceRetentionPlan, ...],
         before: datetime,
         now: datetime,
-    ) -> CoverageDaySeal | None:
+    ) -> ClosedDaySourceCandidate | None:
         days = DayDetailRepository(db)
         header, detail = days.provenance(snapshot_id), days.completed(snapshot_id)
         if header is None or detail is None:
@@ -91,10 +105,10 @@ class ClosedCoverageDayReader:
             or position.requires_rebuild
             or position.covered_until != query.end_at
             or max(state.plan.created_at, position.updated_at) >= before
+            or query.end_at > before
+            or now < before
+            or not 1 <= position.revision <= 4096
         ):
-            return None
-        prefix = SourcePrefixRepository(db).latest(plan.trace, position.source.revision)
-        if prefix is None:
             return None
         proof = ClosedLedgerRetentionReader().read_in_transaction(
             db, self._base(plan), work_id=parent.request.id
@@ -107,6 +121,32 @@ class ClosedCoverageDayReader:
             <= proof.receipt.sealed_before
             or proof.work_fingerprint != parent.request.fingerprint
         ):
+            return None
+        return ClosedDaySourceCandidate(header, state, parent, plan, proof)
+
+    def original(
+        self,
+        db: Session,
+        snapshot_id: UUID,
+        plans: tuple[TraceRetentionPlan, ...],
+        before: datetime,
+        now: datetime,
+    ) -> CoverageDaySeal | None:
+        candidate = self.source_candidate(db, snapshot_id, plans, before, now)
+        if candidate is None:
+            return None
+        source = candidate.state.position.source
+        if source is None:
+            return None
+        header, state, parent, plan, proof = (
+            candidate.header,
+            candidate.state,
+            candidate.parent,
+            candidate.plan,
+            candidate.proof,
+        )
+        prefix = SourcePrefixRepository(db).latest(plan.trace, source.revision)
+        if prefix is None:
             return None
         draft = CoverageDaySeal.model_construct(
             scope=plan,
