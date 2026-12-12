@@ -20,6 +20,7 @@ from aris.modules.lyra.segment_retirement_schemas import SegmentSetRetirement, s
 from aris.modules.lyra.segment_retirement_work_repo import SegmentSetRetirementWorkRepository
 from aris.modules.lyra.segment_store_repo import ResidencySegmentRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
+from aris.modules.lyra.trace_recording_pins import recording_needs_trace_in_transaction
 from aris.modules.lyra.trace_retirement_repo import TraceRetirementRepository
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
@@ -179,8 +180,8 @@ class SegmentSetArtifactMaintenance:
                         break
                     consumed += item[3]
                     batch.append(item)
-                if batch and TraceRetirementWorkRepository(db).blocked_ids(
-                    tuple(item[1] for item in batch)
+                if batch and recording_needs_trace_in_transaction(
+                    db, tuple(item[1] for item in batch), deadline=deadline
                 ):
                     raise DomainError(
                         "DEPENDENCY_UNAVAILABLE",

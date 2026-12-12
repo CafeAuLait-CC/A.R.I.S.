@@ -219,7 +219,7 @@ def test_segment_retirement_binds_original_metadata_rolls_back_and_stops_retries
     with schedules.sessions() as db:
         assert db.scalar(select(func.count()).select_from(SegmentSetRetirementRow)) == 0
     with monkeypatch.context() as patch:
-        patch.setattr(TraceRetirementWorkRepository, "blocked_ids", lambda *args: True)
+        patch.setattr(TraceRetirementWorkRepository, "other_recording_pins", lambda *args: True)
         for attempt in range(3):
             result = service.run_once()
             assert result["state"] == ("waiting" if attempt < 2 else "failed")

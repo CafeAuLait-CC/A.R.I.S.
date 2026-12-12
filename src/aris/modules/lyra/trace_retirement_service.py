@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
+from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
@@ -27,6 +28,7 @@ from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.trace_provenance import capture_trace_provenance
+from aris.modules.lyra.trace_recording_pins import recording_needs_trace_in_transaction
 from aris.modules.lyra.trace_retirement_models import TraceRetirementWorkRow
 from aris.modules.lyra.trace_retirement_repo import TraceRetirementRepository
 from aris.modules.lyra.trace_retirement_schemas import (
@@ -228,6 +230,7 @@ class TraceArtifactMaintenance:
         if not self.enabled:
             return {"state": "idle", "retired": 0, "removed_bytes": 0}
         now, selected, stamp = self._now(), None, None
+        deadline = monotonic() + 8
         try:
             with self.sessions() as db:
                 self._begin(db)
@@ -284,7 +287,9 @@ class TraceArtifactMaintenance:
                         break
                     consumed += item[2]
                     batch.append(item)
-                if batch and repo.blocked_ids(tuple(item[0] for item in batch)):
+                if batch and recording_needs_trace_in_transaction(
+                    db, tuple(item[0] for item in batch), deadline=deadline
+                ):
                     raise DomainError(
                         "DEPENDENCY_UNAVAILABLE",
                         "Unfinished recording still needs an old trace",

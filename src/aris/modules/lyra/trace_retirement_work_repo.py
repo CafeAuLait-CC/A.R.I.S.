@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import JSON, LargeBinary, cast, func, literal_column, or_, select
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import Select
 from sqlalchemy.sql.elements import ColumnElement
 
 from aris.core.time import utc
@@ -168,7 +169,7 @@ class TraceRetirementWorkRepository:
             for id, revision, length in self.db.execute(query.order_by(t.revision).limit(16))
         )
 
-    def blocked_ids(self, ids: tuple[UUID, ...]) -> bool:
+    def _dependency_queries(self, ids: tuple[UUID, ...]) -> tuple[Select[Any], ...]:
         if not 1 <= len(ids) <= 16:
             raise ValueError("Trace dependency reads require a bounded batch")
         keys = tuple(str(id) for id in ids)
@@ -186,7 +187,7 @@ class TraceRetirementWorkRepository:
             UsageRecordingJobRow,
             StableWindowAcceptanceRow,
         )
-        queries = (
+        return (
             select(p.id).where(p.next_partition < p.partition_count, p.source_record_id.in_(keys)),
             select(s.key).where(
                 s.next_window < s.planned_windows,
@@ -209,7 +210,24 @@ class TraceRetirementWorkRepository:
                 field(a.canonical_record, "request", "window", "reference", "record_id").in_(keys),
             ),
         )
-        return any(self.db.scalar(query.limit(1)) is not None for query in queries)
+
+    def blocked_ids(self, ids: tuple[UUID, ...]) -> bool:
+        return any(
+            self.db.scalar(query.limit(1)) is not None for query in self._dependency_queries(ids)
+        )
+
+    def other_recording_pins(self, ids: tuple[UUID, ...]) -> bool:
+        """Jobs and partition plans cannot be released by a stable-layout proof."""
+        queries = self._dependency_queries(ids)
+        return any(
+            self.db.scalar(query.limit(1)) is not None for query in (queries[0], *queries[2:])
+        )
+
+    def pending_stable_keys(self, ids: tuple[UUID, ...]) -> tuple[str, ...]:
+        # The extra key is a sentinel. Classify every candidate, including blocked
+        # plans, before deciding that none can execute; never filter by error alone.
+        query = self._dependency_queries(ids)[1]
+        return tuple(self.db.scalars(query.order_by(StableWindowPlanRow.key).limit(513)))
 
     def awaiting_source_retirement(
         self,
