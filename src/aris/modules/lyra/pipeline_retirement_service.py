@@ -23,8 +23,8 @@ from aris.modules.lyra.trace_capsule_repo import TraceCapsuleRepository
 from aris.modules.lyra.trace_capsule_service import TraceCapsuleDetailMaintenance
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
+from aris.modules.lyra.trace_recording_pins import recording_needs_retired_trace_in_transaction
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
-from aris.modules.lyra.trace_retirement_work_repo import TraceRetirementWorkRepository
 
 
 class PipelineBatchRowMaintenance:
@@ -221,7 +221,9 @@ class PipelineBatchRowMaintenance:
                             stream_floor,
                             stream.position.source.revision if stream.position.source else 0,
                         )
-                pending = bool(ids) and TraceRetirementWorkRepository(db).blocked_ids(ids)
+                pending = bool(ids) and recording_needs_retired_trace_in_transaction(
+                    db, ids, deadline=deadline
+                )
                 exact = pending or (
                     bool(ids)
                     and retained_derivation_source_pin(
@@ -243,7 +245,9 @@ class PipelineBatchRowMaintenance:
                     after = revision
                     if revision > head - 2 or revision >= stream_floor:
                         continue
-                    if pending and TraceRetirementWorkRepository(db).blocked_ids((id,)):
+                    if pending and recording_needs_retired_trace_in_transaction(
+                        db, (id,), deadline=deadline
+                    ):
                         continue
                     if exact and retained_derivation_source_pin(
                         db,

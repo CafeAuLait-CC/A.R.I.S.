@@ -28,6 +28,7 @@ from aris.modules.lyra.trace_capsule_repo import TraceCapsuleRepository
 from aris.modules.lyra.trace_capsule_schemas import retire_trace_capsule
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
+from aris.modules.lyra.trace_recording_pins import recording_needs_retired_trace_in_transaction
 from aris.modules.lyra.trace_retirement_repo import TraceRetirementRepository
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
@@ -252,8 +253,8 @@ class TraceCapsuleDetailMaintenance:
                 # False for the full ID set proves every subset unblocked. A
                 # false source result for the covering range likewise proves
                 # every child range free; true never proves any child pinned.
-                pending_sources = bool(named_ids) and TraceRetirementWorkRepository(db).blocked_ids(
-                    tuple(named_ids)
+                pending_sources = bool(named_ids) and recording_needs_retired_trace_in_transaction(
+                    db, tuple(named_ids), deadline=deadline
                 )
                 exact_sources = pending_sources or (
                     bool(named_ranges)
@@ -288,7 +289,10 @@ class TraceCapsuleDetailMaintenance:
                         revision > head - 2
                         or revision >= stream_floor
                         or (
-                            pending_sources and TraceRetirementWorkRepository(db).blocked_ids((id,))
+                            pending_sources
+                            and recording_needs_retired_trace_in_transaction(
+                                db, (id,), deadline=deadline
+                            )
                         )
                         or (
                             exact_sources
