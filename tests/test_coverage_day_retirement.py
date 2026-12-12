@@ -100,6 +100,9 @@ def closed_day(request, monkeypatch):
             records, proofs = coverage.attestations.verifier, coverage.attestations
             base = records.position().revision
             assert base < 32
+            existing_source = getattr(request, "param", None) == "existing_source"
+            if existing_source:
+                steps = base
             source_client = request.getfixturevalue("client")
 
             class ReceivedClock(datetime):
@@ -146,6 +149,9 @@ def closed_day(request, monkeypatch):
                 advance = streams.advance(CONTEXT, incoming(state))
                 assert advance.status == "advanced"
                 state = advance.state
+                if existing_source and state.position.covered_until == day.query.end_at:
+                    steps = state.position.revision
+                    break
             assert (
                 state.position.covered_until == day.query.end_at
                 and state.position.revision == steps
@@ -153,7 +159,7 @@ def closed_day(request, monkeypatch):
             )
             prefix = StreamSourcePrefixService(streams)
             previous = None
-            for _ in range(steps // 8):
+            for _ in range((steps + 7) // 8 if existing_source else steps // 8):
                 checkpoint = prefix.advance(
                     CONTEXT,
                     state.plan.request.id,
@@ -292,7 +298,7 @@ def closed_day(request, monkeypatch):
 
     monkeypatch.setattr(week_fixture, "run_tick", with_stream)
     week = request.getfixturevalue("verified_week")
-    if getattr(request, "param", None) in {"refresh", "refresh65"}:
+    if getattr(request, "param", None) in {"refresh", "refresh65", "existing_source"}:
         return week, captured
     schedules, definition, clock, closed = prepared_closed(week)
     assert closed.discover() == 1

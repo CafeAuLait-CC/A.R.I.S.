@@ -134,7 +134,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
                 seq=last + extra + 1,
                 observed_at=(edge + timedelta(seconds=30))
                 if interleaved
-                else NOW + timedelta(seconds=175),
+                else NOW + timedelta(seconds=options.get("idle_seconds", 175)),
             )
             idle["resources"]["compute"].update(reported_processes=0, gpus=[])
             idle["sent_at"] = seed_received.isoformat()

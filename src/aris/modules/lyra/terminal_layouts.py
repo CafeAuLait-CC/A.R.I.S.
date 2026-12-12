@@ -70,3 +70,18 @@ def terminal_insufficient_layout(
         )
     except (ValueError, TypeError, KeyError, RecursionError):
         return False
+
+
+def terminal_insufficient_parent(
+    plan: StoredStableWindowPlan,
+    attempt: StableDispatchState | None,
+    event: DomainEvent | None,
+) -> bool:
+    """Narrow form independently enforceable by the retired-body SQL guards."""
+    if not terminal_insufficient_layout(plan, attempt, event):
+        return False
+    run, formation = plan.witness.parent_run, plan.witness.formation
+    return (
+        run.intervals < formation.minimum_intervals
+        or run.observed_microseconds < formation.minimum_duration_seconds * 1_000_000
+    )
