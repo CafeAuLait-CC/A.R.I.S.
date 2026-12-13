@@ -320,11 +320,15 @@ def run_periodic(
         )
         failures = 0
         while not stopping():
+            tick_started_at = datetime.now(UTC)
+            tick_started = monotonic()
             result = (
                 run_tick(plan_config, schedules, wait_for_stream=True)
                 if uses_stream
                 else run_tick(plan_config, schedules)
             )
+            result["tick_started_at"] = tick_started_at.isoformat()
+            result["tick_elapsed_ms"] = max(0, round((monotonic() - tick_started) * 1000))
             failures = failures + 1 if result.get("needs_attention") else 0
             with output_lock:
                 emit(result)
