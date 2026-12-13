@@ -8,9 +8,11 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
   function controls(){
     if(!context)return;
     const c=context;
-    c.panel.querySelectorAll('button,select').forEach(el=>el.disabled=busy || held());
+    c.panel.querySelectorAll('button,select').forEach(el=>el.disabled=busy || held() || c.scanning);
     c.select.disabled ||= Boolean(c.command);
     c.sourceButton.disabled ||= !c.data || !c.select.value || c.sourcesLoading || Boolean(c.command);
+    c.scanButton.disabled=busy || held() || !c.data || c.sourcesLoading || Boolean(c.command);
+    c.scanButton.textContent=c.scanning?'停止查找':'查找待核对日期';
     if(c.command)c.sources.querySelectorAll('button').forEach(el=>el.disabled=true);
     c.prepareButton.textContent=c.command?'继续查看准备进度':'核对所选日';
   }
@@ -24,7 +26,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
       const data=await read('status',{plan_id:context.view.plan_id,original:context.view.original,...(before?{before_revision:before}:{})});
       if(!active(token) || readVersion!==context.readVersion)return;
       const previous=context.data?.current?.reference,current=data.current?.reference;
-      if(previous?.id!==current?.id || previous?.fingerprint!==current?.fingerprint)resetSources();
+      if(previous?.id!==current?.id || previous?.fingerprint!==current?.fingerprint){resetSources();resetScan();}
       context.data=data;render(data,token);
       if(data.works.some(work=>['pending','running'].includes(work.state))){note('正在准备核实结果…');schedule(token);}
       else if(!context.command){
@@ -68,8 +70,66 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     context.sourcesLoading=false;
     context.sources.replaceChildren();
   }
+  function resetScan(message=''){
+    if(!context)return;
+    context.scanVersion++;
+    context.scanning=false;
+    context.scanResults.replaceChildren();
+    context.scanNote.textContent=message;
+    controls();
+  }
+  async function scanSources(token){
+    if(!active(token))return;
+    const c=context;
+    if(c.scanning){resetScan('查找已停止，可重新查找。');return;}
+    if(busy || held() || !c.data || c.sourcesLoading || c.command)return;
+    const days=c.data.days;
+    if(!Array.isArray(days) || !days.length || days.length>7 || new Set(days).size!==days.length
+      || days.some(day=>typeof day!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(day))){
+      c.scanNote.textContent='报告日期有变化，请重新打开报告。';return;
+    }
+    resetScan();
+    const version=c.scanVersion,selected=c.data.current?.reference || c.view.original;
+    const current=()=>active(token) && context===c && c.scanVersion===version && c.panel.open
+      && (c.data.current?.reference || c.view.original).id===selected.id
+      && (c.data.current?.reference || c.view.original).fingerprint===selected.fingerprint;
+    let checked=0,found=0,failed=0;
+    c.scanning=true;controls();c.scanNote.textContent='正在查找 0 / '+days.length+' 天…';
+    try{
+      for(const day of days){
+        if(!current())return;
+        const row=text('div',undefined,'policy-history-row');
+        let visible=false;
+        try{
+          const data=await read('shared_day_sources',{plan_id:c.view.plan_id,original:c.view.original,selected,day});
+          if(!current())return;
+          if(!Array.isArray(data.ranges) || data.ranges.length>32
+            || data.ranges.some(range=>!Number.isSafeInteger(range.cell_count) || range.cell_count<1 || range.cell_count>8192))throw new Error('所选日暂时无法核对，请稍后重试。');
+          if(data.ranges.length){
+            found++;visible=true;
+            const openDay=button('查看共享时段',async()=>{
+              if(!current() || c.scanning || busy || held() || c.command)return;
+              c.selectedDay=day;c.select.value=day;resetSources();controls();await showSources(token);
+            });
+            openDay.setAttribute('aria-label','查看 '+day+' 共享时段');
+            row.append(text('strong',day),text('span',data.ranges.reduce((sum,range)=>sum+range.cell_count,0)+' 个共享记录区间'),openDay);
+          }
+        }catch(error){
+          if(!current())return;
+          if(['PERMISSION_DENIED','LOGIN_REQUIRED','CONFLICT'].includes(error.code)){resetScan(errorText(error));return;}
+          failed++;visible=true;row.append(text('strong',day),text('span','暂未能核对，请稍后重试。','muted'));
+        }
+        if(visible)c.scanResults.append(row);
+        checked++;controls();
+        c.scanNote.textContent='已检查 '+checked+' / '+days.length+' 天…';
+      }
+      if(current())c.scanNote.textContent=failed
+        ?'找到 '+found+' 天待核对；另有 '+failed+' 天暂未能确认，可重新查找。'
+        :found?'已检查 '+checked+' 天，找到 '+found+' 天待核对，请分别查看并保存来源。':'本周没有待保存的共享时段来源。';
+    }finally{if(current()){c.scanning=false;controls();}}
+  }
   async function showSources(token,afterSave=false){
-    if(!active(token) || !context.data || !context.select.value || (!afterSave && (busy || held() || context.command || context.sourcesLoading)))return;
+    if(!active(token) || !context.data || !context.select.value || context.scanning || (!afterSave && (busy || held() || context.command || context.sourcesLoading)))return;
     resetSources();
     const c=context,version=c.sourceVersion;
     const query={plan_id:c.view.plan_id,original:c.view.original,selected:c.data.current?.reference || c.view.original,day:c.select.value};
@@ -94,7 +154,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     finally{if(current()){c.sourcesLoading=false;controls();}}
   }
   async function prepareSeal(token,query,range,current){
-    if(!current() || busy || held() || context.command)return;
+    if(!current() || busy || held() || context.command || context.scanning)return;
     busy=true;controls();
     try {
       const prepared=await read('prepare_shared_seal',{...query,first_seq:range.first_seq,last_seq:range.last_seq});
@@ -102,6 +162,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
       if(prepared.command!=='usage.seal_shared_day' || prepared.scope?.type!=='node' || prepared.scope.id!==context.view.node_id)throw new Error('共享来源与所选节点不一致，请重新核对。');
       begin(prepared.command,prepared.parameters,[],null,{title:prepared.title,lines:prepared.lines,scope:prepared.scope,onSaved:async()=>{
         if(!active(token))return;
+        resetScan('来源已保存，可重新查找本周其他待核对日期。');
         await load(token);
         if(active(token) && context.select.value===query.day)await showSources(token,true);
       }});
@@ -109,7 +170,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     finally{if(active(token)){busy=false;controls();}}
   }
   async function prepare(token){
-    if(!active(token) || busy || held())return;
+    if(!active(token) || busy || held() || context.scanning)return;
     busy=true;controls();note('正在准备…');context.selectedDay=context.select.value;
     try {
       if(!context.command){
@@ -140,7 +201,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     finally{if(active(token))controls();}
   }
   async function choose(action,token){
-    if(!active(token) || busy || held() || !context.data)return;
+    if(!active(token) || busy || held() || !context.data || context.scanning)return;
     busy=true;controls();note('正在核对修订…');
     try {
       const c=context,current=c.data.current?.reference || null;
@@ -156,7 +217,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     finally{if(active(token)){busy=false;controls();}}
   }
   async function stop(work,token){
-    if(!active(token) || busy || held() || !context.data)return;
+    if(!active(token) || busy || held() || !context.data || context.scanning)return;
     busy=true;controls();note('正在核对准备状态…');
     try {
       const c=context,prepared=await read('prepare_cancellation',{plan_id:c.view.plan_id,original:c.view.original,work_id:work.id,expected_work_fingerprint:work.state_fingerprint});
@@ -179,12 +240,20 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
       if(fingerprint)choose({action:'use_shared_candidate',candidate_fingerprint:fingerprint},token);
     });
     const sources=text('div'),sourceButton=button('核对共享时段来源',()=>showSources(token));
+    const scanButton=button('查找待核对日期',()=>scanSources(token)),scanNote=text('p','','muted small'),scanResults=text('div');
+    scanButton.disabled=true;
+    const discovery=text('div');scanNote.setAttribute('aria-live','polite');
+    discovery.append(text('h4','共享 GPU 来源'),text('p','查找本周仍需保存来源的日期，再分别核对。查找只读取资料，不修改用量。','muted small'),scanButton,scanNote,scanResults);
     sources.setAttribute('aria-live','polite');sourceButton.disabled=true;
     label.append(select);actions.append(label,prepareButton,sourceButton,shared,restoreDay,restore);shared.hidden=true;restore.hidden=true;restoreDay.hidden=true;
-    content.append(current,text('p','仅在新增资料或更正需要影响已保存周报时使用。准备不会修改当前结果。','muted small'),actions,sources,noteEl,works,text('h4','发布历史'),history);panel.append(summary,content);container.append(panel);
-    context={panel,view,reload,openVersion,current,select,shared,restore,restoreDay,works,history,note:noteEl,prepareButton,sources,sourceButton,sourcesLoading:false,sourceVersion:0,epoch:session().epoch,data:null,selectedDay:null,command:null,readVersion:0};
+    content.append(current,text('p','仅在新增资料或更正需要影响已保存周报时使用。准备不会修改当前结果。','muted small'),actions,sources,discovery,noteEl,works,text('h4','发布历史'),history);panel.append(summary,content);container.append(panel);
+    context={panel,view,reload,openVersion,current,select,shared,restore,restoreDay,works,history,note:noteEl,prepareButton,sources,sourceButton,sourcesLoading:false,sourceVersion:0,scanButton,scanNote,scanResults,scanVersion:0,scanning:false,epoch:session().epoch,data:null,selectedDay:null,command:null,readVersion:0};
     select.addEventListener('change',()=>{if(active(token)){resetSources();context.selectedDay=select.value;controls();restoreDay.hidden=!context.data?.current?.selected_days.includes(select.value);}});
-    panel.addEventListener('toggle',()=>{if(active(token) && panel.open && !context.data)load(token);});
+    panel.addEventListener('toggle',()=>{
+      if(!active(token))return;
+      if(!panel.open && context.scanning)resetScan('查找已停止，可重新查找。');
+      else if(panel.open && !context.data)load(token);
+    });
   }
   function reveal(node,id){
     if(!context || context.view.node_id!==node || context.view.original.id!==id)return false;

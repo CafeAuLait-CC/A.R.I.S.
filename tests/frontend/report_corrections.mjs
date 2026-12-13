@@ -7,7 +7,7 @@ class Element {
   constructor(tag='div'){this.tag=tag;this.children=[];this.listeners={};this.value='';this.hidden=false;this.disabled=false;this.textContent='';this.classList={toggle(){}};}
   append(...items){this.children.push(...items);}
   replaceChildren(...items){this.children=items;if(this.tag==='select')this.value=items[0]?.value || '';}
-  setAttribute(){}
+  setAttribute(name,value){(this.attributes ||= {})[name]=value;}
   focus(){this.focused=true;}
   querySelector(tag){return this.children.find(child=>child.tag===tag);}
   addEventListener(name,fn){this.listeners[name]=fn;}
@@ -20,13 +20,18 @@ for(const layout of layouts){
   const panel=new Element(), view={plan_id:'plan',original:{id:'original',fingerprint:'source'},node_id:'node-a',scope:'node'};
   const session={epoch:1,session:{report_correction_nodes:['node-a']}};
   const calls=[],intents=[];let phase='pending', delayed=null, conflictingDay=false, held=false, sourcesMissing=false, currentReport=null;
-  let shownChoices;
+  let shownChoices, sourcesByDay=null, delayedSource=null;
   let ranges=[{first_seq:'9007199254740993',last_seq:'9007199254741037',cell_count:3,start_at:'2026-11-21T06:00:00Z',end_at:'2026-11-21T06:00:20Z'}];
   const request=async(path,{action,query})=>{
     calls.push({path,action,query});
     if(delayed)return new Promise(resolve=>{delayed=resolve;});
     if(action==='status')return {current:currentReport,days:['2026-11-21','2026-11-22'],shared_review_available:phase==='no_changes',shared_candidate_fingerprint:phase==='ready'?'shared-week':null,works:shownChoices ?? [{id:'work',day:'2026-11-21',state:phase,verified_fingerprint:'verified',can_stop:phase==='failed',state_fingerprint:'work-state'}],history:[],next_before_revision:null};
-    if(action==='shared_day_sources'){if(sourcesMissing)throw {code:'DEPENDENCY_UNAVAILABLE'};return {ranges};}
+    if(action==='shared_day_sources'){
+      if(delayedSource)return new Promise(resolve=>{delayedSource=resolve;});
+      if(sourcesMissing)throw {code:'DEPENDENCY_UNAVAILABLE'};
+      if(sourcesByDay){const value=sourcesByDay[query.day];if(value?.code)throw value;return {ranges:value};}
+      return {ranges};
+    }
     if(action==='prepare_shared_seal')return {command:'usage.seal_shared_day',parameters:{...query,expected_evidence_fingerprint:'bound-source'},scope:{type:'node',id:'node-a'},title:'保存共享时段来源',lines:['核对所选日']};
     if(action==='prepare_shared_review')return {command:'usage.review_shared_week',parameters:{...query,expected_projection_fingerprint:'shown-result'},scope:{type:'node',id:'node-a'},title:'保存共享用量核对结果',lines:['核实用量']};
     if(action==='prepare_cancellation')return {command:'usage.cancel_report_correction',parameters:query,scope:{type:'node',id:'node-a'},title:'确认停止准备',lines:['原报告保持不变']};
@@ -133,6 +138,50 @@ for(const layout of layouts){
   assert(!refreshed.querySelectorAll().some(b=>b.textContent==='核对并采用'));
   assert(pageText(refreshed).includes('均已用于当前周报'));
   workspace.clear();shownChoices=undefined;
+  phase='no_changes';sourcesMissing=false;ranges=[{first_seq:'100',last_seq:'110',cell_count:3}];
+  sourcesByDay={'2026-11-21':ranges,'2026-11-22':[]};
+  const scanPanel=new Element();workspace.attach({container:scanPanel,view,reload(){},openVersion(){}});
+  const scanDetails=scanPanel.children[0],scanFind=label=>scanDetails.querySelectorAll().find(el=>el.textContent===label);
+  const scanDay=day=>scanDetails.querySelectorAll().find(el=>el.attributes?.['aria-label']==='查看 '+day+' 共享时段');
+  const beforeScanOpen=calls.length,intentsBeforeScan=intents.length;
+  scanDetails.open=true;scanDetails.listeners.toggle();await settle();
+  assert.equal(calls.length,beforeScanOpen+1,'opening the panel only loads its original status');
+  const scanButton=scanFind('查找待核对日期');assert(scanButton && !scanButton.disabled);
+  scanButton.listeners.click();await settle();
+  assert.deepEqual(calls.slice(beforeScanOpen+1).map(call=>call.query.day),['2026-11-21','2026-11-22']);
+  assert(pageText(scanDetails).includes('找到 1 天待核对'));
+  assert.equal(intents.length,intentsBeforeScan,'discovery never prepares or confirms a write');
+  assert(!pageText(scanDetails).includes('无需保存'),'unaffected days do not occupy extra result rows');
+  scanDay('2026-11-21').listeners.click();await settle();
+  assert.equal(calls.at(-1).query.day,'2026-11-21');assert.equal(calls.at(-1).query.selected.id,currentReport.reference.id);
+  assert(scanFind('核对并保存来源'),'choosing a found day refreshes its original read/confirm path');
+  sourcesByDay={'2026-11-21':{code:'DEPENDENCY_UNAVAILABLE'},'2026-11-22':[]};
+  scanButton.listeners.click();await settle();
+  assert(pageText(scanDetails).includes('另有 1 天暂未能确认'));
+  assert(!pageText(scanDetails).includes('本周没有待保存'),'failed days cannot imply that every source is complete');
+  sourcesByDay={'2026-11-21':[],'2026-11-22':[]};scanButton.listeners.click();await settle();
+  assert(pageText(scanDetails).includes('本周没有待保存'));assert.equal(timers.size,0,'one explicit scan never adds polling');
+  delayedSource=true;const beforeCancel=calls.length;scanButton.listeners.click();await settle();
+  const finishScan=delayedSource;delayedSource=null;
+  assert.equal(scanButton.textContent,'停止查找');assert(!scanButton.disabled);
+  scanButton.listeners.click();finishScan({ranges});await settle();
+  assert.equal(calls.length,beforeCancel+1,'stopping prevents the next day request and drops the late result');
+  assert(!scanDay('2026-11-21'));assert(pageText(scanDetails).includes('查找已停止'));
+  delayedSource=true;const beforeClose=calls.length;scanButton.listeners.click();await settle();
+  const finishClosed=delayedSource;delayedSource=null;scanDetails.open=false;scanDetails.listeners.toggle();finishClosed({ranges});await settle();
+  assert.equal(calls.length,beforeClose+1,'closing a report cancels the remaining scan');
+  workspace.clear();phase='pending';
+  const changedPanel=new Element();workspace.attach({container:changedPanel,view,reload(){},openVersion(){}});
+  const changed=changedPanel.children[0];changed.open=true;changed.listeners.toggle();await settle();
+  const changedScan=changed.querySelectorAll().find(el=>el.textContent==='查找待核对日期');
+  delayedSource=true;changedScan.listeners.click();await settle();const oldScan=delayedSource;delayedSource=null;
+  phase='no_changes';currentReport={...currentReport,reference:{id:'newer-week',fingerprint:'newer'}};
+  const [pendingId,pendingTick]=[...timers][0];timers.delete(pendingId);pendingTick();await settle();
+  const afterNewSelection=calls.length;oldScan({ranges});await settle();
+  assert.equal(calls.length,afterNewSelection,'an updated selected report stops all remaining old-version requests');
+  assert(!pageText(changed).includes('查看共享时段'),'an old report cannot paint actionable day results');
+  assert.equal(intents.length,intentsBeforeScan);
+  workspace.clear();sourcesByDay=null;
   const memberPanel=new Element();session.session.report_correction_nodes=[];
   workspace.attach({container:memberPanel,view,reload(){},openVersion(){}});
   assert.equal(memberPanel.children.length,0,'members get no administration controls');
@@ -143,4 +192,4 @@ for(const layout of layouts){
   delayed({current:null,days:[],works:[],history:[]});await settle();
   old.listeners.toggle();await settle();assert.equal(timers.size,0,'cleared session replies cannot restart polling');
 }
-console.log('Report corrections: lazy reads, explicit source saving, date and session races, missing evidence, publication and member privacy passed');
+console.log('Report corrections: bounded source-date discovery, cancellation, changed selection, explicit saving, missing evidence and member privacy passed');
