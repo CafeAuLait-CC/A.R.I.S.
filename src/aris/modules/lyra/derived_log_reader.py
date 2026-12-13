@@ -13,6 +13,7 @@ from aris.modules.lyra.closed_ledger_reader import (
 )
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
 from aris.modules.lyra.derived_log_repo import DerivedLogClosureRepository
+from aris.modules.lyra.progress_log_gates import progress_source_gates
 from aris.modules.lyra.segment_retirement_models import SegmentSetRetirementWorkRow
 from aris.modules.lyra.stable_window_recording_schemas import RecordAcceptedStableWindow
 from aris.modules.lyra.trace_retirement_models import TraceRetirementWorkRow
@@ -102,11 +103,12 @@ class ClosedDerivedLogReader:
         if not valid:
             return frozenset()
         repo = DerivedLogClosureRepository(db)
-        repo.lock(
-            proof.plan.source.node_id,
-            tuple(requests[r.derivation_id].operation_id for r in valid),
-            tuple(r.derivation_id for r in valid),
-        )
+        with progress_source_gates():
+            repo.lock(
+                proof.plan.source.node_id,
+                tuple(requests[r.derivation_id].operation_id for r in valid),
+                tuple(r.derivation_id for r in valid),
+            )
         current = self.proof_in_transaction(db, configured, proof.receipt.work_id)
         if current is None or current.fingerprint != proof.fingerprint:
             raise DomainError("PROGRESS_PREFIX_CHANGED", "Derived source prefix advanced", 409)

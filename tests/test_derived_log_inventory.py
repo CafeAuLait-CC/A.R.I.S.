@@ -12,7 +12,7 @@ from sqlalchemy import event, insert, select
 from aris.core.audit import AuditEntry
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, session_factory
-from aris.core.derived_log_repo import DerivedLogRepository
+from aris.core.derived_log_repo import ChildLogRepository, DerivedLogRepository
 from aris.core.derived_log_schemas import DerivedLogPolicy
 from aris.core.derived_log_service import normal_facts
 from aris.core.events import DomainEvent
@@ -198,8 +198,15 @@ def test_real_prepared_4096_targets_use_hashed_set_with_60000_other_audits(
             assert len(inventory[0]) == len(inventory[1]) == 4096
             assert {str(a.id) for a in inventory[1]} == {a["id"] for a in audits[:4096]}
             assert len(captured) == 1
+            child = ChildLogRepository(db).inventory(
+                scope(), POLICY.types, tuple(e["aggregate_id"] for e in events)
+            )
+            assert child == inventory and len(captured) == 2
             statement, parameters = captured[0]
             assert "domain_events" not in statement and len(parameters["aggregate_ids"]) == 4096
+            child_statement, child_parameters = captured[1]
+            assert "domain_events" not in child_statement
+            assert len(child_parameters["child_aggregate_ids"]) == 4096
             names = []
 
             def parameter(match):
@@ -208,7 +215,8 @@ def test_real_prepared_4096_targets_use_hashed_set_with_60000_other_audits(
                     names.append(name)
                 return "$" + str(names.index(name) + 1)
 
-            prepared = re.sub(r"%\((\w+)\)s", parameter, statement)
+            prepared = re.sub(r"%\((\w+)\)s", parameter, child_statement)
+            parameters = child_parameters
             types = [
                 "varchar[]"
                 if isinstance(parameters[n], list)

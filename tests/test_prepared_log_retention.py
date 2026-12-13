@@ -206,7 +206,7 @@ def test_prepared_published_fk_rollback_and_finite_failure(
     with schedules.sessions() as db:
         key = next(iter(owner.pending))
         snapshot, scope, _ = owner.pending[key]
-        groups = owner._candidates(db, snapshot, scope)
+        groups = owner._candidates(db, snapshot, scope).groups
         assert groups
         candidates = owner.core.removable_groups(db, groups)
         assert candidates
@@ -236,6 +236,18 @@ def test_prepared_published_fk_rollback_and_finite_failure(
         db.get(OutboxEntry, target).published_at = clock["now"]
     with schedules.sessions() as db:
         assert owner.core.removable_groups(db, candidates) == ()
+    with pytest.raises(DomainError, match="scope changed"):
+        owner.retry_work(snapshot.proof.receipt.work_id, "0" * 64)
+    recovered = owner.retry_work(snapshot.proof.receipt.work_id, scope.fingerprint)
+    owner.retry_notified()
+    assert owner.discover() == 1 and str(recovered.id) in owner.pending
+    outcome = owner.run_once()
+    assert outcome == {"state": "completed", "groups": 0, "rows": 0}
+    with schedules.sessions() as db:
+        assert owner.core.failure_count(db, scope) == 3
+        assert not owner.core.completed(db, scope)
+        assert owner.core.completed(db, recovered)
+        assert db.get(DomainEvent, target) is not None
 
 
 @pytest.mark.skipif(
@@ -287,6 +299,9 @@ def test_postgresql_prepared32_publisher_and_100ms_budget(
     assert owner.discover() == 1
     key = next(iter(owner.pending))
     snapshot, scope, _ = owner.pending[key]
+    from tests.progress_log_gate_checks import source_gate_yields_without_spending_failures
+
+    source_gate_yields_without_spending_failures(owner, key, clock, monkeypatch)
     # The first inventory has its own original10s transaction, just like writes.
     # Exercise real source IDs across128, with real Core reads at100ms/SQL.
     from aris.core.commands.budgets import transaction_budget
@@ -317,7 +332,19 @@ def test_postgresql_prepared32_publisher_and_100ms_budget(
                     )
                     == snapshot
                 )
-                groups = owner._candidates(db, snapshot, scope)
+                page = owner._candidates(db, snapshot, scope)
+            assert page.more and page.scanned == 128 and page.after is not None
+            with schedules.sessions() as db:
+                transaction_budget(db, 1000, 2000, 10000)
+                tail = owner._candidates(
+                    db, snapshot, scope, after=page.after, scanned=page.scanned
+                )
+            assert not tail.more and tail.scanned > page.scanned
+            assert not (
+                {g.primary.event.event_id for g in page.groups}
+                & {g.primary.event.event_id for g in tail.groups}
+            )
+            groups = page.groups + tail.groups
             inventory_seconds = monotonic() - began
         finally:
             event.remove(engine, "before_cursor_execute", inventory_delay)
@@ -350,6 +377,7 @@ def test_postgresql_prepared32_publisher_and_100ms_budget(
         future = pool.submit(owner.run_once)
         value = future.result(timeout=4)
         assert value["state"] == "waiting", value
+        assert owner.failures[key] == 2  # Core row locking is still a real bounded failure.
         publishing.get(OutboxEntry, target).published_at = clock["now"]
     clock["now"] += timedelta(seconds=30)
     # The existing Core guard conservatively pins the whole batch containing
@@ -383,6 +411,33 @@ def test_postgresql_prepared32_publisher_and_100ms_budget(
         json.dumps({"groups": 32, "sql": len(calls), "commits": len(commits), "seconds": elapsed}),
     )
     with schedules.sessions() as db:
+        assert db.get(DomainEvent, target) is not None
+
+    # An empty Core page is not an exhausted source scope. This negative
+    # inventory hint authorizes no deletion and keeps the real next page due.
+    restarted = service(schedules, clock, capsules)
+    assert restarted.discover() == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(restarted.core, "facts", lambda *args, **kwargs: ((), frozenset()))
+        assert restarted.run_once() == {"state": "ready", "groups": 0, "rows": 0}
+    assert key in restarted.inventory_more
+    with schedules.sessions() as db:
+        assert not owner.core.completed(db, scope)
+    restarted = service(schedules, clock, capsules)
+    assert restarted.discover() == 1  # RAM page hints were lost, source proof was not.
+    removed = 0
+    for _ in range(32):
+        outcome = restarted.run_once()
+        assert outcome["state"] in {"ready", "completed"}, outcome
+        removed += outcome["groups"]
+        if outcome["state"] == "completed":
+            break
+    else:
+        pytest.fail("Restarted prepared source pages did not finish")
+    assert removed > 0 and not restarted.inventory_cursor and not restarted.inventory_more
+    with schedules.sessions() as db:
+        assert owner.core.completed(db, scope)
+        assert owner.core.failure_count(db, scope) == 2
         assert db.get(DomainEvent, target) is not None
 
 
@@ -428,6 +483,17 @@ def test_prepared_discovery65_metadata_pages_idle_and_no_starvation(verified_wee
     for _ in range(4):
         assert owner.discover() == 0 and not owner.discovery_more
     assert len(pages) == previous  # Idle does one scalar epoch hint, no historical scan.
+    owner.retry_notified()
+    for turn in range(33):
+        owner.discover()
+        if turn == 3:
+            owner.retry_notified()  # A notification during a scan must not be lost.
+    assert owner.discovery_more
+    for _ in range(33):
+        owner.discover()
+    assert not owner.discovery_more and len(visited) == 65 * 4
+    previous = len(pages)
+    assert owner.discover() == 0 and len(pages) == previous
     assert owner.discovery_blocked_count == 1 and not owner.pending
     restarted = PreparedLogRetention(schedules.sessions, (), enabled=True, clock=schedules.clock)
     monkeypatch.setattr(restarted.reader, "discovery_epoch", lambda db, *, now: epoch[0])

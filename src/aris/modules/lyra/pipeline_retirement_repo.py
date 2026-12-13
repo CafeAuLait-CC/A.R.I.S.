@@ -269,6 +269,17 @@ class PipelineRetirementRepository:
             )
         return tuple(UUID(id) for id in ids)
 
+    def log_source_page(self, work_id: UUID, after: UUID | None) -> tuple[UUID, ...]:
+        r, s = TraceRetirementRow, UsageTraceRecordRow
+        query = (
+            select(r.record_id)
+            .join(s, s.id == r.record_id)
+            .where(r.work_id == str(work_id), expired_position_header())
+        )
+        if after is not None:
+            query = query.where(r.record_id > str(after))
+        return tuple(UUID(id) for id in self.db.scalars(query.order_by(r.record_id).limit(129)))
+
     def log_present(self, ids: tuple[UUID, ...]) -> frozenset[UUID]:
         if not 1 <= len(ids) <= 32:
             raise ValueError("Pipeline log closure requires at most32 sources")

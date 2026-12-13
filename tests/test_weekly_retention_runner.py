@@ -11,7 +11,11 @@ def test_retention_runner_sleeps_without_a_deadline_and_wakes_for_real_retry():
     now = [datetime(2026, 11, 25, tzinfo=UTC)]
     stop = [False]
     runner = WeeklyRetentionRunner(
-        SimpleNamespace(work=None, schedules=SimpleNamespace(clock=lambda: now[0]))
+        SimpleNamespace(
+            work=None,
+            schedules=SimpleNamespace(clock=lambda: now[0]),
+            prepared_logs=SimpleNamespace(retry_notified=lambda: None),
+        )
     )
     calls, waits, emitted = [], [], []
     states = iter(("idle", "outage", "recovered"))
@@ -51,7 +55,11 @@ def test_retention_runner_waits_until_the_persisted_job_deadline():
     now = datetime(2026, 11, 25, tzinfo=UTC)
     stop, waits = [False], []
     runner = WeeklyRetentionRunner(
-        SimpleNamespace(work=None, schedules=SimpleNamespace(clock=lambda: now))
+        SimpleNamespace(
+            work=None,
+            schedules=SimpleNamespace(clock=lambda: now),
+            prepared_logs=SimpleNamespace(retry_notified=lambda: None),
+        )
     )
     runner.drain = lambda _: ({"state": "waiting"}, now + timedelta(days=5))
 
@@ -74,7 +82,11 @@ def test_retention_runner_waits_until_the_persisted_job_deadline():
 def test_retention_listener_failure_wakes_an_indefinitely_waiting_runner():
     now = datetime(2026, 11, 25, tzinfo=UTC)
     runner = WeeklyRetentionRunner(
-        SimpleNamespace(work=None, schedules=SimpleNamespace(clock=lambda: now))
+        SimpleNamespace(
+            work=None,
+            schedules=SimpleNamespace(clock=lambda: now),
+            prepared_logs=SimpleNamespace(retry_notified=lambda: None),
+        )
     )
     runner.drain = lambda _: ({"state": "idle"}, None)
 
@@ -91,7 +103,11 @@ def test_each_new_closed_failure_is_emitted_once_without_repeating_idle_status()
     now = datetime(2026, 12, 5, tzinfo=UTC)
     stop, emitted = [False], []
     runner = WeeklyRetentionRunner(
-        SimpleNamespace(work=None, schedules=SimpleNamespace(clock=lambda: now))
+        SimpleNamespace(
+            work=None,
+            schedules=SimpleNamespace(clock=lambda: now),
+            prepared_logs=SimpleNamespace(retry_notified=lambda: None),
+        )
     )
     attempts = iter((None, "first", None, "second"))
     waits = []

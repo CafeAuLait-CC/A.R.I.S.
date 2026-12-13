@@ -219,6 +219,7 @@ def test_postgresql_confirmed_retry_wakes_sleeping_cleanup_without_periodic_read
 
     class FixtureWorkflow:
         schedules = SimpleNamespace(clock=lambda: NOW)
+        prepared_logs = SimpleNamespace(retry_notified=lambda: None)
 
         def __init__(self):
             self.work = work

@@ -11,6 +11,7 @@ from aris.core.contracts import DomainError
 from aris.modules.lyra.closed_ledger_reader import ClosedLedgerPrefixProof
 from aris.modules.lyra.derived_log_reader import ClosedDerivedLogReader, ClosedDerivedLogReference
 from aris.modules.lyra.derived_log_repo import StableLogClosureRepository
+from aris.modules.lyra.progress_log_gates import progress_source_gates
 from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
 from aris.modules.lyra.stable_window_recording_schemas import RecordAcceptedStableWindow
 from aris.modules.lyra.trace_consumer_schemas import trace_fingerprint
@@ -111,12 +112,13 @@ class ClosedEnqueuedLogReader(ClosedDerivedLogReader):
         repo = StableLogClosureRepository(db)
         # A real dispatch takes the layout gate before operation/derivation/node.
         # Lock every operation before taking node, including shared anchors.
-        repo.lock_layouts(tuple(r.layout_key for r in valid))
-        repo.lock(
-            plan.source.node_id,
-            tuple(sorted({v.operation_id for v in requests.values()}, key=str)),
-            tuple(sorted({v.derivation_id for v in requests.values()}, key=str)),
-        )
+        with progress_source_gates():
+            repo.lock_layouts(tuple(r.layout_key for r in valid))
+            repo.lock(
+                plan.source.node_id,
+                tuple(sorted({v.operation_id for v in requests.values()}, key=str)),
+                tuple(sorted({v.derivation_id for v in requests.values()}, key=str)),
+            )
         current = self.proof_in_transaction(db, plan, proof.receipt.work_id)
         if current is None or current.fingerprint != proof.fingerprint:
             raise DomainError("PROGRESS_PREFIX_CHANGED", "Stable source prefix advanced", 409)

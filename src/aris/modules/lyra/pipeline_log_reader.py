@@ -12,6 +12,7 @@ from aris.modules.lyra.closed_ledger_reader import ClosedLedgerPrefixProof
 from aris.modules.lyra.derived_log_reader import ClosedDerivedLogReader
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.pipeline_retirement_repo import PipelineRetirementRepository
+from aris.modules.lyra.progress_log_gates import progress_source_gates
 from aris.modules.lyra.recording_pipeline_schemas import recording_pipeline_child_id
 from aris.modules.lyra.segment_provenance import SegmentSetProvenance
 from aris.modules.lyra.segment_retirement_repo import SegmentSetRetirementRepository
@@ -128,13 +129,21 @@ class ClosedPreparedLogReader(ClosedDerivedLogReader):
     def source_ids(self, db: Session, snapshot: PreparedLogSnapshot) -> tuple[UUID, ...]:
         return PipelineRetirementRepository(db).log_source_ids(snapshot.proof.receipt.work_id)
 
+    def source_page(
+        self, db: Session, snapshot: PreparedLogSnapshot, after: UUID | None
+    ) -> tuple[UUID, ...]:
+        return PipelineRetirementRepository(db).log_source_page(
+            snapshot.proof.receipt.work_id, after
+        )
+
     def disposed_preparations_in_transaction(
         self, db: Session, snapshot: PreparedLogSnapshot, ids: tuple[UUID, ...], *, now: datetime
     ) -> dict[UUID, PreparedLogSource]:
         if not 1 <= len(ids) <= 32 or len(set(ids)) != len(ids):
             raise ValueError("Prepared closure requires one to32 original sources")
-        UsageTraceRepository(db).lock("consumer", snapshot.plan.trace.consumer_id)
-        UsageLedgerRepository(db).lock("node", snapshot.plan.source.node_id, timeout_ms=None)
+        with progress_source_gates():
+            UsageTraceRepository(db).lock("consumer", snapshot.plan.trace.consumer_id)
+            UsageLedgerRepository(db).lock("node", snapshot.plan.source.node_id, timeout_ms=None)
         current = self.snapshot_in_transaction(db, snapshot.proof.receipt.work_id, now=now)
         if current != snapshot:
             raise DomainError("PROGRESS_PREFIX_CHANGED", "Pipeline row exit source advanced", 409)

@@ -692,6 +692,24 @@ def test_wrong_chain_reference_scope_and_atomic_failures_keep_originals(
                 clock["now"] += timedelta(seconds=31)
         assert owner.failed_count() == 1 and owner.next_due_at() is None
         assert owner.run_once() == {"state": "idle"}
+    with pytest.raises(DomainError, match="scope changed"):
+        owner.retry_scope(scope.id, "0" * 64)
+    recovered = owner.retry_scope(scope.id, scope.fingerprint)
+    assert owner.discover() == 1 and str(recovered.id) in owner.pending
+    removed = 0
+    for _ in range(64):
+        outcome = owner.run_once()
+        assert outcome["state"] in {"ready", "completed"}, outcome
+        removed += outcome["groups"]
+        if outcome["state"] == "completed":
+            break
+    else:
+        pytest.fail("Recovered original enqueued scope did not finish its finite inventory")
+    assert removed > 0
+    with schedules.sessions() as db:
+        assert owner.core.failure_count(db, scope) == 3
+        assert not owner.core.completed(db, scope)
+        assert owner.core.completed(db, recovered)
 
 
 @pytest.mark.parametrize(
@@ -764,9 +782,12 @@ def test_native_real_publisher_race_then_32_pair_original_transaction_budget(
     from aris.core.relay.service import DatabaseEventConsumer, EventRelay
     from tests.test_event_relay import LIMITS
 
-    schedules, _, _, _, capsules, owner, key, scope, candidates, approved = prepared(
+    schedules, _, _, clock, capsules, owner, key, scope, candidates, approved = prepared(
         verified_week, monkeypatch, on_time_weekly_recording
     )
+    from tests.progress_log_gate_checks import source_gate_yields_without_spending_failures
+
+    source_gate_yields_without_spending_failures(owner, key, clock, monkeypatch)
     assert capsules.discover() == 1
     for _ in range(64):
         outcome = capsules.run_once()

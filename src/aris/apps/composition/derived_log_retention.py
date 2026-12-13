@@ -7,11 +7,18 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
-from aris.core.commands.budgets import database_failure, transaction_budget
+from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
+from aris.core.commands.budgets import (
+    database_failure,
+    owned_transaction_budget,
+    transaction_budget,
+)
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
+from aris.core.db_wakeup import notify_database_work
 from aris.core.derived_log_schemas import AcceptedLogFact, DerivedLogGroup, DerivedLogPolicy
 from aris.core.derived_log_service import DerivedLogMaintenance
+from aris.core.progress_log_recovery import ProgressLogRecovery
 from aris.core.progress_log_schemas import ProgressLogScope
 from aris.core.relay.schemas import EventSelector
 from aris.core.time import natural_week_start_utc, utc
@@ -52,6 +59,7 @@ class DerivedLogRetention:
         self.reader = ClosedDerivedLogReader(plans)
         self.proofs: dict[str, ClosedLedgerPrefixProof] = {}
         self.core = DerivedLogMaintenance(POLICY, subscribers)
+        self.recovery = ProgressLogRecovery(self.core.failure_count, self.core.completed)
         self.pending: dict[
             str,
             tuple[TraceRetentionPlan, ProgressLogScope, tuple[DerivedLogGroup, ...] | None],
@@ -59,7 +67,14 @@ class DerivedLogRetention:
         self.failures: dict[str, int] = {}
         self.available: dict[str, datetime] = {}
 
-    def _scope(self, db: Session, plan: TraceRetentionPlan) -> ProgressLogScope | None:
+    def _scope(
+        self,
+        db: Session,
+        plan: TraceRetentionPlan,
+        *,
+        recover: bool = True,
+        lock_recovery: bool = False,
+    ) -> ProgressLogScope | None:
         proof = self.reader.proof_in_transaction(db, plan)
         if proof is None or proof.receipt.through_revision < 1:
             return None
@@ -81,15 +96,40 @@ class DerivedLogRetention:
             before=before,
             source_evidence_fingerprint=proof.fingerprint,
         )
+        if recover:
+            scope = self.recovery.current(db, scope, lock=lock_recovery)
         self.proofs[str(scope.id)] = proof
         return scope
+
+    def retry_scope(self, expected_id: UUID, expected_fingerprint: str) -> ProgressLogScope:
+        if not self.enabled:
+            raise DomainError("CONFLICT", "Progress cleanup is disabled", 409)
+        with (
+            self.sessions() as db,
+            db.begin(),
+            owned_transaction_budget(db, 1000, 2000, 10000),
+        ):
+            for plan in self.plans:
+                base = self._scope(db, plan, recover=False)
+                if base is None or self.recovery.current(db, base).id != expected_id:
+                    continue
+                current = self.recovery.retry_in_transaction(
+                    db, base, expected_id, expected_fingerprint
+                )
+                notify_database_work(db, RETENTION_WAKE_CHANNEL, str(plan.plan_id))
+                commit_owned_transaction(db)
+                return current
+        raise DomainError("CONFLICT", "Original closed progress scope is unavailable", 409)
 
     def discover(self) -> int:
         if not self.enabled:
             return 0
         count = 0
-        with self.sessions() as db:
-            transaction_budget(db, 100, 5000, 10000)
+        with (
+            self.sessions() as db,
+            db.begin(),
+            owned_transaction_budget(db, 100, 5000, 10000),
+        ):
             for plan in self.plans:
                 scope = self._scope(db, plan)
                 if (
@@ -145,8 +185,11 @@ class DerivedLogRetention:
         plan, scope, candidates = self.pending[key]
         try:
             if candidates is None:
-                with self.sessions() as db:
-                    transaction_budget(db, 100, 5000, 30000)
+                with (
+                    self.sessions() as db,
+                    db.begin(),
+                    owned_transaction_budget(db, 100, 5000, 30000),
+                ):
                     if self._scope(db, plan) != scope:
                         raise DomainError(
                             "PROGRESS_PREFIX_CHANGED", "Closed progress source advanced", 409
@@ -154,9 +197,12 @@ class DerivedLogRetention:
                     candidates = self.candidates(db, scope)
                 self.pending[key] = (plan, scope, candidates)
             batch, remaining = candidates[:32], candidates[32:]
-            with self.sessions() as db:
-                transaction_budget(db, 100, 5000, 10000)
-                if self._scope(db, plan) != scope:
+            with (
+                self.sessions() as db,
+                db.begin(),
+                owned_transaction_budget(db, 100, 5000, 10000),
+            ):
+                if self._scope(db, plan, lock_recovery=True) != scope:
                     raise DomainError(
                         "PROGRESS_PREFIX_CHANGED", "Closed progress source advanced", 409
                     )
@@ -200,6 +246,9 @@ class DerivedLogRetention:
                 "rows": removed * 3,
             }
         except (DomainError, DBAPIError) as error:
+            if isinstance(error, DomainError) and error.code == "PROGRESS_GATE_BUSY":
+                self.available[key] = utc(self.clock()) + timedelta(seconds=5)
+                return {"state": "waiting", "reason": error.code}
             if isinstance(error, DomainError) and error.code == "PROGRESS_PREFIX_CHANGED":
                 # A newer closed prefix will rediscover the remaining exact metadata.
                 # The obsolete cache is not a completed deletion and is not a failure.

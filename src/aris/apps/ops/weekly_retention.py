@@ -164,6 +164,7 @@ class WeeklyRetentionRunner:
         self.listener: DatabaseWorkListener | None = None
 
     def notify(self) -> None:
+        self.workflow.prepared_logs.retry_notified()
         self.wakeup.set()
 
     def drain(
@@ -998,7 +999,11 @@ def main(argv: list[str] | None = None) -> int:
     operation.add_argument("--retry-empty-position-work", type=UUID)
     operation.add_argument("--retry-pipeline-batch-work", type=UUID)
     operation.add_argument("--retry-window-detail-work", type=UUID)
+    operation.add_argument("--retry-derived-log-scope", type=UUID)
+    operation.add_argument("--retry-enqueued-log-scope", type=UUID)
+    operation.add_argument("--retry-prepared-log-work", type=UUID)
     parser.add_argument("--expected-updated-at", type=datetime.fromisoformat)
+    parser.add_argument("--expected-scope-fingerprint")
     args = parser.parse_args(argv)
     if bool(
         args.retry_derivation_work
@@ -1015,6 +1020,13 @@ def main(argv: list[str] | None = None) -> int:
         or args.retry_window_detail_work
     ) != bool(args.expected_updated_at):
         parser.error("Artifact retry requires its exact --expected-updated-at timestamp")
+    progress_retry = (
+        args.retry_derived_log_scope
+        or args.retry_enqueued_log_scope
+        or args.retry_prepared_log_work
+    )
+    if bool(progress_retry) != bool(args.expected_scope_fingerprint):
+        parser.error("Progress retry requires its exact --expected-scope-fingerprint")
     engine = None
     stopping = False
 
@@ -1034,6 +1046,21 @@ def main(argv: list[str] | None = None) -> int:
         engine = build_engine(config.database_url.get_secret_value())
         check_database(engine)
         runner = automatic_retention_runner(config, session_factory(engine))
+        if progress_retry:
+            if args.retry_derived_log_scope:
+                scope = runner.workflow.derived_logs.retry_scope(
+                    args.retry_derived_log_scope, args.expected_scope_fingerprint
+                )
+            elif args.retry_enqueued_log_scope:
+                scope = runner.workflow.enqueued_logs.retry_scope(
+                    args.retry_enqueued_log_scope, args.expected_scope_fingerprint
+                )
+            else:
+                scope = runner.workflow.prepared_logs.retry_work(
+                    args.retry_prepared_log_work, args.expected_scope_fingerprint
+                )
+            print(json.dumps({"state": "ready", "scope_id": str(scope.id)}))
+            return 0
         if args.retry_derivation_work:
             runner.workflow.derivation_artifacts.retry(
                 args.retry_derivation_work, args.expected_updated_at

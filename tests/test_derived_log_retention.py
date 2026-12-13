@@ -283,14 +283,33 @@ def test_atomic_unknown_fk_wrong_hash_and_semantic_references_keep_originals(
         )
         with schedules.sessions() as db:
             assert not retention.core.removable_groups(db, (group,))
-    # A successful exact batch has a compact replay receipt and keeps its anchor.
-    another = group
+    # A stopped original scope is recovered explicitly, never by clearing history.
+    plan = retention.pending[key][0]
+    retention.pending[key] = (plan, scope, (group,))
+    event.listen(engine, "before_cursor_execute", interrupt)
+    try:
+        for expected in ("waiting", "waiting", "failed"):
+            assert retention.run_once()["state"] == expected
+            clock["now"] += timedelta(seconds=30)
+    finally:
+        event.remove(engine, "before_cursor_execute", interrupt)
+    assert retention.next_due_at() is None
+    with pytest.raises(DomainError, match="scope changed"):
+        retention.retry_scope(scope.id, "0" * 64)
+    recovered = retention.retry_scope(scope.id, scope.fingerprint)
+    restarted = DerivedLogRetention(
+        schedules.sessions, retention.plans, enabled=True, clock=schedules.clock
+    )
+    assert restarted.discover() == 1 and str(recovered.id) in restarted.pending
+    restarted.pending[str(recovered.id)] = (plan, recovered, (group,))
+    assert restarted.run_once() == {"state": "completed", "groups": 1, "rows": 3}
     with schedules.sessions.begin() as db:
-        assert retention.core.expire(db, scope, (another,)) == 1
-    with schedules.sessions.begin() as db:
-        assert retention.core.expire(db, scope, (another,)) == 0
+        assert retention.core.expire(db, recovered, (group,)) == 0
+        assert retention.core.failure_count(db, scope) == 3
+        assert not retention.core.completed(db, scope)
+        assert retention.core.completed(db, recovered)
     with schedules.sessions() as db:
-        assert db.get(DomainEvent, str(another.anchor.target.event_id)) is not None
+        assert db.get(DomainEvent, str(group.anchor.target.event_id)) is not None
 
 
 def test_postgresql_derived_pair_serializes_with_real_publisher(
@@ -309,6 +328,9 @@ def test_postgresql_derived_pair_serializes_with_real_publisher(
     )
     if schedules.sessions.kw["bind"].dialect.name != "postgresql":
         pytest.skip("Requires real Outbox locks and publication transaction")
+    from tests.progress_log_gate_checks import source_gate_yields_without_spending_failures
+
+    source_gate_yields_without_spending_failures(retention, key, clock, monkeypatch)
     with schedules.sessions.begin() as db:
         approved = retention.reader.disposed_in_transaction(
             db, retention.proofs[key], tuple(reference(g) for g in groups[:64])

@@ -3,7 +3,7 @@
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
-from typing import Literal
+from typing import Literal, NamedTuple
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import Field
@@ -11,11 +11,18 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 from aris.apps.composition.derived_log_retention import registered_progress_consumers
+from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
 from aris.core.child_log_schemas import ChildLogFact, ChildLogGroup, ChildLogPolicy
 from aris.core.child_log_service import ChildLogMaintenance
-from aris.core.commands.budgets import database_failure, transaction_budget
+from aris.core.commands.budgets import (
+    database_failure,
+    owned_transaction_budget,
+    transaction_budget,
+)
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
+from aris.core.db_wakeup import notify_database_work
+from aris.core.progress_log_recovery import ProgressLogRecovery
 from aris.core.progress_log_schemas import ProgressLogScope
 from aris.core.relay.schemas import EventSelector
 from aris.core.time import natural_week_start_utc, utc
@@ -94,6 +101,13 @@ def original_groups(
     return tuple(sorted(groups, key=lambda g: str(g.primary.event.event_id)))
 
 
+class PreparedCandidatePage(NamedTuple):
+    groups: tuple[ChildLogGroup, ...]
+    after: UUID | None
+    more: bool
+    scanned: int
+
+
 class PreparedLogRetention:
     def __init__(
         self,
@@ -107,6 +121,7 @@ class PreparedLogRetention:
         self.sessions, self.enabled, self.clock = sessions, enabled, clock
         self.reader = ClosedPreparedLogReader(plans)
         self.core = ChildLogMaintenance(POLICY, subscribers)
+        self.recovery = ProgressLogRecovery(self.core.failure_count, self.core.completed)
         self.pending: dict[
             str, tuple[PreparedLogSnapshot, ProgressLogScope, tuple[ChildLogGroup, ...] | None]
         ] = {}
@@ -118,6 +133,10 @@ class PreparedLogRetention:
         self.discovery_more = False
         self.discovery_blocked_count = 0
         self.discovery_attention_reason: str | None = None
+        self.inventory_cursor: dict[str, tuple[UUID | None, int]] = {}
+        self.inventory_more: set[str] = set()
+        self.notifications = 0
+        self.scan_notification = 0
 
     def _scope(self, snapshot: PreparedLogSnapshot) -> ProgressLogScope:
         before = datetime.fromisoformat(
@@ -143,14 +162,18 @@ class PreparedLogRetention:
         if not self.enabled:
             return 0
         count = 0
-        with self.sessions() as db:
-            transaction_budget(db, 1000, 2000, 10000)
+        with (
+            self.sessions() as db,
+            db.begin(),
+            owned_transaction_budget(db, 1000, 2000, 10000),
+        ):
             epoch = self.reader.discovery_epoch(db, now=utc(self.clock()))
             self.discovery_more = False
             if not self.scan_active:
-                if epoch == self.scan_epoch:
+                if epoch == self.scan_epoch and self.scan_notification == self.notifications:
                     return 0
                 self.scan_epoch, self.scan_cursor, self.scan_active = epoch, None, True
+                self.scan_notification = self.notifications
                 self.discovery_blocked_count = 0
                 self.discovery_attention_reason = None
             # An epoch change does not rewind an active scan and starve later weeks.
@@ -168,7 +191,7 @@ class PreparedLogRetention:
                     continue
                 if snapshot is None:
                     continue
-                scope = self._scope(snapshot)
+                scope = self.recovery.current(db, self._scope(snapshot))
                 key = str(scope.id)
                 if key in self.pending or self.core.completed(db, scope):
                     continue
@@ -177,6 +200,8 @@ class PreparedLogRetention:
                         self.pending.pop(old)
                         self.available.pop(old, None)
                         self.failures.pop(old, None)
+                        self.inventory_cursor.pop(old, None)
+                        self.inventory_more.discard(old)
                 self.pending[key] = (snapshot, scope, None)
                 self.failures[key] = self.core.failure_count(db, scope)
                 if self.failures[key] < 3:
@@ -189,8 +214,34 @@ class PreparedLogRetention:
                 self.scan_active, self.scan_cursor = False, None
                 self.discovery_more = (
                     self.reader.discovery_epoch(db, now=utc(self.clock())) != self.scan_epoch
+                    or self.scan_notification != self.notifications
                 )
         return count
+
+    def retry_work(self, work_id: UUID, expected_fingerprint: str) -> ProgressLogScope:
+        if not self.enabled:
+            raise DomainError("CONFLICT", "Prepared progress cleanup is disabled", 409)
+        with (
+            self.sessions() as db,
+            db.begin(),
+            owned_transaction_budget(db, 1000, 2000, 10000),
+        ):
+            snapshot = self.reader.snapshot_in_transaction(db, work_id, now=utc(self.clock()))
+            if snapshot is None:
+                raise DomainError(
+                    "CONFLICT", "Original prepared progress source is unavailable", 409
+                )
+            base = self._scope(snapshot)
+            previous = self.recovery.current(db, base)
+            current = self.recovery.retry_in_transaction(
+                db, base, previous.id, expected_fingerprint
+            )
+            notify_database_work(db, RETENTION_WAKE_CHANNEL, str(snapshot.plan.plan_id))
+            commit_owned_transaction(db)
+            return current
+
+    def retry_notified(self) -> None:
+        self.notifications += 1
 
     def next_due_at(self) -> datetime | None:
         return min(self.available.values()) if self.enabled and self.available else None
@@ -199,18 +250,30 @@ class PreparedLogRetention:
         return sum(f >= 3 for f in self.failures.values())
 
     def _candidates(
-        self, db: Session, snapshot: PreparedLogSnapshot, scope: ProgressLogScope
-    ) -> tuple[ChildLogGroup, ...]:
-        ids = self.reader.source_ids(db, snapshot)
-        out: list[ChildLogGroup] = []
-        for offset in range(0, len(ids), 128):
-            page = ids[offset : offset + 128]
+        self,
+        db: Session,
+        snapshot: PreparedLogSnapshot,
+        scope: ProgressLogScope,
+        *,
+        after: UUID | None = None,
+        scanned: int = 0,
+    ) -> PreparedCandidatePage:
+        page = self.reader.source_page(db, snapshot, after)
+        ids = page[:128]
+        if scanned + len(page) > 65536:
+            raise DomainError(
+                "USAGE_SOURCE_TOO_LARGE", "Pipeline log source inventory is bounded", 503
+            )
+        groups: tuple[ChildLogGroup, ...] = ()
+        if ids:
             targets = tuple(
-                str(v) for id in page for v in (id, recording_pipeline_child_id(id, "segments"))
+                str(v) for id in ids for v in (id, recording_pipeline_child_id(id, "segments"))
             )
             facts, rejected = self.core.facts(db, scope, ids=targets)
-            out.extend(original_groups(facts, rejected))
-        return tuple(out)
+            groups = original_groups(facts, rejected)
+        return PreparedCandidatePage(
+            groups, ids[-1] if ids else after, len(page) > 128, scanned + len(ids)
+        )
 
     def run_once(self) -> dict[str, str | int]:
         key = (
@@ -223,22 +286,43 @@ class PreparedLogRetention:
         snapshot, scope, candidates = self.pending[key]
         try:
             if candidates is None:
-                with self.sessions() as db:
-                    transaction_budget(db, 1000, 2000, 10000)
+                with (
+                    self.sessions() as db,
+                    db.begin(),
+                    owned_transaction_budget(db, 1000, 2000, 10000),
+                ):
                     if (
                         self.reader.snapshot_in_transaction(
                             db, snapshot.proof.receipt.work_id, now=utc(self.clock())
                         )
                         != snapshot
+                        or self.recovery.current(db, self._scope(snapshot)) != scope
                     ):
                         raise DomainError(
                             "PROGRESS_PREFIX_CHANGED", "Prepared source advanced", 409
                         )
-                    candidates = self._candidates(db, snapshot, scope)
+                    page = self._candidates(
+                        db,
+                        snapshot,
+                        scope,
+                        after=self.inventory_cursor.get(key, (None, 0))[0],
+                        scanned=self.inventory_cursor.get(key, (None, 0))[1],
+                    )
+                    candidates = page.groups
+                self.inventory_cursor[key] = (page.after, page.scanned)
+                if page.more:
+                    self.inventory_more.add(key)
+                else:
+                    self.inventory_more.discard(key)
                 self.pending[key] = (snapshot, scope, candidates)
             batch, remaining = candidates[:32], candidates[32:]
-            with self.sessions() as db:
-                transaction_budget(db, 1000, 2000, 10000)
+            with (
+                self.sessions() as db,
+                db.begin(),
+                owned_transaction_budget(db, 1000, 2000, 10000),
+            ):
+                if self.recovery.current(db, self._scope(snapshot), lock=True) != scope:
+                    raise DomainError("PROGRESS_PREFIX_CHANGED", "Prepared attempt advanced", 409)
                 selected = self.core.removable_groups(db, batch)
                 sources = (
                     self.reader.disposed_preparations_in_transaction(
@@ -277,24 +361,32 @@ class PreparedLogRetention:
                     ):
                         approved.append(group)
                 removed = self.core.expire(db, scope, tuple(approved)) if approved else 0
-                if not remaining:
+                if not remaining and key not in self.inventory_more:
                     self.core.complete(db, scope)
                 commit_owned_transaction(db)
-            if remaining:
-                self.pending[key] = (snapshot, scope, remaining)
+            more = bool(remaining) or key in self.inventory_more
+            if more:
+                self.pending[key] = (snapshot, scope, remaining or None)
                 self.available[key] = utc(self.clock())
             else:
                 self.pending.pop(key)
                 self.available.pop(key, None)
+                self.inventory_cursor.pop(key, None)
+                self.inventory_more.discard(key)
             return {
-                "state": "ready" if remaining else "completed",
+                "state": "ready" if more else "completed",
                 "groups": removed,
                 "rows": removed * 3,
             }
         except (DomainError, DBAPIError) as e:
+            if isinstance(e, DomainError) and e.code == "PROGRESS_GATE_BUSY":
+                self.available[key] = utc(self.clock()) + timedelta(seconds=5)
+                return {"state": "waiting", "reason": e.code}
             if isinstance(e, DomainError) and e.code == "PROGRESS_PREFIX_CHANGED":
                 self.pending.pop(key, None)
                 self.available.pop(key, None)
+                self.inventory_cursor.pop(key, None)
+                self.inventory_more.discard(key)
                 self.scan_epoch = None
                 self.discovery_more = True
                 return {"state": "superseded"}

@@ -166,8 +166,18 @@ class ChildLogRepository:
                 )
             events.append(fact)
         aggregates = tuple(sorted({e.aggregate_id for e in events}))
+        if self.db.get_bind().dialect.name == "postgresql":
+            # Keep the exact validated event target set hashable under both
+            # custom and generic prepared plans, as for derived log inventory.
+            values = bindparam(
+                "child_aggregate_ids", value=list(aggregates), type_=ARRAY(String(128))
+            )
+            targets = select(func.unnest(cast(values, ARRAY(String(128)))))
+            audit_targets = a.target.in_(targets)
+        else:
+            audit_targets = a.target.in_(aggregates)
         for audit_row in self.db.scalars(
-            select(a).where(a.action.in_(types), a.target.in_(aggregates)).limit(MAX_PAIRS + 1)
+            select(a).where(a.action.in_(types), audit_targets).limit(MAX_PAIRS + 1)
         ):
             audit_fact = audit_snapshot(audit_row)
             size += len(audit_fact.model_dump_json().encode())
