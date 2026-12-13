@@ -8,7 +8,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   let searchQuery = '', purposeQuery = '', conversationCursor = null, renameDraft = null;
   let explanationTurns = null;
   let sourceRestricted = false;
-  const explanationPairs={'vega,nova':['vega','nova'],'lyra,nova':['lyra','nova'],'vega,lyra':['vega','lyra']};
+  const explanationSequences={'vega,nova':['vega','nova'],'lyra,nova':['lyra','nova'],'vega,lyra':['vega','lyra'],'vega,lyra,nova':['vega','lyra','nova']};
   const roleLabels={vega:'Vega',lyra:'Lyra',nova:'Nova'};
   const roleDescriptions={vega:'解释当前硬件状态',lyra:'解释本人已记录用量及覆盖情况',nova:'解释本人预约和额度'};
   let recent = [];
@@ -286,11 +286,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const general = $('models-purpose').value === 'chat';
     const explanation = turns.some(item => item.role_dialogue) || (!conversation && !branchDraft && $('models-explanation').checked);
     if (conversation) { $('models-explanation').checked = explanation; const saved=turns.find(item=>item.role_dialogue)?.role_dialogue.settings.roles || ['vega','nova'];$('models-explanation-pair').value=saved.join(','); }
-    const explanationRoles=explanationPairs[$('models-explanation-pair').value || 'vega,nova'] || ['vega','nova'];
+    const explanationRoles=explanationSequences[$('models-explanation-pair').value || 'vega,nova'] || ['vega','nova'];
     const focused = {vega:'GPU 状态（Vega）· 仅查询硬件状态，不查询用量或预约。',lyra:'本人用量（Lyra）· 仅查询本人已记录用量。',nova:'预约与提醒（Nova）· 查询本人记录并准备操作建议，保存仍需你确认。'}[$('models-purpose').value];
     const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。',token_limit:'已达到本对话的累计 Token 阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',usage_unverified:'此前调用未返回完整 Token 用量，无法按所选阈值继续本对话。已知用量与历史保留，可以新建对话。',cost_limit:'已达到本对话的已记录费用阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',cost_unverified:'此前调用的费用未知，无法按所选费用阈值继续本对话。已知用量与历史保留，可以新建对话。'}[conversation?.ending?.reason];
     $('models-conversation-note').textContent = (sourceRestricted ? '此对话含节点统计，当前权限不足；请新建对话继续。' : endText) || (branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，'+(branchDraft.changeModel ? '保持原用途，使用你选择的模型。' : '保留原模型和用途。') : !canContinue ? '此对话无法继续，请开始新对话。' : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
-    if (explanation) $('models-conversation-note').textContent = explanationRoles.map(role=>roleLabels[role]+' '+roleDescriptions[role]).join('，再由 ')+'。共用最多 6 次模型调用、8 次工具读取和 3 分钟；两个角色分别查询当前事实，不准备预约变更。'+(conversation ? '本次只受理一个问题；结束后可新建对话，已完成步骤保留。' : '发送后开始两步说明。');
+    if (explanation) $('models-conversation-note').textContent = explanationRoles.map(role=>roleLabels[role]+' '+roleDescriptions[role]).join('，再由 ')+'。共用最多 6 次模型调用、8 次工具读取和 3 分钟；各角色分别查询当前事实，不准备预约变更。'+(conversation ? '本次只受理一个问题；结束后可新建对话，已完成步骤保留。' : '发送后开始'+(explanationRoles.length===3?'三':'两')+'步说明。');
     const limits = conversation?.limits;
     $('models-dialogue-note').hidden = !limits;
     $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(Number(limits.max_cost_usd || 0) ? ' · 已记录费用阈值 '+limits.max_cost_usd+' USD' : '')+(limits.accept_until ? ' · 提问截止 '+sourceTime(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
@@ -308,7 +308,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if (item.role_dialogue && item.source_access!=='restricted') {
         const done = item.role_dialogue.responses.length;
         const roles=item.role_dialogue.settings.roles || ['vega','nova'];
-        node.append(element('p','联合说明 · '+roles.map(role=>roleLabels[role]).join(' → ')+' · 已完成 '+done+' / 2 个角色'+(active(item) ? ' · 正在处理 '+(roleLabels[roles[done]] || '') : done === 2 && item.state === 'completed' ? ' · 已完成' : ' · 已停止，已完成步骤保留'),'muted small'));
+        node.append(element('p','联合说明 · '+roles.map(role=>roleLabels[role]).join(' → ')+' · 已完成 '+done+' / '+roles.length+' 个角色'+(active(item) ? ' · 正在处理 '+(roleLabels[roles[done]] || '') : done === roles.length && item.state === 'completed' ? ' · 已完成' : ' · 已停止，已完成步骤保留'),'muted small'));
         if (!item.answer) for (const step of item.role_explanations || []) {
           node.append(element('h3',roleLabels[step.role]));
           const partial=element('div',undefined,'model-answer-text');partial.innerHTML=step.answer_html;node.append(partial);
@@ -317,7 +317,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
           const details=element('details',undefined,'model-sources'),wrap=element('div',undefined,'model-usage-table'),table=element('table'),head=element('tr');
           details.append(element('summary','角色调用用量'));
           for(const title of ['角色','调用','状态','已知输入 Token','已知输出 Token','已记录估算费用'])head.append(element('th',title));table.append(head);
-          for(const value of item.role_usage.slice(0,2)){
+          for(const value of item.role_usage.slice(0,3)){
             const row=element('tr'),totals=value.totals || {},started=Number(totals.attempts || 0)>0;
             const tokens=(known,missing)=>Number(known || 0).toLocaleString('zh-CN')+(missing?' · '+missing+' 次缺报':'');
             const status=!started?'未调用':value.in_progress?(active(item)?'执行中 · ':'结果未确认 · ')+value.in_progress+' 次':('已记录 · '+(totals.completed || 0)+' 成功'+(totals.failed?' / '+totals.failed+' 失败':'')+(totals.interrupted?' / '+totals.interrupted+' 中断':''));
@@ -667,8 +667,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const purpose = $('models-purpose').value;
     const explanation = !conversation && !branchDraft && purpose === 'resources' && $('models-explanation').checked;
     const pair=$('models-explanation-pair').value || 'vega,nova';
-    if(explanation && !Object.hasOwn(explanationPairs,pair)){message('请选择一种参与角色组合。',true);return;}
-    const roleSettings=explanation ? (pair==='vega,nova'?{}:{roles:explanationPairs[pair]}) : null;
+    if(explanation && !Object.hasOwn(explanationSequences,pair)){message('请选择一种参与角色组合。',true);return;}
+    const roleSettings=explanation ? (pair==='vega,nova'?{}:{roles:explanationSequences[pair]}) : null;
     let limits;
     try { limits = conversation ? null : branchDraft?.changeModel && pendingAsk ? pendingAsk.dialogue_limits || null : requestedLimits(); }
     catch(error) { message(error.message,true); return; }

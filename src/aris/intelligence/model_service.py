@@ -561,6 +561,10 @@ class ModelWorkspaceService:
                         or len(by_role) != len(groups)
                         or sum(group.totals.attempts for group in groups)
                         > progress.settings.max_invocations
+                        or any(
+                            group.totals.attempts > progress.settings.max_role_invocations
+                            for group in groups
+                        )
                     ):
                         raise ValueError("Role usage differs from this fixed dialogue")
                     usage = tuple(
@@ -1159,7 +1163,7 @@ class ModelWorkspaceService:
                     active_role is None
                     or ordinal != repo.invocation_count(owner, run_id) + 1
                     or ordinal > progress.settings.max_invocations
-                    or ordinal - progress.first_ordinal >= 3
+                    or ordinal - progress.first_ordinal >= progress.settings.max_role_invocations
                     or self.clock()
                     >= utc(run.created_at) + timedelta(seconds=progress.settings.timeout_seconds)
                     or any(

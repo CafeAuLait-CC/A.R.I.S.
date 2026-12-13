@@ -31,7 +31,7 @@ class RenderedModelRun(ModelRunView):
     )
     reminder_suggestions: tuple[ModelReminderSuggestion, ...] = Field(default=(), max_length=8)
     role_explanations: tuple[RenderedRoleExplanation, ...] = Field(
-        default=(), max_length=2, exclude_if=lambda value: not value
+        default=(), max_length=3, exclude_if=lambda value: not value
     )
 
 

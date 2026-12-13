@@ -350,16 +350,29 @@ def test_restart_retains_completed_role_and_never_replays_an_uncertain_next_atte
         assert [row.state for row in attempts] == ["completed", "interrupted"]
 
 
-def test_postgres_two_step_finishers_append_the_role_once(models, database_url):
+@pytest.mark.parametrize(
+    "roles,completed_steps",
+    [(("vega", "nova"), 0), (("vega", "lyra", "nova"), 2)],
+)
+def test_postgres_two_step_finishers_append_the_role_once(
+    models, database_url, roles, completed_steps
+):
     if not database_url.startswith("postgresql"):
         pytest.skip("PostgreSQL row locking requires the native database")
     m = models
-    run, _ = m.service.submit(m.member_actor, ask(m))
+    accepted = ask(m).model_copy(update={"role_dialogue": RoleDialogueSettings(roles=roles)})
+    run, _ = m.service.submit(m.member_actor, accepted)
     m.service.claim(m.member_actor, run.id)
     request = ModelRequest(
         instructions="Explain only", messages=(ModelMessage(role="user", text="Q"),)
     )
-    attempt = m.service.begin_invocation(m.member_actor, run.id, 1, request)
+    for index in range(completed_steps):
+        previous = m.service.begin_invocation(m.member_actor, run.id, index + 1, request)
+        m.service.finish_invocation(previous, ModelResult(outcome="completed", text="Earlier role"))
+        m.service.complete_role_explanation(
+            m.member_actor, run.id, previous, "Earlier role", expected_owner=m.member
+        )
+    attempt = m.service.begin_invocation(m.member_actor, run.id, completed_steps + 1, request)
     m.service.finish_invocation(attempt, ModelResult(outcome="completed", text="One result"))
     barrier = Barrier(2)
 
@@ -376,4 +389,8 @@ def test_postgres_two_step_finishers_append_the_role_once(models, database_url):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: finish(), range(2)))
     assert sorted(results) == ["CONFLICT", "saved"]
-    assert len(m.service.read_run(m.member_actor, run.id).role_dialogue.responses) == 1
+    saved = m.service.read_run(m.member_actor, run.id)
+    assert len(saved.role_dialogue.responses) == completed_steps + 1
+    assert (
+        tuple(step.role for step in saved.role_dialogue.responses) == roles[: completed_steps + 1]
+    )

@@ -163,7 +163,7 @@ class ModelRunView(ModelContract):
         default=None, exclude_if=lambda value: value is None
     )
     role_usage: tuple[RoleInvocationUsage, ...] = Field(
-        default=(), max_length=2, exclude_if=lambda value: not value
+        default=(), max_length=3, exclude_if=lambda value: not value
     )
 
 

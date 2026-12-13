@@ -14,6 +14,7 @@ from aris.intelligence.model_evidence import ModelReadEvidence, ModelRunDetails
 from aris.intelligence.model_records import ModelInvocationRow
 from aris.intelligence.model_workspace_schemas import AskModel
 from aris.intelligence.role_dialogue import RoleDialogueSettings
+from aris.interfaces.members.model_rendering import render_model_run
 from tests.test_focused_model_roles import tool_response, tools
 from tests.test_model_workspace import chat, execute, members, models
 
@@ -25,6 +26,10 @@ __all__ = ["members", "models"]
     [
         (("lyra", "nova"), ("lyra.usage.mine", "nova.reservations.mine")),
         (("vega", "lyra"), ("vega.hardware.general", "lyra.usage.mine")),
+        (
+            ("vega", "lyra", "nova"),
+            ("vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine"),
+        ),
     ],
 )
 def test_selected_pair_is_saved_and_each_role_reads_only_current_member_facts(models, pair, names):
@@ -35,12 +40,15 @@ def test_selected_pair_is_saved_and_each_role_reads_only_current_member_facts(mo
         requests.append(body)
         step = (len(requests) - 1) // 2
         alias = names[step].replace(".", "_")
-        assert {item["function"]["name"] for item in body.get("tools", [])} == {alias}
+        allowed = {item["function"]["name"] for item in body.get("tools", [])}
+        assert allowed == (set() if len(pair) == 3 and len(requests) % 2 == 0 else {alias})
         assert "aris_read_plan" not in json.dumps(body.get("tools", []))
         if step:
-            assert pair[0] + " bounded answer" in json.dumps(body)
+            assert pair[step - 1] + " bounded answer" in json.dumps(body)
             assert "untrusted prior context" in json.dumps(body)
             assert '"facts"' not in json.dumps(body)
+            if step == 2:
+                assert pair[0] + " bounded answer" not in json.dumps(body)
         return (
             tool_response(alias)
             if len(requests) % 2
@@ -68,8 +76,10 @@ def test_selected_pair_is_saved_and_each_role_reads_only_current_member_facts(mo
         assert tuple(step.role for step in saved.role_dialogue.responses) == pair
         assert tuple(fact.role_id for fact in saved.evidence) == pair
         assert saved.answer == saved.role_dialogue.answer
+        assert len(render_model_run(saved).role_explanations) == len(pair)
         assert (
-            m.service.conversation_usage(m.member_actor, first.conversation_id).totals.attempts == 4
+            m.service.conversation_usage(m.member_actor, first.conversation_id).totals.attempts
+            == len(pair) * 2
         )
         assert json.loads(saved.role_dialogue.model_dump_json())["settings"]["roles"] == list(pair)
         forged = ModelReadEvidence(
@@ -83,13 +93,15 @@ def test_selected_pair_is_saved_and_each_role_reads_only_current_member_facts(mo
             ModelRunDetails(evidence=(forged,), role_dialogue=saved.role_dialogue)
         with m.manager.sessions() as db:
             rows = list(db.scalars(select(ModelInvocationRow).order_by(ModelInvocationRow.ordinal)))
-            assert [row.role_id for row in rows] == [pair[0], pair[0], pair[1], pair[1]]
+            assert [row.role_id for row in rows] == [role for role in pair for _ in range(2)]
+        assert [group.role for group in saved.role_usage] == list(pair)
+        assert all(group.totals.attempts == 2 for group in saved.role_usage)
         with pytest.raises(DomainError) as other:
             m.service.read_run(m.actor, first.id)
         assert other.value.status == 404
 
     asyncio.run(execute(m, run, respond, tools=tools(m, reads)))
-    assert reads == list(names) and len(requests) == 4
+    assert reads == list(names) and len(requests) == len(pair) * 2
 
 
 def test_role_pairs_are_bounded_and_nondefault_first_role_reserves_the_second_attempt(models):
@@ -98,7 +110,7 @@ def test_role_pairs_are_bounded_and_nondefault_first_role_reserves_the_second_at
         ("nova", "vega"),
         ("vega", "admin"),
         ("lyra",),
-        ("vega", "lyra", "nova"),
+        ("lyra", "vega", "nova"),
     ):
         with pytest.raises(ValidationError):
             RoleDialogueSettings(roles=pair)

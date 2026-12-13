@@ -189,6 +189,31 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   await $('models-question-form').listeners.submit({preventDefault(){}});assert.equal(calls.findLast(call=>call.action==='ask').request.client_request_id,hardwarePair.client_request_id);assert.equal($('models-explanation-pair').value,'vega,lyra');assert($('models-explanation-pair').disabled);assert(walk($('models-messages')).some(node=>node.textContent.includes('Vega → Lyra')),'saved progress restores the accepted pair');
   const missingRoleTexts=walk($('models-messages')).map(node=>node.textContent);assert(missingRoleTexts.includes('0 USD · 总费用未知'));assert(missingRoleTexts.includes('结果未确认 · 1 次'));assert(missingRoleTexts.includes('0 · 1 次缺报'));
   $('models-new-chat').listeners.click();assert.equal($('models-explanation-pair').value,'vega,nova');assert($('models-explanation-pair-field').hidden);
+  $('models-explanation').checked=true;$('models-explanation').listeners.change();
+  const beforeTrio=calls.length;
+  $('models-explanation-pair').value='vega,lyra,nova';$('models-explanation-pair').listeners.change();
+  assert.equal(calls.length,beforeTrio,'selecting three roles must not start a model request');
+  assert.match($('models-conversation-note').textContent,/Vega.*Lyra.*Nova.*最多 6 次/);
+  assert.match($('models-conversation-note').textContent,/三步说明/);
+  $('models-connection').value='model';$('models-question').value='Explain hardware, personal use and booking';unknownAsk=true;
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  const trioAsk=calls.findLast(call=>call.action==='ask').request;
+  assert.deepEqual(JSON.parse(JSON.stringify(trioAsk.role_dialogue)),{roles:['vega','lyra','nova']});
+  assert.equal(trioAsk.dialogue_limits.max_turns,1);
+  explanationResult={state:'interrupted',answer:'',answer_html:'',error_code:'MODEL_DIALOGUE_TOKEN_LIMIT',
+    role_dialogue:{settings:{kind:'resource_explanation',max_invocations:6,timeout_seconds:180,roles:['vega','lyra','nova']},
+      responses:[{role:'vega',answer:'Hardware retained'},{role:'lyra',answer:'Personal use retained'}]},
+    role_explanations:[{role:'vega',answer_html:'<p>Hardware retained</p>'},{role:'lyra',answer_html:'<p>Personal use retained</p>'}],
+    role_usage:['vega','lyra','nova'].map((role,index)=>({role,in_progress:0,totals:{attempts:index<2?1:0,completed:index<2?1:0,known_input_tokens:index<2?100:0,known_output_tokens:index<2?20:0,known_cost_usd:'0',missing_cost_reports:0}}))};
+  unknownAsk=false;
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert.equal(calls.findLast(call=>call.action==='ask').request.client_request_id,trioAsk.client_request_id);
+  assert.equal($('models-explanation-pair').value,'vega,lyra,nova');assert($('models-explanation-pair').disabled);
+  const trioNodes=walk($('models-messages'));
+  assert(trioNodes.some(node=>node.textContent.includes('已完成 2 / 3 个角色')));
+  assert(trioNodes.some(node=>node.innerHTML==='<p>Personal use retained</p>'));
+  assert(trioNodes.some(node=>node.tagName==='td' && node.textContent==='Nova'),'all three role usage rows must remain visible');
+  $('models-new-chat').listeners.click();assert.equal($('models-explanation-pair').value,'vega,nova');
   explanationResult=null;Object.assign(run,retainedRun);delete run.role_dialogue;delete run.role_explanations;delete run.role_usage;summary=retainedSummary;
   restricted=true;canContinue=false;Object.assign(run,{state:'completed',purpose:'lyra',source_access:'restricted',answer:'Private statistics must not render',answer_html:'<p>Private statistics must not render</p>',evidence:[{tool:'lyra.reports.weekly.node',facts:{private:'Hidden source'}},{tool:'lyra.reports.daily.node',facts:{private:'Hidden daily source'}},{tool:'lyra.reports.weekly.combined.node',facts:{private:'Hidden combined source'}}]});
   await surface.open();assert.match($('models-conversation-note').textContent,/当前权限不足/);assert($('models-send').disabled);
