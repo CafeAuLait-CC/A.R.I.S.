@@ -236,6 +236,45 @@ def test_formal_portal_selection_uses_existing_routes_and_own_quota_prefers_acti
                     key in own.json()
                     for key in ("signers", "published_by", "source", "requirements")
                 )
+                snapshot = read(client, paths, headers, "quota_settings", {"name": runtime.name})
+                assert snapshot.status_code == 200, snapshot.text
+                values = snapshot.json()
+                source = values["source"]["spec"]
+                changed_rules = {**source["reservation"], "max_duration_seconds": 7200}
+                prepared_settings = read(
+                    client,
+                    paths,
+                    headers,
+                    "prepare_quota_settings",
+                    {
+                        "name": runtime.name,
+                        "expected_current": values["current"],
+                        "expected_runtime_fingerprint": values["runtime_fingerprint"],
+                        "expected_catalog_version": values["latest_catalog_version"],
+                        "values": {
+                            "limits": sorted(
+                                source["quota"]["node_limits"], key=lambda row: row["node_id"]
+                            ),
+                            "reservation": changed_rules,
+                        },
+                    },
+                )
+                assert prepared_settings.status_code == 200, prepared_settings.text
+                intent = prepared_settings.json()
+                assert intent["command"] == "policy.update_quota_settings"
+                assert (
+                    perform(client, p, paths, headers, intent, cancel=True)["state"] == "cancelled"
+                )
+                assert (
+                    read(client, paths, headers, "quota_settings", {"name": runtime.name}).json()
+                    == values
+                )
+                assert perform(client, p, paths, headers, intent)["state"] == "succeeded"
+                saved = read(
+                    client, paths, headers, "quota_settings", {"name": runtime.name}
+                ).json()
+                assert saved["source"]["spec"]["reservation"] == changed_rules
+                assert saved["current"] != values["current"]
 
 
 def read(client, paths, headers, action, query=None):

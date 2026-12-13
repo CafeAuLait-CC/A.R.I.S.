@@ -32,7 +32,6 @@ from aris.modules.nova.policy_approval_schemas import approval_fingerprint
 from aris.modules.nova.policy_catalog_repo import PolicyCatalogRepository
 from aris.modules.nova.policy_catalog_schemas import PolicySourceReference, PolicySourceView
 from aris.modules.nova.policy_catalog_service import PolicyCatalogService
-from aris.modules.nova.policy_enforcement_repo import PolicyEnforcementRepository
 from aris.modules.nova.policy_enforcement_schemas import (
     PolicyEnforcementRuntime,
     StoredPolicyEnforcement,
@@ -50,6 +49,8 @@ from aris.modules.nova.policy_usage_selection import (
     UsageSelection,
     UsageSelectionPage,
 )
+from aris.modules.nova.quota_settings_repo import ActiveQuotaRepository
+from aris.modules.nova.quota_settings_schemas import StoredQuotaSettings
 from aris.modules.nova.recorded_quota_balance import RecordedQuotaBalance
 
 
@@ -190,9 +191,9 @@ class _OwnSelectedSource:
 
     def _current(
         self, db: Session, actor: ActorContext
-    ) -> StoredPolicyPublication | StoredPolicyEnforcement | None:
+    ) -> StoredPolicyPublication | StoredPolicyEnforcement | StoredQuotaSettings | None:
         self.authorize(db, actor)
-        active = PolicyEnforcementRepository(db).current(self.namespace.namespace, self.name)
+        active = ActiveQuotaRepository(db).current(self.namespace.namespace, self.name)
         if active is not None and active.request.enabled:
             if (
                 self.runtime is None
@@ -228,7 +229,7 @@ class _OwnSelectedSource:
             current = self._current(db, actor)
             self.authorize(db, actor)
             selected: UsageSelection | None
-            if isinstance(current, StoredPolicyEnforcement):
+            if isinstance(current, (StoredPolicyEnforcement, StoredQuotaSettings)):
                 assert current.request.source is not None
                 assert current.request.expected_source_fingerprint is not None
                 assert current.source_id is not None

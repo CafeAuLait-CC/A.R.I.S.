@@ -50,10 +50,26 @@ from aris.modules.nova.policy_publication_schemas import (
 )
 from aris.modules.nova.policy_publication_service import PolicyPublicationService
 from aris.modules.nova.policy_review import policy_difference
-from aris.modules.nova.policy_schemas import GpuAllocationPolicy, PolicyContract, PolicyName
+from aris.modules.nova.policy_schemas import (
+    GpuAllocationPolicy,
+    LimitedQuota,
+    PolicyContract,
+    PolicyName,
+    QuotaLimit,
+)
 from aris.modules.nova.policy_source import compile_policy, parse_policy_source
+from aris.modules.nova.quota_settings_schemas import (
+    QuotaSettingsHistoryQuery,
+    QuotaSettingsQuery,
+    UpdateQuotaSettings,
+)
+from aris.modules.nova.quota_settings_service import QuotaSettingsService
 
 POLICY_MEDIA_TYPE = "application/vnd.aris.policy+json"
+
+
+def _quota_amount(limit: QuotaLimit) -> str:
+    return f"{limit.gpu_seconds / 3600:g} GPU 小时" if isinstance(limit, LimitedQuota) else "不限额"
 
 
 class PortalPolicyConfig(PolicyContract):
@@ -107,6 +123,9 @@ class PortalPolicyInput(PolicyContract):
         "current_usage",
         "enforcements",
         "prepare_enforcement",
+        "quota_settings",
+        "prepare_quota_settings",
+        "quota_settings_history",
     ]
     query: dict[str, JsonValue] = Field(default_factory=dict)
 
@@ -129,6 +148,7 @@ class PreparedPolicyChange(PolicyContract):
         "policy.approve_source",
         "policy.publish_shadow",
         "policy.configure_enforcement",
+        "policy.update_quota_settings",
     ]
     parameters: dict[str, JsonValue] = Field(repr=False)
     title: str
@@ -160,6 +180,7 @@ class PortalPolicySurface:
         *,
         current_usage: CurrentPolicyUsageService | None = None,
         enforcement: PolicyEnforcementService | None = None,
+        quota_settings: QuotaSettingsService | None = None,
     ) -> None:
         if (
             login.namespace != config.publication.review.namespace
@@ -191,6 +212,12 @@ class PortalPolicySurface:
         ):
             raise ValueError("Formal policy requires the configured workspace source and runtime")
         self.enforcement = enforcement
+        if quota_settings is not None and (
+            quota_settings.catalog is not self.catalog
+            or quota_settings.runtime != config.enforcement_runtime
+        ):
+            raise ValueError("Quota settings must share the configured source and runtime")
+        self.quota_settings = quota_settings
 
     def _permission(self, db: Session, actor: ActorContext, name: str) -> bool:
         try:
@@ -276,6 +303,47 @@ class PortalPolicySurface:
 
     def _read(self, actor: ActorContext, request: PortalPolicyInput) -> BaseModel:
         data, action = request.query, request.action
+        if action in {"quota_settings", "prepare_quota_settings", "quota_settings_history"}:
+            if self.quota_settings is None:
+                raise DomainError("NOT_FOUND", "Quota settings are not configured", 404)
+            if action == "quota_settings":
+                settings_query = QuotaSettingsQuery.model_validate(data)
+                self._name(settings_query.name)
+                return self.quota_settings.read(actor, settings_query.name)
+            if action == "quota_settings_history":
+                history_query = QuotaSettingsHistoryQuery.model_validate(data)
+                self._name(history_query.name)
+                return self.quota_settings.history(actor, history_query)
+            update = UpdateQuotaSettings.model_validate(data)
+            self._name(update.name)
+            settings_preview = self.quota_settings.preview(actor, update)
+            if not settings_preview.changed:
+                return settings_preview
+            before = {row.node_id: row.limit for row in settings_preview.before.limits}
+            lines = tuple(
+                f"{row.node_id}：{_quota_amount(before[row.node_id])} → "
+                f"{_quota_amount(row.limit)} / 人 / 自然周"
+                for row in update.values.limits
+                if row.limit != before[row.node_id]
+            )
+            if update.values.reservation != settings_preview.before.reservation:
+                rule = update.values.reservation
+                lines += (
+                    f"最长预约 {rule.max_duration_seconds / 3600:g} 小时；"
+                    f"至少提前 {rule.min_notice_seconds / 60:g} 分钟；"
+                    f"最远提前 {rule.max_advance_seconds / 86400:g} 天；"
+                    f"最多并发 {rule.max_concurrent_gpus} 张 GPU。",
+                )
+            return PreparedPolicyChange(
+                command="policy.update_quota_settings",
+                parameters=update.model_dump(mode="json"),
+                title="保存并生效配额规则",
+                lines=lines
+                + (
+                    "确认后直接生效，后续新建和延长预约使用新规则。",
+                    "已有预约保持不变，不预扣时长，不操作 GPU 程序。",
+                ),
+            )
         if action == "status":
             if data:
                 raise DomainError("VALIDATION_ERROR", "Unexpected policy status parameters", 422)

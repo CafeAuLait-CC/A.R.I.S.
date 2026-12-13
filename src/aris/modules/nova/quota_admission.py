@@ -21,10 +21,8 @@ from aris.modules.nova.current_policy_usage import CurrentUsageNode
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.policy_catalog_repo import PolicyCatalogRepository
 from aris.modules.nova.policy_catalog_service import PolicyCatalogService
-from aris.modules.nova.policy_enforcement_repo import PolicyEnforcementRepository
 from aris.modules.nova.policy_enforcement_schemas import (
     PolicyEnforcementRuntime,
-    StoredPolicyEnforcement,
 )
 from aris.modules.nova.policy_enforcement_support import (
     require_enforcement_source,
@@ -50,6 +48,7 @@ from aris.modules.nova.quota_admission_schemas import (
     UnlimitedQuotaAdmissionEvidence,
 )
 from aris.modules.nova.quota_history_service import exact_seconds
+from aris.modules.nova.quota_settings_repo import ActiveQuotaRepository, ActiveQuotaSelection
 from aris.modules.nova.recorded_quota_balance import fraction, recorded_quota_balance
 from aris.modules.vega.target_schemas import NodeGpuInventoryQuery
 from aris.modules.vega.target_service import VegaTargetService
@@ -60,7 +59,7 @@ class _QuotaAdmission:
     actor: ActorContext
     query: AvailabilityQuery
     node_id: str
-    selection: StoredPolicyEnforcement
+    selection: ActiveQuotaSelection
     method: CurrentUsageNode
     compiled: CompiledPolicy
     period: PolicyTimeWindow
@@ -100,8 +99,8 @@ class FormalQuotaAdmissionService:
             raise ValueError("Formal quota requires a zoned clock")
         return now.astimezone(UTC)
 
-    def _current(self, db: Session) -> StoredPolicyEnforcement | None:
-        repo = PolicyEnforcementRepository(db)
+    def _current(self, db: Session) -> ActiveQuotaSelection | None:
+        repo = ActiveQuotaRepository(db)
         repo.lock_channel(self.runtime.namespace.namespace, self.runtime.name, shared=True)
         selection = repo.current(self.runtime.namespace.namespace, self.runtime.name)
         if selection is None or not selection.request.enabled:
@@ -129,7 +128,7 @@ class FormalQuotaAdmissionService:
             raise DomainError("QUOTA_NOT_READY", "Quota GPU inventory requires configuration", 503)
         return inventory.fingerprint
 
-    def _source(self, db: Session, selection: StoredPolicyEnforcement) -> CompiledPolicy:
+    def _source(self, db: Session, selection: ActiveQuotaSelection) -> CompiledPolicy:
         source = selection.request.source
         record = PolicyCatalogRepository(db).exact(source) if source is not None else None
         if record is None:

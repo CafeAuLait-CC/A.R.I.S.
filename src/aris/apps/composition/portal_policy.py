@@ -39,6 +39,8 @@ from aris.modules.nova.policy_history_record_service import PolicyHistoricalRevi
 from aris.modules.nova.policy_publication_commands import PublishShadowPolicyCommand
 from aris.modules.nova.policy_publication_service import PolicyPublicationService
 from aris.modules.nova.quota_history_service import HistoricalQuotaAssessmentService
+from aris.modules.nova.quota_settings_commands import UpdateQuotaSettingsCommand
+from aris.modules.nova.quota_settings_service import QuotaSettingsService
 
 POLICY_PORTAL_COMMANDS = (
     "policy.record_draft",
@@ -51,7 +53,9 @@ POLICY_PORTAL_COMMANDS = (
 
 def policy_command_names(config: PortalPolicyConfig) -> tuple[str, ...]:
     return POLICY_PORTAL_COMMANDS + (
-        ("policy.configure_enforcement",) if config.enforcement_runtime is not None else ()
+        ("policy.configure_enforcement", "policy.update_quota_settings")
+        if config.enforcement_runtime is not None
+        else ()
     )
 
 
@@ -136,6 +140,11 @@ def build_portal_policy(
         if config.enforcement_runtime is not None
         else None
     )
+    quota_settings = (
+        QuotaSettingsService(catalog, config.enforcement_runtime, clock=clock)
+        if config.enforcement_runtime is not None
+        else None
+    )
     return PortalPolicyComponents(
         surface=PortalPolicySurface(
             login,
@@ -155,6 +164,7 @@ def build_portal_policy(
             if config.current_usage_nodes
             else None,
             enforcement=enforcement,
+            quota_settings=quota_settings,
         ),
         own_quota=OwnQuotaSurface(
             login,
@@ -185,6 +195,7 @@ def build_portal_policy(
                     if enforcement is not None
                     else ()
                 ),
+                *((UpdateQuotaSettingsCommand(quota_settings),) if quota_settings else ()),
             )
         ),
     )

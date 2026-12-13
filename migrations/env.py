@@ -44,6 +44,7 @@ from aris.modules.nova import (
     coverage_schedule_models,  # noqa: F401
     maintenance_models,  # noqa: F401
     policy_enforcement_models,  # noqa: F401
+    quota_settings_models,  # noqa: F401
     report_correction_models,  # noqa: F401
     weekly_plan_models,  # noqa: F401
 )

@@ -36,6 +36,7 @@ from aris.modules.nova.policy_publication_schemas import PublicationReference, P
 from aris.modules.nova.policy_publication_service import PolicyPublicationService
 from aris.modules.nova.policy_schemas import PolicyName
 from aris.modules.nova.policy_source import compile_policy
+from aris.modules.nova.quota_settings_repo import QuotaSettingsRepository
 
 
 class PolicyEnforcementService:
@@ -70,6 +71,13 @@ class PolicyEnforcementService:
     ) -> StoredPolicyEnforcement | None:
         self._authorize(db, actor)
         runtime = self.requirements.runtime
+        if (
+            QuotaSettingsRepository(db).current(runtime.namespace.namespace, runtime.name)
+            is not None
+        ):
+            raise DomainError(
+                "CONFLICT", "Use the current quota settings to change this policy", 409
+            )
         if (
             query.name != runtime.name
             or query.expected_requirements_fingerprint != self.requirements.fingerprint

@@ -966,7 +966,7 @@
     } else if(!$('members-panel').hidden) {await navigate(new URL('/internal/members/ui#profile',window.location.origin),{push:true});}
     intent.needsRefresh=false;notice(isNodeAccess(intent.command)?'节点预约权限已保存。':'Changes saved.');
   }
-  function policySuccess(intent) {return {'policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.revoke_source_approval':'本人批准已撤销。','policy.configure_enforcement':intent.parameters.enabled?'正式配额规则已生效。':'正式配额规则已停用。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
+  function policySuccess(intent) {return {'policy.update_quota_settings':intent.outcome?.result?.changed===false?'规则没有变化。':'配额规则已保存并生效。','policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.revoke_source_approval':'本人批准已撤销。','policy.configure_enforcement':intent.parameters.enabled?'正式配额规则已生效。':'正式配额规则已停用。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
   function failedMessage(code,intent) {
     if(intent?.command?.startsWith('gpu_watch.'))return {GPU_WATCH_EXISTS:'你已在等待这个节点的空闲提醒，可在列表中查看或取消。',GPU_WATCH_LIMIT:'空闲提醒数量已达上限，请稍后再试。',GPU_WATCH_TIME_INVALID:'请选择 24 小时以内的有效等待期限。',GPU_WATCH_UNAVAILABLE:'空闲提醒服务暂不可用，请稍后重试。',PERMISSION_DENIED:'当前账号无权订阅这个节点的空闲提醒。',NOT_FOUND:'这条空闲提醒已不可用。',CONFLICT:'这条空闲提醒已变化，请重新查看列表。'}[code] || '空闲提醒未能保存，请稍后重试。';
     if(isWorkflow(intent?.command))return {PLUGIN_CHANGED:'扩展版本或状态已变化，请刷新列表后核对。',PERMISSION_DENIED:'当前账号没有扩展管理权限。',PLUGIN_PERMISSION_NOT_APPROVED:'当前宿主不支持此扩展需要的能力。',PLUGIN_LIMIT:'扩展数量已达上限。',VALIDATION_ERROR:'请核对清单内容、版本号和所需能力。'}[code] || '扩展未能保存，请稍后重试。';

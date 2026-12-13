@@ -81,6 +81,15 @@ class PolicyCatalogRepository:
             .with_for_update()
         ).one_or_none()
 
+    def latest_version(self, name: str) -> int:
+        value = self.session.scalar(
+            select(PolicySourceVersion.source_version)
+            .where(PolicySourceVersion.name == name)
+            .order_by(PolicySourceVersion.source_version.desc())
+            .limit(1)
+        )
+        return int(value) if value is not None else 0
+
     def page(self, query: PolicySourceListQuery) -> tuple[PolicySourceSummaryRecord, ...]:
         rows = self.session.execute(
             select(
