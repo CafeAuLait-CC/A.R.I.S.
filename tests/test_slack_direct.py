@@ -768,4 +768,57 @@ def test_signed_ingress_ack_is_fast_and_native_relay_preserves_original_signatur
                     headers=signed(raw_stop, "application/x-www-form-urlencoded"),
                 )
                 assert result.status_code == 200 and "Use /gpu stop" in result.json()["text"]
+            # An explicit finite explanation crosses the same signed relay after
+            # durable receipt, and never replaces the ordinary chat binding.
+            before_explanation = binding(s)
+            explain_raw = urlencode(
+                {
+                    **command,
+                    "text": "explain Explain these resources once",
+                    "trigger_id": "fixture-joint-explanation",
+                }
+            ).encode()
+            s.ack = False
+            explained = public.post(
+                "/slack/commands",
+                content=explain_raw,
+                headers=signed(explain_raw, "application/x-www-form-urlencoded"),
+            )
+            assert explained.status_code == 200 and forwarded[-1] == explain_raw
+            assert explained.json()["text"].startswith("Received: Vega")
+            wait_posts(5)
+            assert len(s.calls) == 5 and len(s.posts[-1]["blocks"]) == 1
+            assert binding(s).conversation_id == before_explanation.conversation_id
+            assert binding(s).purpose == before_explanation.purpose == "chat"
+            replayed = public.post(
+                "/slack/commands",
+                content=explain_raw,
+                headers=signed(explain_raw, "application/x-www-form-urlencoded"),
+            )
+            assert replayed.json() == explained.json()
+            assert len(s.calls) == 5 and len(s.posts) == 5
+            assert (
+                public.post(
+                    "/slack/commands",
+                    content=explain_raw + b" ",
+                    headers=signed(explain_raw, "application/x-www-form-urlencoded"),
+                ).status_code
+                == 401
+            )
+            channel_raw = urlencode(
+                {
+                    **command,
+                    "text": "explain Do not send this to a channel",
+                    "channel_id": "CFIXTURE",
+                    "trigger_id": "fixture-channel-explanation",
+                }
+            ).encode()
+            channel_reply = public.post(
+                "/slack/commands",
+                content=channel_raw,
+                headers=signed(channel_raw, "application/x-www-form-urlencoded"),
+            )
+            assert channel_reply.status_code == 200
+            assert "Use /gpu explain" in channel_reply.json()["text"]
+            assert len(s.calls) == 5 and len(s.posts) == 5
     asyncio.run(s.client.aclose())

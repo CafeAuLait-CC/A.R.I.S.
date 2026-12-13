@@ -20,6 +20,7 @@ def assistant_command(command: str, text: str) -> bool:
         ["settings"],
         ["new"],
         ["stop"],
+        ["explain"],
     )
 
 

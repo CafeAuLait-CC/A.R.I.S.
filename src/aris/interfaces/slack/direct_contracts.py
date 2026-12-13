@@ -22,6 +22,12 @@ class DirectMessage(AccessContract):
     thread_ts: str = Field(default="", pattern=r"^(?:[0-9]{1,20}\.[0-9]{1,12})?$")
 
 
+class DirectExplanation(AccessContract):
+    channel_id: str = Field(pattern=r"^D[A-Z0-9]{1,127}$")
+    nonce: UUID
+    prompt: str = Field(min_length=1, max_length=8192, repr=False)
+
+
 class DirectControl(AccessContract):
     model_config = ConfigDict(populate_by_name=True)
     binding_id: UUID = Field(alias="b")

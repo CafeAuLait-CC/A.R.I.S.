@@ -30,6 +30,7 @@ from aris.interfaces.slack.direct_contracts import (
     DIRECT_ACTION,
     DIRECT_SELECT,
     DirectControl,
+    DirectExplanation,
     DirectMessage,
 )
 from aris.interfaces.slack.direct_runtime import DirectRuntime
@@ -178,6 +179,8 @@ class SlackAssistant:
         parts = command.text.split(maxsplit=1)
         if parts[:1] == ["stop"]:
             return self._stop_command(command, actor, parts)
+        if parts[:1] == ["explain"]:
+            return self._explain_command(command, parts)
         if parts[:1] == ["new"]:
             if (
                 self.direct is None
@@ -285,6 +288,50 @@ class SlackAssistant:
                 else "Choose a model and send your question in the assistant window.",
             },
             after_ack=open_form,
+        )
+
+    def _explain_command(self, command: SlashCommand, parts: list[str]) -> SlackReply:
+        if (
+            self.direct is None
+            or command.channel_id is None
+            or not command.channel_id.startswith("D")
+            or command.trigger_id is None
+            or len(parts) != 2
+            or not parts[1].strip()
+        ):
+            return SlackReply(
+                {
+                    "response_type": "ephemeral",
+                    "text": (
+                        "Use /gpu explain <question> in your direct chat with Aris. "
+                        "Vega, Lyra and Nova each answer once using one shared budget."
+                    ),
+                }
+            )
+        nonce = uuid5(
+            NAMESPACE_URL,
+            "/aris.direct.explain/"
+            + command.team_id
+            + "/"
+            + command.user_id
+            + "/"
+            + command.channel_id
+            + "/"
+            + hashlib.sha256(command.trigger_id.get_secret_value().encode()).hexdigest(),
+        )
+        try:
+            request = DirectExplanation(channel_id=command.channel_id, nonce=nonce, prompt=parts[1])
+        except ValidationError:
+            raise DomainError(
+                "VALIDATION_ERROR", "Invalid direct explanation request", 422
+            ) from None
+        self.direct.service.receive_explanation(command.team_id, command.user_id, request)
+        return SlackReply(
+            {
+                "response_type": "ephemeral",
+                "text": "Received: Vega → Lyra → Nova will reply here using one shared budget.",
+            },
+            after_ack=self.direct.wake,
         )
 
     def interact(

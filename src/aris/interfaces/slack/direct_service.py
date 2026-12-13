@@ -19,8 +19,9 @@ from aris.core.notifications.schemas import NotificationDeliveryError, Transport
 from aris.core.time import utc
 from aris.intelligence.model_service import ModelWorkspaceService
 from aris.intelligence.model_workspace_schemas import AskModel, ModelConnectionView, ModelRunView
+from aris.intelligence.role_dialogue import RoleDialogueSettings
 from aris.intelligence.workspace_budget import daily_budget_error_text
-from aris.interfaces.slack.direct_contracts import DirectControl, DirectMessage
+from aris.interfaces.slack.direct_contracts import DirectControl, DirectExplanation, DirectMessage
 from aris.interfaces.slack.direct_models import DirectConversation, DirectInput, DirectOutput
 from aris.interfaces.slack.direct_repo import DirectRepository
 from aris.interfaces.slack.direct_settings import (
@@ -149,6 +150,18 @@ class DirectService:
             ) != (user, str(owner), channel, thread):
                 raise DomainError("NOT_FOUND", "Direct conversation was not found", 404)
             return self._receive(repo, binding, "i:" + external, digest(body), body)
+
+    def receive_explanation(self, team: str, user: str, request: DirectExplanation) -> bool:
+        request = DirectExplanation.model_validate(request.model_dump())
+        if team != self.team:
+            raise DomainError("PERMISSION_DENIED", "Workspace differs", 403)
+        if not request.prompt.strip():
+            raise DomainError("VALIDATION_ERROR", "Invalid direct explanation request", 422)
+        _, owner = self.actor(user, "dm-explanation-" + str(request.nonce))
+        body = encode({"text": request.prompt, "role_explanation": True})
+        with self.transaction() as repo:
+            binding = self._main_binding(repo, user, owner, request.channel_id)
+            return self._receive(repo, binding, "r:" + str(request.nonce), digest(body), body)
 
     def settings(self, team: str, user: str, channel: str) -> DirectSettingsState:
         # Slash settings deliberately address the main direct chat, never another thread.
@@ -448,6 +461,7 @@ class DirectService:
                 if c.enabled and (c.owned or c.shared)
             )
             payload = json.loads(item.payload)
+            explanation = payload.get("role_explanation") is True
             if item.state == "prepared":
                 return DirectWork(
                     identifier, actor, owner, AskModel.model_validate_json(item.model_request)
@@ -517,7 +531,7 @@ class DirectService:
                 purpose = binding.purpose
             version = None
             ended = False
-            if conversation is not None:
+            if conversation is not None and not explanation:
                 current = self.models.read_conversation(actor, UUID(conversation))
                 ended = current.conversation.ending is not None and current.can_restart is True
                 if not current.can_continue and not ended:
@@ -528,9 +542,14 @@ class DirectService:
                 connection_id=UUID(connection_id),
                 client_request_id=identifier,
                 prompt=payload["text"],
-                purpose=purpose,
-                conversation_id=UUID(conversation) if conversation and not ended else None,
+                purpose="resources" if explanation else purpose,
+                conversation_id=UUID(conversation)
+                if conversation and not ended and not explanation
+                else None,
                 expected_version=version,
+                role_dialogue=RoleDialogueSettings(roles=("vega", "lyra", "nova"))
+                if explanation
+                else None,
             )
             with self.transaction() as repo:
                 item = repo.input(str(identifier))
@@ -633,7 +652,8 @@ class DirectService:
             ):
                 raise DomainError("CONFLICT", "Direct message binding changed", 409)
             item.run_id = str(run.id)
-            binding.conversation_id = str(run.conversation_id)
+            if work.request.role_dialogue is None:
+                binding.conversation_id = str(run.conversation_id)
             return True
 
     def finish_input(self, work: DirectWork, run: ModelRunView) -> None:

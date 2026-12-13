@@ -196,6 +196,7 @@ class SlackService:
                     "*Bot 主私聊* · 已开放账号可直接发消息连续对话",
                     "`/gpu new` · 新开对话，保留当前模型及用途",
                     "`/gpu settings` · 修改模型及对话用途",
+                    "`/gpu explain 问题` · Vega、Lyra、Nova 各说明一次，共用一次预算",
                     "`/gpu stop` · 停止当前回答及等待问题，不停止 GPU 程序",
                 )
             )
