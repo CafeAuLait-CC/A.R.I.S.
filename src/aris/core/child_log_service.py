@@ -176,19 +176,36 @@ class ChildLogMaintenance:
             for g in groups
         ):
             raise DomainError("CONFLICT", "Normal child facts differ from their scope", 409)
-        parent_targets = {str(f.event.event_id): f.target for g in groups for f in g.parents}
+        expected: dict[str, ChildLogFact] = {}
+        parent_ids: set[str] = set()
+        for group in groups:
+            parent_ids.update(str(f.event.event_id) for f in group.parents)
+            for fact in (group.primary, *group.parents):
+                key = str(fact.event.event_id)
+                if key in expected and expected[key] != fact:
+                    raise DomainError("CONFLICT", "Shared parent has different original facts", 409)
+                expected[key] = fact
+        if len(expected) > 8192 or len({f.audit.id for f in expected.values()}) != len(expected):
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Normal child parent set is bounded", 503)
+        primary = tuple(str(g.primary.event.event_id) for g in groups)
+        if set(primary) & parent_ids:
+            raise DomainError("CONFLICT", "A retained parent cannot also be removed", 409)
+        # One call may contain32 children sharing thousands of original parents.
+        # Validate shared facts first, then serialize each exact target once.
+        targets = {key: fact.target for key, fact in expected.items()}
+        target_digests = {key: digest(target) for key, target in targets.items()}
+        parents_digest = ",".join(target_digests[key] for key in sorted(parent_ids))
         target_fp = hashlib.sha256(
             (
                 scope.fingerprint
                 + ":"
-                + ",".join(digest(g.primary.target) for g in groups)
+                + ",".join(target_digests[key] for key in primary)
                 + ":"
-                + ",".join(digest(parent_targets[k]) for k in sorted(parent_targets))
+                + parents_digest
             ).encode()
         ).hexdigest()
         id = uuid5(scope.id, target_fp)
         repo = LogExpiryRepository(db)
-        primary = tuple(str(g.primary.event.event_id) for g in groups)
         primary_audits = tuple(str(g.primary.audit.id) for g in groups)
 
         def replay() -> bool:
@@ -211,17 +228,6 @@ class ChildLogMaintenance:
 
         if replay():
             return 0
-        expected: dict[str, ChildLogFact] = {}
-        for group in groups:
-            for fact in (group.primary, *group.parents):
-                key = str(fact.event.event_id)
-                if key in expected and expected[key] != fact:
-                    raise DomainError("CONFLICT", "Shared parent has different original facts", 409)
-                expected[key] = fact
-        if len(expected) > 8192 or len({f.audit.id for f in expected.values()}) != len(expected):
-            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Normal child parent set is bounded", 503)
-        if set(primary) & {str(f.event.event_id) for g in groups for f in g.parents}:
-            raise DomainError("CONFLICT", "A retained parent cannot also be removed", 409)
         parent_payloads = tuple(
             json.dumps(f.event.payload, sort_keys=True)
             for key, f in expected.items()
@@ -248,8 +254,14 @@ class ChildLogMaintenance:
         ):
             raise DomainError("CONFLICT", "Original normal child or parent facts changed", 409)
         versions: dict[tuple[str, str], list[int]] = defaultdict(list)
+        parent_fingerprints: dict[tuple[str, ...], str] = {}
         for group in groups:
-            versions[(group.primary.event.aggregate_id, group.parent_fingerprint)].append(
+            keys = tuple(sorted(str(f.event.event_id) for f in group.parents))
+            if keys not in parent_fingerprints:
+                parent_fingerprints[keys] = hashlib.sha256(
+                    ",".join(target_digests[key] for key in keys).encode()
+                ).hexdigest()
+            versions[(group.primary.event.aggregate_id, parent_fingerprints[keys])].append(
                 group.primary.event.aggregate_version
             )
         ranges = []
@@ -321,9 +333,7 @@ class ChildLogMaintenance:
                         else {
                             "receipt_mode": "compact_normal_pairs",
                             "parent_fingerprint": hashlib.sha256(
-                                ",".join(
-                                    digest(parent_targets[k]) for k in sorted(parent_targets)
-                                ).encode()
+                                parents_digest.encode()
                             ).hexdigest(),
                         }
                     ),
