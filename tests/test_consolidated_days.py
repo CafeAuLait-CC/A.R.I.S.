@@ -49,7 +49,7 @@ __all__ = [
 ]
 
 
-def finalized_day(fragments, monkeypatch, *, days_after=0):
+def finalized_day(fragments, monkeypatch, *, days_after=0, complete=True, closing_seconds=None):
     capture, state = fragments
     state.writer.record(POST, state.incoming)
     config = capture.coverage.configuration
@@ -75,10 +75,14 @@ def finalized_day(fragments, monkeypatch, *, days_after=0):
     )
     first = stream.advance(CONTEXT, incoming(initial))
     second = stream.advance(CONTEXT, incoming(first.state))
-    next_source(state, int((query.end_at - NOW).total_seconds()))
-    final = stream.advance(CONTEXT, incoming(second.state))
-    assert final.state.position.covered_until == query.end_at
-    assert not final.state.position.requires_rebuild
+    next_source(
+        state,
+        int((query.end_at - NOW).total_seconds()) if closing_seconds is None else closing_seconds,
+    )
+    final = stream.advance(CONTEXT, incoming(second.state)) if complete else second
+    if complete:
+        assert final.state.position.covered_until == query.end_at
+        assert not final.state.position.requires_rebuild
     windows = UsageWindowSnapshotService(
         capture.sessions,
         capture.coverage,
@@ -400,8 +404,9 @@ def test_historical_revision_checkpoints_a_slow_fragment_before_node_contention(
         assert db.scalar(count_fragments) == original_count + 2
 
 
+@pytest.mark.parametrize("wait_for_stream", (False, True))
 def test_postgresql_duplicate_consolidation_retries_without_duplicate_results(
-    fragments, monkeypatch
+    fragments, monkeypatch, wait_for_stream
 ):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
@@ -417,7 +422,13 @@ def test_postgresql_duplicate_consolidation_retries_without_duplicate_results(
         barrier.wait(timeout=5)
         for _ in range(3):
             try:
-                return service.capture(CONTEXT, target)
+                return service.capture(
+                    CONTEXT,
+                    target,
+                    wait_for_stream_until=service.windows.clock() + timedelta(minutes=5)
+                    if wait_for_stream
+                    else None,
+                )
             except DomainError as error:
                 assert error.code == "RETRYABLE_DATABASE_ERROR"
         pytest.fail("Concurrent consolidation could not settle")

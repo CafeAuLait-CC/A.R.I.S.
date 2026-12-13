@@ -337,8 +337,9 @@ def test_reporting_scan_preserves_the_earliest_unverified_health_pair():
     assert _health_checked_prefix(prefix, scanned(1, 12)) == prefix
 
 
+@pytest.mark.parametrize("producer", ("none", "matching", "other_calendar"))
 def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
-    partition_recording, settings, monkeypatch
+    partition_recording, settings, monkeypatch, producer
 ):
     import aris.apps.ops.weekly_coverage as operator
 
@@ -372,8 +373,9 @@ def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
                 external_stop.set()
             return self.is_set()
 
-    def tick(plan_config, service):
+    def tick(plan_config, service, **options):
         assert plan_config.plans == (daily,)
+        assert options == ({"wait_for_stream": True} if producer == "matching" else {})
         now, state, due_at = next(expected_ticks)
         assert service.clock() == now
         plan = {"state": state}
@@ -398,7 +400,27 @@ def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
             pass
 
     digests = Digests()
-    assert run_periodic(config, schedules, external_stop.is_set, lambda _: None, digests) == 0
+    current = Digests() if producer != "none" else None
+    sources = frozenset(
+        {
+            (
+                daily.configuration.fingerprint,
+                daily.calendar.timezone if producer != "other_calendar" else "America/Vancouver",
+            )
+        }
+    )
+    assert (
+        run_periodic(
+            config,
+            schedules,
+            external_stop.is_set,
+            lambda _: None,
+            digests,
+            current_coverage=current,
+            consolidation_sources=sources,
+        )
+        == 0
+    )
     assert digests.notifications == 2  # One committed week and one normal shutdown wake.
     assert delays == [21600, 60, 60, 86280]
     assert next(expected_ticks, None) is None

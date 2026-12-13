@@ -134,6 +134,7 @@ def run_tick(
     status_only: bool = False,
     clock: Callable[[], datetime] | None = None,
     from_daily_week: date | None = None,
+    wait_for_stream: bool = False,
 ) -> dict[str, JsonValue]:
     if not config.enabled and not status_only:
         return {
@@ -176,6 +177,7 @@ def run_tick(
                     prefix_proofs_per_tick=config.prefix_proofs_per_tick,
                     transaction_timeout_ms=config.transaction_timeout_ms,
                     include_weekly=False,
+                    wait_for_stream=wait_for_stream,
                 )
                 if step["state"] == "report_ready" and not status_only:
                     saved_daily = schedules.complete_daily(context, definition, period.week)
@@ -294,6 +296,7 @@ def run_periodic(
     retentions: WeeklyRetentionRunner | None = None,
     current_coverage: CurrentCoverageRunner | None = None,
     corrections: ReportCorrectionRunner | None = None,
+    consolidation_sources: frozenset[tuple[str, str]] = frozenset(),
 ) -> int:
     shutdown = Event()
     output_lock = Lock()
@@ -307,9 +310,21 @@ def run_periodic(
 
     def run_plan(definition: CoverageScheduleDefinition) -> bool:
         plan_config = config.model_copy(update={"plans": (definition,)})
+        uses_stream = (
+            current_coverage is not None
+            and (
+                definition.configuration.fingerprint,
+                definition.calendar.timezone,
+            )
+            in consolidation_sources
+        )
         failures = 0
         while not stopping():
-            result = run_tick(plan_config, schedules)
+            result = (
+                run_tick(plan_config, schedules, wait_for_stream=True)
+                if uses_stream
+                else run_tick(plan_config, schedules)
+            )
             failures = failures + 1 if result.get("needs_attention") else 0
             with output_lock:
                 emit(result)
@@ -837,6 +852,11 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     if config.report_correction_namespace is not None
                     else None,
+                    frozenset(
+                        (node.fingerprint, current_config.timezone) for node in current_config.nodes
+                    )
+                    if current_config is not None and current_config.enabled
+                    else frozenset(),
                 )
         while True:
             result = run_tick(

@@ -80,6 +80,7 @@ def daily_coverage_step(
     prefix_proofs_per_tick: int,
     transaction_timeout_ms: int,
     include_weekly: bool = True,
+    wait_for_stream: bool = False,
 ) -> dict[str, JsonValue]:
     targets = daily_coverage_targets(definition, week)
     calendar = definition.calendar
@@ -128,6 +129,7 @@ def daily_coverage_step(
             prefix_proofs_per_tick=prefix_proofs_per_tick,
             transaction_timeout_ms=transaction_timeout_ms,
             reuse_stream=True,
+            wait_for_stream=wait_for_stream,
         ),
     }
 
@@ -145,6 +147,7 @@ def _build_day(
     transaction_timeout_ms: int,
     reuse_stream: bool = False,
     revision_of: DailyWindowReference | None = None,
+    wait_for_stream: bool = False,
 ) -> dict[str, JsonValue]:
     graph = build_lyra_coverage_components(
         sessions,
@@ -170,7 +173,13 @@ def _build_day(
                 expected_configuration_fingerprint=definition.configuration.fingerprint,
             ),
             revision_of=revision_of,
+            wait_for_stream_until=current.scheduled_for
+            + timedelta(milliseconds=transaction_timeout_ms)
+            if wait_for_stream
+            else None,
         )
+        if attempt.state == "waiting_source":
+            return {"state": "waiting_source", "build": {"basis": "closed_incremental_coverage"}}
         if attempt.state == "refreshing":
             return {
                 "state": "source_built",

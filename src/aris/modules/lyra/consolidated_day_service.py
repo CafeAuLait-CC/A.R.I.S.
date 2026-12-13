@@ -86,7 +86,7 @@ class _Cells(IntervalContract):
 
 @dataclass(frozen=True)
 class ConsolidatedDayAttempt:
-    state: Literal["unavailable", "refreshing", "saved"]
+    state: Literal["unavailable", "waiting_source", "refreshing", "saved"]
     receipt: UsageWindowReceipt | None = None
     refreshed: int = 0
 
@@ -547,11 +547,14 @@ class ConsolidatedDayService:
         target: AdmitCoverageWindow,
         *,
         revision_of: "DailyWindowReference | None" = None,
+        wait_for_stream_until: datetime | None = None,
     ) -> ConsolidatedDayAttempt:
         if self.windows.configuration is None:
             raise DomainError("USAGE_NOT_CONFIGURED", "Consolidated capture is paused", 503)
         target = AdmitCoverageWindow.model_validate(target.model_dump(mode="json"))
         context = UsageTraceConsumeContext.model_validate(context.model_dump(mode="json"))
+        if wait_for_stream_until is not None and wait_for_stream_until.utcoffset() is None:
+            raise ValueError("Consolidation wait deadline requires a timezone")
         deadline = monotonic() + min(self.windows.timeout_ms / 1000, 30)
         try:
             with self.sessions() as db, ExitStack() as budget:
@@ -561,7 +564,8 @@ class ConsolidatedDayService:
                 )
                 builds = CoverageBuildRepository(db)
                 builds.lock(target.id)
-                BuildLifecycleRepository(db).require_active(target.id, locked=True)
+                lifecycle = BuildLifecycleRepository(db)
+                lifecycle.require_active(target.id, locked=wait_for_stream_until is None)
                 repo = UsageWindowRepository(db)
                 revision_source = None
                 revision_after = None
@@ -605,6 +609,37 @@ class ConsolidatedDayService:
                 config = self.windows.configuration
                 if config is None:
                     return ConsolidatedDayAttempt("unavailable")
+                if (
+                    wait_for_stream_until is not None
+                    and config.method == "indexed_sampled_residency_edges"
+                    and target.expected_configuration_fingerprint == config.fingerprint
+                    and target.prefix_checkpoint is None
+                    and target.query.owner_id is None
+                    and target.query.end_at <= self.windows._now() < wait_for_stream_until
+                ):
+                    stream = CoverageStreamRepository(db).get(
+                        coverage_day_id(config.fingerprint, target.query)
+                    )
+                    if (
+                        stream is not None
+                        and stream.plan.configuration == config
+                        and stream.plan.request.query == target.query
+                        and target.query
+                        == coverage_day_query(
+                            target.query.node_id,
+                            target.query.start_at.astimezone(
+                                ZoneInfo(target.query.timezone)
+                            ).date(),
+                            target.query.timezone,
+                        )
+                        and not stream.position.requires_rebuild
+                        and stream.position.covered_until < target.query.end_at
+                    ):
+                        return ConsolidatedDayAttempt("waiting_source")
+                if wait_for_stream_until is not None:
+                    # A read-only wait leaves no lifecycle marker. Any path
+                    # that can persist facts still fences concurrent stopping.
+                    lifecycle.require_active(target.id, locked=True)
                 VegaUsageArchive(
                     self.sessions, clock=self.windows.clock
                 ).protect_source_in_transaction(
