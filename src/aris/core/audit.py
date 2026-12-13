@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, String
+from sqlalchemy import JSON, DateTime, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from aris.core.db import Base
@@ -8,6 +8,7 @@ from aris.core.db import Base
 
 class AuditEntry(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (Index("ix_audit_logs_action_target", "action", "target"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     actor: Mapped[str] = mapped_column(String(128))
     action: Mapped[str] = mapped_column(String(128))

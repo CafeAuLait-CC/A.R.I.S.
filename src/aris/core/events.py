@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, BigInteger, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from aris.core.db import Base
@@ -9,6 +9,10 @@ from aris.core.db import Base
 
 class DomainEvent(Base):
     __tablename__ = "domain_events"
+    __table_args__ = (
+        Index("ix_domain_events_type_aggregate", "event_type", "aggregate_id"),
+        Index("ix_domain_events_causation", "causation_id"),
+    )
     event_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     event_type: Mapped[str] = mapped_column(String(128))
     event_version: Mapped[int] = mapped_column(Integer, default=1)

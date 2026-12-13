@@ -109,6 +109,41 @@ def test_real_closed_layout_atomic_expiry_and_original_dependencies(
     )
     assert {f.event.event_type for f in group.facts} == set(owner.policy.event_types)
 
+    # A genuinely busy source gate yields without consuming a finite failure.
+    with monkeypatch.context() as patch:
+
+        def busy(*args):
+            raise DomainError("PROGRESS_GATE_BUSY", "Fixture source gate is busy", 503)
+
+        patch.setattr(owner, "candidates", busy)
+        assert owner.run_once() == {"state": "waiting", "reason": "PROGRESS_GATE_BUSY"}
+        assert owner.failures[key] == 0
+    old_owner, old_scope = owner, scope
+    with schedules.sessions.begin() as db:
+        for _ in range(3):
+            old_owner.core.record_failure(db, old_scope, "RETRYABLE_DATABASE_ERROR")
+    owner = ClosedLayoutLogRetention(
+        schedules.sessions,
+        children.plans,
+        layout_method=children.method,
+        enabled=True,
+        clock=schedules.clock,
+    )
+    assert owner.discover() == 0 and owner.failed_count() == 1
+    assert owner.next_due_at() is None
+    with pytest.raises(DomainError):
+        owner.retry_scope(old_scope.id, "0" * 64)
+    scope = owner.retry_scope(old_scope.id, old_scope.fingerprint)
+    assert scope.id != old_scope.id
+    assert scope.model_dump(exclude={"id"}) == old_scope.model_dump(exclude={"id"})
+    with pytest.raises(DomainError):
+        owner.retry_scope(old_scope.id, old_scope.fingerprint)
+    old_owner.available[key] = schedules.clock()
+    assert old_owner.run_once()["state"] == "superseded"
+    assert key not in old_owner.pending, "A stale writer must not delete under the old attempt"
+    assert owner.discover() == 1
+    key = str(scope.id)
+
     def counts():
         with schedules.sessions() as db:
             return tuple(
@@ -218,6 +253,11 @@ def test_real_closed_layout_atomic_expiry_and_original_dependencies(
     else:
         pytest.fail("Bounded whole-group worker did not complete")
     assert owner.next_due_at() is None and owner.run_once() == {"state": "idle"}
+    with schedules.sessions() as db:
+        assert owner.core.failure_count(db, old_scope) == 3
+        assert owner.core.failure_count(db, scope) == 0
+    with pytest.raises(DomainError):
+        owner.retry_scope(scope.id, scope.fingerprint)
     restarted = ClosedLayoutLogRetention(
         schedules.sessions,
         children.plans,

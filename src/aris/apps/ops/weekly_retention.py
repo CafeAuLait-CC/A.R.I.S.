@@ -1002,6 +1002,7 @@ def main(argv: list[str] | None = None) -> int:
     operation.add_argument("--retry-derived-log-scope", type=UUID)
     operation.add_argument("--retry-enqueued-log-scope", type=UUID)
     operation.add_argument("--retry-prepared-log-work", type=UUID)
+    operation.add_argument("--retry-closed-layout-log-scope", type=UUID)
     parser.add_argument("--expected-updated-at", type=datetime.fromisoformat)
     parser.add_argument("--expected-scope-fingerprint")
     args = parser.parse_args(argv)
@@ -1024,6 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
         args.retry_derived_log_scope
         or args.retry_enqueued_log_scope
         or args.retry_prepared_log_work
+        or args.retry_closed_layout_log_scope
     )
     if bool(progress_retry) != bool(args.expected_scope_fingerprint):
         parser.error("Progress retry requires its exact --expected-scope-fingerprint")
@@ -1055,9 +1057,13 @@ def main(argv: list[str] | None = None) -> int:
                 scope = runner.workflow.enqueued_logs.retry_scope(
                     args.retry_enqueued_log_scope, args.expected_scope_fingerprint
                 )
-            else:
+            elif args.retry_prepared_log_work:
                 scope = runner.workflow.prepared_logs.retry_work(
                     args.retry_prepared_log_work, args.expected_scope_fingerprint
+                )
+            else:
+                scope = runner.workflow.closed_layout_logs.retry_scope(
+                    args.retry_closed_layout_log_scope, args.expected_scope_fingerprint
                 )
             print(json.dumps({"state": "ready", "scope_id": str(scope.id)}))
             return 0
