@@ -512,6 +512,7 @@ def test_retention_status_is_explicit_admin_only_and_does_not_claim_worker_healt
         assert status["jobs"][0]["reason"] == "WAITING_SUCCESSOR_CONTEXT"
         assert status["jobs"][0]["report_id"] == str(uuid5(plan, request.week.isoformat()))
         assert status["jobs"][0]["proof_days_completed"] == 7
+        assert status["jobs"][0]["maintenance"] == []
         observed = payload["observed_at"].replace("+00:00", "Z")
         assert status["storage"] == {
             "retained_payloads": "1",

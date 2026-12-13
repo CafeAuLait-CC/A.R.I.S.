@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.access.schemas import AccessContract
 from aris.core.contracts import DomainError
+from aris.modules.lyra.retention_progress_schemas import RetentionMaintenanceGroup
 from aris.modules.lyra.week_retention_work_schemas import (
     RETRYABLE_RETENTION_REASONS,
     RetentionStatusBinding,
@@ -34,6 +35,7 @@ class RetentionJobView(AccessContract):
     proof_days_completed: int | None = Field(default=None, ge=0, le=7)
     detail_days_retired: int | None = Field(default=None, ge=0, le=7)
     can_retry: bool = False
+    maintenance: tuple[RetentionMaintenanceGroup, ...] = Field(default=(), max_length=3)
 
 
 class RetentionStorageView(AccessContract):
@@ -92,7 +94,9 @@ class RetentionStatusReader:
         )
         try:
             work = WeekRetentionWorkService(self.sessions, binding.plan_ids, clock=self.clock)
-            rows = work.recent()
+            progress = work.recent_progress()
+            rows = tuple(item.work for item in progress)
+            maintenance = {item.work.request.id: item.maintenance for item in progress}
             if any(row.request.source != binding.source for row in rows):
                 raise DomainError("DEPENDENCY_UNAVAILABLE", "Retention source binding differs", 503)
             return base.model_copy(
@@ -108,6 +112,7 @@ class RetentionStatusReader:
                             updated_at=row.updated_at,
                             next_due_at=row.available_at,
                             reason=row.reason,
+                            maintenance=maintenance[row.request.id],
                             can_retry=self.retry_enabled
                             and row.state == "failed"
                             and row.reason in RETRYABLE_RETENTION_REASONS,

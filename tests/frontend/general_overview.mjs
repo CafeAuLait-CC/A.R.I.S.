@@ -72,6 +72,33 @@ for(const layout of layouts){
   assert(jobs.includes('最早采样') && jobs.includes('最近采样'));
   const link=p.$('retention-jobs').querySelector('a');
   assert.match(link.href,/weekly\?node=node-b&week=2026-11-23&report=fixture-report/);
+  for(const mode of ['active','waiting','failed','invalid']){
+    let reads=0;
+    const base={total_tasks:2,completed_tasks:0,active_tasks:0,waiting_tasks:0,failed_tasks:0,updated_at:'2026-12-04T12:00:00Z'};
+    const processing={...base,group:'processing_details',...(mode==='waiting'?{waiting_tasks:2}:mode==='failed'?{failed_tasks:1,waiting_tasks:1,next_due_at:'2099-01-01T00:00:00Z'}:{active_tasks:2})};
+    if(mode==='invalid')processing.completed_tasks=2;
+    const maintenance=[{...base,group:'sampling_analysis',completed_tasks:2},processing];
+    const follow=await page(layout,{overviewOnly:true,overview:async()=>{
+      reads++;
+      return {body:{node_id:'node-a',state:'available',automatic_configured:true,read_at:'2026-12-04T12:00:00Z',
+        jobs:[{week:'2026-11-23',state:'completed',stage:'done',updated_at:'2026-12-04T12:00:00Z',maintenance}]}};
+    }});
+    Object.assign(follow.hooks.state.session,{retention_status_available:true});
+    follow.$('retention-node').value='node-a';follow.$('retention-detail').hidden=true;
+    assert.equal(reads,0,'collapsed follow-up status stays lazy');
+    follow.$('retention-toggle').listeners.click[0]();await settle();
+    const text=contents(follow.$('retention-jobs'));
+    assert(text.includes('原包与用量明细已整理'));
+    if(mode==='invalid')assert(text.includes('后续明细进度暂时无法读取'));
+    else{
+      assert(text.includes('后续明细 · 2 / 4 项完成'));
+      assert(text.includes(mode==='failed'?'需要检查':mode==='waiting'?'等待继续':'整理中'));
+      assert.equal(follow.$('retention-jobs').querySelectorAll('details').length,1);
+      assert(!text.includes('已保存任务已完成'));
+      if(mode==='failed')assert(text.includes('等待任务下次继续'),'the saved due time does not promise automatic retry of the failed task');
+    }
+    assert.equal(reads,1,'showing saved follow-up tasks adds no polling or writes');
+  }
 }
 console.log('GPU overview: '+checks+' hardware-only reads, scoped errors, recovery and stale-session cases passed.');
-console.log('Retention: selected node, report links and stale responses passed in both layouts.');
+console.log('Retention: lazy scoped reads, report links, stale responses and distinct pending/failed follow-up progress passed in both layouts.');

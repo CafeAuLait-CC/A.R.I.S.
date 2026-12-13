@@ -1,5 +1,6 @@
 """Lease one finite maintenance action, then persist its independently verified outcome."""
 
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from logging import getLogger
@@ -15,6 +16,13 @@ from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.db import commit_owned_transaction
+from aris.core.time import utc
+from aris.modules.lyra.retention_progress_repo import RetentionProgressRepository
+from aris.modules.lyra.retention_progress_schemas import (
+    MaintenanceGroup,
+    RetentionMaintenanceGroup,
+    WeekRetentionProgress,
+)
 from aris.modules.lyra.retention_repo import RecordingRegistrationBusy
 from aris.modules.lyra.week_retention_work_repo import RetentionWorkRepository
 from aris.modules.lyra.week_retention_work_schemas import (
@@ -121,6 +129,68 @@ class WeekRetentionWorkService:
                 return RetentionWorkRepository(db).recent(self.plan_ids, limit)
         except DBAPIError as error:
             raise self._database_failure(error) from None
+
+    def recent_progress(self, *, limit: int = 8) -> tuple[WeekRetentionProgress, ...]:
+        """Read parent and saved children from one snapshot, without claiming worker health."""
+        if type(limit) is not int or not 1 <= limit <= 8:
+            raise ValueError("Retention status requires at most eight recent work items")
+        try:
+            with self.sessions() as db:
+                if db.get_bind().dialect.name == "postgresql":
+                    db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                self._begin(db)
+                parents = RetentionWorkRepository(db).recent(self.plan_ids, limit)
+                if not parents:
+                    return ()
+                tasks = RetentionProgressRepository(db).saved_tasks(
+                    tuple(p.request.id for p in parents)
+                )
+                if len(tasks) > 80:
+                    raise ValueError("Saved maintenance inventory exceeds its bounded parents")
+                grouped = defaultdict(list)
+                for task in tasks:
+                    if task["state"] not in {"ready", "running", "waiting", "failed", "completed"}:
+                        raise ValueError("Unknown persisted maintenance state")
+                    grouped[(task["work_id"], task["group"])].append(task)
+                result = []
+                groups: tuple[MaintenanceGroup, ...] = (
+                    "usage_details",
+                    "sampling_analysis",
+                    "processing_details",
+                )
+                for parent in parents:
+                    summaries = []
+                    for group in groups:
+                        rows = grouped.get((str(parent.request.id), group), [])
+                        if not rows:
+                            continue
+                        counts = Counter(r["state"] for r in rows)
+                        due = [
+                            utc(r["available_at"])
+                            for r in rows
+                            if r["state"] in {"ready", "running", "waiting"}
+                            and r["available_at"] is not None
+                        ]
+                        summaries.append(
+                            RetentionMaintenanceGroup(
+                                group=group,
+                                total_tasks=len(rows),
+                                completed_tasks=counts["completed"],
+                                active_tasks=counts["ready"] + counts["running"],
+                                waiting_tasks=counts["waiting"],
+                                failed_tasks=counts["failed"],
+                                updated_at=max(utc(r["updated_at"]) for r in rows),
+                                next_due_at=min(due, default=None),
+                            )
+                        )
+                    result.append(WeekRetentionProgress(work=parent, maintenance=tuple(summaries)))
+                return tuple(result)
+        except DBAPIError as error:
+            raise self._database_failure(error) from None
+        except (ValueError, TypeError, KeyError):
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Stored maintenance progress is unavailable", 503
+            ) from None
 
     def exact(self, id: UUID) -> WeekRetentionWork:
         try:

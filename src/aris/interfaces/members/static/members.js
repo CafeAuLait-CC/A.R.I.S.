@@ -1821,11 +1821,39 @@
     $('retention-toggle-hint').textContent='展开查看';
     $('retention-jobs').replaceChildren();
   }
+  function appendRetentionMaintenance(row,job) {
+    if(!Array.isArray(job.maintenance) || !job.maintenance.length)return;
+    const names={usage_details:'用量明细',sampling_analysis:'采样分析记录',processing_details:'其它处理明细'};
+    const fields=['completed_tasks','active_tasks','waiting_tasks','failed_tasks'];
+    const groups=job.maintenance;
+    if(groups.length>3 || new Set(groups.map(g=>g?.group)).size!==groups.length || groups.some(g=>!g || !Object.hasOwn(names,g.group)
+      || !Number.isSafeInteger(g.total_tasks) || g.total_tasks<1 || g.total_tasks>6
+      || fields.some(k=>!Number.isSafeInteger(g[k]) || g[k]<0 || g[k]>6)
+      || fields.reduce((sum,k)=>sum+g[k],0)!==g.total_tasks)){
+      row.append(el('p','后续明细进度暂时无法读取。','muted small'));return;
+    }
+    const total=groups.reduce((sum,g)=>sum+g.total_tasks,0),done=groups.reduce((sum,g)=>sum+g.completed_tasks,0);
+    const failed=groups.some(g=>g.failed_tasks),active=groups.some(g=>g.active_tasks),waiting=groups.some(g=>g.waiting_tasks);
+    const status=failed?'需要检查':active?'整理中':waiting?'等待继续':'已保存任务已完成';
+    const details=el('details',undefined,'retention-maintenance'),summary=el('summary','后续明细 · '+done+' / '+total+' 项完成 · '+status);
+    details.append(summary);
+    const list=el('ul',undefined,'retention-maintenance-list');
+    for(const group of groups){
+      const item=el('li'),text=group.failed_tasks?group.failed_tasks+' 项需要检查':group.active_tasks?'正在整理':group.waiting_tasks?'等待继续':'已完成';
+      item.append(el('span',names[group.group]),el('span',group.completed_tasks+' / '+group.total_tasks+' 项完成 · '+text));
+      if(group.waiting_tasks && !group.active_tasks && group.next_due_at && Date.parse(group.next_due_at)>Date.now()){
+        item.append(el('small',(group.failed_tasks?'等待任务下次继续 ':'下次继续 ')+stamp(group.next_due_at),'muted'));
+      }
+      list.append(item);
+    }
+    details.append(list,el('p','仅显示已生成的后续任务；日、周汇总继续保留。','muted small'));
+    row.append(details);
+  }
   function renderRetentionStatus(nodeId,retention) {
     const holder=$('retention-jobs');
     if(!state.session?.retention_status_available || $('retention-detail').hidden){holder.replaceChildren();return;}
-    const states={ready:'待继续',running:'整理中',waiting:'等待条件满足',failed:'需要检查',completed:'已完成'};
-    const stages={verify:'核对日报',proofs:'整理报表构建数据',payloads:'退出原始采样',receipts:'合并去重凭据',details:'整理到期逐时段明细',done:'整理完成'};
+    const states={ready:'待继续',running:'整理中',waiting:'等待条件满足',failed:'需要检查',completed:'原包与用量明细已整理'};
+    const stages={verify:'核对日报',proofs:'整理报表构建数据',payloads:'退出原始采样',receipts:'合并去重凭据',details:'整理到期逐时段明细',done:'日、周汇总继续保留'};
     const reasons={
       WAITING_SUCCESSOR_CHECKPOINT:'保留恢复所需采样，等待后续一周核对完成。',
       WAITING_SUCCESSOR_CONTEXT:'保留跨周采样，等待后续一周核对完成。',
@@ -1887,6 +1915,7 @@
         row.append(link);
       }
       if(job.state==='waiting' && job.next_due_at)row.append(el('p','下次检查 '+stamp(job.next_due_at),'muted small'));
+      appendRetentionMaintenance(row,job);
       if(job.can_retry===true && typeof job.work_id==='string' && Number.isSafeInteger(job.attempts) && job.attempts>0){
         const retry=el('button','重试整理','secondary');retry.type='button';
         retry.addEventListener('click',()=>begin('lyra.retry_week_retention',{
