@@ -432,6 +432,7 @@ class WeeklyRetentionRunner:
         segment_failed = max(segment_failed, segments.failed_count())
         capsules = self.workflow.trace_capsules
         capsule_discovered = capsules.discover()
+        more |= capsules.resume_more
         capsule_retired = capsule_removed = 0
         for _ in range(self.max_steps):
             if stopping():
@@ -459,8 +460,11 @@ class WeeklyRetentionRunner:
             if capsules.enabled
             else {}
         )
+        if capsules.resumed_count:
+            capsule_stats["resumed_trace_capsule_weeks"] = capsules.resumed_count
         pipelines = self.workflow.pipeline_batches
         pipeline_discovered = pipelines.discover()
+        more |= pipelines.resume_more
         pipeline_retired = pipeline_removed = 0
         for _ in range(self.max_steps):
             if stopping():
@@ -490,6 +494,8 @@ class WeeklyRetentionRunner:
             if pipelines.enabled
             else {}
         )
+        if pipelines.resumed_count:
+            pipeline_stats["resumed_pipeline_batch_weeks"] = pipelines.resumed_count
         derived_logs = self.workflow.derived_logs
         derived_discovered = derived_logs.discover()
         derived_rows = 0

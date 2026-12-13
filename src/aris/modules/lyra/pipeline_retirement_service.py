@@ -14,6 +14,8 @@ from aris.core.db import commit_owned_transaction
 from aris.core.time import utc
 from aris.modules.lyra.closed_ledger_reader import ClosedLedgerPrefixProof
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
+from aris.modules.lyra.followup_wakeup import schedule_source_recheck
+from aris.modules.lyra.followup_wakeup_repo import FollowupWakeupRepository
 from aris.modules.lyra.pipeline_retirement_models import PipelineRetirementWorkRow
 from aris.modules.lyra.pipeline_retirement_repo import PipelineRetirementRepository
 from aris.modules.lyra.recording_pipeline_repo import RecordingPipelineRepository
@@ -40,6 +42,7 @@ class PipelineBatchRowMaintenance:
         ):
             raise ValueError("Pipeline row exit requires the same enabled expired-source owner")
         self.sessions, self.capsules, self.enabled = sessions, capsules, enabled
+        self.resumed_count, self.resume_more = 0, False
         self.plans, self.traces = capsules.plans, capsules.traces
 
     def _proof(
@@ -57,8 +60,10 @@ class PipelineBatchRowMaintenance:
         return plan, proof
 
     def discover(self) -> int:
+        self.resumed_count, self.resume_more = 0, False
         if not self.enabled:
             return 0
+        self.resumed_count = self._resume_after_capsule()
         with self.sessions() as db:
             self.traces._begin(db)
             ids = PipelineRetirementRepository(db).discovery_ids(tuple(str(p) for p in self.plans))
@@ -105,6 +110,53 @@ class PipelineBatchRowMaintenance:
                 commit_owned_transaction(db)
                 count += 1
         return count
+
+    def _resume_after_capsule(self) -> int:
+        resumed = 0
+        with self.sessions() as db:
+            self.traces._begin(db)
+            now = self.traces._now()
+            ids = FollowupWakeupRepository(db).pipelines_after_capsule(tuple(self.plans), now)
+            for id in ids[:2]:
+                row = PipelineRetirementRepository(db).work(id, lock=True)
+                cap = TraceCapsuleRepository(db).work(id)
+                if (
+                    row is None
+                    or cap is None
+                    or row.state != "waiting"
+                    or row.reason != "WAITING_TRACE_CAPSULE_DETAIL"
+                    or row.failures >= 3
+                    or row.available_at is None
+                    or utc(row.available_at) <= now
+                    or cap.state not in {"ready", "waiting", "completed"}
+                    or cap.retired_count <= row.retired_count
+                    or not utc(row.updated_at) < utc(cap.updated_at) <= now
+                ):
+                    continue
+                plan, proof = self._proof(db, id, row.closed_receipt_fingerprint)
+                if proof is None:
+                    continue
+                if (
+                    TraceRetentionPlan.model_validate_json(row.canonical_scope) != plan
+                    or row.scope_fingerprint != plan.fingerprint
+                    or row.source_work_fingerprint != proof.work_fingerprint
+                ):
+                    raise DomainError("CONFLICT", "Waiting pipeline source scope differs", 409)
+                if now < plan.eligible_at(proof.receipt.week):
+                    continue
+                schedule_source_recheck(
+                    db,
+                    row,
+                    phase="pipeline_batch",
+                    now=now,
+                    source_fingerprint=proof.receipt.fingerprint,
+                    source_updated_at=cap.updated_at,
+                    source_retired_count=cap.retired_count,
+                )
+                resumed += 1
+            commit_owned_transaction(db)
+            self.resume_more = len(ids) == 3 and resumed > 0
+        return resumed
 
     def next_due_at(self) -> datetime | None:
         if not self.enabled:

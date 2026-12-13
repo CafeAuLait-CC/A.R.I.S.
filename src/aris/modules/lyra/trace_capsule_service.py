@@ -20,6 +20,8 @@ from aris.modules.lyra.closed_ledger_reader import (
 )
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
+from aris.modules.lyra.followup_wakeup import schedule_source_recheck
+from aris.modules.lyra.followup_wakeup_repo import FollowupWakeupRepository
 from aris.modules.lyra.retention_repo import RecordingRegistrationBusy, RetentionRepository
 from aris.modules.lyra.segment_retirement_models import SegmentSetRetirementWorkRow
 from aris.modules.lyra.trace_capsule_models import TraceCapsuleWorkRow
@@ -53,6 +55,7 @@ class TraceCapsuleDetailMaintenance:
         self.wakeup = traces.wakeup
         self.closed_deadline = closed_deadline
         self.closed = ClosedLedgerRetentionReader()
+        self.resumed_count, self.resume_more = 0, False
 
     def _proof(
         self, db: Session, id: UUID, expected: str | None = None
@@ -77,8 +80,10 @@ class TraceCapsuleDetailMaintenance:
         )
 
     def discover(self) -> int:
+        self.resumed_count, self.resume_more = 0, False
         if not self.enabled:
             return 0
+        self.resumed_count = self._resume_after_boundary()
         count = 0
         with self.sessions() as db:
             self.traces._begin(db)
@@ -112,6 +117,49 @@ class TraceCapsuleDetailMaintenance:
                 count += 1
             commit_owned_transaction(db)
         return count
+
+    def _resume_after_boundary(self) -> int:
+        resumed = 0
+        with self.sessions() as db:
+            self.traces._begin(db)
+            now = self.traces._now()
+            ids = FollowupWakeupRepository(db).capsules_after_boundary(tuple(self.plans), now)
+            for id in ids[:2]:
+                row = TraceCapsuleRepository(db).work(id, lock=True)
+                if (
+                    row is None
+                    or row.state != "waiting"
+                    or row.reason != "RETAINED_SOURCE_DEPENDENCY"
+                    or row.failures >= 3
+                    or row.available_at is None
+                    or utc(row.available_at) <= now
+                ):
+                    continue
+                plan, proof = self._proof(db, id, row.closed_receipt_fingerprint)
+                if proof is None:
+                    continue
+                if (
+                    TraceRetentionPlan.model_validate_json(row.canonical_scope) != plan
+                    or row.scope_fingerprint != plan.fingerprint
+                ):
+                    raise DomainError("CONFLICT", "Waiting trace source scope differs", 409)
+                if not (
+                    utc(row.updated_at) < proof.boundary.closed_at <= now
+                    and now >= plan.eligible_at(proof.receipt.week)
+                ):
+                    continue
+                schedule_source_recheck(
+                    db,
+                    row,
+                    phase="trace_capsule",
+                    now=now,
+                    source_fingerprint=proof.boundary.fingerprint,
+                    source_updated_at=proof.boundary.closed_at,
+                )
+                resumed += 1
+            commit_owned_transaction(db)
+            self.resume_more = len(ids) == 3 and resumed > 0
+        return resumed
 
     def next_due_at(self) -> datetime | None:
         if not self.enabled:
