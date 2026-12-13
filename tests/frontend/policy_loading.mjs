@@ -55,7 +55,7 @@ for(const layout of layouts){
   pending.slice(6).forEach(item=>item.resolve());await next;
   assert.equal($('policy-sample-nodes').childElementCount,0,'Old replies do not repopulate a cleared session');
   const intents=[];
-  let active=null;
+  let active=null, rejectFormalPreview=false;
   const shadow={source:{name:'fixture',version:1},source_fingerprint:'source',reference:{id:'shadow',fingerprint:'shadow-fp'},published_at:'2026-11-28T00:00:00Z'};
   const formalRequest=async(path,{action,query})=>{
     if(action==='status')return {names:['fixture'],nodes,can_approve:false,can_publish:true,enforcement_requirements_fingerprint:'runtime-fp'};
@@ -63,7 +63,10 @@ for(const layout of layouts){
     if(action==='publications')return {items:[{...shadow,action:'publish',revision:1}],current:{...shadow,revision:1}};
     if(action==='enforcements')return {items:active?[active]:[],current:active};
     if(action==='detail')return {source,fingerprint:'source'};
-    if(action==='prepare_enforcement')return {command:'policy.configure_enforcement',parameters:query,title:query.enabled?'Enable':'Disable',lines:['Current approval checked']};
+    if(action==='prepare_enforcement'){
+      if(query.enabled && rejectFormalPreview)throw {code:'POLICY_REVIEW_INCOMPLETE'};
+      return {command:'policy.configure_enforcement',parameters:query,title:query.enabled?'Enable':'Disable',lines:['Current approval checked']};
+    }
     throw new Error('Unexpected formal action '+action);
   };
   const formal=window.ARISPortalPolicyWorkspace({$,request:formalRequest,begin:(command,parameters)=>intents.push({command,parameters}),session:()=>({epoch,session:{}}),held:()=>false});
@@ -77,7 +80,7 @@ for(const layout of layouts){
   assert.equal(intents[0].parameters.expected_current,null);
   assert.equal(intents[0].parameters.expected_shadow.id,'shadow');
   assert.equal(intents[0].parameters.expected_requirements_fingerprint,'runtime-fp');
-  active={...shadow,reference:{id:'formal',fingerprint:'formal-fp'},enabled:true,revision:1,quota_period_basis:'reservation_start_week'};
+  active={...shadow,reference:{id:'formal',fingerprint:'formal-fp'},enabled:true,revision:1,quota_period_basis:'reservation_start_week',requirements_fingerprint:'runtime-fp'};
   await formal.saved({command:'policy.configure_enforcement',outcome:{result:{enabled:true}}});
   assert.match($('policy-enforcement-current').textContent,/正式生效：版本 1/);
   assert.equal($('policy-enforce').disabled,true);
@@ -85,6 +88,26 @@ for(const layout of layouts){
   $('policy-enforcement-disable').listeners.click();
   assert.equal(intents[1].parameters.enabled,false);
   assert.equal(intents[1].parameters.expected_current.id,'formal');
+  active={...active,requirements_fingerprint:'old-runtime-fp'};
+  await formal.open({refreshStatus:true});
+  assert.equal(intents.length,2,'Reading a stale formal binding never submits a change');
+  assert.match($('policy-enforcement-current').textContent,/版本 1.*待更新/);
+  assert.equal($('policy-enforce').disabled,false,'Same source with a new runtime still needs an update entry');
+  assert.equal($('policy-enforce').textContent,'更新生效配置');
+  $('policy-enforce').listeners.click();
+  assert.equal(intents[2].parameters.source.version,1);
+  assert.equal(intents[2].parameters.expected_source_fingerprint,'source');
+  assert.equal(intents[2].parameters.expected_current.id,'formal');
+  assert.equal(intents[2].parameters.expected_requirements_fingerprint,'runtime-fp');
+  rejectFormalPreview=true;
+  await formal.open({refreshStatus:true});
+  assert.equal($('policy-enforce').disabled,true,'Missing current review cannot enable rebind');
+  assert.match($('policy-enforcement-note').textContent,/审核要求/);
+  assert.match($('policy-enforcement-current').textContent,/待更新/);
+  rejectFormalPreview=false;active={...active,requirements_fingerprint:'runtime-fp'};
+  await formal.saved({command:'policy.configure_enforcement',outcome:{result:{enabled:true}}});
+  assert.equal($('policy-enforce').disabled,true);
+  assert.equal($('policy-enforce').textContent,'启用所选版本');
   formal.clear();
   assert.equal($('policy-enforcement').hidden,true);
   assert.equal($('policy-enforce').disabled,true);

@@ -22,6 +22,7 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
     ['policy-detail','policy-samples','policy-publication','policy-history','policy-editor','policy-own-approvals','policy-current-usage'].forEach(id=>$(id).hidden=true);
     $('policy-current').textContent='';$('policy-source-json').textContent='';message('');controls();
     $('policy-enforcement').hidden=true;
+    $('policy-enforce').textContent='启用所选版本';
   }
   function errorText(error) {
     return {PERMISSION_DENIED:'当前账号没有这项策略权限。',POLICY_REVIEW_INCOMPLETE:'所选历史样本或当前批准尚未满足审核要求。',POLICY_REVIEW_EXPIRED:'审核样本已过期，请选择更新的样本。',POLICY_NOT_SUPPORTED:'这类规则暂未接入试运行。',CONFLICT:'策略或审核状态已变化，请刷新后重新核对。',DEPENDENCY_UNAVAILABLE:'暂时无法读取策略资料，请稍后重试。'}[error.code] || error.message || '暂时无法完成，请重试。';
@@ -84,8 +85,10 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
   async function prepareEnforcement(token,epoch) {
     if(!data?.access.can_publish || !data.access.enforcement_requirements_fingerprint)return;
     const active=data.enforcement;
+    const currentRequirements=active?.requirements_fingerprint===data.access.enforcement_requirements_fingerprint;
     $('policy-enforcement').hidden=false;
-    $('policy-enforcement-current').textContent=active?.enabled?'正式生效：版本 '+active.source.version+' · '+moment(active.published_at):'正式配额尚未启用；时段、维护和并发上限仍适用。';
+    $('policy-enforcement-current').textContent=active?.enabled?(currentRequirements?'正式生效：版本 ':'已选版本 ')+active.source.version+(currentRequirements?' · '+moment(active.published_at):' · 生效配置待更新'):'正式配额尚未启用；时段、维护和并发上限仍适用。';
+    $('policy-enforce').textContent='启用所选版本';
     data.preparedEnforcement=null;data.preparedDisable=null;
     const base={name:data.name,expected_requirements_fingerprint:data.access.enforcement_requirements_fingerprint,expected_current:active?.reference || null};
     if(active?.enabled) {
@@ -93,7 +96,10 @@ window.ARISPortalPolicyWorkspace = ({ $, request, begin, session, held }) => {
       catch(error){if(valid(token,epoch))$('policy-enforcement-note').textContent=errorText(error);}
     }
     if(!data.selected || data.current?.source_fingerprint!==data.selected.fingerprint){$('policy-enforcement-note').textContent='请先将所选版本设为试运行版本，再核对并启用。';return;}
-    if(active?.enabled && active.source_fingerprint===data.selected.fingerprint && active.quota_period_basis==='reservation_start_week'){$('policy-enforcement-note').textContent='所选版本已正式生效。';return;}
+    if(active?.enabled && active.source_fingerprint===data.selected.fingerprint && active.quota_period_basis==='reservation_start_week'){
+      if(currentRequirements){$('policy-enforcement-note').textContent='所选版本已正式生效。';return;}
+      $('policy-enforce').textContent='更新生效配置';
+    }
     $('policy-enforcement-note').textContent='正在核对正式生效条件…';
     try {const prepared=await read('prepare_enforcement',{...base,...sourceQuery(),enabled:true,expected_shadow:data.current.reference,quota_period_basis:'reservation_start_week'});if(!valid(token,epoch))return;data.preparedEnforcement=prepared;$('policy-enforcement-note').textContent='当前审核与运行配置已核对，点击后确认正式生效。';}
     catch(error){if(valid(token,epoch))$('policy-enforcement-note').textContent=errorText(error);}

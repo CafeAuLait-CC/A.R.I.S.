@@ -72,4 +72,14 @@ for (const [monday, midnights, events, expected] of [
   lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'past cell is inactive');
   now=Date.parse(bounds[0]);view.clear();
   lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'discarded week cannot open a stale draft');
+  identity.reservation_booking=null;identity.reservation_booking_unavailable=true;
+  view.configure(identity);$('calendar-node').value='one';await view.load();
+  assert.match($('calendar-status').textContent,/新建预约暂不可用/,'Unavailable policy reads are explained in the calendar');
+  assert($('calendar-create').disabled,'An unavailable policy does not authorize a new booking');
+  assert(!$('calendar-create').hidden,'The unavailable entry remains visible with the calendar explanation');
+  assert($('calendar-create-hint').hidden);
+  identity.reservation_booking_unavailable=false;
+  view.configure(identity);$('calendar-node').value='one';await view.load();
+  assert($('calendar-create').hidden,'A view-only member is not offered a new booking entry');
+  assert(!/新建预约暂不可用/.test($('calendar-status').textContent));
 }

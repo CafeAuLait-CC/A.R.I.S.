@@ -213,7 +213,6 @@
     $('retention-node').replaceChildren(...(session.retention_nodes || []).map(node=>new Option(node,node)));
     $('personal-workspace').hidden=!session.workspace_overview_available;
     calendar?.configure(session);
-    $('calendar-create').hidden=!session.reservation_booking?.create_nodes.length;
     $('calendar-body').hidden=!session.reservation_history_available;
   }
   function expireSession() {

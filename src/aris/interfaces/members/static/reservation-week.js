@@ -15,6 +15,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
   function clear() {
     generation++;
     visibleWeek = null;
+    $('calendar-create').hidden = true;
     $('calendar-create').disabled = true;
     $('calendar-create-hint').hidden = true;
     monday = '';
@@ -35,6 +36,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
   }
   function configure(identity) {
     clear();
+    $('calendar-create').hidden = !identity.reservation_booking?.create_nodes.length && !identity.reservation_booking_unavailable;
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
     $('calendar-node').replaceChildren(...identity.nodes.map(node => new Option(node, node)));
   }
@@ -81,6 +83,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     const text = [week.includes_other_bookings ? '节点预约' : '仅本人预约', zone];
     if (week.truncated) text.push('本周仅展示前 256 条');
     else if (!week.bookings.length) text.push(week.includes_other_bookings ? '本周无预约' : '本周无本人预约');
+    if (session().session?.reservation_booking_unavailable) text.push('新建预约暂不可用：预约规则需要核对，请稍后刷新或联系管理员');
     status.textContent = text.join(' · ');
     if (!tracks.length) return;
     legend.hidden = false;
