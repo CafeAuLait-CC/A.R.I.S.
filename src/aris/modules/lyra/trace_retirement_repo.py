@@ -1,5 +1,7 @@
 """Read original progress separately from unavailable old trace evidence."""
 
+from collections.abc import Iterable
+from typing import cast
 from uuid import UUID
 
 from sqlalchemy import select
@@ -7,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
+from aris.modules.lyra.empty_position_models import EmptyTracePositionWorkRow
 from aris.modules.lyra.models import UsageTraceRecordRow
 from aris.modules.lyra.trace_capsule_schemas import TraceCapsuleHeader
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
@@ -76,25 +79,30 @@ class TraceRetirementRepository:
         # page into one SELECT per row. All original scope checks below remain.
         from aris.modules.lyra.trace_capsule_models import TraceCapsuleWorkRow
 
-        capsule_work_ids = {
-            row[0].work_id
-            for row in rows
-            if row[0].canonical_receipt.startswith(
-                '{"assessment_scope":"retired_trace_capsule_detail"'
-            )
-        }
-        capsule_works = (
-            {
-                work.work_id: work
-                for work in self.db.scalars(
-                    select(TraceCapsuleWorkRow)
-                    .where(TraceCapsuleWorkRow.work_id.in_(tuple(capsule_work_ids)))
-                    .execution_options(populate_existing=True)
-                )
+        capsule_works: dict[tuple[str, str], TraceCapsuleWorkRow | EmptyTracePositionWorkRow] = {}
+        for scope_name, model in (
+            ("retired_trace_capsule_detail", TraceCapsuleWorkRow),
+            ("retired_empty_trace_position", EmptyTracePositionWorkRow),
+        ):
+            work_ids = {
+                row[0].work_id
+                for row in rows
+                if row[0].canonical_receipt.startswith('{"assessment_scope":"' + scope_name + '"')
             }
-            if capsule_work_ids
-            else {}
-        )
+            if work_ids:
+                capsule_works.update(
+                    {
+                        (scope_name, work.work_id): work
+                        for work in cast(
+                            Iterable[TraceCapsuleWorkRow | EmptyTracePositionWorkRow],
+                            self.db.scalars(
+                                select(model)
+                                .where(model.work_id.in_(tuple(work_ids)))
+                                .execution_options(populate_existing=True)
+                            ),
+                        )
+                    }
+                )
         output: dict[UUID, TraceRetirement | TraceCapsuleHeader] = {}
         try:
             for row in rows:
@@ -102,14 +110,17 @@ class TraceRetirementRepository:
                 if len(saved.canonical_receipt.encode()) > 270336:
                     raise ValueError("oversized retained trace progress")
                 if saved.canonical_receipt.startswith(
-                    '{"assessment_scope":"retired_trace_capsule_detail"'
+                    (
+                        '{"assessment_scope":"retired_trace_capsule_detail"',
+                        '{"assessment_scope":"retired_empty_trace_position"',
+                    )
                 ):
                     capsule = TraceCapsuleHeader.model_validate_json(saved.canonical_receipt)
                     ref = capsule.source
                     source = ref.source
                     from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 
-                    work = capsule_works.get(str(ref.work_id))
+                    work = capsule_works.get((capsule.assessment_scope, str(ref.work_id)))
                     if work is None:
                         raise ValueError("Trace capsule retirement authority is missing")
                     scope = TraceRetentionPlan.model_validate_json(work.canonical_scope)

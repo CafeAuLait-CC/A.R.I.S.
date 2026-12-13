@@ -75,6 +75,10 @@ class WeeklyRetentionConfig(AccessContract):
         default=False, strict=True, exclude_if=lambda value: value is False
     )
 
+    empty_trace_positions_enabled: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: value is False
+    )
+
     pipeline_batch_rows_enabled: bool = Field(
         default=False, strict=True, exclude_if=lambda value: value is False
     )
@@ -128,6 +132,7 @@ class WeeklyRetentionConfig(AccessContract):
                 and not (self.ledger_prefix_rows_enabled and self.segment_artifacts_enabled)
             )
             or (self.pipeline_batch_rows_enabled and not self.trace_capsule_details_enabled)
+            or (self.empty_trace_positions_enabled and not self.trace_capsule_details_enabled)
             or (self.prepared_progress_logs_enabled and not self.pipeline_batch_rows_enabled)
             or (
                 self.enqueued_progress_logs_enabled
@@ -462,6 +467,38 @@ class WeeklyRetentionRunner:
         )
         if capsules.resumed_count:
             capsule_stats["resumed_trace_capsule_weeks"] = capsules.resumed_count
+        empty_positions = self.workflow.empty_positions
+        empty_discovered = empty_positions.discover()
+        more |= empty_positions.resume_more
+        empty_retired = empty_removed = 0
+        for _ in range(self.max_steps):
+            if stopping():
+                break
+            current = empty_positions.run_once()
+            if current["state"] in {"idle", "disabled"}:
+                break
+            value = current.get("retired", 0)
+            empty_retired += value if type(value) is int else 0
+            value = current.get("removed_bytes", 0)
+            empty_removed += value if type(value) is int else 0
+            if current["state"] == "waiting" and isinstance(current.get("reason"), str):
+                waiting.add(str(current["reason"]))
+        else:
+            more = True
+        more |= empty_discovered == 8
+        empty_failed = empty_positions.failed_count()
+        empty_stats: dict[str, JsonValue] = (
+            {
+                "discovered_nonresident_position_weeks": empty_discovered,
+                "retired_nonresident_positions": empty_retired,
+                "removed_nonresident_position_bytes": empty_removed,
+                "failed_nonresident_position_weeks": empty_failed,
+            }
+            if empty_positions.enabled
+            else {}
+        )
+        if empty_positions.resumed_count:
+            empty_stats["resumed_nonresident_position_weeks"] = empty_positions.resumed_count
         pipelines = self.workflow.pipeline_batches
         pipeline_discovered = pipelines.discover()
         more |= pipelines.resume_more
@@ -708,6 +745,7 @@ class WeeklyRetentionRunner:
                 traces.next_due_at(),
                 segments.next_due_at(),
                 capsules.next_due_at(),
+                empty_positions.next_due_at(),
                 pipelines.next_due_at(),
                 legacy_windows.next_due_at(),
             )
@@ -729,6 +767,7 @@ class WeeklyRetentionRunner:
             **entry_stats,
             **aggregate_stats,
             **capsule_stats,
+            **empty_stats,
             **pipeline_stats,
             "discovered": discovered,
             "progressed_steps": progressed,
@@ -767,6 +806,7 @@ class WeeklyRetentionRunner:
                 or trace_failed
                 or segment_failed
                 or capsule_failed
+                or empty_failed
                 or pipeline_failed
                 or legacy_window_failed
                 or operation_failed
@@ -862,6 +902,8 @@ class WeeklyRetentionRunner:
                 or result.get("discovered_trace_weeks")
                 or result.get("retired_segment_artifacts")
                 or result.get("retired_named_trace_capsules")
+                or result.get("retired_nonresident_positions")
+                or result.get("discovered_nonresident_position_weeks")
                 or result.get("retired_pipeline_batch_rows")
                 or result.get("discovered_pipeline_batch_weeks")
                 or result.get("retired_derivation_progress_rows")
@@ -915,6 +957,7 @@ def automatic_retention_runner(
         ledger_prefix_rows_enabled=config.ledger_prefix_rows_enabled,
         normal_progress_logs_enabled=config.normal_progress_logs_enabled,
         trace_capsule_details_enabled=config.trace_capsule_details_enabled,
+        empty_trace_positions_enabled=config.empty_trace_positions_enabled,
         pipeline_batch_rows_enabled=config.pipeline_batch_rows_enabled,
         prepared_progress_logs_enabled=config.prepared_progress_logs_enabled,
         coverage_progress_logs_enabled=config.coverage_progress_logs_enabled,
@@ -952,6 +995,7 @@ def main(argv: list[str] | None = None) -> int:
     operation.add_argument("--retry-trace-work", type=UUID)
     operation.add_argument("--retry-segment-work", type=UUID)
     operation.add_argument("--retry-trace-capsule-work", type=UUID)
+    operation.add_argument("--retry-empty-position-work", type=UUID)
     operation.add_argument("--retry-pipeline-batch-work", type=UUID)
     operation.add_argument("--retry-window-detail-work", type=UUID)
     parser.add_argument("--expected-updated-at", type=datetime.fromisoformat)
@@ -966,6 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.retry_trace_work
         or args.retry_segment_work
         or args.retry_trace_capsule_work
+        or args.retry_empty_position_work
         or args.retry_pipeline_batch_work
         or args.retry_window_detail_work
     ) != bool(args.expected_updated_at):
@@ -1053,6 +1098,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(json.dumps({"state": "ready", "work_id": str(args.retry_trace_capsule_work)}))
             return 0
+        if args.retry_empty_position_work:
+            runner.workflow.empty_positions.retry(
+                args.retry_empty_position_work, args.expected_updated_at
+            )
+            print(json.dumps({"state": "ready", "work_id": str(args.retry_empty_position_work)}))
+            return 0
         if args.status:
             operation_status = runner.workflow.ledger_operation_artifacts
             entry_status = runner.workflow.ledger_entry_artifacts
@@ -1077,6 +1128,7 @@ def main(argv: list[str] | None = None) -> int:
                     runner.workflow.trace_artifacts.next_due_at(),
                     runner.workflow.segment_artifacts.next_due_at(),
                     runner.workflow.trace_capsules.next_due_at(),
+                    runner.workflow.empty_positions.next_due_at(),
                     runner.workflow.pipeline_batches.next_due_at(),
                     runner.workflow.legacy_window_details.next_due_at(),
                 )
@@ -1113,6 +1165,11 @@ def main(argv: list[str] | None = None) -> int:
                         "trace_artifacts": runner.workflow.trace_artifacts.recent(),
                         "segment_artifacts": runner.workflow.segment_artifacts.recent(),
                         "trace_capsules": runner.workflow.trace_capsules.recent(),
+                        **(
+                            {"nonresident_positions": runner.workflow.empty_positions.recent()}
+                            if runner.workflow.empty_positions.enabled
+                            else {}
+                        ),
                         **(
                             {"pipeline_batches": runner.workflow.pipeline_batches.recent()}
                             if runner.workflow.pipeline_batches.enabled

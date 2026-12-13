@@ -24,7 +24,7 @@ def schedule_source_recheck(
     db: Session,
     row: FollowupWork,
     *,
-    phase: Literal["trace_capsule", "pipeline_batch"],
+    phase: Literal["trace_capsule", "empty_trace_position", "pipeline_batch"],
     now: datetime,
     source_fingerprint: str,
     source_updated_at: datetime,

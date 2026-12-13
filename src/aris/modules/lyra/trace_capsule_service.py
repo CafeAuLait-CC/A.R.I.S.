@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import datetime, time, timedelta
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -24,20 +24,21 @@ from aris.modules.lyra.followup_wakeup import schedule_source_recheck
 from aris.modules.lyra.followup_wakeup_repo import FollowupWakeupRepository
 from aris.modules.lyra.retention_repo import RecordingRegistrationBusy, RetentionRepository
 from aris.modules.lyra.segment_retirement_models import SegmentSetRetirementWorkRow
-from aris.modules.lyra.trace_capsule_models import TraceCapsuleWorkRow
 from aris.modules.lyra.trace_capsule_pins import retained_derivation_source_pin
 from aris.modules.lyra.trace_capsule_repo import TraceCapsuleRepository
-from aris.modules.lyra.trace_capsule_schemas import retire_trace_capsule
+from aris.modules.lyra.trace_capsule_schemas import TraceCapsuleHeader, retire_trace_capsule
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.trace_recording_pins import recording_needs_retired_trace_in_transaction
 from aris.modules.lyra.trace_retirement_repo import TraceRetirementRepository
-from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
+from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan, TraceRetirement
 from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
 from aris.modules.lyra.trace_retirement_work_repo import TraceRetirementWorkRepository
 
 
 class TraceCapsuleDetailMaintenance:
+    repository = TraceCapsuleRepository
+
     def __init__(
         self,
         sessions: sessionmaker[Session],
@@ -87,7 +88,7 @@ class TraceCapsuleDetailMaintenance:
         count = 0
         with self.sessions() as db:
             self.traces._begin(db)
-            repo = TraceCapsuleRepository(db)
+            repo = self.repository(db)
             for id in repo.discovery_ids(tuple(str(p) for p in self.plans)):
                 plan, proof = self._proof(db, id)
                 if proof is None:
@@ -96,7 +97,7 @@ class TraceCapsuleDetailMaintenance:
                 if now < plan.eligible_at(proof.receipt.week):
                     continue
                 db.add(
-                    TraceCapsuleWorkRow(
+                    self.repository.work_model(
                         work_id=str(id),
                         transient_guard=None,
                         scope_fingerprint=plan.fingerprint,
@@ -123,9 +124,9 @@ class TraceCapsuleDetailMaintenance:
         with self.sessions() as db:
             self.traces._begin(db)
             now = self.traces._now()
-            ids = FollowupWakeupRepository(db).capsules_after_boundary(tuple(self.plans), now)
+            ids = self._wakeup_ids(db, now)
             for id in ids[:2]:
-                row = TraceCapsuleRepository(db).work(id, lock=True)
+                row = self.repository(db).work(id, lock=True)
                 if (
                     row is None
                     or row.state != "waiting"
@@ -151,7 +152,7 @@ class TraceCapsuleDetailMaintenance:
                 schedule_source_recheck(
                     db,
                     row,
-                    phase="trace_capsule",
+                    phase=self._wakeup_phase(),
                     now=now,
                     source_fingerprint=proof.boundary.fingerprint,
                     source_updated_at=proof.boundary.closed_at,
@@ -161,21 +162,39 @@ class TraceCapsuleDetailMaintenance:
             self.resume_more = len(ids) == 3 and resumed > 0
         return resumed
 
+    def _wakeup_ids(self, db: Session, now: datetime) -> tuple[UUID, ...]:
+        return FollowupWakeupRepository(db).capsules_after_boundary(tuple(self.plans), now)
+
+    def _wakeup_phase(self) -> Literal["trace_capsule", "empty_trace_position"]:
+        return "trace_capsule"
+
+    def _selected_detail(self, value: TraceRetirement) -> bool:
+        p = value.provenance
+        return bool(
+            (p.before.residency and p.before.residency.open_runs)
+            or (p.position.residency and p.position.residency.open_runs)
+        )
+
+    def _header(
+        self, value: TraceRetirement, fingerprint: str, now: datetime
+    ) -> TraceCapsuleHeader:
+        return retire_trace_capsule(value, closed_receipt_fingerprint=fingerprint, retired_at=now)
+
     def next_due_at(self) -> datetime | None:
         if not self.enabled:
             return None
         with self.sessions() as db:
-            return TraceCapsuleRepository(db).next_due_at(tuple(str(p) for p in self.plans))
+            return self.repository(db).next_due_at(tuple(str(p) for p in self.plans))
 
     def failed_count(self) -> int:
         if not self.enabled:
             return 0
         with self.sessions() as db:
-            return TraceCapsuleRepository(db).failed_count(tuple(str(p) for p in self.plans))
+            return self.repository(db).failed_count(tuple(str(p) for p in self.plans))
 
     def recent(self) -> tuple[dict[str, Any], ...]:
         with self.sessions() as db:
-            return TraceCapsuleRepository(db).recent(tuple(str(p) for p in self.plans))
+            return self.repository(db).recent(tuple(str(p) for p in self.plans))
 
     def retry(self, id: UUID, expected_updated_at: datetime) -> None:
         if not self.enabled:
@@ -186,7 +205,7 @@ class TraceCapsuleDetailMaintenance:
             raise ValueError("Trace capsule retry requires an aware timestamp")
         with self.sessions() as db:
             self.traces._begin(db)
-            row = TraceCapsuleRepository(db).work(id, lock=True)
+            row = self.repository(db).work(id, lock=True)
             if row is None:
                 raise DomainError("NOT_FOUND", "Trace capsule work was not found", 404)
             plan, proof = self._proof(db, id, row.closed_receipt_fingerprint)
@@ -217,7 +236,7 @@ class TraceCapsuleDetailMaintenance:
         try:
             with self.sessions() as db:
                 self.traces._begin(db)
-                repo = TraceCapsuleRepository(db)
+                repo = self.repository(db)
                 selected = repo.due_id(tuple(str(p) for p in self.plans), self.traces._now())
                 if selected is None:
                     return {"state": "idle", "retired": 0, "removed_bytes": 0}
@@ -291,10 +310,7 @@ class TraceCapsuleDetailMaintenance:
                     if (
                         revision <= head - 2
                         and revision < stream_floor
-                        and (
-                            (p.before.residency and p.before.residency.open_runs)
-                            or (p.position.residency and p.position.residency.open_runs)
-                        )
+                        and self._selected_detail(value)
                     ):
                         named_ids.append(id)
                         named_ranges.append((p.before.after_seq + 1, p.position.after_seq))
@@ -329,10 +345,7 @@ class TraceCapsuleDetailMaintenance:
                     p = value.provenance
                     if p.position.revision != revision:
                         raise DomainError("CONFLICT", "Original source revision differs", 409)
-                    named = bool(
-                        (p.before.residency and p.before.residency.open_runs)
-                        or (p.position.residency and p.position.residency.open_runs)
-                    )
+                    named = self._selected_detail(value)
                     if named and (
                         revision > head - 2
                         or revision >= stream_floor
@@ -366,11 +379,7 @@ class TraceCapsuleDetailMaintenance:
                                 "CONFLICT", "Source falls outside the closed week", 409
                             )
                         old = canonical_trace(value)
-                        header = retire_trace_capsule(
-                            value,
-                            closed_receipt_fingerprint=proof.receipt.fingerprint,
-                            retired_at=now,
-                        )
+                        header = self._header(value, proof.receipt.fingerprint, now)
                         repo.replace(header, expected_original=old)
                         retired += 1
                         removed += len(old.encode()) - len(canonical_trace(header).encode())
@@ -412,7 +421,7 @@ class TraceCapsuleDetailMaintenance:
             )
             with self.sessions() as db:
                 self.traces._begin(db)
-                row = TraceCapsuleRepository(db).work(selected, lock=True)
+                row = self.repository(db).work(selected, lock=True)
                 if row is None or row.state == "completed":
                     return {"state": "lost_work", "retired": 0, "removed_bytes": 0}
                 busy = isinstance(error, RecordingRegistrationBusy)

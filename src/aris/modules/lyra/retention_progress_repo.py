@@ -10,6 +10,7 @@ from aris.modules.lyra.acceptance_retirement_models import AcceptanceRetirementW
 from aris.modules.lyra.closed_ledger_models import ClosedLedgerWorkRow
 from aris.modules.lyra.daily_aggregate_models import DailyAggregateWorkRow
 from aris.modules.lyra.derivation_retirement_models import DerivationRetirementWorkRow
+from aris.modules.lyra.empty_position_models import EmptyTracePositionWorkRow
 from aris.modules.lyra.entry_retirement_models import LedgerEntryRetirementWorkRow
 from aris.modules.lyra.operation_retirement_models import LedgerOperationRetirementWorkRow
 from aris.modules.lyra.pipeline_retirement_models import PipelineRetirementWorkRow
@@ -36,6 +37,7 @@ class RetentionProgressRepository:
             ("sampling_analysis", SegmentSetRetirementWorkRow),
             ("processing_details", TraceCapsuleWorkRow),
             ("processing_details", PipelineRetirementWorkRow),
+            ("processing_details", EmptyTracePositionWorkRow),
         )
         keys = tuple(map(str, ids))
         query = union_all(
@@ -50,4 +52,4 @@ class RetentionProgressRepository:
                 for group, model in groups
             )
         )
-        return tuple(self.db.execute(query.limit(81)).mappings())
+        return tuple(self.db.execute(query.limit(89)).mappings())

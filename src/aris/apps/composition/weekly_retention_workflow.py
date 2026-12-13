@@ -33,6 +33,7 @@ from aris.modules.lyra.day_detail_schemas import DayDetailMaintenanceContext, Da
 from aris.modules.lyra.day_detail_service import DayDetailMaintenance
 from aris.modules.lyra.derivation_retirement_schemas import DerivationRetentionPlan
 from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMaintenance
+from aris.modules.lyra.empty_position_service import EmptyTracePositionMaintenance
 from aris.modules.lyra.entry_retirement_service import LedgerEntryArtifactMaintenance
 from aris.modules.lyra.handoff_proof_maintenance import HandoffProofMaintenance
 from aris.modules.lyra.operation_retirement_service import LedgerOperationArtifactMaintenance
@@ -82,6 +83,7 @@ class WeeklyRetentionWorkflow:
         ledger_prefix_rows_enabled: bool = False,
         normal_progress_logs_enabled: bool = False,
         trace_capsule_details_enabled: bool = False,
+        empty_trace_positions_enabled: bool = False,
         pipeline_batch_rows_enabled: bool = False,
         prepared_progress_logs_enabled: bool = False,
         coverage_progress_logs_enabled: bool = False,
@@ -235,6 +237,14 @@ class WeeklyRetentionWorkflow:
             work.sessions,
             self.trace_artifacts,
             enabled=trace_capsule_details_enabled,
+            closed_deadline=self.closed_ledger.next_due_at,
+        )
+        if empty_trace_positions_enabled and not trace_capsule_details_enabled:
+            raise ValueError("Nonresident position exit requires the original named source phase")
+        self.empty_positions = EmptyTracePositionMaintenance(
+            work.sessions,
+            self.trace_artifacts,
+            enabled=empty_trace_positions_enabled,
             closed_deadline=self.closed_ledger.next_due_at,
         )
         self.coverage_logs = CoverageLogRetention(

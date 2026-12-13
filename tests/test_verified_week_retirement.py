@@ -235,7 +235,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
                     id=uuid4(),
                     expected_configuration_fingerprint=records.configuration.fingerprint,
                     previous=progress.latest,
-                    limit=1 if interleaved else 8,
+                    limit=1 if interleaved else options.get("source_prefix_limit", 8),
                 ),
             )
     maintenance = CompletedBuildMaintenance(schedules.sessions, clock=schedules.clock)

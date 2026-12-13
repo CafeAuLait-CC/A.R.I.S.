@@ -65,14 +65,14 @@ __all__ = [
 ]
 
 
-def closed_capsules(state, monkeypatch, original_recording):
+def closed_capsules(state, monkeypatch, original_recording, *, protected_batches=1):
     # Keep two genuinely newer protected checkpoints. This lets the real source
     # owner retire old positions while retaining its normal head/predecessor.
-    for _ in range(1):
+    for _ in range(protected_batches):
         append_future_sampling(state[0], state[1], state[5], state[4], state[6], monkeypatch)
     records = original_recording[0].evidence.records
     monkeypatch.setattr(records, "clock", lambda: state[5]["now"])
-    for _ in range(1):
+    for _ in range(protected_batches):
         records.consume(
             UsageTraceConsumeContext(request_id="protected-original-consumer"),
             UsageTraceConsumeRequest(

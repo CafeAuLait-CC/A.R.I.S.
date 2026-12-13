@@ -1,16 +1,19 @@
 """Bounded cursor, original capsule reads and guarded in-place technical successors."""
 
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Any
+from typing import Any, ClassVar
+from typing import cast as typed_cast
 from uuid import UUID
 
-from sqlalchemy import LargeBinary, cast, func, literal_column, select, update
+from sqlalchemy import LargeBinary, case, cast, func, literal_column, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.modules.lyra.closed_ledger_models import ClosedLedgerWorkRow
+from aris.modules.lyra.empty_position_models import EmptyTracePositionWorkRow
 from aris.modules.lyra.models import UsageTraceCursorRow, UsageTraceRecordRow
 from aris.modules.lyra.segment_retirement_models import SegmentSetRetirementWorkRow
 from aris.modules.lyra.trace_capsule_models import TraceCapsuleWorkRow
@@ -19,13 +22,18 @@ from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.lyra.trace_retirement_models import TraceRetirementRow, TraceRetirementWorkRow
 from aris.modules.lyra.week_retention_work_models import WeekRetentionWorkRow
 
+CapsuleWork = TraceCapsuleWorkRow | EmptyTracePositionWorkRow
+
 
 class TraceCapsuleRepository:
+    work_model: ClassVar[type[CapsuleWork]] = TraceCapsuleWorkRow
+
     def __init__(self, db: Session) -> None:
         self.db = db
 
     def discovery_ids(self, plans: tuple[str, ...]) -> tuple[UUID, ...]:
         w, t = WeekRetentionWorkRow, TraceRetirementWorkRow
+        work = self.work_model
         return tuple(
             UUID(id)
             for id in self.db.scalars(
@@ -40,23 +48,23 @@ class TraceCapsuleRepository:
                     t.state == "completed",
                     SegmentSetRetirementWorkRow.state == "completed",
                     ClosedLedgerWorkRow.state == "completed",
-                    ~select(TraceCapsuleWorkRow.work_id)
-                    .where(TraceCapsuleWorkRow.work_id == w.id)
-                    .exists(),
+                    ~select(work.work_id).where(work.work_id == w.id).exists(),
                 )
                 .order_by(w.week, w.id)
                 .limit(8)
             )
         )
 
-    def work(self, id: UUID, *, lock: bool = False) -> TraceCapsuleWorkRow | None:
-        q = select(TraceCapsuleWorkRow).where(TraceCapsuleWorkRow.work_id == str(id))
+    def work(self, id: UUID, *, lock: bool = False) -> CapsuleWork | None:
+        q = select(self.work_model).where(self.work_model.work_id == str(id))
         if lock:
             q = q.with_for_update()
-        return self.db.scalar(q.execution_options(populate_existing=True))
+        return typed_cast(
+            CapsuleWork | None, self.db.scalar(q.execution_options(populate_existing=True))
+        )
 
     def due_id(self, plans: tuple[str, ...], now: datetime) -> UUID | None:
-        w, p = TraceCapsuleWorkRow, WeekRetentionWorkRow
+        w, p = self.work_model, WeekRetentionWorkRow
         id = self.db.scalar(
             select(w.work_id)
             .join(p, p.id == w.work_id)
@@ -71,7 +79,7 @@ class TraceCapsuleRepository:
         return UUID(id) if id else None
 
     def next_due_at(self, plans: tuple[str, ...]) -> datetime | None:
-        w, p = TraceCapsuleWorkRow, WeekRetentionWorkRow
+        w, p = self.work_model, WeekRetentionWorkRow
         value = self.db.scalar(
             select(func.min(w.available_at))
             .join(p, p.id == w.work_id)
@@ -80,7 +88,7 @@ class TraceCapsuleRepository:
         return utc(value) if value is not None else None
 
     def failed_count(self, plans: tuple[str, ...]) -> int:
-        w, p = TraceCapsuleWorkRow, WeekRetentionWorkRow
+        w, p = self.work_model, WeekRetentionWorkRow
         return int(
             self.db.scalar(
                 select(func.count())
@@ -92,13 +100,16 @@ class TraceCapsuleRepository:
         )
 
     def recent(self, plans: tuple[str, ...]) -> tuple[dict[str, Any], ...]:
-        w, p = TraceCapsuleWorkRow, WeekRetentionWorkRow
-        rows = self.db.scalars(
-            select(w)
-            .join(p, p.id == w.work_id)
-            .where(p.plan_id.in_(plans))
-            .order_by(w.updated_at.desc(), w.work_id)
-            .limit(8)
+        w, p = self.work_model, WeekRetentionWorkRow
+        rows = typed_cast(
+            Iterable[CapsuleWork],
+            self.db.scalars(
+                select(w)
+                .join(p, p.id == w.work_id)
+                .where(p.plan_id.in_(plans))
+                .order_by(w.updated_at.desc(), w.work_id)
+                .limit(8)
+            ),
         )
         return tuple(
             {
@@ -144,6 +155,15 @@ class TraceCapsuleRepository:
 
     def first_remaining_named_revision(self, id: UUID) -> int | None:
         c, r = TraceRetirementRow, UsageTraceRecordRow
+        named = self.remaining_predicate()
+        return self.db.scalar(
+            select(func.min(r.revision))
+            .join(c, c.record_id == r.id)
+            .where(c.work_id == str(id), named)
+        )
+
+    def remaining_predicate(self) -> Any:
+        c = TraceRetirementRow
         if self.db.get_bind().dialect.name == "postgresql":
             before = cast(c.canonical_receipt, JSONB).op("#>")(
                 literal_column("'{provenance,before,residency,open_runs}'")
@@ -170,11 +190,7 @@ class TraceCapsuleRepository:
                     0,
                 )
             ) > 0
-        return self.db.scalar(
-            select(func.min(r.revision))
-            .join(c, c.record_id == r.id)
-            .where(c.work_id == str(id), named)
-        )
+        return named
 
     def replace(self, header: TraceCapsuleHeader, *, expected_original: str) -> None:
         id = header.source.source.record_id
@@ -190,3 +206,38 @@ class TraceCapsuleRepository:
         ).scalar_one_or_none()
         if changed != str(id):
             raise DomainError("CONFLICT", "Original trace capsule changed", 409)
+
+
+class EmptyTracePositionRepository(TraceCapsuleRepository):
+    work_model = EmptyTracePositionWorkRow
+
+    def remaining_predicate(self) -> Any:
+        # Typed body reads still validate every candidate. The inventory query
+        # positively distinguishes absent fields from explicit null/empty ones.
+        from sqlalchemy import and_, literal_column, or_
+        from sqlalchemy.dialects.postgresql import JSONB
+
+        c = TraceRetirementRow
+        checks = []
+        for path in (
+            ("provenance", "before", "residency"),
+            ("provenance", "receipt", "position", "residency"),
+        ):
+            if self.db.get_bind().dialect.name == "postgresql":
+                value = cast(c.canonical_receipt, JSONB).op("#>")(
+                    literal_column("'{" + ",".join(path) + "}'")
+                )
+                runs = value.op("->")(literal_column("'open_runs'"))
+                kind, run_kind = func.jsonb_typeof(value), func.jsonb_typeof(runs)
+                length = func.jsonb_array_length(
+                    case((run_kind == "array", runs), else_=literal_column("'[]'::jsonb"))
+                )
+            else:
+                prefix = "$." + ".".join(path)
+                kind = func.json_type(c.canonical_receipt, prefix)
+                run_kind = func.json_type(c.canonical_receipt, prefix + ".open_runs")
+                length = func.json_array_length(c.canonical_receipt, prefix + ".open_runs")
+            checks.append(
+                or_(kind == "null", and_(kind == "object", run_kind == "array", length == 0))
+            )
+        return and_(*checks)

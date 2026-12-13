@@ -14,6 +14,7 @@ from aris.core.db import commit_owned_transaction
 from aris.core.time import utc
 from aris.modules.lyra.closed_ledger_reader import ClosedLedgerPrefixProof
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
+from aris.modules.lyra.empty_position_models import EmptyTracePositionWorkRow
 from aris.modules.lyra.followup_wakeup import schedule_source_recheck
 from aris.modules.lyra.followup_wakeup_repo import FollowupWakeupRepository
 from aris.modules.lyra.pipeline_retirement_models import PipelineRetirementWorkRow
@@ -120,6 +121,13 @@ class PipelineBatchRowMaintenance:
             for id in ids[:2]:
                 row = PipelineRetirementRepository(db).work(id, lock=True)
                 cap = TraceCapsuleRepository(db).work(id)
+                empty = db.get(EmptyTracePositionWorkRow, str(id))
+                total = (cap.retired_count if cap else 0) + (empty.retired_count if empty else 0)
+                source_updated = (
+                    max(utc(x.updated_at) for x in (cap, empty) if x is not None)
+                    if cap is not None
+                    else now
+                )
                 if (
                     row is None
                     or cap is None
@@ -129,13 +137,20 @@ class PipelineBatchRowMaintenance:
                     or row.available_at is None
                     or utc(row.available_at) <= now
                     or cap.state not in {"ready", "waiting", "completed"}
-                    or cap.retired_count <= row.retired_count
-                    or not utc(row.updated_at) < utc(cap.updated_at) <= now
+                    or total <= row.retired_count
+                    or not utc(row.updated_at) < source_updated <= now
                 ):
                     continue
                 plan, proof = self._proof(db, id, row.closed_receipt_fingerprint)
                 if proof is None:
                     continue
+                if empty is not None and (
+                    empty.state not in {"ready", "waiting", "completed", "failed"}
+                    or empty.scope_fingerprint != plan.fingerprint
+                    or empty.canonical_scope != canonical_trace(plan)
+                    or empty.closed_receipt_fingerprint != proof.receipt.fingerprint
+                ):
+                    raise DomainError("CONFLICT", "Nonresident source owner differs", 409)
                 if (
                     TraceRetentionPlan.model_validate_json(row.canonical_scope) != plan
                     or row.scope_fingerprint != plan.fingerprint
@@ -150,8 +165,8 @@ class PipelineBatchRowMaintenance:
                     phase="pipeline_batch",
                     now=now,
                     source_fingerprint=proof.receipt.fingerprint,
-                    source_updated_at=cap.updated_at,
-                    source_retired_count=cap.retired_count,
+                    source_updated_at=source_updated,
+                    source_retired_count=total,
                 )
                 resumed += 1
             commit_owned_transaction(db)

@@ -26,6 +26,14 @@ BATCH_TEXT_FIELDS = (
 )
 
 
+def expired_position_header() -> Any:
+    r = TraceRetirementRow
+    return or_(
+        r.canonical_receipt.like('{"assessment_scope":"retired_trace_capsule_detail"%'),
+        r.canonical_receipt.like('{"assessment_scope":"retired_empty_trace_position"%'),
+    )
+
+
 class PipelineRetirementRepository:
     def __init__(self, db: Session) -> None:
         self.db = db
@@ -72,9 +80,7 @@ class PipelineRetirementRepository:
                     .join(b, b.id == r.record_id)
                     .where(
                         r.work_id == c.work_id,
-                        r.canonical_receipt.like(
-                            '{"assessment_scope":"retired_trace_capsule_detail"%'
-                        ),
+                        expired_position_header(),
                     )
                     .exists(),
                     ~select(w.work_id).where(w.work_id == c.work_id).exists(),
@@ -112,7 +118,7 @@ class PipelineRetirementRepository:
             .where(
                 r.work_id == str(work_id),
                 s.revision > after,
-                r.canonical_receipt.like('{"assessment_scope":"retired_trace_capsule_detail"%'),
+                expired_position_header(),
             )
             .order_by(s.revision)
             .limit(16)
@@ -251,7 +257,7 @@ class PipelineRetirementRepository:
                 .join(s, s.id == r.record_id)
                 .where(
                     r.work_id == str(work_id),
-                    r.canonical_receipt.like('{"assessment_scope":"retired_trace_capsule_detail"%'),
+                    expired_position_header(),
                 )
                 .order_by(s.revision)
                 .limit(65537)
