@@ -324,7 +324,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
             const cost=!started?'—':String(totals.known_cost_usd || '0')+' USD'+(totals.missing_cost_reports?' · 总费用未知':'');
             for(const text of [roleLabels[value.role] || value.role,String(totals.attempts || 0),status,started?tokens(totals.known_input_tokens,totals.missing_input_reports):'—',started?tokens(totals.known_output_tokens,totals.missing_output_reports):'—',cost])row.append(element('td',text));table.append(row);
           }
-          wrap.append(table);details.append(wrap,element('p','两个角色共享本次说明的原预算；缺报和未定价部分保持未知。','muted small'));node.append(details);
+          wrap.append(table);details.append(wrap,element('p','各角色共享本次说明的原预算；缺报和未定价部分保持未知。','muted small'));node.append(details);
         }
       }
       appendSources(node, item);

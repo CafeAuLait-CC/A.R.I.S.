@@ -177,7 +177,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   explanationResult.role_usage=[{role:'vega',in_progress:0,totals:{attempts:2,completed:2,known_input_tokens:110,known_output_tokens:23,known_cost_usd:'0.000450000',missing_cost_reports:0}},{role:'nova',in_progress:0,totals:{attempts:0,completed:0,known_input_tokens:0,known_output_tokens:0,known_cost_usd:'0',missing_cost_reports:0}}];
   await $('models-question-form').listeners.submit({preventDefault(){}});assert.equal(calls.findLast(call=>call.action==='ask').request.client_request_id,uncertainExplanation.client_request_id,'unknown role requests preserve their original identity');
   assert($('models-explanation').checked);assert($('models-explanation').disabled);assert(walk($('models-messages')).some(node=>node.innerHTML==='<p>First step retained</p>'));assert(walk($('models-messages')).some(node=>node.textContent.includes('已完成 1 / 2')));
-  const roleTexts=walk($('models-messages')).map(node=>node.textContent);assert(roleTexts.includes('角色调用用量'));assert(roleTexts.includes('0.000450000 USD'));assert(roleTexts.includes('未调用'));assert(roleTexts.includes('—'));assert(roleTexts.includes('两个角色共享本次说明的原预算；缺报和未定价部分保持未知。'));
+  const roleTexts=walk($('models-messages')).map(node=>node.textContent);assert(roleTexts.includes('角色调用用量'));assert(roleTexts.includes('0.000450000 USD'));assert(roleTexts.includes('未调用'));assert(roleTexts.includes('—'));assert(roleTexts.includes('各角色共享本次说明的原预算；缺报和未定价部分保持未知。'));
   assert(!walk($('models-messages')).some(node=>['从这里新建对话','换模型继续','换模型重新提问'].includes(node.textContent)),'finite explanations cannot silently become recurring or cross-role branches');
   $('models-new-chat').listeners.click();assert(!$('models-explanation').checked);assert.equal($('models-max-turns').value,'');
   $('models-explanation').checked=true;$('models-explanation').listeners.change();const pairReads=calls.length;
@@ -213,6 +213,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(trioNodes.some(node=>node.textContent.includes('已完成 2 / 3 个角色')));
   assert(trioNodes.some(node=>node.innerHTML==='<p>Personal use retained</p>'));
   assert(trioNodes.some(node=>node.tagName==='td' && node.textContent==='Nova'),'all three role usage rows must remain visible');
+  assert(trioNodes.some(node=>node.textContent==='各角色共享本次说明的原预算；缺报和未定价部分保持未知。'));
   $('models-new-chat').listeners.click();assert.equal($('models-explanation-pair').value,'vega,nova');
   explanationResult=null;Object.assign(run,retainedRun);delete run.role_dialogue;delete run.role_explanations;delete run.role_usage;summary=retainedSummary;
   restricted=true;canContinue=false;Object.assign(run,{state:'completed',purpose:'lyra',source_access:'restricted',answer:'Private statistics must not render',answer_html:'<p>Private statistics must not render</p>',evidence:[{tool:'lyra.reports.weekly.node',facts:{private:'Hidden source'}},{tool:'lyra.reports.daily.node',facts:{private:'Hidden daily source'}},{tool:'lyra.reports.weekly.combined.node',facts:{private:'Hidden combined source'}}]});
