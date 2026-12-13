@@ -107,7 +107,11 @@ def test_pending_day_has_zero_cold_build_or_raw_reads_then_saves_from_its_real_s
         )
     finally:
         event.remove(engine, "before_cursor_execute", no_replay)
-    assert pending == {"state": "waiting_source", "build": {"basis": "closed_incremental_coverage"}}
+    assert pending == {
+        "state": "waiting_source",
+        "retry_at": (target.scheduled_for + timedelta(milliseconds=30000)).isoformat(),
+        "build": {"basis": "closed_incremental_coverage"},
+    }
     assert not writes
     with service.sessions() as db:
         assert db.scalar(select(func.count()).select_from(CoverageBuildPlanRow)) == 0

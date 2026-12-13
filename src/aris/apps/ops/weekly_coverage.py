@@ -280,11 +280,14 @@ def _periodic_wait_seconds(
             due_at = plan.get("due_at")
         case "caught_up":
             due_at = plan.get("next_due_at")
+        case "waiting_source":
+            due_at = plan.get("retry_at")
         case _:
             return retry_seconds
     if not isinstance(due_at, str):
         return retry_seconds
-    return max(0.0, (datetime.fromisoformat(due_at) - clock()).total_seconds())
+    remaining = max(0.0, (datetime.fromisoformat(due_at) - clock()).total_seconds())
+    return min(retry_seconds, remaining) if plan.get("state") == "waiting_source" else remaining
 
 
 def run_periodic(

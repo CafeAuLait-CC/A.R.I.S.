@@ -349,14 +349,17 @@ def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
     due = datetime(2026, 11, 23, 0, 5, tzinfo=UTC)
     initial = due - timedelta(hours=6)
     tomorrow = due + timedelta(days=1)
-    restarted = due + timedelta(minutes=2)
+    grace_remaining = 37 if producer == "matching" else 0
+    retry_start = due + timedelta(seconds=grace_remaining)
+    restarted = retry_start + timedelta(minutes=2)
     clock["now"] = initial
     external_stop = Event()
     expected_ticks = iter(
         (
             (initial, "future_day", due),
-            (due, "waiting", None),
-            (due + timedelta(minutes=1), "failed", None),
+            *(((due, "waiting_source", retry_start),) if grace_remaining else ()),
+            (retry_start, "waiting", None),
+            (retry_start + timedelta(minutes=1), "failed", None),
             (restarted, "day_saved", None),
             (restarted, "daily_report_saved", None),
             (restarted, "future_day", tomorrow),
@@ -380,7 +383,7 @@ def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
         assert service.clock() == now
         plan = {"state": state}
         if due_at:
-            plan["due_at"] = due_at.isoformat()
+            plan["retry_at" if state == "waiting_source" else "due_at"] = due_at.isoformat()
         return {
             "plans": [plan],
             "needs_attention": state == "failed",
@@ -422,7 +425,11 @@ def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
         == 0
     )
     assert digests.notifications == 2  # One committed week and one normal shutdown wake.
-    assert delays == [21600, 60, 60, 86280]
+    assert delays == (
+        [21600, grace_remaining, 60, 60, 86280 - grace_remaining]
+        if grace_remaining
+        else [21600, 60, 60, 86280]
+    )
     assert next(expected_ticks, None) is None
 
 

@@ -165,6 +165,11 @@ def _build_day(
     reused = None
     if reuse_stream and not status_only:
         assert graph.service is not None
+        stream_wait_until = (
+            current.scheduled_for + timedelta(milliseconds=transaction_timeout_ms)
+            if wait_for_stream
+            else None
+        )
         attempt = ConsolidatedDayService(graph.service.windows).capture(
             UsageTraceConsumeContext(request_id="daily-consolidated-capture"),
             AdmitCoverageWindow(
@@ -173,13 +178,15 @@ def _build_day(
                 expected_configuration_fingerprint=definition.configuration.fingerprint,
             ),
             revision_of=revision_of,
-            wait_for_stream_until=current.scheduled_for
-            + timedelta(milliseconds=transaction_timeout_ms)
-            if wait_for_stream
-            else None,
+            wait_for_stream_until=stream_wait_until,
         )
         if attempt.state == "waiting_source":
-            return {"state": "waiting_source", "build": {"basis": "closed_incremental_coverage"}}
+            assert stream_wait_until is not None
+            return {
+                "state": "waiting_source",
+                "retry_at": stream_wait_until.isoformat(),
+                "build": {"basis": "closed_incremental_coverage"},
+            }
         if attempt.state == "refreshing":
             return {
                 "state": "source_built",
