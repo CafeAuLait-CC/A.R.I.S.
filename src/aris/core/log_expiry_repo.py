@@ -110,17 +110,34 @@ class LogExpiryRepository:
             )
         )
 
-    def delete(self, ids: tuple[str, ...], audit_ids: tuple[str, ...]) -> None:
+    def delete(
+        self,
+        ids: tuple[str, ...],
+        audit_ids: tuple[str, ...],
+        *,
+        event_batch_size: int | None = None,
+    ) -> None:
+        if event_batch_size is not None and not 1 <= event_batch_size <= 4096:
+            raise ValueError("Event deletion statement size must be between one and4096")
         for model, column, expected in (
             (OutboxEntry, "event_id", ids),
             (DomainEvent, "event_id", ids),
             (AuditEntry, "id", audit_ids),
         ):
             table = type_cast(Table, model.__table__)
-            returned = self.session.scalars(
-                delete(table).where(table.c[column].in_(expected)).returning(table.c[column])
-            ).all()
-            if set(returned) != set(expected):
-                raise DomainError(
-                    "RETRYABLE_DATABASE_ERROR", "Log expiry records changed during removal", 503
-                )
+            size = (
+                event_batch_size
+                if model is DomainEvent and event_batch_size is not None
+                else max(1, len(expected))
+            )
+            for start in range(0, len(expected), size):
+                chunk = expected[start : start + size]
+                returned = self.session.scalars(
+                    delete(table).where(table.c[column].in_(chunk)).returning(table.c[column])
+                ).all()
+                if set(returned) != set(chunk):
+                    raise DomainError(
+                        "RETRYABLE_DATABASE_ERROR",
+                        "Log expiry records changed during removal",
+                        503,
+                    )

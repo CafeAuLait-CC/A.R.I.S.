@@ -92,7 +92,8 @@ class ClosedLogMaintenance:
             for s in self.subscribers()
         ):
             raise DomainError("CONFLICT", "Closed group has an active subscriber", 409)
-        operation = uuid5(scope.id, group.fingerprint)
+        group_fingerprint = group.fingerprint
+        operation = uuid5(scope.id, group_fingerprint)
         ids = tuple(str(f.event.event_id) for f in group.facts)
         audit_ids = tuple(str(f.audit.id) for f in group.facts)
         repo = LogExpiryRepository(db)
@@ -106,14 +107,12 @@ class ClosedLogMaintenance:
                 or previous.changes.get("scope_fingerprint") != scope.fingerprint
                 or previous.changes.get("source_evidence_fingerprint")
                 != scope.source_evidence_fingerprint
-                or previous.changes.get("target_fingerprint") != group.fingerprint
+                or previous.changes.get("target_fingerprint") != group_fingerprint
                 or repo.remaining(ids, audit_ids)
             ):
                 raise DomainError("CONFLICT", "Closed group receipt differs", 409)
             return 0
         guard = ClosedLogRepository(db)
-        if not self.removable(db, group):
-            raise DomainError("CONFLICT", "Closed group remains published or referenced", 409)
         outbox, events, audits = repo.locked(ids, audit_ids)
         # Another caller may have finished while we waited for the Outbox lock.
         previous = db.get(AuditEntry, str(operation), populate_existing=True)
@@ -145,7 +144,7 @@ class ClosedLogMaintenance:
             or not self.removable(db, group)
         ):
             raise DomainError("CONFLICT", "Original closed group or references changed", 409)
-        repo.delete(ids, audit_ids)
+        repo.delete(ids, audit_ids, event_batch_size=512)
         db.add(
             AuditEntry(
                 id=str(operation),
@@ -157,7 +156,7 @@ class ClosedLogMaintenance:
                 changes={
                     "scope_fingerprint": scope.fingerprint,
                     "source_evidence_fingerprint": scope.source_evidence_fingerprint,
-                    "target_fingerprint": group.fingerprint,
+                    "target_fingerprint": group_fingerprint,
                     "events": len(ids),
                     "audits": len(ids),
                     "outboxes": len(ids),
