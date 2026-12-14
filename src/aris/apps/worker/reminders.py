@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from pydantic import JsonValue
 
+from aris.apps.worker.read_subscriptions import ReadSubscriptionRuntime
 from aris.core.contracts import DomainError
 from aris.core.db_wakeup import DatabaseWorkListener
 from aris.core.notifications.dispatch import NotificationDispatcher
@@ -20,11 +21,17 @@ LOG = logging.getLogger(__name__)
 
 class ReminderRuntime:
     def __init__(
-        self, service: ReminderService, dispatcher: NotificationDispatcher, database_url: str
+        self,
+        service: ReminderService,
+        dispatcher: NotificationDispatcher,
+        database_url: str,
+        *,
+        queries: ReadSubscriptionRuntime | None = None,
     ) -> None:
         if service.scheduler is None or dispatcher.service is not service.notifications:
             raise ValueError("Reminder runtime requires its own scheduler and dispatcher")
         self.service, self.scheduler, self.dispatcher = service, service.scheduler, dispatcher
+        self.queries = queries
         self.stopping = Event()
         self.wakeup = asyncio.Event()
         self.listener = DatabaseWorkListener(
@@ -38,6 +45,8 @@ class ReminderRuntime:
     def notify(self) -> None:
         if self._loop is not None:
             self._loop.call_soon_threadsafe(self.wakeup.set)
+        if self.queries is not None:
+            self.queries.notify()
 
     def _emit(self, value: dict[str, JsonValue]) -> None:
         if value.get("state") in {
@@ -54,6 +63,8 @@ class ReminderRuntime:
             raise RuntimeError("Reminder runtime already started")
         self._loop = asyncio.get_running_loop()
         self.state = "starting"
+        if self.queries is not None:
+            await self.queries.start()
         self._listener = asyncio.create_task(
             asyncio.to_thread(self.listener.run, self.stopping.is_set, self._emit)
         )
@@ -71,6 +82,8 @@ class ReminderRuntime:
                 tick = await asyncio.to_thread(
                     self.scheduler.run_once, SchedulerContext(request_id="reminder-" + uuid4().hex)
                 )
+                if tick.state != "idle" and self.queries is not None:
+                    self.queries.notify()
                 notice = await asyncio.to_thread(self.dispatcher.run_once)
                 deadlines = await asyncio.to_thread(
                     lambda: (self.scheduler.next_due_at(), self.dispatcher.next_due_at())
@@ -99,6 +112,8 @@ class ReminderRuntime:
     async def close(self) -> None:
         self.stopping.set()
         self.wakeup.set()
+        if self.queries is not None:
+            await self.queries.close()
         for task in (self._task, self._listener):
             if task is not None:
                 try:

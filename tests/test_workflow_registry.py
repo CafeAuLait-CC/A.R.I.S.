@@ -103,6 +103,8 @@ def test_launcher_validation_lists_optional_workflow_commands_without_database(m
                             "plugin.create_reminders",
                             "plugin.cancel_reminder",
                             "plugin.replace_reminder",
+                            "plugin.create_read_subscription",
+                            "plugin.stop_read_subscription",
                         ]
                         if enabled
                         else []

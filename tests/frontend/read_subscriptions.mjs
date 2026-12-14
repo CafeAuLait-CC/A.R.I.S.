@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
+class Element {
+  constructor(tag='div'){this.tagName=tag;this.children=[];this.listeners={};this.hidden=false;this.disabled=false;this.value='';this.classList={toggle(){}};}
+  append(...values){this.children.push(...values);}
+  replaceChildren(...values){this.children=values;}
+  setAttribute(){}
+  addEventListener(name,callback){this.listeners[name]=callback;}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.listeners.close?.();}
+  reset(){}
+}
+const settle=async()=>{for(let i=0;i<6;i++)await new Promise(setImmediate);};
+const localDateInput=value=>{const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);};
+const walk=item=>item.children.flatMap(child=>child instanceof Element?[child,...walk(child)]:[]);
+for(const layout of layouts){
+  const elements=new Map([...layout.html.matchAll(/\bid="([^"]+)"/g)].map(v=>[v[1],new Element()]));
+  const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null,querySelectorAll:()=>[]};
+  vm.runInNewContext(layout.workbench,{window,document,Date,Intl,structuredClone,crypto:{randomUUID:()=> '00000000-0000-4000-8000-000000000002'}});
+  $('scheduled-query-form').reset=()=>{for(const id of ['scheduled-query-first','scheduled-query-until'])$(id).value='';$('scheduled-query-repeat').value='daily';};
+  const manifest=layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.node_status');
+  const original={manifest,fingerprint:'a'.repeat(64),parameters:{node_id:'node-a'},labels:['节点：node-a']};
+  let selected=structuredClone(original),held=false,delayed=null,corrupt=false;
+  const state={epoch:1,session:{scheduled_queries_available:true}},calls=[],intents=[];
+  const row={id:'00000000-0000-4000-8000-000000000001',source:{},name:'GPU 状态',parameters:{node_id:'node-a'},repeat:{frequency:'daily',timezone:'UTC',until:null},first_at:new Date().toISOString(),state:'active',version:7,next_due_at:new Date(Date.now()+600000).toISOString(),skipped:0,reason:null,last_result:{state:'ready',scheduled_for:new Date().toISOString(),delivery_state:'delivered',content:{summary:'node-a：未知',context:['查询于今天']}}};
+  const page=()=>({subscriptions:[structuredClone(row)],next_before:null});
+  const surface=window.ARISReadSubscriptions({$,request:async(path,payload)=>{
+    calls.push(payload);if(delayed)return new Promise(resolve=>{delayed=resolve;});
+    if(payload.intent==='read_workflow_subscriptions')return page();
+    const input=payload.request;return {command:'plugin.create_read_subscription',name:'GPU 状态',request:{id:input.id,source:{plugin_id:input.workflow.plugin_id,version:input.workflow.version,fingerprint:input.workflow.fingerprint,revision:0},parameters:corrupt?{node_id:'node-b'}:input.workflow.parameters,first_at:input.first_at,repeat:input.repeat}};
+  },begin:(...args)=>intents.push(args),session:()=>state,held:()=>held,localDateInput,selection:()=>selected});
+  surface.configure(true);assert.equal(calls.length,0,'Opening the page does not query schedules or run workflows');
+  assert(!$('workspace-schedule').hidden);
+  $('workspace-schedule').listeners.click();assert($('scheduled-query-dialog').open);
+  assert($('scheduled-query-timezone').textContent.includes(Intl.DateTimeFormat().resolvedOptions().timeZone));
+  $('scheduled-query-close').listeners.click();assert.equal(calls.length,0);assert.equal(intents.length,0);
+  $('workspace-schedule').listeners.click();$('scheduled-query-form').listeners.submit({preventDefault(){}});await settle();
+  assert.equal(calls.length,1);assert.equal(calls[0].intent,'preview_read_subscription');
+  assert.equal(intents.length,1);const [command,parameters,,,review]=intents[0];
+  assert.equal(command,'plugin.create_read_subscription');assert.equal(parameters.source.fingerprint,original.fingerprint);
+  assert.equal(parameters.parameters.node_id,'node-a');assert(review.lines.some(line=>line.includes('私信本人')));
+  assert(!$('scheduled-query-dialog').open);assert.equal(calls.length,1,'Local review does not save a command');
+  held=true;await review.onSaved();assert.equal(calls.length,2);held=false;surface.controls();
+  const summary=walk($('scheduled-query-list')).find(e=>e.textContent==='node-a：未知');assert(summary,'Stored unknown remains readable plain text');
+  walk($('scheduled-query-list')).find(e=>e.tagName==='button' && e.textContent==='停止').listeners.click();
+  assert.equal(intents.at(-1)[0],'plugin.stop_read_subscription');assert.equal(intents.at(-1)[1].expected_version,7);assert.equal(calls.length,2,'Stopping first opens local review');
+  corrupt=true;$('workspace-schedule').listeners.click();$('scheduled-query-form').listeners.submit({preventDefault(){}});await settle();
+  assert.equal(intents.length,2,'A changed parameter from the preview cannot be confirmed with the original label');
+  assert($('scheduled-query-editor-status').textContent.includes('无法核对'));$('scheduled-query-close').listeners.click();
+  selected={...original,manifest:{...manifest,permissions:['nova.reminders.create_preview']}};surface.controls();assert($('workspace-schedule').hidden);
+  selected=original;surface.controls();delayed=true;$('scheduled-query-refresh').listeners.click();await settle();
+  surface.clear();state.epoch++;delayed(page());await settle();assert($('scheduled-query-section').hidden);assert.equal($('scheduled-query-list').children.length,0);
+}
+console.log('Scheduled queries: lazy own reads, explicit confirmation, exact source/parameter/calendar preview, stop versions, plain unknowns, unsupported actions and cleared-session replies passed');

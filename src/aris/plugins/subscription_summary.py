@@ -1,0 +1,128 @@
+"""Small deterministic presentation of approved read results, with original unknowns."""
+
+from datetime import datetime
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from pydantic import ValidationError
+
+from aris.core.contracts import DomainError
+from aris.core.notifications.schemas import NoticeContent
+from aris.intelligence.read_plan import ReadTaskResult
+from aris.interfaces.members.general_hardware import GeneralNode
+from aris.interfaces.reservations.schemas import LabeledMinePage
+from aris.interfaces.usage.personal import PersonalUsageSummary
+from aris.modules.nova.own_policy_usage import OwnPolicyUsage
+from aris.modules.nova.schemas import BLOCKING_STATUSES
+from aris.plugins.host import ReadWorkflowResult
+
+LABELS = {
+    "vega.hardware.general": "GPU 状态",
+    "lyra.usage.mine": "本人用量",
+    "nova.reservations.mine": "本人预约",
+    "nova.quota.mine": "本人额度",
+}
+
+
+def _hours(microseconds: int) -> str:
+    return f"{Decimal(microseconds) / Decimal(3_600_000_000):,.3f} GPU 小时"
+
+
+def _line(task: ReadTaskResult, read_at: datetime, timezone: str) -> str:
+    label = LABELS.get(task.tool, "快捷查询")
+    if task.state != "available" or task.fact is None:
+        return label + "：暂时无法读取"
+    facts = task.fact.facts
+    try:
+        match task.tool:
+            case "vega.hardware.general":
+                node = GeneralNode.model_validate(facts)
+                status = (
+                    "在线"
+                    if node.status == "ONLINE"
+                    else "离线"
+                    if node.status == "OFFLINE"
+                    else "未知"
+                )
+                labels = {"idle": "空闲", "busy": "使用中", "unknown": "未知"}
+                fresh = node.status == "ONLINE" and node.telemetry_status == "CURRENT"
+                gpus = (
+                    "、".join(
+                        f"GPU {gpu.index} {labels[gpu.state] if fresh else '未知'}"
+                        for gpu in node.gpus[:8]
+                    )
+                    or "GPU 状态未知"
+                )
+                suffix = f"；另有 {len(node.gpus) - 8} 张 GPU" if len(node.gpus) > 8 else ""
+                return f"{node.node_id}：{status}；{gpus}{suffix}"
+            case "lyra.usage.mine":
+                usage = PersonalUsageSummary.model_validate(facts)
+                period = "今天" if usage.period == "today" else "本周"
+                return (
+                    f"{usage.node_id}：{period}已记录 {_hours(usage.recorded_microseconds)}"
+                    f" · {usage.timezone}"
+                )
+            case "nova.reservations.mine":
+                page = LabeledMinePage.model_validate(facts)
+                upcoming = sorted(
+                    (
+                        row
+                        for row in page.page.reservations
+                        if row.status in BLOCKING_STATUSES and row.end_at > read_at
+                    ),
+                    key=lambda row: (row.start_at, str(row.id)),
+                )
+                if not upcoming:
+                    return (
+                        f"本人预约：本页暂无未结束预约（共返回 {len(page.page.reservations)} 笔）"
+                    )
+                reservation_labels = {row.gpu_uuid: row for row in page.labels}
+                items = []
+                for row in upcoming[:2]:
+                    gpu = reservation_labels.get(row.gpu_uuid)
+                    resource = f"{gpu.node_id} GPU {gpu.index}" if gpu else "设备名称暂不可用"
+                    start = row.start_at.astimezone(ZoneInfo(timezone)).strftime("%m/%d %H:%M")
+                    end = row.end_at.astimezone(ZoneInfo(timezone)).strftime("%m/%d %H:%M")
+                    items.append(f"{resource} {start}–{end}")
+                return f"本人预约：本页未结束 {len(upcoming)} 笔；" + "；".join(items)
+            case "nova.quota.mine":
+                quota = OwnPolicyUsage.model_validate(facts)
+                weighted = quota.recorded_weighted_gpu_seconds
+                used = "暂不可用"
+                if weighted is not None:
+                    hours = Decimal(weighted.numerator) / Decimal(weighted.denominator * 3600)
+                    used = f"{hours:,.3f} GPU 小时"
+                limit = (
+                    "尚未配置"
+                    if quota.limit is None
+                    else "不限额"
+                    if quota.limit.kind == "unlimited"
+                    else f"{Decimal(quota.limit.gpu_seconds) / Decimal(3600):,.3f} GPU 小时"
+                )
+                return f"{quota.node_id}：当前额度 {limit}；已记录用量 {used}；完整剩余额度尚未评估"
+    except ValidationError:
+        raise DomainError(
+            "TOOL_OUTPUT_INVALID", "Scheduled query output is unavailable", 503
+        ) from None
+    raise DomainError("TOOL_NOT_ALLOWED", "This query cannot be sent on a schedule", 403)
+
+
+def subscription_summary(
+    name: str, result: ReadWorkflowResult, read_at: datetime, timezone: str
+) -> NoticeContent:
+    lines = tuple(
+        line if len(line) <= 220 else line[:219] + "…"
+        for task in result.tasks
+        for line in (_line(task, read_at, timezone),)
+    )
+    context = [
+        "查询于 "
+        + read_at.astimezone(ZoneInfo(timezone)).strftime("%Y/%m/%d %H:%M")
+        + " · "
+        + timezone
+    ]
+    if result.state != "completed":
+        context.append("部分内容暂时无法读取。")
+    if any(task.tool in {"lyra.usage.mine", "nova.quota.mine"} for task in result.tasks):
+        context.append("已记录用量为已知部分，不能据此推断完整用量或可预约结论。")
+    return NoticeContent(title=name, summary="\n".join(lines), context=tuple(context))

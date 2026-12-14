@@ -222,10 +222,21 @@
             <label for="workspace-workflow">查询内容<select id="workspace-workflow"></select></label>
             <div id="workspace-parameters" class="workflow-parameters"></div>
             <button id="workspace-refresh" type="submit" class="secondary">查询</button>
+            <button id="workspace-schedule" type="button" class="quiet" hidden>定时查询</button>
           </form>
           <p id="workspace-description" class="muted small"></p>
           <p id="workspace-status" class="muted small" role="status" aria-live="polite"></p>
           <div id="workspace-facts" class="workspace-facts" aria-busy="false"></div>
+        </div>
+      </section>
+      <section id="scheduled-query-section" class="scheduled-queries" hidden aria-labelledby="scheduled-query-title">
+        <div class="scheduled-query-heading"><h2 id="scheduled-query-title">定时查询</h2><button id="scheduled-query-open" type="button" class="quiet">查看我的计划</button></div>
+        <p class="muted small">在查询模板中选择“定时查询”，按你的安排读取并私信本人。</p>
+        <div id="scheduled-query-browser" hidden>
+          <div class="dialog-actions"><label for="scheduled-query-filter">计划<select id="scheduled-query-filter"><option value="current">当前计划</option><option value="history">已停止与已结束</option></select></label><button id="scheduled-query-refresh" type="button" class="quiet">刷新</button></div>
+          <p id="scheduled-query-status" class="muted small" role="status" aria-live="polite"></p>
+          <div id="scheduled-query-list" aria-busy="false"></div>
+          <div class="dialog-actions"><button id="scheduled-query-previous" type="button" class="quiet">上一页</button><button id="scheduled-query-next" type="button" class="quiet">下一页</button></div>
         </div>
       </section>
     </section>
@@ -423,6 +434,17 @@
   <p id="gpu-watch-status" class="muted small" role="status" aria-live="polite"></p>
   <div id="gpu-watch-list" aria-busy="false"></div>
   <div class="dialog-actions"><button id="previous-gpu-watches" type="button" class="quiet">上一页</button><button id="next-gpu-watches" type="button" class="quiet">下一页</button></div>
+</dialog>
+<dialog id="scheduled-query-dialog" aria-labelledby="scheduled-query-editor-title">
+  <div class="dialog-header"><h2 id="scheduled-query-editor-title">安排定时查询</h2><button id="scheduled-query-close" type="button" class="quiet">关闭</button></div>
+  <p id="scheduled-query-name"></p>
+  <form id="scheduled-query-form">
+    <label for="scheduled-query-first">首次查询时间<input id="scheduled-query-first" type="datetime-local" step="1" required></label>
+    <div class="profile-fields"><label for="scheduled-query-repeat">重复<select id="scheduled-query-repeat"><option value="daily">每天</option><option value="weekdays">每周一至周五</option><option value="weekly">每周</option></select></label><label for="scheduled-query-until">结束日期（可选）<input id="scheduled-query-until" type="date"></label></div>
+    <p id="scheduled-query-timezone" class="muted small"></p>
+    <p id="scheduled-query-editor-status" class="muted small" role="status" aria-live="polite"></p>
+    <button id="scheduled-query-save" type="submit">核对并保存</button>
+  </form>
 </dialog>
 </body>
 </html>

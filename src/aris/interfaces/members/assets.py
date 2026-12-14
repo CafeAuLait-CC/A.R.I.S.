@@ -22,6 +22,7 @@ def script_dependencies() -> str:
     models = (Path(__file__).with_name("static") / "models.js").read_text()
     reminders = (Path(__file__).with_name("static") / "reminders.js").read_text()
     gpu_watches = (Path(__file__).with_name("static") / "gpu-watches.js").read_text()
+    subscriptions = (Path(__file__).with_name("static") / "read-subscriptions.js").read_text()
     extensions = (Path(__file__).with_name("static") / "workflow-registry.js").read_text()
     return (
         own
@@ -59,4 +60,6 @@ def script_dependencies() -> str:
         + gpu_watches
         + "\n"
         + extensions
+        + "\n"
+        + subscriptions
     )

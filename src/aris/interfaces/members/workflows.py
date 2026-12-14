@@ -16,6 +16,13 @@ from aris.plugins.registry_schemas import (
 )
 from aris.plugins.registry_service import ReadWorkflowRegistry
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
+from aris.plugins.subscription_schemas import (
+    SubscriptionDraft,
+    SubscriptionPage,
+    SubscriptionPreview,
+    SubscriptionQuery,
+)
+from aris.plugins.subscription_service import ReadSubscriptionService
 from aris.plugins.trial import TrialReadWorkflow, WorkflowTrialResult
 from aris.plugins.validation import CheckReadWorkflow, WorkflowCheckResult
 
@@ -48,6 +55,16 @@ class TrialRegistryDeclaration(AccessContract):
     request: TrialReadWorkflow
 
 
+class ReadSubscriptions(AccessContract):
+    intent: Literal["read_workflow_subscriptions"]
+    request: SubscriptionQuery = Field(default_factory=SubscriptionQuery)
+
+
+class PreviewSubscription(AccessContract):
+    intent: Literal["preview_read_subscription"]
+    request: SubscriptionDraft
+
+
 _INPUT: TypeAdapter[
     Annotated[
         ReadWorkflowCatalog
@@ -55,7 +72,9 @@ _INPUT: TypeAdapter[
         | ReadRegistry
         | ReadRegistryHistory
         | CheckRegistryDeclaration
-        | TrialRegistryDeclaration,
+        | TrialRegistryDeclaration
+        | ReadSubscriptions
+        | PreviewSubscription,
         Field(discriminator="intent"),
     ]
 ] = TypeAdapter(
@@ -65,7 +84,9 @@ _INPUT: TypeAdapter[
         | ReadRegistry
         | ReadRegistryHistory
         | CheckRegistryDeclaration
-        | TrialRegistryDeclaration,
+        | TrialRegistryDeclaration
+        | ReadSubscriptions
+        | PreviewSubscription,
         Field(discriminator="intent"),
     ]
 )
@@ -79,6 +100,7 @@ def workflow_read(
     registry: ReadWorkflowRegistry | None = None,
     handoffs: WorkflowReminderHandoffs | None = None,
     booking_handoffs: WorkflowBookingHandoffs | None = None,
+    subscriptions: ReadSubscriptionService | None = None,
 ) -> (
     WorkflowCatalog
     | ReadWorkflowResult
@@ -86,6 +108,8 @@ def workflow_read(
     | ReadWorkflowHistory
     | WorkflowCheckResult
     | WorkflowTrialResult
+    | SubscriptionPage
+    | SubscriptionPreview
 ):
     try:
         query = _INPUT.validate_python(payload)
@@ -93,6 +117,14 @@ def workflow_read(
         raise DomainError(
             "PLUGIN_INPUT_INVALID", "Check the selected workflow and parameters", 422
         ) from None
+    if isinstance(query, ReadSubscriptions | PreviewSubscription):
+        if subscriptions is None:
+            raise DomainError("SUBSCRIPTION_UNAVAILABLE", "Scheduled queries are unavailable", 503)
+        return (
+            subscriptions.read(actor, query.request)
+            if isinstance(query, ReadSubscriptions)
+            else subscriptions.preview(actor, query.request)
+        )
     if isinstance(
         query,
         ReadRegistry | ReadRegistryHistory | CheckRegistryDeclaration | TrialRegistryDeclaration,

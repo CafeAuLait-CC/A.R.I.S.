@@ -45,6 +45,7 @@ from aris.modules.vega.service import VegaService
 from aris.modules.vega.target_service import VegaTargetService
 from aris.plugins.booking_handoffs import WorkflowBookingHandoffs
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
+from aris.plugins.subscription_service import ReadSubscriptionService
 
 
 class MemberDirectory(AccessContract):
@@ -106,6 +107,7 @@ class MemberPortalSurface:
         maintenance: MaintenanceCalendarPortal | None = None,
         reservation_administration: AdministrativeReservationPortal | None = None,
         reminders: ReminderPortal | None = None,
+        subscriptions: ReadSubscriptionService | None = None,
         gpu_watches: GpuWatchPortal | None = None,
         workflow_handoffs: WorkflowReminderHandoffs | None = None,
         workflow_booking_handoffs: WorkflowBookingHandoffs | None = None,
@@ -140,6 +142,7 @@ class MemberPortalSurface:
         if reminders is not None and reminders.login is not self.login:
             raise ValueError("Reminder login differs from the portal")
         self.reminders = reminders
+        self.subscriptions = subscriptions
         self.workflow_handoffs = workflow_handoffs
         self.workflow_booking_handoffs = workflow_booking_handoffs
 

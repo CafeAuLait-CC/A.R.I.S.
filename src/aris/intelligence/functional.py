@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
@@ -98,6 +98,7 @@ class ReadToolFact(AccessContract):
 class ReadTool:
     definition: ReadToolDefinition
     read: Callable[[ExternalCommandActor, dict[str, JsonValue]], dict[str, JsonValue]]
+    validate_input: Callable[[dict[str, JsonValue]], None] | None = None
 
 
 def bind_read_tool[Input: BaseModel, Output: BaseModel](
@@ -106,13 +107,19 @@ def bind_read_tool[Input: BaseModel, Output: BaseModel](
     output_model: type[Output],
     read: Callable[[ExternalCommandActor, Input], Output],
 ) -> ReadTool:
+    def parse(arguments: dict[str, JsonValue]) -> Input:
+        try:
+            return input_model.model_validate(arguments)
+        except ValidationError:
+            raise DomainError("TOOL_INPUT_INVALID", "Tool arguments are invalid", 422) from None
+
+    def validate(arguments: dict[str, JsonValue]) -> None:
+        parse(arguments)
+
     def invoke(
         actor: ExternalCommandActor, arguments: dict[str, JsonValue]
     ) -> dict[str, JsonValue]:
-        try:
-            parsed = input_model.model_validate(arguments)
-        except ValidationError:
-            raise DomainError("TOOL_INPUT_INVALID", "Tool arguments are invalid", 422) from None
+        parsed = parse(arguments)
         result = read(actor, parsed)
         try:
             return output_model.model_validate(result.model_dump(mode="json")).model_dump(
@@ -128,6 +135,7 @@ def bind_read_tool[Input: BaseModel, Output: BaseModel](
             output_schema=output_model.model_json_schema(),
         ),
         invoke,
+        validate,
     )
 
 
@@ -136,6 +144,25 @@ class FunctionalReadRuntime:
         self._tools = {tool.definition.name: tool for tool in tools}
         if len(self._tools) != len(tools):
             raise ValueError("Read tools must have unique names")
+
+    def validate_call(self, role_id: RoleId, call: ReadToolCall) -> None:
+        """Check the original bound input model, without resolving an actor or reading facts."""
+        call = ReadToolCall.model_validate(call.model_dump(mode="json"))
+        tool = self._tools.get(cast(ToolName, call.name))
+        if (
+            tool is None
+            or TOOL_ROLES.get(cast(ToolName, call.name)) != role_id
+            or tool.validate_input is None
+        ):
+            raise DomainError("TOOL_NOT_ALLOWED", "This query cannot be prepared", 403)
+        if call.schema_version != tool.definition.schema_version:
+            raise DomainError("TOOL_SCHEMA_UNSUPPORTED", "Tool schema version is unsupported", 422)
+        if (
+            len(json.dumps(call.arguments, allow_nan=False, ensure_ascii=False).encode())
+            > MAX_ARGUMENT_BYTES
+        ):
+            raise DomainError("TOOL_INPUT_TOO_LARGE", "Tool arguments exceed the byte budget", 422)
+        tool.validate_input(call.arguments)
 
     def manifest(self, role_id: RoleId) -> RoleManifest:
         return RoleManifest(

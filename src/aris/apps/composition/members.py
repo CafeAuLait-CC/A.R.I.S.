@@ -36,6 +36,8 @@ from aris.core.commands.queue_schemas import CommandWorkerLimits, IntakeLimits
 from aris.core.commands.service import CommandService
 from aris.core.commands.worker import CommandWorker
 from aris.core.config import Settings
+from aris.core.scheduler.schemas import SchedulerLimits
+from aris.core.scheduler.service import SchedulerService, TaskDefinition
 from aris.intelligence.functional import FunctionalReadRuntime
 from aris.interfaces.commands.auth import BoundSubjectTokens, UserTokenBinding
 from aris.interfaces.commands.service import UserCommandSurface
@@ -144,6 +146,9 @@ from aris.plugins.registry_commands import (
 from aris.plugins.registry_service import ReadWorkflowRegistry
 from aris.plugins.reminder_change_commands import ChangeWorkflowReminderCommand
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
+from aris.plugins.subscription_commands import ReadSubscriptionCommand
+from aris.plugins.subscription_service import ReadSubscriptionService
+from aris.plugins.subscription_sources import SubscriptionSources
 
 PORTAL_ROLES = (
     DefineRole(
@@ -415,6 +420,7 @@ class MemberComponents:
     functional_reads: FunctionalReadRuntime | None = None
     policy_workspace: PortalPolicySurface | None = None
     own_quota: OwnQuotaSurface | None = None
+    subscriptions: ReadSubscriptionService | None = None
 
 
 def build_member_components(
@@ -645,25 +651,6 @@ def build_member_components(
             )
         )
         correction_portal = ReportCorrectionPortal(login, correction_publication)
-    commands = CommandService(
-        sessions,
-        definitions,
-        confirmation_key=config.confirmation_key,
-        confirmation_ttl_seconds=config.confirmation_ttl_seconds,
-        clock=clock,
-    )
-    intake = CommandIntakeService(
-        commands,
-        config.namespace,
-        config.intake_limits,
-        confirmation_key_id=config.confirmation_key_id,
-    )
-    surface = UserCommandSurface(
-        UserCommandGateway(
-            intake, tuple(command.definition.name for command in definitions), config.gateway_limits
-        ),
-        authentication,
-    )
     ceiling = GuardedAccessService(sessions, {"usage.read_all": "identity.manage"})
     history = IndexedUsageHistoryService(sessions, clock=clock)
     history.access = ceiling
@@ -698,6 +685,106 @@ def build_member_components(
         reader.access = ceiling
         activity = ActivityPreviewAccess(reader, config.activity_preview)
     hardware = VegaService(sessions, settings)
+    functional_reads = None
+    if config.workspace_overview:
+        functional_reads = build_functional_reads(
+            personal_combined_weekly_reports=PersonalCombinedWeeklyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None
+            and config.combined_weekly_reports
+            and config.personal_node_snapshots
+            else None,
+            combined_weekly_reports=CombinedWeeklyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None and config.combined_weekly_reports
+            else None,
+            node_daily_reports=NodeDailyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None
+            else None,
+            daily_reports=PersonalDailyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None and config.personal_node_snapshots
+            else None,
+            node_weekly_reports=NodeWeeklyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None
+            else None,
+            weekly_reports=PersonalWeeklyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None and config.personal_node_snapshots
+            else None,
+            quota=policy.own_quota.service if policy and policy.own_quota else None,
+            reminders=reminders,
+            reservation_changes=config.own_reservation_changes,
+            booking=config.booking is not None,
+            hardware=GeneralHardwareQueries(hardware, config.namespace, config.node_ids),
+            usage=PersonalUsageQueries(sessions, config.namespace, config.node_ids, clock=clock),
+            reservations=PersonalReservationQueries(
+                sessions,
+                reservations,
+                config.namespace,
+                ReservationQueryLimits(),
+                labels=targets,
+            ),
+        )
+    subscriptions = None
+    if workflows is not None and reminders is not None and functional_reads is not None:
+        subscriptions = ReadSubscriptionService(
+            SubscriptionSources(workflows, functional_reads, config.node_ids),
+            config.reminder_user_ids,
+        )
+        scheduler = SchedulerService(
+            sessions,
+            (
+                (
+                    TaskDefinition(
+                        kind=reminders.kind, permission=REMINDER_PERMISSION, scope_type="global"
+                    ),
+                    reminders,
+                ),
+                (
+                    TaskDefinition(
+                        kind=subscriptions.kind, permission=REMINDER_PERMISSION, scope_type="global"
+                    ),
+                    subscriptions,
+                ),
+            ),
+            limits=SchedulerLimits(transaction_timeout_ms=5000, lease_seconds=15),
+            clock=clock,
+        )
+        reminders.scheduler = subscriptions.scheduler = scheduler
+        definitions.extend(
+            (
+                ReadSubscriptionCommand(subscriptions, "create"),
+                ReadSubscriptionCommand(subscriptions, "stop"),
+            )
+        )
+    commands = CommandService(
+        sessions,
+        definitions,
+        confirmation_key=config.confirmation_key,
+        confirmation_ttl_seconds=config.confirmation_ttl_seconds,
+        clock=clock,
+    )
+    intake = CommandIntakeService(
+        commands,
+        config.namespace,
+        config.intake_limits,
+        confirmation_key_id=config.confirmation_key_id,
+    )
+    surface = UserCommandSurface(
+        UserCommandGateway(
+            intake, tuple(command.definition.name for command in definitions), config.gateway_limits
+        ),
+        authentication,
+    )
     usage = UsageHistorySurface(
         history,
         authentication,
@@ -751,6 +838,7 @@ def build_member_components(
         reminders=ReminderPortal(login, reminders) if reminders is not None else None,
         gpu_watches=GpuWatchPortal(login, gpu_watches) if gpu_watches is not None else None,
         workflow_handoffs=workflow_handoffs,
+        subscriptions=subscriptions,
         workflow_booking_handoffs=workflow_booking_handoffs,
         accounts=PasswordAccountService(
             sessions,
@@ -765,59 +853,11 @@ def build_member_components(
             clock=clock,
         ),
     )
-    functional_reads = None
-    if config.workspace_overview:
-        functional_reads = build_functional_reads(
-            personal_combined_weekly_reports=PersonalCombinedWeeklyQueries(
-                sessions, config.namespace, config.node_ids, coverage_plans
-            )
-            if coverage_plans is not None
-            and config.combined_weekly_reports
-            and config.personal_node_snapshots
-            else None,
-            combined_weekly_reports=CombinedWeeklyQueries(
-                sessions, config.namespace, config.node_ids, coverage_plans
-            )
-            if coverage_plans is not None and config.combined_weekly_reports
-            else None,
-            node_daily_reports=NodeDailyQueries(
-                sessions, config.namespace, config.node_ids, coverage_plans
-            )
-            if coverage_plans is not None
-            else None,
-            daily_reports=PersonalDailyQueries(
-                sessions, config.namespace, config.node_ids, coverage_plans
-            )
-            if coverage_plans is not None and config.personal_node_snapshots
-            else None,
-            node_weekly_reports=NodeWeeklyQueries(
-                sessions, config.namespace, config.node_ids, coverage_plans
-            )
-            if coverage_plans is not None
-            else None,
-            weekly_reports=PersonalWeeklyQueries(
-                sessions, config.namespace, config.node_ids, coverage_plans
-            )
-            if coverage_plans is not None and config.personal_node_snapshots
-            else None,
-            quota=policy.own_quota.service if policy and policy.own_quota else None,
-            reminders=reminders,
-            reservation_changes=config.own_reservation_changes,
-            booking=config.booking is not None,
-            hardware=GeneralHardwareQueries(hardware, config.namespace, config.node_ids),
-            usage=PersonalUsageQueries(sessions, config.namespace, config.node_ids, clock=clock),
-            reservations=PersonalReservationQueries(
-                sessions,
-                reservations,
-                config.namespace,
-                ReservationQueryLimits(),
-                labels=targets,
-            ),
-        )
     return MemberComponents(
         portal=portal,
         worker=CommandWorker(intake, config.worker_limits),
         functional_reads=functional_reads,
+        subscriptions=subscriptions,
         policy_workspace=policy.surface if policy is not None else None,
         own_quota=policy.own_quota if policy is not None else None,
     )

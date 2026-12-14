@@ -552,3 +552,13 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .quota-policy-reservation .quota-policy-inputs {margin-top:.8rem;}
 .quota-policy-history {margin:1rem 0;}
 @media(max-width:600px){.quota-policy-inputs{grid-template-columns:1fr;}.quota-policy-heading{display:block;}}
+
+.scheduled-queries { margin-top:24px; padding-top:18px; border-top:1px solid var(--aris-border); }
+.scheduled-query-heading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
+.scheduled-query-record { display:grid; gap:7px; padding:16px 0; border-top:1px solid var(--aris-border); }
+.scheduled-query-record button { justify-self:start; }
+.scheduled-query-summary { white-space:pre-wrap; overflow-wrap:anywhere; }
+#scheduled-query-browser { margin-top:14px; }
+#scheduled-query-dialog { width:min(580px,calc(100vw - 32px)); }
+#scheduled-query-form { display:grid; gap:16px; margin-top:16px; }
+#scheduled-query-save { justify-self:start; }

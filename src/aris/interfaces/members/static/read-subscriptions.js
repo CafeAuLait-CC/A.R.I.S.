@@ -1,0 +1,95 @@
+"use strict";
+window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selection})=>{
+  const dialog=$('scheduled-query-dialog'),allowed=new Set(['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.quota.mine']);
+  let version=0,busy=false,draft=null,cursor=null,next=null,back=[],buttons=[],available=false;
+  const node=(tag,value,css)=>{const e=document.createElement(tag);if(value!==undefined)e.textContent=value;if(css)e.className=css;return e;};
+  const zone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const stamp=(value,tz)=>new Date(value).toLocaleString('zh-CN',{timeZone:tz});
+  const message=(text,error=false)=>{$('scheduled-query-status').textContent=text;$('scheduled-query-status').classList.toggle('error',error);};
+  const supported=manifest=>Boolean(manifest?.permissions?.length && manifest.permissions.every(cap=>allowed.has(cap)) && manifest.steps?.every(step=>(!step.run_when || step.run_when==='all_available') && Object.values(step.arguments || {}).every(arg=>arg.source!=='task_result')));
+  const call=payload=>request('/internal/members/general',payload,'POST',null,'application/vnd.aris.workspace+json');
+  const stable=value=>JSON.stringify(value,(_,item)=>item && typeof item==='object' && !Array.isArray(item)?Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b))):item);
+  function controls(){
+    $('workspace-schedule').hidden=!available || !supported(selection()?.manifest);
+    for(const id of ['workspace-schedule','scheduled-query-open','scheduled-query-filter','scheduled-query-refresh','scheduled-query-first','scheduled-query-repeat','scheduled-query-until','scheduled-query-save'])$(id).disabled=busy || held();
+    $('scheduled-query-previous').disabled=busy || held() || !back.length;
+    $('scheduled-query-next').disabled=busy || held() || !next;
+    for(const button of buttons)button.disabled=busy || held();
+  }
+  function clear(){
+    version++;busy=false;draft=null;available=false;cursor=next=null;back=[];buttons=[];
+    dialog.close();$('scheduled-query-section').hidden=true;$('scheduled-query-browser').hidden=true;
+    $('scheduled-query-list').replaceChildren();$('scheduled-query-list').setAttribute('aria-busy','false');
+    $('scheduled-query-form').reset();$('scheduled-query-editor-status').textContent='';message('');controls();
+  }
+  function configure(value){clear();available=Boolean(value);$('scheduled-query-section').hidden=!available;controls();}
+  const state=row=>({active:'已安排',paused:'已暂停',stopped:'已停止',completed:'已结束'}[row.state] || '状态暂不可用');
+  const reason=code=>({PLUGIN_CHANGED:'查询定义已变化，请重新安排。',PERMISSION_DENIED:'读取权限已变化，请重新安排。',READ_ACCESS_CHANGED:'读取权限或查询定义已变化。',SUBSCRIPTION_NOT_SUPPORTED:'此查询暂不支持定时执行。',READ_DEPENDENCY_UNAVAILABLE:'暂时无法读取，已记录失败。',READ_INTERRUPTED:'执行中断，将有限重试。',OCCURRENCE_EXPIRED:'错过的执行已跳过。'}[code] || '本次查询暂不可用，请稍后查看。');
+  const outcome=row=>({pending:'等待读取',running:'正在读取',retry:'读取失败，等待重试',unavailable:'读取未完成',cancelled:'已取消本次读取',skipped:'已跳过'}[row.state] || ({queued:'等待发送',running:'正在发送',delivered:'已发送',failed:'发送失败',uncertain:'发送结果待确认，不会自动重发'}[row.delivery_state] || '结果已保存'));
+  async function load(force=false){
+    if(!available || $('scheduled-query-browser').hidden || (held() && !force))return;
+    const token=++version,epoch=session().epoch,current=()=>token===version && epoch===session().epoch && available && !$('scheduled-query-browser').hidden;
+    busy=true;controls();message('正在读取计划…');$('scheduled-query-list').setAttribute('aria-busy','true');
+    try{
+      const data=await call({intent:'read_workflow_subscriptions',request:{state:$('scheduled-query-filter').value,limit:20,...(cursor?{before:cursor}:{})}});
+      if(!current())return;
+      if(!Array.isArray(data.subscriptions) || data.subscriptions.length>20)throw Error('Invalid page');
+      next=data.next_before;buttons=[];
+      const rows=data.subscriptions.map(row=>{
+        const card=node('article',undefined,'scheduled-query-record'),heading=node('div',undefined,'scheduled-query-heading');
+        heading.append(node('h3',row.name),node('span',state(row),'muted small'));card.append(heading);
+        const parameters=Object.entries(row.parameters || {}).filter(([name])=>name==='node_id' || name==='period').map(([name,value])=>name==='period'?({today:'今天',week:'本周'}[value] || value):value);
+        card.append(node('p',[...parameters,window.ARISReminderRuleText(row.repeat)].join(' · '),'muted small'));
+        if(row.next_due_at)card.append(node('p','下次 '+stamp(row.next_due_at,row.repeat.timezone),'small'));
+        if(row.reason)card.append(node('p',reason(row.reason),'muted small'));
+        const result=row.last_result;
+        if(result){
+          card.append(node('p',stamp(result.scheduled_for,row.repeat.timezone)+' · '+outcome(result),'muted small'));
+          if(result.content){card.append(node('p',result.content.summary,'scheduled-query-summary small'));for(const text of result.content.context || [])card.append(node('p',text,'muted small'));}
+          else if(result.reason)card.append(node('p',reason(result.reason),'muted small'));
+        }
+        if(row.skipped)card.append(node('p','错过的 '+row.skipped+' 次执行已跳过，不会补发积压消息。','muted small'));
+        if(['active','paused'].includes(row.state) || (row.state==='completed' && result && (['pending','running','retry'].includes(result.state) || ['queued','running'].includes(result.delivery_state)))){
+          const button=node('button','停止','quiet');button.type='button';buttons.push(button);card.append(button);
+          button.addEventListener('click',()=>{if(held() || busy)return;begin('plugin.stop_read_subscription',{id:row.id,expected_version:row.version},[],null,{title:'停止定时查询',scope:{type:'global',id:'*'},lines:[row.name,'停止此计划后续的读取和待发摘要。已保存结果保留；已经开始发送的消息可能仍会送达。'],onSaved:()=>load(true)});});
+        }
+        return card;
+      });
+      $('scheduled-query-list').replaceChildren(...rows);message(rows.length?'':'这里还没有定时查询。');
+    }catch(error){if(current())message(error.status===401?'登录已过期，请重新登录。':'暂时无法读取计划，请重试。',true);}
+    finally{if(current()){busy=false;$('scheduled-query-list').setAttribute('aria-busy','false');controls();}}
+  }
+  function open(){
+    if(held() || busy || !available)return;
+    const selected=selection();if(!supported(selected?.manifest))return;
+    if(selected.error){message(selected.error,true);$('scheduled-query-browser').hidden=false;return;}
+    draft=structuredClone(selected);$('scheduled-query-form').reset();$('scheduled-query-name').textContent=draft.manifest.name;
+    $('scheduled-query-first').value=localDateInput(new Date(Date.now()+5*60000));$('scheduled-query-timezone').textContent='时间采用浏览器时区 '+zone()+'。到期读取后由 Slack bot 私信本人，不调用模型。';
+    $('scheduled-query-editor-status').textContent='';dialog.showModal();controls();
+  }
+  async function save(event){
+    event.preventDefault();if(held() || busy || !draft || !dialog.open)return;
+    const first=new Date($('scheduled-query-first').value),frequency=$('scheduled-query-repeat').value,until=$('scheduled-query-until').value;
+    if(!Number.isFinite(first.getTime()) || first.getTime()<Date.now()+60000){$('scheduled-query-editor-status').textContent='请选择至少一分钟后的时间。';return;}
+    const captured=structuredClone(draft),epoch=session().epoch,token=++version,current=()=>epoch===session().epoch && token===version && dialog.open && available;
+    busy=true;controls();$('scheduled-query-editor-status').textContent='正在核对安排…';
+    try{
+      const input={id:crypto.randomUUID(),workflow:{plugin_id:captured.manifest.plugin_id,version:captured.manifest.version,fingerprint:captured.fingerprint,parameters:captured.parameters},first_at:first.toISOString(),repeat:{frequency,timezone:zone(),until:until || null}};
+      const data=await call({intent:'preview_read_subscription',request:input});
+      if(!current())return;
+      const plan=data.request;if(data.command!=='plugin.create_read_subscription' || !plan || plan.id!==input.id || plan.source?.fingerprint!==captured.fingerprint || plan.source?.plugin_id!==captured.manifest.plugin_id || plan.source?.version!==captured.manifest.version || !Number.isSafeInteger(plan.source?.revision) || plan.source.revision<0 || Date.parse(plan.first_at)!==first.getTime() || stable(plan.parameters)!==stable(captured.parameters) || stable(plan.repeat)!==stable(input.repeat))throw Error('Preview differs');
+      dialog.close();begin(data.command,plan,[],null,{title:'创建定时查询',scope:{type:'global',id:'*'},lines:[data.name,'首次 '+stamp(plan.first_at,plan.repeat.timezone),window.ARISReminderRuleText(plan.repeat),...captured.labels,'每次仅按你当时的权限查询，并私信本人；不会创建或修改预约。'],onSaved:async()=>{$('scheduled-query-browser').hidden=false;cursor=next=null;back=[];await load(true);}});
+    }catch(error){if(current())$('scheduled-query-editor-status').textContent=error.status===409?'快捷查询已更新，请关闭并重新选择。':error.status===403?'当前账号没有这项查询或投递权限。':error.status===422?'请核对参数、首次时间和结束日期；工作日安排的首次日期须为周一至周五。':'暂时无法核对，请重试。';}
+    finally{if(epoch===session().epoch){busy=false;controls();}}
+  }
+  $('workspace-schedule').addEventListener('click',open);
+  $('scheduled-query-close').addEventListener('click',()=>dialog.close());
+  dialog.addEventListener('close',()=>{draft=null;version++;busy=false;controls();});
+  $('scheduled-query-form').addEventListener('submit',save);
+  $('scheduled-query-open').addEventListener('click',()=>{$('scheduled-query-browser').hidden=false;load();});
+  $('scheduled-query-refresh').addEventListener('click',()=>load());
+  $('scheduled-query-filter').addEventListener('change',()=>{cursor=next=null;back=[];load();});
+  $('scheduled-query-next').addEventListener('click',()=>{if(!busy && !held() && next){back.push(cursor);cursor=next;load();}});
+  $('scheduled-query-previous').addEventListener('click',()=>{if(!busy && !held() && back.length){cursor=back.pop();load();}});
+  return {configure,clear,controls};
+};

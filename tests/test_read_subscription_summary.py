@@ -1,0 +1,152 @@
+"""Scheduled notices retain uncertainty, source calendars and precise own quota units."""
+
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+
+from aris.intelligence.functional import TOOL_ROLES, ReadToolFact
+from aris.intelligence.read_plan import ReadTaskResult
+from aris.interfaces.members.general_hardware import GeneralGpu, GeneralNode
+from aris.interfaces.reservations.schemas import LabeledMinePage
+from aris.interfaces.usage.personal import PersonalUsageSummary
+from aris.modules.nova.own_policy_usage import OwnPolicyUsage
+from aris.modules.nova.policy_approval_schemas import approval_fingerprint
+from aris.modules.nova.policy_schemas import LimitedQuota, UnlimitedQuota
+from aris.modules.nova.policy_simulation import ExactGpuSeconds
+from aris.modules.nova.policy_units import PolicyTimeWindow
+from aris.plugins.host import ReadWorkflowResult
+from aris.plugins.subscription_summary import subscription_summary
+
+NOW = datetime(2026, 12, 14, 20, tzinfo=UTC)
+
+
+def summary(tool, value):
+    fact = ReadToolFact(
+        role_id=TOOL_ROLES[tool],
+        tool=tool,
+        request_id="fixture-summary",
+        facts=value.model_dump(mode="json"),
+    )
+    result = ReadWorkflowResult(
+        plugin_id="plugin.fixture.summary",
+        version="1.0.0",
+        fingerprint="a" * 64,
+        request_id="fixture-summary",
+        read_at=NOW,
+        state="completed",
+        attempted_calls=1,
+        returned_fact_bytes=1,
+        tasks=(
+            ReadTaskResult(
+                task_id="result", role_id=fact.role_id, tool=tool, state="available", fact=fact
+            ),
+        ),
+    )
+    return subscription_summary("Fixture query", result, NOW, "America/Vancouver")
+
+
+def test_stale_idle_is_unknown_and_known_usage_keeps_its_own_timezone():
+    node = GeneralNode(
+        node_id="node-a",
+        status="OFFLINE",
+        telemetry_status="STALE",
+        gpus=(
+            GeneralGpu(
+                index=0,
+                name="Fixture GPU",
+                state="idle",
+                memory_used_mib=0,
+                memory_total_mib=1,
+                utilization_percent=0,
+                temperature_c=30,
+            ),
+        ),
+    )
+    notice = summary("vega.hardware.general", node)
+    assert "离线" in notice.summary and "未知" in notice.summary and "空闲" not in notice.summary
+    usage = PersonalUsageSummary(
+        node_id="node-a",
+        period="week",
+        timezone="Pacific/Auckland",
+        start_at=NOW - timedelta(days=1),
+        end_at=NOW,
+        read_at=NOW,
+        ledger_revision=1,
+        recorded_microseconds=3600_000_000,
+        gpu_count=1,
+        segment_count=1,
+    )
+    notice = summary("lyra.usage.mine", usage)
+    assert "1.000 GPU 小时" in notice.summary and "Pacific/Auckland" in notice.summary
+    assert any("不能据此推断完整用量" in text for text in notice.context)
+
+
+@pytest.mark.parametrize("unlimited", [False, True])
+def test_own_quota_uses_exact_fraction_and_never_invents_full_remaining(unlimited):
+    # Construct only to calculate the public checksum, then validate the actual DTO.
+    draft = OwnPolicyUsage.model_construct(
+        owner_id=uuid4(),
+        node_id="node-a",
+        source_name="fixture",
+        source_version=1,
+        selection_revision=1,
+        quota_role="member",
+        assessed_at=NOW,
+        period=PolicyTimeWindow(start_at=NOW - timedelta(days=1), end_at=NOW + timedelta(days=6)),
+        limit=UnlimitedQuota(kind="unlimited")
+        if unlimited
+        else LimitedQuota(kind="limited", gpu_seconds=168 * 3600),
+        recorded_weighted_gpu_seconds=ExactGpuSeconds(numerator=10800, denominator=2),
+        state="unlimited" if unlimited else "recorded_below_limit",
+        fingerprint="0" * 64,
+    )
+    data = draft.model_dump(mode="json")
+    data["fingerprint"] = approval_fingerprint(
+        "own_selected_policy_usage", draft, exclude={"fingerprint"}
+    )
+    quota = OwnPolicyUsage.model_validate(data)
+    notice = summary("nova.quota.mine", quota)
+    assert "1.500 GPU 小时" in notice.summary and "完整剩余额度尚未评估" in notice.summary
+    assert ("不限额" if unlimited else "168.000 GPU 小时") in notice.summary
+    assert "166.500" not in notice.summary
+
+
+def test_reservation_summary_names_gpu_without_uuid_and_keeps_page_scope():
+    def reservation(status, start):
+        return {
+            "id": str(uuid4()),
+            "gpu_uuid": "GPU-private-fixture",
+            "start_at": start,
+            "end_at": start + timedelta(minutes=10),
+            "status": status,
+            "purpose": "Synthetic only",
+            "policy_version": None,
+            "created_at": NOW - timedelta(days=1),
+            "updated_at": NOW,
+            "version": 1,
+        }
+
+    page = LabeledMinePage.model_validate(
+        {
+            "page": {
+                "reservations": [
+                    reservation("confirmed", NOW + timedelta(minutes=20)),
+                    reservation("cancelled", NOW + timedelta(minutes=5)),
+                    reservation("active", NOW - timedelta(minutes=2)),
+                ],
+                "next_cursor": None,
+            },
+            "labels": [
+                {
+                    "gpu_uuid": "GPU-private-fixture",
+                    "node_id": "node-a",
+                    "index": 1,
+                    "model": "Fixture GPU",
+                }
+            ],
+        }
+    )
+    notice = summary("nova.reservations.mine", page)
+    assert "本页未结束 2 笔" in notice.summary and "node-a GPU 1" in notice.summary
+    assert "GPU-private-fixture" not in notice.summary

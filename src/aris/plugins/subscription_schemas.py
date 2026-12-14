@@ -1,0 +1,132 @@
+"""Owner-confirmed schedules pin one read declaration; no model or command authority."""
+
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+from uuid import UUID, uuid5
+
+from pydantic import AwareDatetime, Field, field_validator, model_validator
+
+from aris.core.access.schemas import AccessContract
+from aris.core.notifications.schemas import NoticeContent
+from aris.modules.reminders.recurrence import RecurrenceRule, next_occurrence
+from aris.plugins.host import RunReadWorkflow
+from aris.plugins.manifest import canonical
+
+PERMISSION = "reminder.manage_own"
+WAKE_CHANNEL = "aris_personal_reminders"
+SUBSCRIPTION_CAPABILITIES = frozenset(
+    {"vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine", "nova.quota.mine"}
+)
+SubscriptionState = Literal["active", "stopped", "paused", "completed"]
+RunState = Literal["pending", "running", "retry", "ready", "unavailable", "cancelled", "skipped"]
+
+
+class SubscriptionSource(AccessContract):
+    plugin_id: str = Field(pattern=r"^plugin\.[a-z][a-z0-9_.-]{0,79}$")
+    version: str = Field(min_length=1, max_length=32)
+    fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
+    revision: int = Field(ge=0, strict=True)
+
+
+class CreateReadSubscription(AccessContract):
+    id: UUID
+    source: SubscriptionSource
+    parameters: dict[str, str] = Field(default_factory=dict, max_length=8, repr=False)
+    first_at: AwareDatetime
+    repeat: RecurrenceRule
+
+    @field_validator("first_at")
+    @classmethod
+    def utc(cls, value: datetime) -> datetime:
+        return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def bounded_calendar(self) -> "CreateReadSubscription":
+        if (
+            any(not value or len(value) > 128 for value in self.parameters.values())
+            or len(canonical(self.parameters).encode()) > 16384
+        ):
+            raise ValueError("Choose bounded workflow parameters")
+        try:
+            first = next_occurrence(
+                self.first_at, self.repeat, self.first_at - timedelta(microseconds=1)
+            )
+        except OverflowError:
+            raise ValueError("Choose a valid first occurrence") from None
+        if first is None or first.ordinal != 0 or first.due_at != self.first_at:
+            raise ValueError("Choose the first valid wall-clock occurrence")
+        return self
+
+    @property
+    def workflow(self) -> RunReadWorkflow:
+        return RunReadWorkflow(
+            plugin_id=self.source.plugin_id,
+            version=self.source.version,
+            fingerprint=self.source.fingerprint,
+            parameters=dict(self.parameters),
+        )
+
+
+class StopReadSubscription(AccessContract):
+    id: UUID
+    expected_version: int = Field(ge=1, strict=True)
+
+
+class SubscriptionDraft(AccessContract):
+    id: UUID
+    workflow: RunReadWorkflow
+    first_at: AwareDatetime
+    repeat: RecurrenceRule
+
+
+class SubscriptionQuery(AccessContract):
+    state: Literal["current", "history"] = "current"
+    before: UUID | None = None
+    limit: int = Field(default=20, ge=1, le=20, strict=True)
+
+
+class SubscriptionPreview(AccessContract):
+    command: Literal["plugin.create_read_subscription"] = "plugin.create_read_subscription"
+    request: CreateReadSubscription = Field(repr=False)
+    name: str = Field(min_length=1, max_length=96)
+    capabilities: tuple[str, ...] = Field(min_length=1, max_length=4)
+
+
+class SubscriptionResult(AccessContract):
+    run_id: UUID
+    scheduled_for: AwareDatetime
+    read_at: AwareDatetime | None
+    state: RunState
+    reason: str | None = Field(default=None, max_length=64)
+    content: NoticeContent | None = None
+    delivery_state: str | None = None
+
+
+class SubscriptionView(AccessContract):
+    id: UUID
+    source: SubscriptionSource
+    name: str
+    parameters: dict[str, str] = Field(repr=False)
+    first_at: AwareDatetime
+    repeat: RecurrenceRule
+    state: SubscriptionState
+    version: int = Field(ge=1)
+    next_due_at: AwareDatetime | None
+    skipped: int = Field(ge=0)
+    reason: str | None
+    last_result: SubscriptionResult | None = None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class SubscriptionPage(AccessContract):
+    subscriptions: tuple[SubscriptionView, ...] = Field(max_length=20)
+    next_before: UUID | None
+
+
+def subscription_run_id(subscription: UUID, ordinal: int) -> UUID:
+    return uuid5(subscription, "read-subscription/" + str(ordinal))
+
+
+def subscription_notice_id(run: UUID) -> UUID:
+    return uuid5(run, "read-subscription-notice")

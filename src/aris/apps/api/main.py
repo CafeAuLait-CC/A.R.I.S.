@@ -335,6 +335,7 @@ def create_app(
                     member_portal.login,
                     handoffs=member_portal.workflow_handoffs,
                     booking_handoffs=member_portal.workflow_booking_handoffs,
+                    subscriptions=member_portal.subscriptions,
                 )
                 if functional_reads is not None
                 else None,

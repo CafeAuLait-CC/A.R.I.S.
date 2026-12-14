@@ -25,6 +25,7 @@ from aris.apps.composition.models import ModelRuntimeConfig, build_model_portal
 from aris.apps.composition.portal_policy import policy_command_names
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
+from aris.apps.worker.read_subscriptions import ReadSubscriptionRuntime
 from aris.apps.worker.reminders import ReminderRuntime
 from aris.core.access.schemas import AccessContract
 from aris.core.config import Settings
@@ -42,6 +43,8 @@ from aris.interfaces.slack.direct_runtime import DirectRuntime
 from aris.interfaces.slack.direct_service import DirectService
 from aris.interfaces.slack.notifications import SlackNotificationTransport
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
+from aris.plugins.subscription_runs import ReadSubscriptionRuns
+from aris.plugins.subscription_service import ReadSubscriptionService
 
 
 class LocalMemberConfig(AccessContract):
@@ -66,7 +69,10 @@ class LocalMemberConfig(AccessContract):
 
 
 def build_reminder_runtime(
-    portal: ReminderPortal | None, slack: SlackSettings, database_url: str
+    portal: ReminderPortal | None,
+    slack: SlackSettings,
+    database_url: str,
+    subscriptions: ReadSubscriptionService | None = None,
 ) -> ReminderRuntime | None:
     if portal is None:
         return None
@@ -87,6 +93,23 @@ def build_reminder_runtime(
             SlackNotificationTransport(slack),
         ),
         database_url,
+        queries=ReadSubscriptionRuntime(
+            ReadSubscriptionRuns(subscriptions),
+            NotificationDispatcher(
+                subscriptions.notifications,
+                NotificationLimits(
+                    lock_timeout_ms=100,
+                    statement_timeout_ms=1000,
+                    transaction_timeout_ms=3000,
+                    lease_seconds=15,
+                    max_attempts=3,
+                    retry_base_seconds=5,
+                ),
+                SlackNotificationTransport(slack),
+            ),
+        )
+        if subscriptions is not None
+        else None,
     )
     portal.delivery_state = lambda: runtime.state
     return runtime
@@ -153,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
                                             "plugin.create_reminders",
                                             "plugin.cancel_reminder",
                                             "plugin.replace_reminder",
+                                            "plugin.create_read_subscription",
+                                            "plugin.stop_read_subscription",
                                         ]
                                         if config.members.workspace_overview
                                         else []
@@ -325,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
             model_workspace=model_workspace,
             slack_assistant=slack_assistant,
             personal_reminders=build_reminder_runtime(
-                components.portal.reminders, slack, settings.database_url
+                components.portal.reminders, slack, settings.database_url, components.subscriptions
             ),
             gpu_watches=build_gpu_watch_runtime(
                 components.portal.gpu_watches, slack, settings.database_url

@@ -364,6 +364,9 @@ def build_router(
                 "workflow_management_available": workspace_reader is not None
                 and identity.role == "admin",
                 "reminders_available": reminders_available,
+                "scheduled_queries_available": surface.subscriptions is not None
+                and reminders_available
+                and workspace_reader is not None,
                 **({"gpu_watch_nodes": list(gpu_watch_nodes)} if gpu_watch_nodes else {}),
                 "model_workspace_available": model_workspace is not None,
                 "own_quota_nodes": list(quota_nodes),
