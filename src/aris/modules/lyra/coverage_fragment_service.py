@@ -112,24 +112,27 @@ class CoverageFragmentService:
                 raise DomainError(
                     "CONFLICT", "Capture requires the current committed ledger head", 409
                 )
-            analysis = self.coverage._analysis(db, request, config, now)
-            reader = LedgerWindowReader(
-                self.sessions,
-                ledger_read_configuration(config.trace.node_id),
-                clock=self.coverage.clock,
-                timeout_ms=self.coverage.timeout_ms,
+            view = None
+            if fixed_snapshot:
+                analysis, view = self.coverage._analysis_and_ledger(db, request, config, now)
+            else:
+                analysis = self.coverage._analysis(db, request, config, now)
+            query = LedgerWindowQuery(
+                node_id=config.trace.node_id,
+                start_at=request.start_at,
+                end_at=request.end_at,
+                snapshot=request.ledger,
             )
-            view = reader.read_in_transaction(
-                db,
-                LedgerWindowQuery(
-                    node_id=config.trace.node_id,
-                    start_at=request.start_at,
-                    end_at=request.end_at,
-                    snapshot=request.ledger,
-                ),
-                read_at=now,
-                deadline=deadline,
-            )
+            # Only reuse the exact all-owner view in the same owned RR transaction.
+            # A source analysis can cover fewer edges than the requested fragment;
+            # those cases still need the original full-window read.
+            if view is None or view.query != query:
+                view = LedgerWindowReader(
+                    self.sessions,
+                    ledger_read_configuration(config.trace.node_id),
+                    clock=self.coverage.clock,
+                    timeout_ms=self.coverage.timeout_ms,
+                ).read_in_transaction(db, query, read_at=now, deadline=deadline)
             fragment = sampled_coverage_fragment(analysis, view)
             cells = apply_method_handoff(
                 db,

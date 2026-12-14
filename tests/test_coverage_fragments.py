@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from threading import Barrier
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from aris.core.events import DomainEvent, OutboxEntry
 from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
 from aris.modules.lyra.coverage_fragment_repo import CoverageFragmentRepository
 from aris.modules.lyra.coverage_fragment_service import CoverageFragmentService
+from aris.modules.lyra.ledger_window_service import LedgerWindowReader
 from aris.modules.lyra.models import UsageCoverageManifestRow
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
 from aris.modules.vega.models import AgentMessage
@@ -106,6 +108,55 @@ def test_fragment_failure_rolls_back_capture_inside_callers_transaction(fragment
         db.commit()
     assert counts(service) == before
     assert not service.record(CONTEXT, incoming(state)).duplicate
+
+
+@pytest.mark.parametrize("widen_seconds", (0, 5))
+def test_fixed_fragment_reuses_only_exact_analysis_view_and_matches_full_read(
+    fragments, monkeypatch, widen_seconds
+):
+    service, state = fragments
+    state.writer.record(POST, state.incoming)
+    request = incoming(state)
+    request = request.model_copy(
+        update={"start_at": request.start_at - timedelta(seconds=widen_seconds)}
+    )
+    before = counts(service)
+    reads = []
+    original_read = LedgerWindowReader.read_in_transaction
+
+    def read(reader, db, query, **options):
+        reads.append(query)
+        return original_read(reader, db, query, **options)
+
+    def capture():
+        with service.sessions() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+            value = service.record_in_transaction(db, CONTEXT, request, fixed_snapshot=True)
+            db.rollback()
+            return value.stored.fragment
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LedgerWindowReader, "read_in_transaction", read)
+        actual = capture()
+        optimized_reads = tuple(reads)
+        analysis = service.coverage._analysis_and_ledger
+
+        def separate(*args, **kwargs):
+            value, _ = analysis(*args, **kwargs)
+            return value, None
+
+        # Original full-window reads must produce the identical source/ledger/
+        # analysis fingerprints and unknown edges, without any committed output.
+        patch.setattr(service.coverage, "_analysis_and_ledger", separate)
+        reads.clear()
+        expected = capture()
+        # PostgreSQL's fixed snapshot can also reuse dependency-head proofs.
+        # Compare the one full-window read this change owns, on either backend.
+        assert len(reads) >= 2
+        assert len(optimized_reads) == len(reads) - (0 if widen_seconds else 1)
+    assert actual == expected and actual.recorded_microseconds == 30_000_000
+    assert counts(service) == before
 
 
 def test_fragment_rejects_changed_request_stale_head_and_inconsistent_storage(fragments):

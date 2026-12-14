@@ -37,6 +37,7 @@ from aris.modules.lyra.coverage_schemas import (
     coverage_manifest_fingerprint,
 )
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+from aris.modules.lyra.ledger_window_read import LedgerWindowRead
 from aris.modules.lyra.processing_coverage import (
     CoverageRecording,
     processing_coverage,
@@ -111,6 +112,28 @@ class ProcessingCoverageService:
         identity_revision: int | None = None,
         recording_revision: int | None = None,
     ) -> ProcessingCoverageAnalysis:
+        return self._analysis_and_ledger(
+            session,
+            request,
+            config,
+            read_at,
+            previous,
+            identity_revision=identity_revision,
+            recording_revision=recording_revision,
+        )[0]
+
+    def _analysis_and_ledger(
+        self,
+        session: Session,
+        request: ProcessingCoverageRequest,
+        config: ProcessingCoverageConfiguration,
+        read_at: datetime,
+        previous: ProcessingCoverageAnalysis | None = None,
+        *,
+        identity_revision: int | None = None,
+        recording_revision: int | None = None,
+    ) -> tuple[ProcessingCoverageAnalysis, LedgerWindowRead | None]:
+        """Keep the trusted ledger view beside the analysis that just verified it."""
         attested, replay = self._replay(session, request, config)
         indexed = config.method == "indexed_sampled_residency_edges"
         ledger_context = None
@@ -202,7 +225,7 @@ class ProcessingCoverageService:
             previous=previous.identities if previous is not None else None,
             through_revision=identity_revision,
         )
-        return processing_coverage(
+        analysis = processing_coverage(
             request,
             config,
             attested,
@@ -214,6 +237,7 @@ class ProcessingCoverageService:
             ledger_context=ledger_context,
             ledger_anchor=UsageLedgerRepository(session).retained_anchor(config.trace.node_id),
         )
+        return analysis, view
 
     def record_build_step_in_transaction(
         self,
