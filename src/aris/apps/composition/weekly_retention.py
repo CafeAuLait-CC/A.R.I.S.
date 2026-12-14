@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 from aris.apps.composition.shared_day_retention import protect_next_shared_context
 from aris.core.commands.budgets import database_failure, transaction_budget
 from aris.core.contracts import Contract, DomainError
+from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+from aris.modules.lyra.method_handoff import verified_method_predecessor
 from aris.modules.lyra.reporting_gap_history_schemas import ReportingGapScanPosition
 from aris.modules.lyra.retained_day_source import (
     retained_day_sources_in_transaction,
@@ -230,12 +232,28 @@ def week_retention_in_transaction(
                 if error.code != "NOT_FOUND":
                     raise
                 continue
-            successor_day_sources = candidate, following_report
+            same_source = candidate.configuration == definition.configuration
+            if same_source:
+                successor_day_sources = candidate, following_report
             if (
                 not following.pending_days
                 and all(check.checked_at <= now for check in following.checked_days)
                 and following_report.created_at <= now
             ):
+                if not same_source:
+                    # A method change is a successor only through its exact preserved
+                    # predecessor. It does not grant permission to ignore any consumer,
+                    # pending work or raw-source anchor below.
+                    saved = verified_method_predecessor(
+                        db,
+                        candidate.configuration,
+                        UsageLedgerRepository(db).head(config.node_id),
+                        now,
+                        sessions=schedules.sessions,
+                    )
+                    if saved.window.configuration != definition.configuration:
+                        raise DomainError("CONFLICT", "Successor handoff predecessor differs", 409)
+                    successor_day_sources = candidate, following_report
                 boundary = period.end_at
                 replay_before = following_period.end_at
                 if definition.session_occupancy:
@@ -469,9 +487,40 @@ def _successor_candidates(
     return tuple(
         candidate
         for candidate in values.values()
-        if candidate.configuration == definition.configuration
+        if (
+            candidate.configuration == definition.configuration
+            or _explicit_method_successor(definition, candidate, week)
+        )
         and candidate.daily_rollups == definition.daily_rollups
         and candidate.session_occupancy == definition.session_occupancy
         and candidate.calendar.first_week <= week
         and candidate.calendar.model_dump(exclude={"namespace", "first_week"}) == calendar
+    )
+
+
+def _explicit_method_successor(
+    previous: CoverageScheduleDefinition, candidate: CoverageScheduleDefinition, week: date
+) -> bool:
+    """Only the configured one-hop method handoff can bridge different sources.
+
+    This is candidate selection, not verification or deletion authorization.
+    The stored predecessor and every original retention guard are checked in
+    the same transaction after the following week's seven days are verified.
+    """
+    old, new = previous.configuration, candidate.configuration
+    handoff = new.handoff
+    if handoff is None:
+        return False
+    following = weekly_report_period(previous.calendar, week)
+    return (
+        old.handoff is None
+        and old.trace.continuity.owner_accounting == "exclusive"
+        and new.trace.continuity.owner_accounting == "independent_users"
+        and handoff.predecessor_configuration_fingerprint == old.fingerprint
+        and handoff.predecessor_posting_configuration_fingerprint == old.recording.fingerprint
+        and handoff.predecessor_timing_fingerprint == old.recording.timing_fingerprint
+        and (old.trace.agent_id, old.trace.node_id) == (new.trace.agent_id, new.trace.node_id)
+        and old.gpu_uuids == new.gpu_uuids
+        and handoff.prefix_start_at <= following.start_at
+        and following.start_at <= handoff.cutover.compute_observed_at < following.end_at
     )
