@@ -19,6 +19,7 @@ from aris.modules.vega.payload_retirement_repo import PayloadRetirementRepositor
 from aris.modules.vega.repo import StoredUsageMessage, VegaRepository
 from aris.modules.vega.resource_schemas import ResourceTelemetryBatch
 from aris.modules.vega.storage_schemas import (
+    MAX_RETENTION_BATCHES,
     ArchiveContextSample,
     ObservedWindowStorage,
     RetentionPrefixPreview,
@@ -242,6 +243,53 @@ class VegaUsageArchive:
         received_before: datetime | None = None,
     ) -> RetentionPrefixPreview:
         """Describe the oldest contiguous, unprotected payloads using metadata alone."""
+        if type(limit) is not int or not 1 <= limit <= MAX_ARCHIVE_MESSAGES:
+            raise ValueError("Retention preview requires a bounded sequence range")
+        return self._retention_prefix_in_transaction(
+            session,
+            query,
+            start=start,
+            end=end,
+            through_seq=through_seq,
+            limit=limit,
+            received_before=received_before,
+        )
+
+    def retention_run_prefix_in_transaction(
+        self,
+        session: Session,
+        query: UsageArchiveHeadQuery,
+        *,
+        start: datetime,
+        end: datetime,
+        through_seq: int,
+        batches: int,
+        received_before: datetime | None = None,
+    ) -> RetentionPrefixPreview:
+        """Bounded metadata for an atomic maintenance run; original pages stay at 128."""
+        if type(batches) is not int or not 1 <= batches <= MAX_RETENTION_BATCHES:
+            raise ValueError("Retention run requires one to four original batches")
+        return self._retention_prefix_in_transaction(
+            session,
+            query,
+            start=start,
+            end=end,
+            through_seq=through_seq,
+            limit=MAX_ARCHIVE_MESSAGES * batches,
+            received_before=received_before,
+        )
+
+    def _retention_prefix_in_transaction(
+        self,
+        session: Session,
+        query: UsageArchiveHeadQuery,
+        *,
+        start: datetime,
+        end: datetime,
+        through_seq: int,
+        limit: int,
+        received_before: datetime | None,
+    ) -> RetentionPrefixPreview:
         query = UsageArchiveHeadQuery.model_validate(query.model_dump(mode="json"))
         if start.utcoffset() is None or end.utcoffset() is None or start >= end:
             raise ValueError("Retention preview requires a positive aware interval")
@@ -252,7 +300,7 @@ class VegaUsageArchive:
             type(through_seq) is not int
             or not 0 <= through_seq <= MAX_ARCHIVE_SEQ
             or type(limit) is not int
-            or not 1 <= limit <= MAX_ARCHIVE_MESSAGES
+            or not 1 <= limit <= MAX_RETENTION_BATCHES * MAX_ARCHIVE_MESSAGES
         ):
             raise ValueError("Retention preview requires a bounded sequence range")
         with session.no_autoflush:

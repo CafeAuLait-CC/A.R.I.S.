@@ -107,6 +107,13 @@ def on_time_weekly_recording(monkeypatch, request):
             return receipt.astimezone(tz) if tz is not None else receipt.replace(tzinfo=None)
 
     with monkeypatch.context() as clock:
+        if isinstance(options, dict) and "owner_accounting" in options:
+            continuity = derivation_fixtures.UsageContinuityRule
+            clock.setattr(
+                derivation_fixtures,
+                "UsageContinuityRule",
+                lambda **values: continuity(owner_accounting=options["owner_accounting"], **values),
+            )
         clock.setattr(vega_service, "datetime", FixtureClock)
         clock.setattr(test_telemetry, "datetime", FixtureClock)
         clock.setattr(partition_fixtures, "datetime", FixtureClock)

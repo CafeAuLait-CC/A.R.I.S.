@@ -46,7 +46,11 @@ from aris.modules.nova.report_correction_maintenance import (
     report_correction_maintenance_in_transaction,
 )
 from aris.modules.nova.report_correction_schemas import ReportVersionReference
-from aris.modules.vega.storage_schemas import ObservedWindowStorage, RetentionPrefixPreview
+from aris.modules.vega.storage_schemas import (
+    MAX_RETENTION_BATCHES,
+    ObservedWindowStorage,
+    RetentionPrefixPreview,
+)
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
@@ -184,9 +188,17 @@ def week_retention_in_transaction(
     *,
     successor_definitions: tuple[CoverageScheduleDefinition, ...] = (),
     freeze_ledger: bool = False,
+    payload_batches: int = 1,
 ) -> WeeklyRetentionPreview:
     """Capture the same dependencies while the maintenance owner holds the source lock."""
     definition = CoverageScheduleDefinition.model_validate(definition.model_dump(mode="json"))
+    if type(payload_batches) is not int or not 1 <= payload_batches <= MAX_RETENTION_BATCHES:
+        raise ValueError("Weekly retirement requires one to four original batches")
+    if payload_batches > 1 and (
+        not freeze_ledger
+        or definition.configuration.trace.continuity.owner_accounting != "independent_users"
+    ):
+        raise ValueError("Multi-batch retirement requires a locked independent accounting source")
     if not definition.daily_rollups:
         raise ValueError("Retention preview requires a daily coverage schedule")
     period = weekly_report_period(definition.calendar, week)
@@ -391,13 +403,14 @@ def week_retention_in_transaction(
                 through = min(through, consumer.earliest_protected_seq - 1)
         if pending_work.earliest_required_seq is not None:
             through = min(through, pending_work.earliest_required_seq - 1)
-        prefix = archive.retention_prefix_in_transaction(
+        prefix = archive.retention_run_prefix_in_transaction(
             db,
             scope,
             start=period.start_at,
             end=boundary,
             through_seq=through,
             received_before=received_before,
+            batches=payload_batches,
         )
         checked_prefix = _health_checked_prefix(prefix, reporting_history)
         if checked_prefix != prefix:

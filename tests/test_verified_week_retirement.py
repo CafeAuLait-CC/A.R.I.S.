@@ -142,7 +142,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
             assert response.status_code == 200, response.json()
             extra += 1
         records, proofs = state[0].evidence.records, state[0].evidence.attestations
-        for _ in range(3):
+        for _ in range(extra // 128 + 3):
             if records.position().after_seq >= last + extra:
                 break
             receipt = records.consume(
@@ -167,7 +167,7 @@ def verified_week(on_time_weekly_recording, settings, monkeypatch, request):
             )
         else:
             pytest.fail("Fixture original consumer did not catch up")
-        for _ in range(32):
+        for _ in range(max(32, extra // 4 + 8)):
             assert not graph.run_once()["failures"]
     definition = CoverageScheduleDefinition.model_validate(
         {
@@ -773,8 +773,10 @@ def test_postgresql_automatic_retirement_yields_to_a_source_reader_without_abort
         PayloadRetirementContext(request_id="fixture-background-resume"),
         week=incoming.week,
         expected_report_fingerprint=incoming.expected_report_fingerprint,
+        max_batches=4,
     )
     assert result.state == "retired" and result.receipt.retired_payloads > 0
+    assert len(result.receipts) == 1  # Exclusive sources retain their original flank budget.
     from aris.modules.vega.receipt_compaction_service import VegaReceiptMaintenance
 
     receipts = VegaReceiptMaintenance(schedules.sessions)

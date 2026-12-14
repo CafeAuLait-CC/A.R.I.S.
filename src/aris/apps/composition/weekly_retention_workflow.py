@@ -539,6 +539,7 @@ class WeeklyRetentionWorkflow:
             week=request.week,
             expected_report_fingerprint=request.report_fingerprint,
             successor_definitions=tuple(self.plans.values()),
+            max_batches=4,
         )
         if result.receipt is not None:
             return RetentionStep(
@@ -548,7 +549,8 @@ class WeeklyRetentionWorkflow:
                     **continuation,
                     "proof_day_index": cursor,
                     "action": "retired_payloads",
-                    "retired_payloads": result.receipt.retired_payloads,
+                    "retired_payloads": result.retired_payloads,
+                    "retirement_batches": len(result.receipts),
                     "through_seq": result.receipt.through_seq,
                 },
             )

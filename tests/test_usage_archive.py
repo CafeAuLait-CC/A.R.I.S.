@@ -311,6 +311,8 @@ def test_retention_prefix_requires_prior_receipts_and_stops_before_protected_row
     assert (prefix.first_seq, prefix.through_seq, prefix.stopped_before_seq) == (1, 2, 3)
     assert prefix.stop_reason == "protected_sequence"
     assert preview(limit=2).stop_reason == "batch_limit"
+    with pytest.raises(ValueError, match="bounded sequence"):
+        preview(limit=129)
 
     with service.sessions.begin() as session:
         first = session.scalar(select(AgentMessage).where(AgentMessage.seq == 1))

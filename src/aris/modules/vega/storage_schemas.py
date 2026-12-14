@@ -35,6 +35,9 @@ class ArchiveContextSample(Contract):
     compute_at: AwareDatetime | None
 
 
+MAX_RETENTION_BATCHES = 4
+
+
 RetentionPrefixStop = Literal[
     "payload_end",
     "batch_limit",

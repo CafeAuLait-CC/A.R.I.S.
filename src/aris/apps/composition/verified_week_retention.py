@@ -34,6 +34,7 @@ from aris.modules.vega.payload_retirement_schemas import (
     PayloadRetirementRequest,
 )
 from aris.modules.vega.payload_retirement_service import VegaPayloadMaintenance
+from aris.modules.vega.storage_schemas import MAX_RETENTION_BATCHES
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery, UsageArchiveQuery
 from aris.modules.vega.usage_archive_service import VegaUsageArchive
 
@@ -217,12 +218,26 @@ def _request_from_capture(
 class NextVerifiedWeekRetirement(Contract):
     state: str = Field(pattern=r"^(retired|waiting|complete)$")
     preview: WeeklyRetentionPreview
-    receipt: PayloadRetirementReceipt | None = None
+    receipts: tuple[PayloadRetirementReceipt, ...] = Field(
+        default=(), max_length=MAX_RETENTION_BATCHES
+    )
+
+    @property
+    def receipt(self) -> PayloadRetirementReceipt | None:
+        """The final actual prefix; a default single-batch caller gets its sole receipt."""
+        return self.receipts[-1] if self.receipts else None
+
+    @property
+    def retired_payloads(self) -> int:
+        return sum(receipt.retired_payloads for receipt in self.receipts)
 
     @model_validator(mode="after")
     def actual_retirement(self) -> "NextVerifiedWeekRetirement":
-        if (self.state == "retired") != (self.receipt is not None):
+        if (self.state == "retired") != bool(self.receipts):
             raise ValueError("Next-batch outcome differs from its receipt")
+        for previous, current in zip(self.receipts, self.receipts[1:], strict=False):
+            if previous.source != current.source or previous.through_seq + 1 != current.first_seq:
+                raise ValueError("Retirement receipts must form one consecutive source prefix")
         return self
 
 
@@ -234,12 +249,17 @@ def retire_next_verified_week_batch(
     week: date,
     expected_report_fingerprint: str,
     successor_definitions: tuple[CoverageScheduleDefinition, ...] = (),
+    max_batches: int = 1,
 ) -> NextVerifiedWeekRetirement:
-    """Trusted automatic step: select and retire one current prefix under the same locks."""
+    """Select one bounded prefix and retire its original batches under the same locks."""
     definition = CoverageScheduleDefinition.model_validate(definition.model_dump(mode="json"))
     context = PayloadRetirementContext.model_validate(context.model_dump(mode="json"))
     if not schedules.enabled or not definition.daily_rollups:
         raise DomainError("WEEKLY_COVERAGE_NOT_CONFIGURED", "Weekly maintenance is paused", 503)
+    if type(max_batches) is not int or not 1 <= max_batches <= MAX_RETENTION_BATCHES:
+        raise ValueError("Automatic retirement requires one to four original batches")
+    if definition.configuration.trace.continuity.owner_accounting != "independent_users":
+        max_batches = 1
     config = definition.configuration.trace
     source = UsageArchiveHeadQuery(agent_id=config.agent_id, node_id=config.node_id)
     try:
@@ -251,6 +271,7 @@ def retire_next_verified_week_batch(
             transaction_budget(db, 1000, 3000, 30000)
             try_lock_archive_retirement_in_transaction(db, source)
             lock_pending_recording_retirement_in_transaction(db)
+            yield_at = monotonic() + 6
             captured = week_retention_in_transaction(
                 db,
                 schedules,
@@ -258,6 +279,7 @@ def retire_next_verified_week_batch(
                 week,
                 successor_definitions=successor_definitions,
                 freeze_ledger=True,
+                payload_batches=max_batches,
             )
             reviewed, prefix = captured.reviewed, captured.payload_prefix
             if reviewed is None or reviewed.report_fingerprint != expected_report_fingerprint:
@@ -268,12 +290,26 @@ def retire_next_verified_week_batch(
                 return NextVerifiedWeekRetirement(state="complete", preview=captured)
             if prefix is None or prefix.first_seq is None or prefix.through_seq is None:
                 return NextVerifiedWeekRetirement(state="waiting", preview=captured)
-            request = _request_from_capture(db, schedules, definition, week, captured)
-            receipt = VegaPayloadMaintenance(schedules.sessions).retire_in_transaction(
-                db, context, request.batch
-            )
+            current = captured
+            receipts = []
+            maintenance = VegaPayloadMaintenance(schedules.sessions)
+            for _ in range(max_batches):
+                request = _request_from_capture(db, schedules, definition, week, current)
+                receipt = maintenance.retire_in_transaction(db, context, request.batch)
+                receipts.append(receipt)
+                if receipt.through_seq >= prefix.through_seq or monotonic() >= yield_at:
+                    break
+                current = captured.model_copy(
+                    update={
+                        "payload_prefix": prefix.model_copy(
+                            update={"first_seq": receipt.through_seq + 1}
+                        )
+                    }
+                )
             commit_owned_transaction(db)
-            return NextVerifiedWeekRetirement(state="retired", preview=captured, receipt=receipt)
+            return NextVerifiedWeekRetirement(
+                state="retired", preview=captured, receipts=tuple(receipts)
+            )
     except DBAPIError as error:
         raise DomainError(
             database_failure(error), "Automatic week retirement is unavailable", 503
