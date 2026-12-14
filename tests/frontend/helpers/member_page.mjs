@@ -65,6 +65,7 @@ export async function page(layout,options={}) {
       if(control.changeBatch)parameters.tokens[1]='different-signed-draft';
       if(control.changeWatch)parameters.expires_at='2099-01-01T00:00:00Z';
       if(control.changeRestoration)parameters.source_fingerprint='e'.repeat(64);
+      if(control.changeSubscription)parameters.replacement.first_at='2099-02-02T10:00:00Z';
       return response({command_id:'fixture-command',request:{command:control.wrongCommand?'other.command':control.command,scope:control.scope || {type:'global',id:'*'},parameters},outcome:{command_id:'fixture-command',state:control.phase,proof:'f'.repeat(64)}});
     }
     if(path.endsWith('/confirm')){control.confirmed++;assert.equal(JSON.parse(request.body).proof,'f'.repeat(64));control.phase='queued';return response({outcome:{state:'queued'}});}

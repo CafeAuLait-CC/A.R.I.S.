@@ -30,12 +30,16 @@ from aris.plugins.subscription_schemas import (
     PERMISSION,
     WAKE_CHANNEL,
     CreateReadSubscription,
+    RescheduleReadSubscription,
     RunState,
     StopReadSubscription,
     SubscriptionDraft,
     SubscriptionPage,
     SubscriptionPreview,
     SubscriptionQuery,
+    SubscriptionRescheduleDraft,
+    SubscriptionReschedulePreview,
+    SubscriptionRescheduleResult,
     SubscriptionResult,
     SubscriptionState,
     SubscriptionView,
@@ -337,6 +341,46 @@ class ReadSubscriptionService:
                 "SUBSCRIPTION_TIME_INVALID", "Choose a time one minute to 366 days ahead", 422
             )
 
+    def preview_reschedule(
+        self, actor: ExternalCommandActor, draft: SubscriptionRescheduleDraft
+    ) -> SubscriptionReschedulePreview:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1000, 5000)
+            owner = self.actor(db, actor)
+            row = ReadSubscriptionRepository(db, self.namespace.namespace).get(draft.previous.id)
+            if row is None or row.owner_id != str(owner):
+                raise DomainError("NOT_FOUND", "Scheduled query was not found", 404)
+            if row.version != draft.previous.expected_version:
+                raise DomainError("CONFLICT", "Scheduled query changed; reload before editing", 409)
+            original = self.definition(row)
+            if draft.repeat.timezone != original.repeat.timezone:
+                raise DomainError(
+                    "CONFLICT", "Rescheduling must retain the original calendar timezone", 409
+                )
+            try:
+                replacement = CreateReadSubscription(
+                    id=draft.replacement_id,
+                    source=original.source,
+                    parameters=original.parameters,
+                    first_at=draft.first_at,
+                    repeat=draft.repeat,
+                )
+                request = RescheduleReadSubscription(
+                    previous=draft.previous, replacement=replacement
+                )
+            except ValidationError:
+                raise DomainError(
+                    "SUBSCRIPTION_INPUT_INVALID", "Check the revised query calendar", 422
+                ) from None
+            self._time(replacement)
+            self.sources.prepare(db, owner, replacement)
+            result = SubscriptionReschedulePreview(
+                request=request,
+                previous=self.view(db, row),
+            )
+            self.actor(db, actor)
+            return result
+
     def _scheduler(self) -> SchedulerService:
         if self.scheduler is None:
             raise DomainError(
@@ -415,7 +459,12 @@ class ReadSubscriptionService:
         return self.view(db, row)
 
     def stop_in_transaction(
-        self, db: Session, execution: CommandExecution, request: StopReadSubscription
+        self,
+        db: Session,
+        execution: CommandExecution,
+        request: StopReadSubscription,
+        *,
+        strict_version: bool = False,
     ) -> SubscriptionView:
         self.owner(db, execution.actor_id, execution.request_id)
         if execution.scope != GLOBAL:
@@ -435,7 +484,11 @@ class ReadSubscriptionService:
         row = repo.get(request.id, lock=True)
         if row is None or row.owner_id != str(execution.actor_id):
             raise DomainError("NOT_FOUND", "Scheduled query was not found", 404)
-        if row.state == "stopped":
+        if strict_version and row.version != request.expected_version:
+            raise DomainError("CONFLICT", "Scheduled query changed; reload before editing", 409)
+        # Rescheduling consumes even a stopped plan's version, so concurrent
+        # confirmations cannot both create replacements from the same old view.
+        if row.state == "stopped" and not strict_version:
             return self.view(db, row)
         if row.version != request.expected_version:
             raise DomainError("CONFLICT", "Scheduled query changed; reload before stopping", 409)
@@ -456,6 +509,47 @@ class ReadSubscriptionService:
         notify_database_work(db, WAKE_CHANNEL, "changed")
         db.flush()
         return self.view(db, row)
+
+    def reschedule_in_transaction(
+        self, db: Session, execution: CommandExecution, request: RescheduleReadSubscription
+    ) -> SubscriptionRescheduleResult:
+        request = RescheduleReadSubscription.model_validate(request.model_dump(mode="json"))
+        self.owner(db, execution.actor_id, execution.request_id)
+        if execution.scope != GLOBAL:
+            raise DomainError("PERMISSION_DENIED", "Subscription command scope differs", 403)
+        repo = ReadSubscriptionRepository(db, self.namespace.namespace)
+        row = repo.get(request.previous.id)
+        if row is None or row.owner_id != str(execution.actor_id):
+            raise DomainError("NOT_FOUND", "Scheduled query was not found", 404)
+        original = self.definition(row)
+        if (
+            request.replacement.source != original.source
+            or request.replacement.parameters != original.parameters
+            or request.replacement.repeat.timezone != original.repeat.timezone
+        ):
+            raise DomainError("CONFLICT", "Rescheduling cannot change the saved query", 409)
+        previous = self.stop_in_transaction(db, execution, request.previous, strict_version=True)
+        replacement = self.create_in_transaction(db, execution, request.replacement)
+        db.add(
+            AuditEntry(
+                id=str(uuid4()),
+                actor=str(execution.actor_id),
+                action="plugin.read_subscription.rescheduled",
+                target=str(replacement.id),
+                request_id=execution.request_id,
+                recorded_at=self.now(),
+                changes={
+                    "previous_id": str(previous.id),
+                    "previous_version": request.previous.expected_version,
+                    "replacement_id": str(replacement.id),
+                    "replacement_fingerprint": self.fingerprint(
+                        request.replacement, execution.actor_id
+                    ),
+                },
+            )
+        )
+        db.flush()
+        return SubscriptionRescheduleResult(previous=previous, replacement=replacement)
 
     def validate(self, request: ScheduledTask) -> None:
         if (

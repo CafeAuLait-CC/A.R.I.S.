@@ -21,6 +21,8 @@ from aris.plugins.subscription_schemas import (
     SubscriptionPage,
     SubscriptionPreview,
     SubscriptionQuery,
+    SubscriptionRescheduleDraft,
+    SubscriptionReschedulePreview,
 )
 from aris.plugins.subscription_service import ReadSubscriptionService
 from aris.plugins.trial import TrialReadWorkflow, WorkflowTrialResult
@@ -65,6 +67,11 @@ class PreviewSubscription(AccessContract):
     request: SubscriptionDraft
 
 
+class PreviewSubscriptionReschedule(AccessContract):
+    intent: Literal["preview_reschedule_read_subscription"]
+    request: SubscriptionRescheduleDraft
+
+
 _INPUT: TypeAdapter[
     Annotated[
         ReadWorkflowCatalog
@@ -74,7 +81,8 @@ _INPUT: TypeAdapter[
         | CheckRegistryDeclaration
         | TrialRegistryDeclaration
         | ReadSubscriptions
-        | PreviewSubscription,
+        | PreviewSubscription
+        | PreviewSubscriptionReschedule,
         Field(discriminator="intent"),
     ]
 ] = TypeAdapter(
@@ -86,7 +94,8 @@ _INPUT: TypeAdapter[
         | CheckRegistryDeclaration
         | TrialRegistryDeclaration
         | ReadSubscriptions
-        | PreviewSubscription,
+        | PreviewSubscription
+        | PreviewSubscriptionReschedule,
         Field(discriminator="intent"),
     ]
 )
@@ -110,6 +119,7 @@ def workflow_read(
     | WorkflowTrialResult
     | SubscriptionPage
     | SubscriptionPreview
+    | SubscriptionReschedulePreview
 ):
     try:
         query = _INPUT.validate_python(payload)
@@ -117,9 +127,11 @@ def workflow_read(
         raise DomainError(
             "PLUGIN_INPUT_INVALID", "Check the selected workflow and parameters", 422
         ) from None
-    if isinstance(query, ReadSubscriptions | PreviewSubscription):
+    if isinstance(query, ReadSubscriptions | PreviewSubscription | PreviewSubscriptionReschedule):
         if subscriptions is None:
             raise DomainError("SUBSCRIPTION_UNAVAILABLE", "Scheduled queries are unavailable", 503)
+        if isinstance(query, PreviewSubscriptionReschedule):
+            return subscriptions.preview_reschedule(actor, query.request)
         return (
             subscriptions.read(actor, query.request)
             if isinstance(query, ReadSubscriptions)

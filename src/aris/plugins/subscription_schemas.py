@@ -79,6 +79,24 @@ class SubscriptionDraft(AccessContract):
     repeat: RecurrenceRule
 
 
+class RescheduleReadSubscription(AccessContract):
+    previous: StopReadSubscription
+    replacement: CreateReadSubscription
+
+    @model_validator(mode="after")
+    def distinct_plan(self) -> "RescheduleReadSubscription":
+        if self.previous.id == self.replacement.id:
+            raise ValueError("A revised calendar must retain its original plan separately")
+        return self
+
+
+class SubscriptionRescheduleDraft(AccessContract):
+    previous: StopReadSubscription
+    replacement_id: UUID
+    first_at: AwareDatetime
+    repeat: RecurrenceRule
+
+
 class SubscriptionQuery(AccessContract):
     state: Literal["current", "history"] = "current"
     before: UUID | None = None
@@ -122,6 +140,17 @@ class SubscriptionView(AccessContract):
 class SubscriptionPage(AccessContract):
     subscriptions: tuple[SubscriptionView, ...] = Field(max_length=20)
     next_before: UUID | None
+
+
+class SubscriptionReschedulePreview(AccessContract):
+    command: Literal["plugin.reschedule_read_subscription"] = "plugin.reschedule_read_subscription"
+    request: RescheduleReadSubscription = Field(repr=False)
+    previous: SubscriptionView
+
+
+class SubscriptionRescheduleResult(AccessContract):
+    previous: SubscriptionView
+    replacement: SubscriptionView
 
 
 def subscription_run_id(subscription: UUID, ordinal: int) -> UUID:

@@ -14,7 +14,11 @@ from aris.plugins.host import ReadWorkflowResult, WorkflowCatalog
 from aris.plugins.registry_schemas import ReadWorkflowHistory, ReadWorkflowManagement
 from aris.plugins.registry_service import ReadWorkflowRegistry
 from aris.plugins.reminder_handoffs import WorkflowReminderHandoffs
-from aris.plugins.subscription_schemas import SubscriptionPage, SubscriptionPreview
+from aris.plugins.subscription_schemas import (
+    SubscriptionPage,
+    SubscriptionPreview,
+    SubscriptionReschedulePreview,
+)
 from aris.plugins.subscription_service import ReadSubscriptionService
 from aris.plugins.trial import WorkflowTrialResult
 from aris.plugins.validation import WorkflowCheckResult
@@ -59,6 +63,7 @@ def build_reader(
         | WorkflowTrialResult
         | SubscriptionPage
         | SubscriptionPreview
+        | SubscriptionReschedulePreview
     ):
         session = login.current(token)
         actor = ExternalCommandActor(subject=session.subject, request_id=request_id)
@@ -76,6 +81,7 @@ def build_reader(
             in {
                 "read_workflow_subscriptions",
                 "preview_read_subscription",
+                "preview_reschedule_read_subscription",
                 "read_workflow_catalog",
                 "read_workflow",
                 "read_workflow_management",

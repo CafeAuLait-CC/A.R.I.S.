@@ -178,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
                                             "plugin.replace_reminder",
                                             "plugin.create_read_subscription",
                                             "plugin.stop_read_subscription",
+                                            "plugin.reschedule_read_subscription",
                                         ]
                                         if config.members.workspace_overview
                                         else []

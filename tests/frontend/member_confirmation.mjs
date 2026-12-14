@@ -5,6 +5,18 @@ import {Element,page,settle} from './helpers/member_page.mjs';
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 let checks=0;
 for(const layout of layouts){
+  for(const operation of ['create','stop','reschedule'])for(const action of ['cancel','save','scope',...(operation==='reschedule'?['changed']:[])]){
+    const p=await page(layout,{changeSubscription:action==='changed',...(action==='scope'?{scope:{type:'node',id:'node-a'}}:{})});let saved=false;
+    const fresh={id:'new-plan',source:{plugin_id:'plugin.aris.node_status',version:'1.0.0',fingerprint:'a'.repeat(64),revision:0},parameters:{node_id:'node-a'},first_at:'2099-02-02T09:00:00Z',repeat:{frequency:'weekly',timezone:'UTC',until:null}};
+    const previous={id:'old-plan',expected_version:3},parameters=operation==='create'?fresh:operation==='stop'?previous:{previous,replacement:fresh};
+    p.hooks.begin('plugin.'+operation+'_read_subscription',parameters,[],null,{title:'查询安排',scope:{type:'global',id:'*'},lines:['GPU 状态','原安排保留历史'],onSaved:()=>{saved=true;}});
+    assert(p.$('review-dialog').open);assert.equal(p.$('review-title').textContent,'确认定时查询');assert.equal(p.control.submitted,0);
+    p.hooks.operate(action==='cancel'?'withdraw':'confirm');await settle();
+    if(action==='cancel')assert.equal(p.control.submitted,0);
+    else if(['scope','changed'].includes(action)){assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);}
+    else{assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert(saved);assert.equal(p.$('review-status').textContent,operation==='stop'?'定时查询已停止。':operation==='reschedule'?'定时查询安排已更新。':'定时查询已保存。');}
+    checks++;
+  }
   for(const action of ['cancel','save','lost','revoked','stale-list']){
     const p=await page(layout,{moreLogins:true,holdLogins:action==='stale-list',holdLogout:action==='save',logoutLost:action==='lost',logoutDenied:action==='revoked'});
     assert.equal(p.calls.filter(call=>call.path.includes('view=logins')).length,0,'sign-in list is on demand, without polling');

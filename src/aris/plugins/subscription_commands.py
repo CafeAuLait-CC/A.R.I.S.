@@ -12,6 +12,7 @@ from aris.core.contracts import DomainError
 from aris.plugins.subscription_schemas import (
     PERMISSION,
     CreateReadSubscription,
+    RescheduleReadSubscription,
     StopReadSubscription,
 )
 from aris.plugins.subscription_service import GLOBAL, ReadSubscriptionService
@@ -19,9 +20,9 @@ from aris.plugins.subscription_service import GLOBAL, ReadSubscriptionService
 
 class ReadSubscriptionCommand(DatabaseCommand):
     def __init__(
-        self, service: ReadSubscriptionService, operation: Literal["create", "stop"]
+        self, service: ReadSubscriptionService, operation: Literal["create", "stop", "reschedule"]
     ) -> None:
-        if operation not in ("create", "stop"):
+        if operation not in ("create", "stop", "reschedule"):
             raise ValueError("Choose a fixed scheduled query action")
         self.service, self.operation = service, operation
         self.definition = CommandDefinition(
@@ -29,6 +30,8 @@ class ReadSubscriptionCommand(DatabaseCommand):
         )
 
     def normalize(self, parameters: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        if self.operation == "reschedule":
+            return RescheduleReadSubscription.model_validate(parameters).model_dump(mode="json")
         model = CreateReadSubscription if self.operation == "create" else StopReadSubscription
         return model.model_validate(parameters).model_dump(mode="json")
 
@@ -46,6 +49,10 @@ class ReadSubscriptionCommand(DatabaseCommand):
     ) -> dict[str, JsonValue]:
         if execution.actor_id != principal.user_id:
             raise DomainError("PERMISSION_DENIED", "Scheduled query owner differs", 403)
+        if self.operation == "reschedule":
+            return self.service.reschedule_in_transaction(
+                session, execution, RescheduleReadSubscription.model_validate(parameters)
+            ).model_dump(mode="json")
         value = (
             self.service.create_in_transaction(
                 session, execution, CreateReadSubscription.model_validate(parameters)

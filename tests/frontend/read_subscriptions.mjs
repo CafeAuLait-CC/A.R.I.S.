@@ -23,13 +23,16 @@ for(const layout of layouts){
   $('scheduled-query-form').reset=()=>{for(const id of ['scheduled-query-first','scheduled-query-until'])$(id).value='';$('scheduled-query-repeat').value='daily';};
   const manifest=layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.node_status');
   const original={manifest,fingerprint:'a'.repeat(64),parameters:{node_id:'node-a'},labels:['节点：node-a']};
-  let selected=structuredClone(original),held=false,delayed=null,corrupt=false;
+  let selected=structuredClone(original),held=false,delayed=null,corrupt=false,staleVersion=false;
   const state={epoch:1,session:{scheduled_queries_available:true}},calls=[],intents=[];
-  const row={id:'00000000-0000-4000-8000-000000000001',source:{},name:'GPU 状态',parameters:{node_id:'node-a'},repeat:{frequency:'daily',timezone:'UTC',until:null},first_at:new Date().toISOString(),state:'active',version:7,next_due_at:new Date(Date.now()+600000).toISOString(),skipped:0,reason:null,last_result:{state:'ready',scheduled_for:new Date().toISOString(),delivery_state:'delivered',content:{summary:'node-a：未知',context:['查询于今天']}}};
+  const row={id:'00000000-0000-4000-8000-000000000001',source:{plugin_id:manifest.plugin_id,version:manifest.version,fingerprint:original.fingerprint,revision:0},name:'GPU 状态',parameters:{node_id:'node-a'},repeat:{frequency:'daily',timezone:'UTC',until:null},first_at:new Date().toISOString(),state:'active',version:7,next_due_at:new Date(Date.now()+600000).toISOString(),skipped:0,reason:null,last_result:{state:'ready',scheduled_for:new Date().toISOString(),delivery_state:'delivered',content:{summary:'node-a：未知',context:['查询于今天']}}};
   const page=()=>({subscriptions:[structuredClone(row)],next_before:null});
   const surface=window.ARISReadSubscriptions({$,request:async(path,payload)=>{
     calls.push(payload);if(delayed)return new Promise(resolve=>{delayed=resolve;});
     if(payload.intent==='read_workflow_subscriptions')return page();
+    if(payload.intent==='preview_reschedule_read_subscription'){
+      const input=payload.request;return {command:'plugin.reschedule_read_subscription',previous:{...structuredClone(row),...(staleVersion?{version:8}:{})},request:{previous:input.previous,replacement:{id:input.replacement_id,source:row.source,parameters:corrupt?{node_id:'node-b'}:row.parameters,first_at:input.first_at,repeat:input.repeat}}};
+    }
     const input=payload.request;return {command:'plugin.create_read_subscription',name:'GPU 状态',request:{id:input.id,source:{plugin_id:input.workflow.plugin_id,version:input.workflow.version,fingerprint:input.workflow.fingerprint,revision:0},parameters:corrupt?{node_id:'node-b'}:input.workflow.parameters,first_at:input.first_at,repeat:input.repeat}};
   },begin:(...args)=>intents.push(args),session:()=>state,held:()=>held,localDateInput,selection:()=>selected});
   surface.configure(true);assert.equal(calls.length,0,'Opening the page does not query schedules or run workflows');
@@ -50,8 +53,23 @@ for(const layout of layouts){
   corrupt=true;$('workspace-schedule').listeners.click();$('scheduled-query-form').listeners.submit({preventDefault(){}});await settle();
   assert.equal(intents.length,2,'A changed parameter from the preview cannot be confirmed with the original label');
   assert($('scheduled-query-editor-status').textContent.includes('无法核对'));$('scheduled-query-close').listeners.click();
+  corrupt=false;
+  const change=()=>walk($('scheduled-query-list')).find(e=>e.tagName==='button' && e.textContent==='修改安排');
+  const beforeEditCalls=calls.length;change().listeners.click();assert($('scheduled-query-dialog').open);
+  assert($('scheduled-query-timezone').textContent.includes('保持 UTC'));$('scheduled-query-close').listeners.click();
+  assert.equal(calls.length,beforeEditCalls,'Closing an editor does not change an existing schedule');
+  change().listeners.click();$('scheduled-query-repeat').value='weekly';$('scheduled-query-form').listeners.submit({preventDefault(){}});await settle();
+  assert.equal(calls.at(-1).intent,'preview_reschedule_read_subscription');assert.equal(intents.length,3);
+  const revised=intents.at(-1);assert.equal(revised[0],'plugin.reschedule_read_subscription');assert.equal(revised[1].previous.expected_version,7);
+  assert.equal(revised[1].replacement.repeat.timezone,'UTC');assert.equal(revised[1].replacement.parameters.node_id,'node-a');
+  assert(revised[4].lines.some(text=>text.includes('原安排')) && revised[4].lines.some(text=>text.includes('新安排')));
+  assert.equal(calls.length,beforeEditCalls+1,'Rescheduling first opens local review, without saving');
+  held=true;await revised[4].onSaved();held=false;surface.controls();
+  staleVersion=true;change().listeners.click();$('scheduled-query-form').listeners.submit({preventDefault(){}});await settle();
+  assert.equal(intents.length,3,'A changed old schedule cannot be confirmed against a stale editor');
+  $('scheduled-query-close').listeners.click();staleVersion=false;
   selected={...original,manifest:{...manifest,permissions:['nova.reminders.create_preview']}};surface.controls();assert($('workspace-schedule').hidden);
   selected=original;surface.controls();delayed=true;$('scheduled-query-refresh').listeners.click();await settle();
   surface.clear();state.epoch++;delayed(page());await settle();assert($('scheduled-query-section').hidden);assert.equal($('scheduled-query-list').children.length,0);
 }
-console.log('Scheduled queries: lazy own reads, explicit confirmation, exact source/parameter/calendar preview, stop versions, plain unknowns, unsupported actions and cleared-session replies passed');
+console.log('Scheduled queries: lazy own reads, explicit confirmation, exact source/parameter/calendar preview, versioned calendar replacement, retained time zone, cancel/no-save, stop versions, plain unknowns, unsupported actions and cleared-session replies passed');

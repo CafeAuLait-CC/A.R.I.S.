@@ -30,6 +30,7 @@ from aris.plugins.subscription_schemas import (
     StopReadSubscription,
     SubscriptionDraft,
     SubscriptionQuery,
+    SubscriptionRescheduleDraft,
     subscription_run_id,
 )
 from tests.test_member_portal_api import login, perform, post
@@ -202,7 +203,10 @@ class NodeInput(AccessContract):
     node_id: str
 
 
-def test_stop_while_reading_holds_no_lease_transaction_and_discards_late_result(subscriptions):
+@pytest.mark.parametrize("reschedule", [False, True])
+def test_stop_while_reading_holds_no_lease_transaction_and_discards_late_result(
+    subscriptions, reschedule
+):
     t = subscriptions
     request = create(t)
     due(t, request)
@@ -233,7 +237,31 @@ def test_stop_while_reading_holds_no_lease_transaction_and_discards_late_result(
             future = pool.submit(t.runs.run_once)
             try:
                 assert entered.wait(5)
-                assert stop(t, request).state == "stopped"
+                if reschedule:
+                    current = t.service.read(actor(t), SubscriptionQuery()).subscriptions[0]
+                    change = t.service.preview_reschedule(
+                        actor(t),
+                        SubscriptionRescheduleDraft(
+                            previous={"id": current.id, "expected_version": current.version},
+                            replacement_id=uuid4(),
+                            first_at=t.s.clock[0] + timedelta(minutes=10),
+                            repeat=current.repeat,
+                        ),
+                    )
+                    with TestClient(t.app) as client:
+                        login(client)
+                        saved = perform(
+                            client,
+                            t.graph,
+                            change.command,
+                            change.request.model_dump(mode="json"),
+                            "reschedule-active-read",
+                        )
+                    result = saved["outcome"]["result"]
+                    assert result["previous"]["state"] == "stopped"
+                    assert result["replacement"]["state"] == "active"
+                else:
+                    assert stop(t, request).state == "stopped"
             finally:
                 finish.set()
             assert future.result(5) == "lost_claim"

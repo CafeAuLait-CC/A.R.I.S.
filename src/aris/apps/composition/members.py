@@ -764,6 +764,7 @@ def build_member_components(
             (
                 ReadSubscriptionCommand(subscriptions, "create"),
                 ReadSubscriptionCommand(subscriptions, "stop"),
+                ReadSubscriptionCommand(subscriptions, "reschedule"),
             )
         )
     commands = CommandService(
