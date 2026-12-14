@@ -2,6 +2,8 @@
 window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selection})=>{
   const dialog=$('scheduled-query-dialog'),allowed=new Set(['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.quota.mine']);
   let version=0,busy=false,draft=null,cursor=null,next=null,back=[],buttons=[],available=false;
+  const resultsDialog=$('scheduled-query-results-dialog');
+  let resultsVersion=0,resultsBusy=false,resultPlan=null,resultCursor=null,resultNext=null,resultBack=[];
   const node=(tag,value,css)=>{const e=document.createElement(tag);if(value!==undefined)e.textContent=value;if(css)e.className=css;return e;};
   const zone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
   const stamp=(value,tz)=>new Date(value).toLocaleString('zh-CN',{timeZone:tz});
@@ -15,10 +17,13 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     $('scheduled-query-previous').disabled=busy || held() || !back.length;
     $('scheduled-query-next').disabled=busy || held() || !next;
     for(const button of buttons)button.disabled=busy || held();
+    $('scheduled-query-results-refresh').disabled=resultsBusy || held();
+    $('scheduled-query-results-previous').disabled=resultsBusy || held() || !resultBack.length;
+    $('scheduled-query-results-next').disabled=resultsBusy || held() || resultNext===null;
   }
   function clear(){
     version++;busy=false;draft=null;available=false;cursor=next=null;back=[];buttons=[];
-    dialog.close();$('scheduled-query-section').hidden=true;$('scheduled-query-browser').hidden=true;
+    dialog.close();resultsDialog.close();clearResults();$('scheduled-query-section').hidden=true;$('scheduled-query-browser').hidden=true;
     $('scheduled-query-list').replaceChildren();$('scheduled-query-list').setAttribute('aria-busy','false');
     $('scheduled-query-form').reset();$('scheduled-query-editor-status').textContent='';message('');controls();
   }
@@ -49,6 +54,8 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
           else if(result.reason)card.append(node('p',reason(result.reason),'muted small'));
         }
         if(row.skipped)card.append(node('p','错过的 '+row.skipped+' 次执行已跳过，不会补发积压消息。','muted small'));
+        const results=node('button','查询结果','quiet');results.type='button';buttons.push(results);card.append(results);
+        results.addEventListener('click',()=>openResults(row));
         const change=node('button',row.state==='active'?'修改安排':'重新安排','quiet');change.type='button';buttons.push(change);card.append(change);
         change.addEventListener('click',()=>edit(row));
         if(['active','paused'].includes(row.state) || (row.state==='completed' && result && (['pending','running','retry'].includes(result.state) || ['queued','running'].includes(result.delivery_state)))){
@@ -60,6 +67,41 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
       $('scheduled-query-list').replaceChildren(...rows);message(rows.length?'':'这里还没有定时查询。');
     }catch(error){if(current())message(error.status===401?'登录已过期，请重新登录。':'暂时无法读取计划，请重试。',true);}
     finally{if(current()){busy=false;$('scheduled-query-list').setAttribute('aria-busy','false');controls();}}
+  }
+  function clearResults(){
+    resultsVersion++;resultsBusy=false;resultPlan=null;resultCursor=resultNext=null;resultBack=[];
+    $('scheduled-query-results-name').textContent='';$('scheduled-query-results-status').textContent='';
+    $('scheduled-query-results-list').replaceChildren();$('scheduled-query-results-list').setAttribute('aria-busy','false');controls();
+  }
+  function openResults(row){
+    if(held() || busy || !available)return;
+    clearResults();resultPlan={id:row.id,name:row.name,timezone:row.repeat.timezone};
+    $('scheduled-query-results-name').textContent=row.name+' · '+row.repeat.timezone;
+    resultsDialog.showModal();loadResults();
+  }
+  async function loadResults(){
+    if(!available || held() || resultsBusy || !resultsDialog.open || !resultPlan)return;
+    const plan={...resultPlan},token=++resultsVersion,epoch=session().epoch;
+    const current=()=>token===resultsVersion && epoch===session().epoch && available && resultsDialog.open && resultPlan?.id===plan.id;
+    resultsBusy=true;controls();$('scheduled-query-results-status').textContent='正在读取已保存结果…';
+    $('scheduled-query-results-list').replaceChildren();$('scheduled-query-results-list').setAttribute('aria-busy','true');
+    try{
+      const data=await call({intent:'read_workflow_subscription_results',request:{id:plan.id,limit:8,...(resultCursor!==null?{before_ordinal:resultCursor}:{})}});
+      if(!current())return;
+      if(data.subscription_id!==plan.id || data.name!==plan.name || data.timezone!==plan.timezone || !Array.isArray(data.results) || data.results.length>8 || (data.next_before_ordinal!==null && (!Number.isSafeInteger(data.next_before_ordinal) || data.next_before_ordinal<0 || (resultCursor!==null && data.next_before_ordinal>=resultCursor))))throw Error('Saved results page differs');
+      resultNext=data.next_before_ordinal;
+      const rows=data.results.map(row=>{
+        const item=node('article',undefined,'scheduled-query-record'),heading=node('div',undefined,'scheduled-query-heading');
+        heading.append(node('h3',stamp(row.scheduled_for,plan.timezone)),node('span',outcome(row),'muted small'));item.append(heading);
+        if(row.read_at)item.append(node('p','实际读取于 '+stamp(row.read_at,plan.timezone),'muted small'));
+        if(row.content){item.append(node('p',row.content.summary,'scheduled-query-summary small'));for(const text of row.content.context || [])item.append(node('p',text,'muted small'));}
+        else if(row.reason)item.append(node('p',reason(row.reason),'muted small'));
+        return item;
+      });
+      $('scheduled-query-results-list').replaceChildren(...rows);
+      $('scheduled-query-results-status').textContent=rows.length?'按计划时间由近到远 · 查看于 '+stamp(data.read_at,plan.timezone):'这里还没有保存的执行结果。';
+    }catch(error){if(current()){$('scheduled-query-results-status').textContent=error.status===401?'登录已过期，请重新登录。':error.status===403 || error.status===404?'当前账号无法查看这项计划的结果。':'暂时无法读取结果，请重试。';resultNext=null;}}
+    finally{if(current()){resultsBusy=false;$('scheduled-query-results-list').setAttribute('aria-busy','false');controls();}}
   }
   function open(){
     if(held() || busy || !available)return;
@@ -104,6 +146,11 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   }
   $('workspace-schedule').addEventListener('click',open);
   $('scheduled-query-close').addEventListener('click',()=>dialog.close());
+  $('scheduled-query-results-close').addEventListener('click',()=>resultsDialog.close());
+  resultsDialog.addEventListener('close',clearResults);
+  $('scheduled-query-results-refresh').addEventListener('click',()=>loadResults());
+  $('scheduled-query-results-next').addEventListener('click',()=>{if(!resultsBusy && !held() && resultNext!==null){resultBack.push(resultCursor);resultCursor=resultNext;loadResults();}});
+  $('scheduled-query-results-previous').addEventListener('click',()=>{if(!resultsBusy && !held() && resultBack.length){resultCursor=resultBack.pop();loadResults();}});
   dialog.addEventListener('close',()=>{draft=null;version++;busy=false;controls();});
   $('scheduled-query-form').addEventListener('submit',save);
   $('scheduled-query-open').addEventListener('click',()=>{$('scheduled-query-browser').hidden=false;load();});

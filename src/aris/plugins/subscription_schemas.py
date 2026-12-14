@@ -120,6 +120,21 @@ class SubscriptionResult(AccessContract):
     delivery_state: str | None = None
 
 
+class SubscriptionResultsQuery(AccessContract):
+    id: UUID
+    before_ordinal: int | None = Field(default=None, ge=0, le=9223372036854775807, strict=True)
+    limit: int = Field(default=8, ge=1, le=8, strict=True)
+
+
+class SubscriptionResultsPage(AccessContract):
+    subscription_id: UUID
+    name: str = Field(min_length=1, max_length=96)
+    timezone: str
+    results: tuple[SubscriptionResult, ...] = Field(max_length=8)
+    next_before_ordinal: int | None = Field(ge=0)
+    read_at: AwareDatetime
+
+
 class SubscriptionView(AccessContract):
     id: UUID
     source: SubscriptionSource

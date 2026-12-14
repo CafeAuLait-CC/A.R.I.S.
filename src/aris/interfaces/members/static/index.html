@@ -446,5 +446,14 @@
     <button id="scheduled-query-save" type="submit">核对并保存</button>
   </form>
 </dialog>
+<dialog id="scheduled-query-results-dialog" aria-labelledby="scheduled-query-results-title">
+  <div class="dialog-header"><h2 id="scheduled-query-results-title">查询结果</h2><button id="scheduled-query-results-close" type="button" class="quiet">关闭</button></div>
+  <p id="scheduled-query-results-name"></p>
+  <p class="muted small">仅查看保存时的摘要，不会重新查询或发送消息。保留最近 30 天及至少最近 32 次结果；已退出的较早结果不在此列。</p>
+  <div class="dialog-actions"><button id="scheduled-query-results-refresh" type="button" class="quiet">刷新结果</button></div>
+  <p id="scheduled-query-results-status" class="muted small" role="status" aria-live="polite"></p>
+  <div id="scheduled-query-results-list" aria-busy="false"></div>
+  <div class="dialog-actions"><button id="scheduled-query-results-previous" type="button" class="quiet">较新结果</button><button id="scheduled-query-results-next" type="button" class="quiet">较早结果</button></div>
+</dialog>
 </body>
 </html>

@@ -41,6 +41,8 @@ from aris.plugins.subscription_schemas import (
     SubscriptionReschedulePreview,
     SubscriptionRescheduleResult,
     SubscriptionResult,
+    SubscriptionResultsPage,
+    SubscriptionResultsQuery,
     SubscriptionState,
     SubscriptionView,
     subscription_notice_id,
@@ -332,6 +334,70 @@ class ReadSubscriptionService:
             self.actor(db, actor)
             return SubscriptionPreview(
                 request=request, name=manifest.name, capabilities=manifest.permissions
+            )
+
+    def read_results(
+        self, actor: ExternalCommandActor, query: SubscriptionResultsQuery
+    ) -> SubscriptionResultsPage:
+        with self.sessions() as db:
+            transaction_budget(db, 100, 1000, 6000)
+            owner = self.actor(db, actor)
+            repo = ReadSubscriptionRepository(db, self.namespace.namespace)
+            parent = repo.get(query.id)
+            if parent is None or parent.owner_id != str(owner):
+                raise DomainError("NOT_FOUND", "Scheduled query was not found", 404)
+            definition = self.definition(parent)
+            name, fingerprint = parent.name, parent.fingerprint
+
+            def allowed() -> bool:
+                try:
+                    self.sources.prepare(db, owner, definition)
+                    return True
+                except DomainError as error:
+                    if error.status not in (403, 404, 409, 422):
+                        raise
+                    return False
+
+            valid = allowed()
+            rows = repo.history(owner, query)
+            visible = rows[: query.limit]
+            next_before = visible[-1].ordinal if len(rows) > query.limit else None
+            results = tuple(self.result(row, parent) for row in visible)
+            states = self.notifications.delivery_states_in_transaction(
+                db,
+                tuple(UUID(row.notice_event_id) for row in visible if row.notice_event_id),
+                owner,
+            )
+            # READ COMMITTED plus fresh ORM values observes revocation/source changes
+            # committed during this bounded read; no role query or transport runs here.
+            db.expire_all()
+            if self.actor(db, actor) != owner:
+                raise DomainError("PERMISSION_DENIED", "Scheduled query owner changed", 403)
+            current = repo.get(query.id)
+            if current is None or current.owner_id != str(owner):
+                raise DomainError("NOT_FOUND", "Scheduled query was not found", 404)
+            if current.fingerprint != fingerprint or self.definition(current) != definition:
+                raise unavailable()
+            valid = allowed() and valid
+            return SubscriptionResultsPage(
+                subscription_id=query.id,
+                name=name,
+                timezone=definition.repeat.timezone,
+                results=tuple(
+                    result.model_copy(
+                        update={
+                            "delivery_state": states.get(subscription_notice_id(result.run_id)),
+                            **(
+                                {"content": None, "reason": "READ_ACCESS_CHANGED"}
+                                if not valid
+                                else {}
+                            ),
+                        }
+                    )
+                    for result in results
+                ),
+                next_before_ordinal=next_before,
+                read_at=self.now(),
             )
 
     def _time(self, request: CreateReadSubscription) -> None:

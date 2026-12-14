@@ -11,7 +11,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from aris.core.contracts import DomainError
 from aris.plugins.subscription_models import ReadSubscriptionRow, ReadSubscriptionRunRow
-from aris.plugins.subscription_schemas import SubscriptionQuery
+from aris.plugins.subscription_schemas import SubscriptionQuery, SubscriptionResultsQuery
 
 
 class ReadSubscriptionRepository:
@@ -133,6 +133,23 @@ class ReadSubscriptionRepository:
                 updated_at=now,
             )
         )
+
+    def history(
+        self, owner: UUID, query: SubscriptionResultsQuery
+    ) -> tuple[ReadSubscriptionRunRow, ...]:
+        row = ReadSubscriptionRunRow
+        statement = (
+            select(row)
+            .join(ReadSubscriptionRow)
+            .where(
+                ReadSubscriptionRow.namespace == self.namespace,
+                ReadSubscriptionRow.owner_id == str(owner),
+                row.subscription_id == str(query.id),
+            )
+        )
+        if query.before_ordinal is not None:
+            statement = statement.where(row.ordinal < query.before_ordinal)
+        return tuple(self.db.scalars(statement.order_by(row.ordinal.desc()).limit(query.limit + 1)))
 
     @staticmethod
     def _eligible(now: datetime) -> ColumnElement[bool]:

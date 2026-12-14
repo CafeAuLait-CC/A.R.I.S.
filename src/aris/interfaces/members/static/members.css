@@ -560,5 +560,7 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .scheduled-query-summary { white-space:pre-wrap; overflow-wrap:anywhere; }
 #scheduled-query-browser { margin-top:14px; }
 #scheduled-query-dialog { width:min(580px,calc(100vw - 32px)); }
+#scheduled-query-results-dialog { width:min(680px,calc(100vw - 32px)); }
+#scheduled-query-results-list h3 { font-size:1rem; }
 #scheduled-query-form { display:grid; gap:16px; margin-top:16px; }
 #scheduled-query-save { justify-self:start; }
