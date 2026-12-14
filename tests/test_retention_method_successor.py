@@ -101,7 +101,7 @@ def advance_consumer(sessions, records, proofs, through, clock, boundary):
 
 
 @pytest.fixture
-def accounting_successor(verified_week, settings, on_time_weekly_recording):
+def accounting_successor(verified_week, settings, on_time_weekly_recording, request):
     schedules, previous, incoming, archive, graph, clock, client, _ = verified_week
     next_week = incoming.week + timedelta(days=7)
     following = weekly_report_period(previous.calendar, next_week)
@@ -218,8 +218,33 @@ def accounting_successor(verified_week, settings, on_time_weekly_recording):
         clock=schedules.clock,
     )
     proofs = TraceAttestationService(schedules.sessions, records, clock=schedules.clock)
+    if getattr(request, "param", None) == "later_idle":
+        for offset, day in enumerate((2, 4, 6), start=4):
+            payload = resource_batch(
+                seq=ceiling + offset, observed_at=following.start_at + timedelta(days=day, hours=1)
+            )
+            payload["resources"]["compute"].update(reported_processes=0, gpus=[])
+            payload["sent_at"] = datetime.now(UTC).isoformat()
+            assert put(client, payload).status_code == 200
+        clock["now"] = max(clock["now"], following.end_at) + timedelta(minutes=1)
+        # This fixture also has a separate partition consumer. It remains live,
+        # so it must genuinely advance; closing the replaced runtime must never
+        # exempt that unrelated consumer's original source protections.
+        advance_consumer(
+            schedules.sessions,
+            original.records,
+            original.attestations,
+            archive.head(incoming.batch.source).highest_committed_seq,
+            schedules.clock,
+            following.end_at,
+        )
     advance_consumer(
-        schedules.sessions, records, proofs, ceiling + 3, schedules.clock, following.end_at
+        schedules.sessions,
+        records,
+        proofs,
+        archive.head(incoming.batch.source).highest_committed_seq,
+        schedules.clock,
+        following.end_at,
     )
     definition = CoverageScheduleDefinition.model_validate(
         {

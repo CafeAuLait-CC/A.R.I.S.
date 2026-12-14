@@ -28,6 +28,7 @@ from aris.modules.lyra import (
     empty_position_models,  # noqa: F401
     entry_retirement_models,  # noqa: F401
     gpu_presence_models,  # noqa: F401
+    method_closure_models,  # noqa: F401
     operation_retirement_models,  # noqa: F401
     pipeline_retirement_models,  # noqa: F401
     reporting_gap_history_models,  # noqa: F401

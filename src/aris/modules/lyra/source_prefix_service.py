@@ -127,6 +127,9 @@ class SourcePrefixService:
                     return existing
                 if request.expected_configuration_fingerprint != config.fingerprint:
                     raise DomainError("CONFLICT", "Source prefix configuration differs", 409)
+                from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
+
+                AccountingClosureRepository(db).require_active(config.consumer_id)
                 previous = None
                 if request.previous is not None:
                     previous = repo.get(request.previous.id)

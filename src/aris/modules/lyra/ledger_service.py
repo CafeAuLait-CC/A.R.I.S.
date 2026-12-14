@@ -172,6 +172,11 @@ class UsageLedgerService:
                     raise DomainError("CONFLICT", "Usage recording configuration changed", 409)
                 now = self._now()
                 candidate = self._candidate(source, request, configuration, now)
+                from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
+
+                AccountingClosureRepository(session).require_posting_window(
+                    candidate.node_id, configuration, candidate.end_at
+                )
                 ClosedLedgerRepository(session).require_retained(
                     candidate.node_id, candidate.start_at
                 )

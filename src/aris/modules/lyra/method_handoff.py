@@ -74,7 +74,25 @@ def verified_method_predecessor(
             expected_seq=handoff.cutover.seq,
         ),
     )
-    if fact is None or _reference(fact) != handoff.cutover:
+    if fact is None:
+        from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
+        from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
+
+        closures = AccountingClosureRepository(db)
+        seal = closures.for_successor(configuration.fingerprint)
+        if (
+            seal is None
+            or seal.successor != configuration
+            or seal.predecessor != original.configuration
+        ):
+            raise DomainError(
+                "CONFLICT", "Method handoff source observation is missing without a closure", 409
+            )
+        closures.require_position(seal, UsageTraceRepository(db).position(seal.predecessor.trace))
+        closures.require_successor_position(
+            seal, UsageTraceRepository(db).position(seal.successor.trace)
+        )
+    elif _reference(fact) != handoff.cutover:
         raise DomainError(
             "CONFLICT", "Method handoff source observation is missing or changed", 409
         )

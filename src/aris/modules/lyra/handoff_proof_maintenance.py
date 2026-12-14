@@ -1,9 +1,12 @@
 """Close working proofs of a preserved accounting handoff through finite actions."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
+
+from sqlalchemy.orm import Session
 
 from aris.core.commands.budgets import transaction_budget
 from aris.core.contracts import DomainError
@@ -14,19 +17,26 @@ from aris.modules.lyra.coverage_build_repo import CoverageBuildRepository
 from aris.modules.lyra.coverage_build_schemas import completed_coverage_window_id
 from aris.modules.lyra.coverage_schemas import ProcessingCoverageConfiguration
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+from aris.modules.lyra.method_closure_schemas import AccountingHandoffClosure
+from aris.modules.lyra.method_closure_service import AccountingSourceClosureService
 from aris.modules.lyra.method_handoff import verified_method_predecessor
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 
 
 @dataclass(frozen=True)
 class HandoffProofProgress:
-    action: Literal["sealed_handoff_build", "retired_handoff_proofs"]
+    action: Literal["sealed_handoff_build", "retired_handoff_proofs", "sealed_accounting_source"]
     retired_steps: int = 0
 
 
 class HandoffProofMaintenance:
-    def __init__(self, builds: CompletedBuildMaintenance) -> None:
-        self.builds = builds
+    def __init__(
+        self,
+        builds: CompletedBuildMaintenance,
+        *,
+        on_closed: Callable[[Session, AccountingHandoffClosure], None] | None = None,
+    ) -> None:
+        self.builds, self.on_closed = builds, on_closed
 
     def step(
         self,
@@ -63,7 +73,7 @@ class HandoffProofMaintenance:
                     plan_id = CoverageBuildRepository(db).manifest_plan(manifest_id)
         # A directly captured prefix has no intermediate build proofs.
         if plan_id is None or completed_coverage_window_id(plan_id) != handoff.snapshot_id:
-            return None
+            return self._close_source(context, configuration, before, timezone, now)
         request = SealCompletedBuild(
             plan_id=plan_id,
             expected_snapshot_fingerprint=handoff.snapshot_fingerprint,
@@ -93,4 +103,19 @@ class HandoffProofMaintenance:
                 action="retired_handoff_proofs",
                 retired_steps=0 if receipt.duplicate else receipt.retired_steps,
             )
-        return None
+        return self._close_source(context, configuration, before, timezone, now)
+
+    def _close_source(
+        self,
+        context: BuildProofMaintenanceContext,
+        configuration: ProcessingCoverageConfiguration,
+        before: datetime,
+        timezone: str,
+        now: datetime,
+    ) -> HandoffProofProgress | None:
+        sealed = AccountingSourceClosureService(
+            self.builds.sessions, on_closed=self.on_closed
+        ).seal(context, configuration, before=before, timezone=timezone, now=now)
+        return (
+            HandoffProofProgress(action="sealed_accounting_source") if sealed is not None else None
+        )

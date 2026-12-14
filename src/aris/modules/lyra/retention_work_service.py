@@ -18,6 +18,7 @@ from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.coverage_stream_sources import stream_source_floor
 from aris.modules.lyra.day_detail_repo import DayDetailRepository
 from aris.modules.lyra.day_provenance import DaySnapshotProvenance
+from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
 from aris.modules.lyra.recording_job_repo import RecordingJobRepository
 from aris.modules.lyra.recording_plan_repo import RecordingPlanRepository
 from aris.modules.lyra.residency_state import ResidencyRun
@@ -54,6 +55,7 @@ class RecordingSourceRequirements(IntervalContract):
     sealed_builds: int
     empty_completed_builds: int
     abandoned_builds: int = 0
+    superseded_streams: int = 0
     earliest_required_seq: int | None
 
 
@@ -98,11 +100,23 @@ def recording_source_requirements_in_transaction(
         raise DomainError(
             "DEPENDENCY_UNAVAILABLE", "Pending coverage streams exceed their budget", 503
         )
+    superseded_streams = 0
+    closures = AccountingClosureRepository(db)
     for id in streams:
         stream = CoverageStreamRepository(db).get(id)
         if stream is None:
             raise DomainError("CONFLICT", "Pending coverage stream disappeared", 409)
         config = stream.plan.configuration.trace
+        closure = closures.get(config.consumer_id)
+        if closure is not None:
+            if closure.superseded_stream != stream:
+                raise DomainError("CONFLICT", "Sealed accounting journal differs", 409)
+            closures.require_position(closure, UsageTraceRepository(db).position(config))
+            closures.require_successor_position(
+                closure, UsageTraceRepository(db).position(closure.successor.trace)
+            )
+            superseded_streams += 1
+            continue
         consider(
             config.agent_id, config.node_id, stream_source_floor(db, config, stream.position.source)
         )
@@ -284,5 +298,6 @@ def recording_source_requirements_in_transaction(
         sealed_builds=sealed,
         empty_completed_builds=empty,
         abandoned_builds=abandoned,
+        superseded_streams=superseded_streams,
         earliest_required_seq=earliest,
     )

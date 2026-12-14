@@ -15,7 +15,7 @@ WorkStage = Literal["verify", "proofs", "payloads", "receipts", "done", "details
 RETRYABLE_RETENTION_REASONS = frozenset({"RETRYABLE_DATABASE_ERROR", "DEPENDENCY_UNAVAILABLE"})
 
 
-ReviewChange = Literal["selection", "seal", "shared_review"]
+ReviewChange = Literal["selection", "seal", "shared_review", "accounting_source"]
 REVIEW_WAIT_REASONS: dict[ReviewChange, tuple[str, ...]] = {
     "selection": (
         "WAITING_DAY_LEDGER_REVIEW",
@@ -24,6 +24,7 @@ REVIEW_WAIT_REASONS: dict[ReviewChange, tuple[str, ...]] = {
     ),
     "seal": ("WAITING_SHARED_SOURCE_SEAL",),
     "shared_review": ("WAITING_SHARED_WEEK_REVIEW",),
+    "accounting_source": ("WAITING_SUCCESSOR_CHECKPOINT",),
 }
 REVIEW_WAIT_BLOCKERS = {
     "WAITING_SHARED_SOURCE_SEAL": "historical_shared_cells_unsealed",
@@ -37,6 +38,17 @@ def waits_for_review(
     eligible = REVIEW_WAIT_REASONS[change]
     if reason == "WAITING_SOURCE_PROGRESS":
         blockers = detail.get("blockers")
+        if change == "accounting_source":
+            return isinstance(blockers, list) and any(
+                b in blockers
+                for b in (
+                    "unprocessed_packets",
+                    "week_overlaps_required_source",
+                    "active_trace_or_open_run",
+                    "checkpoint_replay_anchor",
+                    "pending_recording_or_retained_build_source",
+                )
+            )
         return isinstance(blockers, list) and any(
             blocker in blockers
             for wait, blocker in REVIEW_WAIT_BLOCKERS.items()

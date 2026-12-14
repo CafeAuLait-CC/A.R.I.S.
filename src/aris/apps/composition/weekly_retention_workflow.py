@@ -4,6 +4,8 @@ from datetime import datetime, time, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
+from sqlalchemy.orm import Session
+
 from aris.apps.composition.closed_layout_log_retention import ClosedLayoutLogRetention
 from aris.apps.composition.closed_ledger_retention import authoritative_closed_days
 from aris.apps.composition.coverage_day_retention import CoverageDayLogExpiry
@@ -13,6 +15,7 @@ from aris.apps.composition.day_detail_retention import retire_verified_day_detai
 from aris.apps.composition.day_refresh_retention import DayRefreshLogExpiry
 from aris.apps.composition.derived_log_retention import DerivedLogRetention
 from aris.apps.composition.enqueued_log_retention import EnqueuedLogRetention
+from aris.apps.composition.handoff_source_discovery import HandoffSourceDiscovery
 from aris.apps.composition.prepared_log_retention import PreparedLogRetention
 from aris.apps.composition.progress_log_retention import ProgressLogRetention
 from aris.apps.composition.retention_retry import RETENTION_WAKE_CHANNEL
@@ -36,6 +39,7 @@ from aris.modules.lyra.derivation_retirement_service import DerivationArtifactMa
 from aris.modules.lyra.empty_position_service import EmptyTracePositionMaintenance
 from aris.modules.lyra.entry_retirement_service import LedgerEntryArtifactMaintenance
 from aris.modules.lyra.handoff_proof_maintenance import HandoffProofMaintenance
+from aris.modules.lyra.method_closure_schemas import AccountingHandoffClosure
 from aris.modules.lyra.operation_retirement_service import LedgerOperationArtifactMaintenance
 from aris.modules.lyra.pipeline_retirement_service import PipelineBatchRowMaintenance
 from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
@@ -43,6 +47,7 @@ from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaint
 from aris.modules.lyra.trace_capsule_service import TraceCapsuleDetailMaintenance
 from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
 from aris.modules.lyra.trace_retirement_service import TraceArtifactMaintenance
+from aris.modules.lyra.week_retention_work_repo import RetentionWorkRepository
 from aris.modules.lyra.week_retention_work_schemas import (
     REVIEW_WAIT_BLOCKERS,
     RetentionStep,
@@ -110,6 +115,9 @@ class WeeklyRetentionWorkflow:
         self.plans = {plan.id: plan for plan in plans}
         self.transaction_timeout_ms = transaction_timeout_ms
         self.builds = CompletedBuildMaintenance(work.sessions, clock=schedules.clock)
+        self.handoff_sources = HandoffSourceDiscovery(
+            self.builds, plans, self.accounting_source_closed, retry_seconds=work.retry_seconds
+        )
         self.receipts = VegaReceiptMaintenance(work.sessions)
         self.day_details = DayDetailMaintenance(
             work.sessions,
@@ -319,7 +327,7 @@ class WeeklyRetentionWorkflow:
 
     def discover(self) -> tuple[int, bool]:
         seen = 0
-        more = False
+        more = self.handoff_sources.step()
         for definition in self.plans.values():
             after = self.work.latest_week(definition.id)
             reports = self.schedules.published_daily_results(definition, after_week=after)
@@ -337,6 +345,30 @@ class WeeklyRetentionWorkflow:
                 seen += 1
             more |= len(reports) == 8
         return seen, more
+
+    def accounting_source_closed(self, db: Session, closure: AccountingHandoffClosure) -> None:
+        definitions = {
+            p.id: p
+            for p in self.plans.values()
+            if p.configuration
+            in (
+                closure.predecessor,
+                closure.successor,
+            )
+        }
+        if not definitions:
+            return
+        changed = False
+        for work in RetentionWorkRepository(db).recent(tuple(definitions), 8):
+            definition = definitions.get(work.request.plan_id)
+            if definition is None or work.request.definition_fingerprint != definition.fingerprint:
+                raise DomainError("CONFLICT", "Accounting closure retention binding differs", 409)
+            changed |= self.work.review_source_changed_in_transaction(
+                db, work.request, "accounting_source"
+            )
+        if changed:
+            for id in definitions:
+                notify_database_work(db, RETENTION_WAKE_CHANNEL, str(id))
 
     def __call__(self, request: WeekRetentionRequest) -> RetentionStep:
         definition = self.plans.get(request.plan_id)
@@ -459,7 +491,9 @@ class WeeklyRetentionWorkflow:
             else:
                 continuation["correction_proof_index"] = correction_index + 1
             return RetentionStep(state="ready", stage="proofs", detail=continuation)
-        handoff = HandoffProofMaintenance(self.builds).step(
+        handoff = HandoffProofMaintenance(
+            self.builds, on_closed=self.accounting_source_closed
+        ).step(
             BuildProofMaintenanceContext(request_id="weekly-handoff-" + str(request.id)),
             definition.configuration,
             before=period.end_at,

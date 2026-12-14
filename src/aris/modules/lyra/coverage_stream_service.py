@@ -36,6 +36,7 @@ from aris.modules.lyra.coverage_stream_schemas import (
 )
 from aris.modules.lyra.coverage_stream_sources import stream_source_floor
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
 from aris.modules.lyra.retention_capture_service import protect_pending_recording_in_transaction
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.trace_attestation_repo import TraceAttestationRepository
@@ -96,6 +97,7 @@ class CoverageStreamService:
                     if prior.plan.request != request or prior.plan.configuration != config:
                         raise DomainError("CONFLICT", "Coverage stream has different input", 409)
                     return prior
+                AccountingClosureRepository(db).require_active(config.trace.consumer_id)
                 if request.prefix_checkpoint is not None:
                     SourcePrefixRepository(db).checked(
                         request.prefix_checkpoint, config.trace, request.query.start_at
@@ -189,6 +191,7 @@ class CoverageStreamService:
                             step=duplicate,
                             status="duplicate",
                         )
+                    AccountingClosureRepository(db).require_active(config.trace.consumer_id)
                     if (before.revision, before.fingerprint) != (
                         request.expected_revision,
                         request.expected_position_fingerprint,

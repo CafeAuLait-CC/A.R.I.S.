@@ -405,6 +405,9 @@ class UsageTraceConsumerService:
                     )
                 configuration = self._configuration(request.expected_configuration_fingerprint)
                 repo.lock("consumer", configuration.consumer_id)
+                from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
+
+                AccountingClosureRepository(session).require_active(configuration.consumer_id)
                 if self._configuration(request.expected_configuration_fingerprint) != configuration:
                     raise DomainError(
                         "CONFLICT", "Candidate configuration changed while waiting", 409

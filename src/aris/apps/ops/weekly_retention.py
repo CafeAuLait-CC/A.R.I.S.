@@ -730,6 +730,7 @@ class WeeklyRetentionRunner:
             value
             for value in (
                 self.work.next_due_at(),
+                self.workflow.handoff_sources.next_due_at(),
                 journal.next_due_at(),
                 operations.next_due_at(),
                 entries.next_due_at(),
@@ -771,6 +772,9 @@ class WeeklyRetentionRunner:
             **empty_stats,
             **pipeline_stats,
             "discovered": discovered,
+            "accounting_source_closure_attention": [
+                str(reason) for reason in sorted(self.workflow.handoff_sources.attention.values())
+            ],
             "progressed_steps": progressed,
             "completed": completed,
             "failed": failed,
@@ -802,6 +806,7 @@ class WeeklyRetentionRunner:
             "failed_legacy_window_weeks": legacy_window_failed,
             "needs_attention": bool(
                 failed
+                or self.workflow.handoff_sources.attention
                 or journal_failed
                 or acceptance_failed
                 or trace_failed

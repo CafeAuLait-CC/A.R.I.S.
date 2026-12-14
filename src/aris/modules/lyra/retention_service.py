@@ -77,6 +77,7 @@ class LyraRetentionInventory(Contract):
 
 class TraceRetentionBoundary(Contract):
     consumer_id: str
+    superseded_by: str | None = None
     initial_after_seq: int = Field(default=0, ge=0)
     processed_through_seq: int
     checkpoint_through_seq: int | None
@@ -158,13 +159,25 @@ def trace_retention_boundaries_in_transaction(
         raise DomainError("DEPENDENCY_UNAVAILABLE", "Retention exceeds consumer limit", 503)
     checkpoints = SourcePrefixRepository(session)
     traces = UsageTraceRepository(session)
+    from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
+
+    closures = AccountingClosureRepository(session)
     boundaries = []
-    for position in repo.positions(count):
+    positions = repo.positions(count)
+    by_consumer = {p.configuration.consumer_id: p for p in positions}
+    for position in positions:
         config = position.configuration
         if (config.agent_id, config.node_id) != (configuration.agent_id, configuration.node_id):
             continue
         if config.consumer_id == configuration.consumer_id and config != configuration:
             raise DomainError("CONFLICT", "Retention trace configuration differs", 409)
+        closure = closures.get(config.consumer_id)
+        if closure is not None:
+            closures.require_position(closure, position)
+            successor = by_consumer.get(closure.successor.trace.consumer_id)
+            if successor is None:
+                raise DomainError("CONFLICT", "Sealed accounting successor is missing", 409)
+            closures.require_successor_position(closure, successor)
         prefix = checkpoints.eligible(config, before, position.revision)
         active_anchor = _earliest_replay_source(position)
         checkpoint_anchor = None
@@ -189,6 +202,7 @@ def trace_retention_boundaries_in_transaction(
         boundaries.append(
             TraceRetentionBoundary(
                 consumer_id=config.consumer_id,
+                superseded_by=closure.successor.trace.consumer_id if closure else None,
                 initial_after_seq=config.initial_after_seq,
                 processed_through_seq=position.after_seq,
                 checkpoint_through_seq=checkpoint_seq,

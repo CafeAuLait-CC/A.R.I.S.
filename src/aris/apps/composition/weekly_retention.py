@@ -380,6 +380,8 @@ def week_retention_in_transaction(
     if not blockers and last is not None:
         through = last
         for consumer in consumers:
+            if consumer.superseded_by is not None:
+                continue
             through = min(
                 through,
                 consumer.processed_through_seq,
@@ -414,19 +416,20 @@ def week_retention_in_transaction(
             and last >= pending_work.earliest_required_seq
         ):
             blockers.append("pending_recording_or_retained_build_source")
-        if any(last > consumer.processed_through_seq for consumer in consumers):
+        protecting = tuple(c for c in consumers if c.superseded_by is None)
+        if any(last > consumer.processed_through_seq for consumer in protecting):
             blockers.append("unprocessed_packets")
-        if any(last > consumer.replay_after_seq for consumer in consumers):
+        if any(last > consumer.replay_after_seq for consumer in protecting):
             blockers.append("week_overlaps_required_source")
         if any(
             consumer.active_protected_seq is not None and last >= consumer.active_protected_seq
-            for consumer in consumers
+            for consumer in protecting
         ):
             blockers.append("active_trace_or_open_run")
         if any(
             consumer.checkpoint_protected_seq is not None
             and last >= consumer.checkpoint_protected_seq
-            for consumer in consumers
+            for consumer in protecting
         ):
             blockers.append("checkpoint_replay_anchor")
     if monotonic() >= deadline:
