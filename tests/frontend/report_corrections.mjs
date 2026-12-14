@@ -20,12 +20,17 @@ for(const layout of layouts){
   const panel=new Element(), view={plan_id:'plan',original:{id:'original',fingerprint:'source'},node_id:'node-a',scope:'node'};
   const session={epoch:1,session:{report_correction_nodes:['node-a']}};
   const calls=[],intents=[];let phase='pending', delayed=null, conflictingDay=false, held=false, sourcesMissing=false, currentReport=null;
-  let shownChoices, sourcesByDay=null, delayedSource=null;
+  let shownChoices, sourcesByDay=null, delayedSource=null, delayedLedger=null, ledgerError=null, ledgerWrongSelected=false;
   let ranges=[{first_seq:'9007199254740993',last_seq:'9007199254741037',cell_count:3,start_at:'2026-11-21T06:00:00Z',end_at:'2026-11-21T06:00:20Z'}];
   const request=async(path,{action,query})=>{
     calls.push({path,action,query});
     if(delayed)return new Promise(resolve=>{delayed=resolve;});
     if(action==='status')return {current:currentReport,days:['2026-11-21','2026-11-22'],shared_review_available:phase==='no_changes',shared_candidate_fingerprint:phase==='ready'?'shared-week':null,works:shownChoices ?? [{id:'work',day:'2026-11-21',state:phase,verified_fingerprint:'verified',can_stop:phase==='failed',state_fingerprint:'work-state'}],history:[],next_before_revision:null};
+    if(action==='ledger_changes'){
+      if(delayedLedger)return new Promise(resolve=>{delayedLedger=resolve;});
+      if(ledgerError)throw ledgerError;
+      return {node_id:'node-a',selected:ledgerWrongSelected?{id:'other',fingerprint:'other'}:query.selected,checked_days:['2026-11-21','2026-11-22'],changed_days:['2026-11-22'],read_at:'2026-11-25T12:00:00Z'};
+    }
     if(action==='shared_day_sources'){
       if(delayedSource)return new Promise(resolve=>{delayedSource=resolve;});
       if(sourcesMissing)throw {code:'DEPENDENCY_UNAVAILABLE'};
@@ -182,6 +187,32 @@ for(const layout of layouts){
   assert(!pageText(changed).includes('查看共享时段'),'an old report cannot paint actionable day results');
   assert.equal(intents.length,intentsBeforeScan);
   workspace.clear();sourcesByDay=null;
+  phase='no_changes';const ledgerPanel=new Element();
+  workspace.attach({container:ledgerPanel,view,reload(){},openVersion(){}});
+  const ledgerDetails=ledgerPanel.children[0],ledgerFind=label=>ledgerDetails.querySelectorAll().find(el=>el.textContent===label);
+  const initialLedgerCalls=calls.length;ledgerDetails.open=true;ledgerDetails.listeners.toggle();await settle();
+  assert.equal(calls.length,initialLedgerCalls+1,'Opening status does not automatically scan ledger changes');
+  const ledgerButton=ledgerFind('查找补记日期');assert(ledgerButton && !ledgerButton.disabled);
+  const beforeLedgerIntents=intents.length;ledgerButton.listeners.click();await settle();
+  assert.equal(calls.at(-1).action,'ledger_changes');assert.equal(calls.at(-1).query.selected.id,currentReport.reference.id);
+  assert(pageText(ledgerDetails).includes('找到 1 天有用量补记'));
+  const beforeSelect=calls.length;ledgerFind('选择这一天').listeners.click();await settle();
+  const ledgerSelect=ledgerDetails.querySelectorAll().find(el=>el.tag==='select');
+  assert.equal(ledgerSelect.value,'2026-11-22');assert(ledgerSelect.focused);
+  assert.equal(calls.length,beforeSelect);assert.equal(intents.length,beforeLedgerIntents,'Selecting a found day does not prepare or adopt a revision');
+  ledgerError={code:'USAGE_DETAIL_EXPIRED'};ledgerButton.listeners.click();await settle();
+  assert(pageText(ledgerDetails).includes('超过可复核范围'));assert(!ledgerFind('选择这一天'));
+  assert(!pageText(ledgerDetails).includes('没有发现后来'),'Expired sources are not treated as unchanged');ledgerError=null;
+  ledgerWrongSelected=true;ledgerButton.listeners.click();await settle();assert(!ledgerFind('选择这一天'));ledgerWrongSelected=false;
+  delayedLedger=true;ledgerButton.listeners.click();await settle();const stoppedLedger=delayedLedger;delayedLedger=null;
+  assert.equal(ledgerButton.textContent,'停止查找补记');assert(!ledgerButton.disabled);
+  ledgerButton.listeners.click();stoppedLedger({node_id:'node-a',selected:currentReport.reference,checked_days:['2026-11-21','2026-11-22'],changed_days:['2026-11-22']});await settle();
+  assert(!ledgerFind('选择这一天') && pageText(ledgerDetails).includes('查找已停止'));
+  delayedLedger=true;ledgerButton.listeners.click();await settle();const closedLedger=delayedLedger;delayedLedger=null;
+  ledgerDetails.open=false;ledgerDetails.listeners.toggle();closedLedger({});await settle();assert(!ledgerFind('选择这一天'));
+  ledgerDetails.open=true;ledgerDetails.listeners.toggle();delayedLedger=true;ledgerButton.listeners.click();await settle();const oldLedgerSession=delayedLedger;delayedLedger=null;
+  workspace.clear();session.epoch++;oldLedgerSession({});await settle();assert(!ledgerFind('选择这一天'));
+  assert.equal(timers.size,0,'Ledger discovery does not add polling');
   const memberPanel=new Element();session.session.report_correction_nodes=[];
   workspace.attach({container:memberPanel,view,reload(){},openVersion(){}});
   assert.equal(memberPanel.children.length,0,'members get no administration controls');
@@ -192,4 +223,4 @@ for(const layout of layouts){
   delayed({current:null,days:[],works:[],history:[]});await settle();
   old.listeners.toggle();await settle();assert.equal(timers.size,0,'cleared session replies cannot restart polling');
 }
-console.log('Report corrections: bounded source-date discovery, cancellation, changed selection, explicit saving, missing evidence and member privacy passed');
+console.log('Report corrections: bounded source and ledger-date discovery, selection without preparation/adoption, expiry, cancellation, changed selection, explicit saving and member privacy passed');

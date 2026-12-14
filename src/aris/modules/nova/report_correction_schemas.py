@@ -33,6 +33,30 @@ class ReportVersionReference(AccessContract):
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class ReportLedgerChangeQuery(AccessContract):
+    plan_id: UUID
+    original: ReportVersionReference
+    selected: ReportVersionReference
+
+
+class ReportLedgerChanges(AccessContract):
+    node_id: str
+    selected: ReportVersionReference
+    checked_days: tuple[date, ...] = Field(max_length=7)
+    changed_days: tuple[date, ...] = Field(max_length=7)
+    read_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def exact_days(self) -> "ReportLedgerChanges":
+        if (
+            tuple(sorted(set(self.checked_days))) != self.checked_days
+            or tuple(sorted(set(self.changed_days))) != self.changed_days
+            or set(self.changed_days) - set(self.checked_days)
+        ):
+            raise ValueError("Changed reporting days must belong to the exact checked calendar")
+        return self
+
+
 class ReviewSharedWeek(AccessContract):
     plan_id: UUID
     original: ReportVersionReference

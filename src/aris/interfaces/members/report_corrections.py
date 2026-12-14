@@ -19,6 +19,8 @@ from aris.modules.nova.report_correction_schemas import (
     PrepareReportCorrection,
     ReportCorrectionChoice,
     ReportCorrectionWork,
+    ReportLedgerChangeQuery,
+    ReportLedgerChanges,
     ReportVersionReference,
     SealReportSharedDay,
     SharedReportDay,
@@ -44,6 +46,7 @@ def _amount(microseconds: int, *, signed: bool = False) -> str:
 class CorrectionPortalInput(AccessContract):
     action: Literal[
         "status",
+        "ledger_changes",
         "prepare",
         "shared_day_sources",
         "prepare_shared_seal",
@@ -191,9 +194,13 @@ class ReportCorrectionPortal:
 
     def _read(
         self, actor: ActorContext, request: CorrectionPortalInput
-    ) -> CorrectionWorkspaceView | PreparedReportChange | SharedDayRangesView:
+    ) -> CorrectionWorkspaceView | PreparedReportChange | SharedDayRangesView | ReportLedgerChanges:
         with self.work.sessions() as db:
             transaction_budget(db, 100, 2000, 6000)
+            if request.action == "ledger_changes":
+                return self.sources.ledger_changes_in_transaction(
+                    db, actor, ReportLedgerChangeQuery.model_validate(request.query)
+                )
             if request.action == "shared_day_sources":
                 scope_day = SharedReportDay.model_validate(request.query)
                 ranges = self.shared_days.locate_in_transaction(

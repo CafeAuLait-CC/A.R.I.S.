@@ -13,6 +13,9 @@ from aris.core.access.schemas import AccessRequirement, AccessScope, AuthorizedU
 from aris.core.access.service import AccessService
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
+from aris.modules.lyra.coverage_stream_calendar import coverage_day_query
+from aris.modules.lyra.retained_day_source import retained_day_sources_in_transaction
+from aris.modules.lyra.retention_ledger_sources import changed_retention_days
 from aris.modules.lyra.saved_day_sources import (
     SavedDaySourceQuery,
     SavedDaySourcesService,
@@ -27,6 +30,8 @@ from aris.modules.nova.coverage_schedule_schemas import (
 from aris.modules.nova.report_correction_repo import ReportPublicationRepository
 from aris.modules.nova.report_correction_schemas import (
     CORRECT_REPORTS_PERMISSION,
+    ReportLedgerChangeQuery,
+    ReportLedgerChanges,
     ReportVersionReference,
     StoredReportPublication,
 )
@@ -177,6 +182,48 @@ class ReportCorrectionSources:
         )
         self.require(db, actor, plan.calendar.scope.id)
         return CorrectionSourceState(day=day, arrivals=arrivals)
+
+    def ledger_changes_in_transaction(
+        self, db: Session, actor: ActorContext, query: ReportLedgerChangeQuery
+    ) -> ReportLedgerChanges:
+        plan, original = self.original(db, actor, query.plan_id, query.original)
+        current = self.current(db, original)
+        selected = current.reference if current else query.original
+        if selected != query.selected:
+            raise DomainError("CONFLICT", "Selected report changed; reopen it before checking", 409)
+        report = current.report if current else original.report
+        node = plan.calendar.scope.id
+        references = {
+            day.snapshot_id: (
+                coverage_day_query(node, day.day, plan.calendar.timezone),
+                day.snapshot_fingerprint,
+            )
+            for day in report.days
+        }
+        if len(references) != len(report.days) or len({day.day for day in report.days}) != len(
+            report.days
+        ):
+            raise DomainError("CONFLICT", "Selected reporting day identities differ", 409)
+        sources = retained_day_sources_in_transaction(
+            db, node, references, include_session_context=plan.session_occupancy is True
+        )
+        if set(sources) != set(references):
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Saved reporting sources are incomplete", 503
+            )
+        days = {day.day: sources[day.snapshot_id] for day in report.days}
+        changed = changed_retention_days(db, node, days)
+        self.require(db, actor, node)
+        latest = self.current(db, original)
+        if (latest.reference if latest else query.original) != selected:
+            raise DomainError("CONFLICT", "Selected report changed during the check", 409)
+        return ReportLedgerChanges(
+            node_id=node,
+            selected=selected,
+            checked_days=tuple(sorted(days)),
+            changed_days=changed,
+            read_at=self.now(),
+        )
 
     def protect_rebuild(self, db: Session, state: CorrectionSourceState) -> None:
         header = state.day.header

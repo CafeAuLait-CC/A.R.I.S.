@@ -8,11 +8,13 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
   function controls(){
     if(!context)return;
     const c=context;
-    c.panel.querySelectorAll('button,select').forEach(el=>el.disabled=busy || held() || c.scanning);
+    c.panel.querySelectorAll('button,select').forEach(el=>el.disabled=busy || held() || c.scanning || c.ledgerScanning);
     c.select.disabled ||= Boolean(c.command);
     c.sourceButton.disabled ||= !c.data || !c.select.value || c.sourcesLoading || Boolean(c.command);
-    c.scanButton.disabled=busy || held() || !c.data || c.sourcesLoading || Boolean(c.command);
+    c.scanButton.disabled=busy || held() || !c.data || c.sourcesLoading || Boolean(c.command) || c.ledgerScanning;
     c.scanButton.textContent=c.scanning?'停止查找':'查找待核对日期';
+    c.ledgerButton.disabled=busy || held() || !c.data || c.sourcesLoading || Boolean(c.command) || c.scanning;
+    c.ledgerButton.textContent=c.ledgerScanning?'停止查找补记':'查找补记日期';
     if(c.command)c.sources.querySelectorAll('button').forEach(el=>el.disabled=true);
     c.prepareButton.textContent=c.command?'继续查看准备进度':'核对所选日';
   }
@@ -26,7 +28,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
       const data=await read('status',{plan_id:context.view.plan_id,original:context.view.original,...(before?{before_revision:before}:{})});
       if(!active(token) || readVersion!==context.readVersion)return;
       const previous=context.data?.current?.reference,current=data.current?.reference;
-      if(previous?.id!==current?.id || previous?.fingerprint!==current?.fingerprint){resetSources();resetScan();}
+      if(previous?.id!==current?.id || previous?.fingerprint!==current?.fingerprint){resetSources();resetScan();resetLedger();}
       context.data=data;render(data,token);
       if(data.works.some(work=>['pending','running'].includes(work.state))){note('正在准备核实结果…');schedule(token);}
       else if(!context.command){
@@ -70,6 +72,41 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     context.sourcesLoading=false;
     context.sources.replaceChildren();
   }
+  function resetLedger(message=''){
+    if(!context)return;
+    context.ledgerVersion++;context.ledgerScanning=false;
+    context.ledgerResults.replaceChildren();context.ledgerNote.textContent=message;controls();
+  }
+  async function scanLedger(token){
+    if(!active(token))return;
+    const c=context;
+    if(c.ledgerScanning){resetLedger('查找已停止，可重新查找。');return;}
+    if(busy || held() || !c.data || c.sourcesLoading || c.command || c.scanning)return;
+    resetLedger();c.ledgerScanning=true;controls();c.ledgerNote.textContent='正在核对本周日报的后续用量入账…';
+    const version=c.ledgerVersion,selected=c.data.current?.reference || c.view.original;
+    const current=()=>active(token) && context===c && c.ledgerVersion===version && c.panel.open
+      && (c.data.current?.reference || c.view.original).id===selected.id
+      && (c.data.current?.reference || c.view.original).fingerprint===selected.fingerprint;
+    try{
+      const data=await read('ledger_changes',{plan_id:c.view.plan_id,original:c.view.original,selected});
+      if(!current())return;
+      if(data.node_id!==c.view.node_id || data.selected?.id!==selected.id || data.selected?.fingerprint!==selected.fingerprint
+        || !Array.isArray(data.checked_days) || data.checked_days.length!==c.data.days.length || data.checked_days.length>7
+        || new Set(data.checked_days).size!==data.checked_days.length || data.checked_days.some(day=>!c.data.days.includes(day))
+        || !Array.isArray(data.changed_days) || new Set(data.changed_days).size!==data.changed_days.length || data.changed_days.some(day=>!data.checked_days.includes(day)))throw new Error('报告日期或来源有变化，请重新打开报告核对。');
+      for(const day of data.changed_days){
+        const row=text('div',undefined,'policy-history-row');
+        row.append(text('strong',day),text('span','后来有用量补记'),button('选择这一天',()=>{
+          if(!current() || c.ledgerScanning || c.scanning || busy || held() || c.command)return;
+          c.selectedDay=day;c.select.value=day;resetSources();controls();c.select.focus();
+          c.restoreDay.hidden=!c.data.current?.selected_days.includes(day);
+          note('已选择 '+day+'，点击“核对所选日”准备差异；当前报告仍保持不变。');
+        }));c.ledgerResults.append(row);
+      }
+      c.ledgerNote.textContent='已核对 '+data.checked_days.length+' 天，'+(data.changed_days.length?'找到 '+data.changed_days.length+' 天有用量补记。':'没有发现后来入账的用量变化。');
+    }catch(error){if(current())c.ledgerNote.textContent=error.code==='USAGE_DETAIL_EXPIRED'?'这周的逐时段来源已超过可复核范围，请查看保留的日、周汇总。':errorText(error);}
+    finally{if(current()){c.ledgerScanning=false;controls();}}
+  }
   function resetScan(message=''){
     if(!context)return;
     context.scanVersion++;
@@ -82,7 +119,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     if(!active(token))return;
     const c=context;
     if(c.scanning){resetScan('查找已停止，可重新查找。');return;}
-    if(busy || held() || !c.data || c.sourcesLoading || c.command)return;
+    if(busy || held() || !c.data || c.sourcesLoading || c.command || c.ledgerScanning)return;
     const days=c.data.days;
     if(!Array.isArray(days) || !days.length || days.length>7 || new Set(days).size!==days.length
       || days.some(day=>typeof day!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(day))){
@@ -129,7 +166,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     }finally{if(current()){c.scanning=false;controls();}}
   }
   async function showSources(token,afterSave=false){
-    if(!active(token) || !context.data || !context.select.value || context.scanning || (!afterSave && (busy || held() || context.command || context.sourcesLoading)))return;
+    if(!active(token) || !context.data || !context.select.value || context.scanning || context.ledgerScanning || (!afterSave && (busy || held() || context.command || context.sourcesLoading)))return;
     resetSources();
     const c=context,version=c.sourceVersion;
     const query={plan_id:c.view.plan_id,original:c.view.original,selected:c.data.current?.reference || c.view.original,day:c.select.value};
@@ -154,7 +191,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     finally{if(current()){c.sourcesLoading=false;controls();}}
   }
   async function prepareSeal(token,query,range,current){
-    if(!current() || busy || held() || context.command || context.scanning)return;
+    if(!current() || busy || held() || context.command || context.scanning || context.ledgerScanning)return;
     busy=true;controls();
     try {
       const prepared=await read('prepare_shared_seal',{...query,first_seq:range.first_seq,last_seq:range.last_seq});
@@ -170,7 +207,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     finally{if(active(token)){busy=false;controls();}}
   }
   async function prepare(token){
-    if(!active(token) || busy || held() || context.scanning)return;
+    if(!active(token) || busy || held() || context.scanning || context.ledgerScanning)return;
     busy=true;controls();note('正在准备…');context.selectedDay=context.select.value;
     try {
       if(!context.command){
@@ -201,7 +238,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     finally{if(active(token))controls();}
   }
   async function choose(action,token){
-    if(!active(token) || busy || held() || !context.data || context.scanning)return;
+    if(!active(token) || busy || held() || !context.data || context.scanning || context.ledgerScanning)return;
     busy=true;controls();note('正在核对修订…');
     try {
       const c=context,current=c.data.current?.reference || null;
@@ -217,7 +254,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     finally{if(active(token)){busy=false;controls();}}
   }
   async function stop(work,token){
-    if(!active(token) || busy || held() || !context.data || context.scanning)return;
+    if(!active(token) || busy || held() || !context.data || context.scanning || context.ledgerScanning)return;
     busy=true;controls();note('正在核对准备状态…');
     try {
       const c=context,prepared=await read('prepare_cancellation',{plan_id:c.view.plan_id,original:c.view.original,work_id:work.id,expected_work_fingerprint:work.state_fingerprint});
@@ -241,17 +278,20 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     });
     const sources=text('div'),sourceButton=button('核对共享时段来源',()=>showSources(token));
     const scanButton=button('查找待核对日期',()=>scanSources(token)),scanNote=text('p','','muted small'),scanResults=text('div');
+    const ledgerButton=button('查找补记日期',()=>scanLedger(token)),ledgerNote=text('p','','muted small'),ledgerResults=text('div'),ledgerDiscovery=text('div');
+    ledgerButton.disabled=true;ledgerNote.setAttribute('aria-live','polite');
+    ledgerDiscovery.append(text('h4','用量补记'),text('p','找出日报保存后又有用量入账的日期，再选择一天核对。此检查不准备或采用修订；新增采样与共享来源仍单独核对。','muted small'),ledgerButton,ledgerNote,ledgerResults);
     scanButton.disabled=true;
     const discovery=text('div');scanNote.setAttribute('aria-live','polite');
     discovery.append(text('h4','共享 GPU 来源'),text('p','查找本周仍需保存来源的日期，再分别核对。查找只读取资料，不修改用量。','muted small'),scanButton,scanNote,scanResults);
     sources.setAttribute('aria-live','polite');sourceButton.disabled=true;
     label.append(select);actions.append(label,prepareButton,sourceButton,shared,restoreDay,restore);shared.hidden=true;restore.hidden=true;restoreDay.hidden=true;
-    content.append(current,text('p','仅在新增资料或更正需要影响已保存周报时使用。准备不会修改当前结果。','muted small'),actions,sources,discovery,noteEl,works,text('h4','发布历史'),history);panel.append(summary,content);container.append(panel);
-    context={panel,view,reload,openVersion,current,select,shared,restore,restoreDay,works,history,note:noteEl,prepareButton,sources,sourceButton,sourcesLoading:false,sourceVersion:0,scanButton,scanNote,scanResults,scanVersion:0,scanning:false,epoch:session().epoch,data:null,selectedDay:null,command:null,readVersion:0};
-    select.addEventListener('change',()=>{if(active(token)){resetSources();context.selectedDay=select.value;controls();restoreDay.hidden=!context.data?.current?.selected_days.includes(select.value);}});
+    content.append(current,text('p','仅在新增资料或更正需要影响已保存周报时使用。准备不会修改当前结果。','muted small'),ledgerDiscovery,actions,sources,discovery,noteEl,works,text('h4','发布历史'),history);panel.append(summary,content);container.append(panel);
+    context={panel,view,reload,openVersion,current,select,shared,restore,restoreDay,works,history,note:noteEl,prepareButton,sources,sourceButton,sourcesLoading:false,sourceVersion:0,scanButton,scanNote,scanResults,scanVersion:0,scanning:false,ledgerButton,ledgerNote,ledgerResults,ledgerVersion:0,ledgerScanning:false,epoch:session().epoch,data:null,selectedDay:null,command:null,readVersion:0};
+    select.addEventListener('change',()=>{if(active(token)){resetSources();if(context.ledgerScanning)resetLedger('查找已停止，可重新查找。');context.selectedDay=select.value;controls();restoreDay.hidden=!context.data?.current?.selected_days.includes(select.value);}});
     panel.addEventListener('toggle',()=>{
       if(!active(token))return;
-      if(!panel.open && context.scanning)resetScan('查找已停止，可重新查找。');
+      if(!panel.open){if(context.scanning)resetScan('查找已停止，可重新查找。');if(context.ledgerScanning)resetLedger('查找已停止，可重新查找。');}
       else if(panel.open && !context.data)load(token);
     });
   }

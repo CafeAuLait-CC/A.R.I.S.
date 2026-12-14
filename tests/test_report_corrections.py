@@ -569,7 +569,25 @@ def test_portal_prepares_and_confirms_on_existing_public_paths(corrections, sett
 
         initial = read("status", base)
         assert initial["current"] is None and initial["works"] == []
+        changes = read("ledger_changes", {**base, "selected": base["original"]})
+        assert changes["changed_days"] == []
+        assert changes["checked_days"] == initial["days"]
         add_usage(p, p.original.week)
+        changes = read("ledger_changes", {**base, "selected": base["original"]})
+        assert changes["changed_days"] == [p.original.week.isoformat()]
+        for invalid in (
+            {"owner_id": str(p.actor.actor_id)},
+            {"selected": {"id": str(uuid4()), "fingerprint": "f" * 64}},
+        ):
+            response = client.post(
+                "/account/general",
+                json={
+                    "action": "ledger_changes",
+                    "query": {**base, "selected": base["original"], **invalid},
+                },
+                headers={**headers, "Accept": CORRECTION_MEDIA_TYPE},
+            )
+            assert response.status_code == (422 if "owner_id" in invalid else 409)
         prepared = read(
             "prepare", {**base, "day": p.original.week.isoformat(), "expected_current": None}
         )
