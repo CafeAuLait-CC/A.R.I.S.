@@ -9,7 +9,7 @@ from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, date, datetime
 from pathlib import Path
-from threading import Event, Lock
+from threading import Condition, Event, Lock
 from time import monotonic, sleep
 from uuid import UUID, uuid4
 
@@ -262,7 +262,11 @@ def run_tick(
 
 
 def _periodic_wait_seconds(
-    result: dict[str, JsonValue], clock: Callable[[], datetime], retry_seconds: int
+    result: dict[str, JsonValue],
+    clock: Callable[[], datetime],
+    retry_seconds: int,
+    *,
+    source_driven: bool = False,
 ) -> float:
     plans = result.get("plans")
     if result.get("needs_attention") or not isinstance(plans, list) or not plans:
@@ -272,6 +276,10 @@ def _periodic_wait_seconds(
         return retry_seconds
     match plan.get("state"):
         case "waiting" if plan.get("error_code") == "COVERAGE_SOURCE_NOT_CAUGHT_UP":
+            if source_driven:
+                # The matching producer wakes this active report when its source
+                # advances. Keep only the existing bounded retry as a backstop.
+                return retry_seconds
             # A committed source can be caught up for only a few seconds before
             # the next report arrives. Retry this active admission promptly;
             # future days still sleep directly until their calendar deadline.
@@ -303,11 +311,28 @@ def run_periodic(
 ) -> int:
     shutdown = Event()
     output_lock = Lock()
+    source_condition = Condition()
+    source_versions: dict[str, int] = {}
 
     def stopping() -> bool:
         return stop_requested() or shutdown.is_set()
 
     def emit_side_effect(result: dict[str, JsonValue]) -> None:
+        if result.get("state") == "current_coverage_processed":
+            plans = result.get("plans")
+            if isinstance(plans, list):
+                with source_condition:
+                    changed = False
+                    for plan in plans:
+                        if (
+                            isinstance(plan, dict)
+                            and plan.get("state") in ("advanced", "window_reached")
+                            and isinstance(node := plan.get("node_id"), str)
+                        ):
+                            source_versions[node] = source_versions.get(node, 0) + 1
+                            changed = True
+                    if changed:
+                        source_condition.notify_all()
         with output_lock:
             emit(result)
 
@@ -323,6 +348,8 @@ def run_periodic(
         )
         failures = 0
         while not stopping():
+            with source_condition:
+                source_version = source_versions.get(definition.calendar.scope.id, 0)
             tick_started_at = datetime.now(UTC)
             tick_started = monotonic()
             result = (
@@ -361,7 +388,39 @@ def run_periodic(
                 return True
             if result.get("made_progress") and not failures:
                 continue
-            shutdown.wait(_periodic_wait_seconds(result, schedules.clock, config.poll_seconds))
+            waiting_for_source = (
+                uses_stream
+                and isinstance(plans, list)
+                and any(
+                    isinstance(item, dict)
+                    and (
+                        item.get("state") == "waiting_source"
+                        or (
+                            item.get("state") == "waiting"
+                            and item.get("error_code") == "COVERAGE_SOURCE_NOT_CAUGHT_UP"
+                        )
+                    )
+                    for item in plans
+                )
+            )
+
+            def source_changed(
+                waiting: bool = waiting_for_source, version: int = source_version
+            ) -> bool:
+                return shutdown.is_set() or (
+                    waiting and source_versions.get(definition.calendar.scope.id, 0) != version
+                )
+
+            with source_condition:
+                source_condition.wait_for(
+                    source_changed,
+                    timeout=_periodic_wait_seconds(
+                        result,
+                        schedules.clock,
+                        config.poll_seconds,
+                        source_driven=uses_stream,
+                    ),
+                )
         return bool(failures)
 
     needs_attention = False
@@ -408,6 +467,8 @@ def run_periodic(
                     needs_attention |= worker.result()
         finally:
             shutdown.set()
+            with source_condition:
+                source_condition.notify_all()
             if digests is not None:
                 digests.notify()
             if retentions is not None:

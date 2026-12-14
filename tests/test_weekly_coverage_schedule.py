@@ -367,14 +367,16 @@ def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
     )
     delays = []
 
-    class CalendarWait(Event):
-        def wait(self, timeout=None):
+    class CalendarWait(operator.Condition):
+        def wait_for(self, predicate, timeout=None):
+            if predicate():
+                return True
             assert timeout is not None and timeout > 0
             delays.append(timeout)
             clock["now"] += timedelta(seconds=timeout)
             if clock["now"] == tomorrow:
                 external_stop.set()
-            return self.is_set()
+            return predicate()
 
     def tick(plan_config, service, **options):
         assert plan_config.plans == (daily,)
@@ -390,7 +392,7 @@ def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
             "made_progress": state in ("day_saved", "daily_report_saved"),
         }
 
-    monkeypatch.setattr(operator, "Event", CalendarWait)
+    monkeypatch.setattr(operator, "Condition", CalendarWait)
     monkeypatch.setattr(operator, "run_tick", tick)
 
     class Digests:
@@ -431,6 +433,98 @@ def test_periodic_report_waits_until_due_and_retries_only_unfinished_work(
         else [21600, 60, 60, 86280]
     )
     assert next(expected_ticks, None) is None
+
+
+@pytest.mark.parametrize("during_tick", (False, True))
+@pytest.mark.parametrize("hint_state", ("advanced", "window_reached"))
+def test_matching_source_progress_wakes_only_an_unfinished_report(
+    partition_recording, settings, monkeypatch, during_tick, hint_state
+):
+    import aris.apps.ops.weekly_coverage as operator
+
+    schedules, config, definition, clock, _ = setup(partition_recording, settings)
+    definition = definition.model_copy(update={"daily_rollups": True})
+    config = config.model_copy(update={"plans": (definition,), "poll_seconds": 60})
+    started, released, second, future, unexpected, stop = (Event() for _ in range(6))
+    ticks = []
+
+    def tick(*args, **options):
+        assert options == {"wait_for_stream": True}
+        ticks.append(True)
+        if len(ticks) == 1:
+            started.set()
+            assert released.wait(3)
+            return {
+                "plans": [{"state": "waiting", "error_code": "COVERAGE_SOURCE_NOT_CAUGHT_UP"}],
+                "made_progress": False,
+            }
+        if len(ticks) == 2:
+            second.set()
+            return {"plans": [{"state": "day_saved"}], "made_progress": True}
+        if len(ticks) == 3:
+            future.set()
+        else:
+            unexpected.set()
+        return {
+            "plans": [
+                {"state": "future_day", "due_at": (clock["now"] + timedelta(days=1)).isoformat()}
+            ],
+            "made_progress": False,
+        }
+
+    class Producer:
+        def notify(self):
+            pass
+
+        def run(self, stopping, emit):
+            def hint(node):
+                emit(
+                    {
+                        "state": "current_coverage_processed",
+                        "plans": [{"state": hint_state, "node_id": node}],
+                    }
+                )
+
+            try:
+                assert started.wait(3)
+                hint("unrelated-node")
+                if during_tick:
+                    hint(definition.calendar.scope.id)
+                released.set()
+                if not during_tick:
+                    assert not second.wait(0.15), "Another node woke an unfinished report"
+                    hint(definition.calendar.scope.id)
+                assert second.wait(3), "Matching progress was lost or waited for a 60-second retry"
+                assert future.wait(3)
+                hint(definition.calendar.scope.id)
+                assert not unexpected.wait(0.15), "Completed work woke before tomorrow's deadline"
+            finally:
+                released.set()
+                stop.set()
+
+    monkeypatch.setattr(operator, "run_tick", tick)
+    assert (
+        run_periodic(
+            config,
+            schedules,
+            stop.is_set,
+            lambda _: None,
+            current_coverage=Producer(),
+            consolidation_sources=frozenset(
+                {(definition.configuration.fingerprint, definition.calendar.timezone)}
+            ),
+        )
+        == 0
+    )
+    assert len(ticks) == 3 and not unexpected.is_set()
+
+
+def test_source_driven_retry_has_a_minute_backstop_and_legacy_admission_keeps_fast_retry():
+    from aris.apps.ops.weekly_coverage import _periodic_wait_seconds
+
+    result = {"plans": [{"state": "waiting", "error_code": "COVERAGE_SOURCE_NOT_CAUGHT_UP"}]}
+    assert _periodic_wait_seconds(result, lambda: NOW, 60, source_driven=True) == 60
+    assert _periodic_wait_seconds(result, lambda: NOW, 60) == 1
 
 
 def test_failing_weekly_plan_pauses_without_blocking_the_other_plan(
