@@ -425,14 +425,11 @@ class VegaUsageArchive:
         session: Session, query: UsageArchiveQuery
     ) -> tuple[tuple[StoredUsageMessage, ...], int]:
         repo = VegaRepository(session)
-        binding = repo.usage_source_node(query.agent_id)
+        binding, metadata = repo.usage_source_metadata(query)
         if binding is None:
             raise DomainError("NOT_FOUND", "Archived usage source is unknown", 404)
         if binding != query.node_id:
             raise DomainError("CONFLICT", "Archived usage source binding differs", 409)
-        metadata = repo.usage_range_metadata(
-            query.agent_id, query.after_seq, query.page_through_seq
-        )
         selected = []
         characters = 0
         for index, (message_id, seq, size) in enumerate(metadata, start=1):

@@ -274,6 +274,31 @@ def test_composed_source_budget_is_reported_and_rejected_before_body_loading(cli
         assert error.value.code == "USAGE_ARCHIVE_TOO_LARGE"
 
 
+def test_source_binding_and_bounded_metadata_share_one_query_without_loading_bodies(client):
+    from aris.modules.vega.repo import VegaRepository
+
+    seed(client)
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    engine = client.app.state.engine
+    with sessionmaker(engine)() as db:
+        repo = VegaRepository(db)
+        expected = repo.usage_range_metadata("agent-a", 0, 5)
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            binding, metadata = repo.usage_source_metadata(query())
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert binding == "node-a" and metadata == expected and len(statements) == 1
+        assert repo.usage_source_metadata(query(limit=1)) == ("node-a", expected[:1])
+        assert repo.usage_source_metadata(query(after_seq=5, through_seq=6)) == ("node-a", ())
+        assert repo.usage_source_metadata(query(node_id="node-b")) == ("node-a", ())
+        assert repo.usage_source_metadata(query(agent_id="missing")) == (None, ())
+
+
 def test_high_sequence_and_later_arrival_do_not_advance_over_an_archive_gap(client):
     assert put(client, resource_batch(seq=3)).status_code == 200
     service = archive(client)
@@ -449,7 +474,10 @@ def test_postgresql_archive_is_read_only_with_constant_query_count(client):
         event.remove(engine, "before_cursor_execute", capture)
     assert page.state == "range_end" and len(page.items) == 5 and len(statements) <= 5
     assert all(
-        statement.startswith(("SELECT", "SET TRANSACTION READ ONLY")) for statement in statements
+        statement.startswith(
+            ("SELECT", "WITH archive_source_binding AS", "SET TRANSACTION READ ONLY")
+        )
+        for statement in statements
     )
     assert all(
         "gpu_devices" not in statement and "node_resources" not in statement

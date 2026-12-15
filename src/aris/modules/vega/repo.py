@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import String, and_, case, cast, func, literal, or_, select
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -382,6 +382,44 @@ class VegaRepository:
             .limit(MAX_ARCHIVE_MESSAGES)
         )
         return tuple((row[0], row[1], row[2]) for row in rows)
+
+    def usage_source_metadata(
+        self, query: UsageArchiveQuery
+    ) -> tuple[str | None, tuple[tuple[str, int, int], ...]]:
+        """Bind the source and its bounded prefix in one fresh SQL snapshot, without bodies."""
+        source = (
+            select(Node.id).where(Node.agent_id == query.agent_id).cte("archive_source_binding")
+        )
+        metadata = (
+            select(
+                AgentMessage.message_id,
+                AgentMessage.seq,
+                func.length(cast(AgentMessage.payload, String)).label("characters"),
+            )
+            .select_from(AgentMessage)
+            .join(source, true())
+            .where(
+                source.c.id == query.node_id,
+                AgentMessage.agent_id == query.agent_id,
+                AgentMessage.seq > query.after_seq,
+                AgentMessage.seq <= query.page_through_seq,
+            )
+            .order_by(AgentMessage.seq)
+            .limit(MAX_ARCHIVE_MESSAGES)
+            .subquery("archive_bounded_metadata")
+        )
+        rows = tuple(
+            self.session.execute(
+                select(source.c.id, metadata.c.message_id, metadata.c.seq, metadata.c.characters)
+                .select_from(source.outerjoin(metadata, true()))
+                .order_by(metadata.c.seq)
+            )
+        )
+        if not rows:
+            return None, ()
+        if len({row[0] for row in rows}) != 1:
+            raise ValueError("Archive source metadata has inconsistent bindings")
+        return rows[0][0], tuple((row[1], row[2], row[3]) for row in rows if row[1] is not None)
 
     def usage_messages(
         self, agent_id: str, message_ids: tuple[str, ...]
