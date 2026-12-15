@@ -1,9 +1,13 @@
 """Explicit opt-in runner; never migrate, initialize identities or start other services."""
 
 import json
+import signal
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event, current_thread, main_thread
 
 from sqlalchemy import Engine
 from sqlalchemy.engine import make_url
@@ -12,6 +16,19 @@ from aris.apps.composition.lyra import LyraComponents, LyraRuntimeConfig, build_
 from aris.core.config import Settings
 from aris.core.db import build_engine, check_database, session_factory
 from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
+
+
+@contextmanager
+def _stop_after_tick(once: bool) -> Iterator[Event]:
+    stopping = Event()
+    if once or current_thread() is not main_thread():
+        yield stopping
+        return
+    previous = signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    try:
+        yield stopping
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _existing_target(settings: Settings) -> None:
@@ -50,39 +67,40 @@ def run_lyra_worker(
         failures = 0
         remaining = len(config.sources)
         cycle_unsuccessful = False
-        while True:
-            tick_started_at = datetime.now(UTC)
-            tick_started = time.monotonic()
-            try:
-                report = (
-                    components.run_once(coverage_hints=True)
-                    if coverage_hints
-                    else components.run_once()
-                )
-                unsuccessful = bool(report["failures"])
-            except Exception as error:
-                report = {
-                    "mode": mode,
-                    "paused": False,
-                    "configuration_fingerprint": config.fingerprint,
-                    "quota_usage_available": False,
-                    "time_window_coverage": "not_assessed",
-                    "error_type": type(error).__name__,
-                }
-                unsuccessful = True
-            report["tick_started_at"] = tick_started_at.isoformat()
-            report["tick_elapsed_ms"] = max(0, round((time.monotonic() - tick_started) * 1000))
-            print(json.dumps(report), flush=True)
-            if once:
-                cycle_unsuccessful = cycle_unsuccessful or unsuccessful
-                remaining -= 1
-                if remaining == 0:
-                    if cycle_unsuccessful:
-                        raise SystemExit(1) from None
-                    return
-                continue
-            failures = min(6, failures + 1) if unsuccessful else 0
-            time.sleep(min(60, config.poll_seconds * 2**failures))
+        with _stop_after_tick(once) as stopping:
+            while not stopping.is_set():
+                tick_started_at = datetime.now(UTC)
+                tick_started = time.monotonic()
+                try:
+                    report = (
+                        components.run_once(coverage_hints=True)
+                        if coverage_hints
+                        else components.run_once()
+                    )
+                    unsuccessful = bool(report["failures"])
+                except Exception as error:
+                    report = {
+                        "mode": mode,
+                        "paused": False,
+                        "configuration_fingerprint": config.fingerprint,
+                        "quota_usage_available": False,
+                        "time_window_coverage": "not_assessed",
+                        "error_type": type(error).__name__,
+                    }
+                    unsuccessful = True
+                report["tick_started_at"] = tick_started_at.isoformat()
+                report["tick_elapsed_ms"] = max(0, round((time.monotonic() - tick_started) * 1000))
+                print(json.dumps(report), flush=True)
+                if once:
+                    cycle_unsuccessful = cycle_unsuccessful or unsuccessful
+                    remaining -= 1
+                    if remaining == 0:
+                        if cycle_unsuccessful:
+                            raise SystemExit(1) from None
+                        return
+                    continue
+                failures = min(6, failures + 1) if unsuccessful else 0
+                stopping.wait(min(60, config.poll_seconds * 2**failures))
     except Exception as error:
         print(
             json.dumps(
