@@ -51,6 +51,8 @@ def run_lyra_worker(
         remaining = len(config.sources)
         cycle_unsuccessful = False
         while True:
+            tick_started_at = datetime.now(UTC)
+            tick_started = time.monotonic()
             try:
                 report = (
                     components.run_once(coverage_hints=True)
@@ -68,6 +70,8 @@ def run_lyra_worker(
                     "error_type": type(error).__name__,
                 }
                 unsuccessful = True
+            report["tick_started_at"] = tick_started_at.isoformat()
+            report["tick_elapsed_ms"] = max(0, round((time.monotonic() - tick_started) * 1000))
             print(json.dumps(report), flush=True)
             if once:
                 cycle_unsuccessful = cycle_unsuccessful or unsuccessful

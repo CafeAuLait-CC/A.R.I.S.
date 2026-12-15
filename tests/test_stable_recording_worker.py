@@ -208,6 +208,10 @@ def test_stable_private_configuration_and_real_once_processes_resume_existing_wo
         result = process(path, state)
         assert result.returncode == 0, result.stdout + result.stderr
         reports.append(json.loads(result.stdout))
+        assert (
+            datetime.fromisoformat(reports[-1]["tick_started_at"]).utcoffset().total_seconds() == 0
+        )
+        assert type(reports[-1]["tick_elapsed_ms"]) is int and reports[-1]["tick_elapsed_ms"] >= 0
         assert "ARIS_DATABASE_URL" not in result.stdout
     assert [report["source"]["after_seq"] for report in reports] == [10, 18]
     assert reports[-1]["job"]["state"] == "completed" and recorded(state[0]) == (1, 45000000)
