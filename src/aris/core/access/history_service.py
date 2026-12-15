@@ -155,12 +155,21 @@ class NodeUserHistoryService:
                     ),
                 )
             bound = first.through_revision or revision
+            if bound > revision:
+                raise DomainError("CONFLICT", "Requested identity revision is not available", 409)
+            projections = repo.projection_heads(
+                tuple(
+                    dict.fromkeys((query.node_id, query.os_username) for query in request.queries)
+                )
+            )
             cache: dict[HistoricalNodeUserQuery, HistoricalNodeUserResolution] = {}
             answers = []
             for query in request.queries:
                 frozen = query.model_copy(update={"through_revision": bound})
                 if frozen not in cache:
-                    cache[frozen] = self.resolve_in_transaction(session, frozen)
+                    latest, current = projections[(frozen.node_id, frozen.os_username)]
+                    entries = self._entries(repo, frozen, revision, bound, latest, current)
+                    cache[frozen] = self._resolution(frozen, bound, entries)
                 answers.append(cache[frozen])
             if repo.revision() != revision:
                 raise DomainError("CONFLICT", "Identity directory changed during batch lookup", 409)
@@ -188,21 +197,39 @@ class NodeUserHistoryService:
                 raise DomainError("CONFLICT", "Requested identity revision is not available", 409)
             latest = repo.latest(query.node_id, query.os_username)
             current = repo.current(query.node_id, query.os_username)
-            if latest is not None and (latest.after != current or latest.revision > revision):
-                raise DomainError(
-                    "DEPENDENCY_UNAVAILABLE", "Mapping projection differs from its history", 503
-                )
-            head = repo.covering(query, bound)
-            entries = (head, *repo.changes(query, bound)) if head is not None else ()
-            for previous, next_entry in zip(entries, entries[1:], strict=False):
-                if next_entry.revision <= previous.revision or previous.after != next_entry.before:
-                    raise DomainError(
-                        "DEPENDENCY_UNAVAILABLE", "Mapping history chain is inconsistent", 503
-                    )
+            entries = self._entries(repo, query, revision, bound, latest, current)
             if repo.revision() != revision:
                 raise DomainError(
                     "CONFLICT", "Identity directory changed during historical lookup", 409
                 )
+        return self._resolution(query, bound, entries)
+
+    @staticmethod
+    def _entries(
+        repo: MappingHistoryRepository,
+        query: HistoricalNodeUserQuery,
+        revision: int,
+        bound: int,
+        latest: MappingHistoryEntry | None,
+        current: HistoricalMappingValue | None,
+    ) -> tuple[MappingHistoryEntry, ...]:
+        if latest is not None and (latest.after != current or latest.revision > revision):
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Mapping projection differs from its history", 503
+            )
+        head = repo.covering(query, bound)
+        entries = (head, *repo.changes(query, bound)) if head is not None else ()
+        for previous, next_entry in zip(entries, entries[1:], strict=False):
+            if next_entry.revision <= previous.revision or previous.after != next_entry.before:
+                raise DomainError(
+                    "DEPENDENCY_UNAVAILABLE", "Mapping history chain is inconsistent", 503
+                )
+        return entries
+
+    @staticmethod
+    def _resolution(
+        query: HistoricalNodeUserQuery, bound: int, entries: tuple[MappingHistoryEntry, ...]
+    ) -> HistoricalNodeUserResolution:
         if not entries:
             return HistoricalNodeUserResolution(
                 query=query,

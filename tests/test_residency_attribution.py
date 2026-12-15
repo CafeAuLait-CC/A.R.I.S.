@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import event, text
 
+from aris.core.access.history_repo import MappingHistoryRepository
 from aris.core.access.history_schemas import (
     HistoricalNodeUserBatch,
 )
@@ -232,7 +233,7 @@ def test_postgresql_batch_read_only_has_a_bounded_duplicate_query_budget(history
             )
         finally:
             event.remove(engine, "before_cursor_execute", record)
-    assert len(result.answers) == 128 and len(statements) == 8
+    assert len(result.answers) == 128 and len(statements) <= 8
 
 
 def test_postgresql_batch_change_after_cached_answer_invalidates_whole_batch(
@@ -243,15 +244,15 @@ def test_postgresql_batch_change_after_cached_answer_invalidates_whole_batch(
         pytest.skip("PostgreSQL identity batch concurrent snapshot change")
     assign(history_state, 0)
     clock["now"] = NOW + timedelta(seconds=200)
-    original = history.resolve_in_transaction
+    original = MappingHistoryRepository.projection_heads
 
-    def changed(session, selection):
-        result = original(session, selection)
+    def changed(repo, keys):
+        result = original(repo, keys)
         assign(history_state, 100, 1, expected=users[0])
         clock["now"] = NOW + timedelta(seconds=200)
         return result
 
-    monkeypatch.setattr(history, "resolve_in_transaction", changed)
+    monkeypatch.setattr(MappingHistoryRepository, "projection_heads", changed)
     with pytest.raises(DomainError) as error:
         history.resolve_many(HistoricalNodeUserBatch(queries=(query(10, 20),) * 2))
     assert error.value.code == "CONFLICT"

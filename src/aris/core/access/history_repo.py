@@ -1,6 +1,6 @@
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, and_, literal, select, union_all
+from sqlalchemy import BigInteger, DateTime, and_, literal, select, tuple_, union_all
 from sqlalchemy.orm import Session
 
 from aris.core.access.history_read_scope import (
@@ -10,6 +10,7 @@ from aris.core.access.history_read_scope import (
     mapping_snapshot_reads,
 )
 from aris.core.access.history_schemas import (
+    MAX_HISTORICAL_MAPPING_QUERIES,
     MAX_MAPPING_HISTORY_CHANGES,
     HistoricalMappingStabilityQuery,
     HistoricalMappingValue,
@@ -93,6 +94,54 @@ class MappingHistoryRepository:
         if scope is not None and len(scope.current) < MAX_SNAPSHOT_MAPPING_KEYS:
             scope.current[key] = value
         return value
+
+    def projection_heads(
+        self, keys: tuple[tuple[str, str], ...]
+    ) -> dict[tuple[str, str], tuple[MappingHistoryEntry | None, HistoricalMappingValue | None]]:
+        """One bounded current/latest projection per selected key, without a mutable cache."""
+        if len(keys) > MAX_HISTORICAL_MAPPING_QUERIES or len(set(keys)) != len(keys):
+            raise ValueError("Historical mapping heads require bounded distinct keys")
+        if not keys:
+            return {}
+        if mapping_snapshot_reads(self.session) is not None:
+            return {key: (self.latest(*key), self.current(*key)) for key in keys}
+        current = {}
+        rows = self.session.execute(
+            select(
+                NodeUserMapping.node_id,
+                NodeUserMapping.os_username,
+                NodeUserMapping.user_id,
+                NodeUserMapping.confidence,
+                NodeUserMapping.source,
+            ).where(tuple_(NodeUserMapping.node_id, NodeUserMapping.os_username).in_(keys))
+        )
+        try:
+            for node, username, user, confidence, source in rows:
+                current[(node, username)] = HistoricalMappingValue(
+                    user_id=user, confidence=confidence, source=source
+                )
+        except ValueError:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Current mapping metadata is invalid", 503
+            ) from None
+        history = NodeUserMappingHistory
+        # Each indexed branch reads at most one row. A whole-history window or
+        # GROUP BY would make the cost depend on every revision of these users.
+        selected = tuple(
+            select(*history.__table__.c)
+            .where(history.node_id == node, history.os_username == username)
+            .order_by(history.revision.desc())
+            .limit(1)
+            .subquery()
+            for node, username in keys
+        )
+        latest = {
+            (row["node_id"], row["os_username"]): self._entry(dict(row))
+            for row in self.session.execute(
+                union_all(*(select(*branch.c) for branch in selected))
+            ).mappings()
+        }
+        return {key: (latest.get(key), current.get(key)) for key in keys}
 
     def _snapshot_history(self, node_id: str, username: str) -> tuple[dict[str, Any], ...] | None:
         scope = mapping_snapshot_reads(self.session)
