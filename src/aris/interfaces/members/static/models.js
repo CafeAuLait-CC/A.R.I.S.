@@ -455,7 +455,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       node.append(element('p','已保存用量 '+hours(facts.recorded_microseconds)+' · '+facts.saved_days+' / '+facts.days.length+' 天有汇总'));
       if(facts.session_microseconds!==null)node.append(element('p','核实短空档 '+hours(facts.retained_gap_microseconds)+' · 会话占用 '+hours(facts.session_microseconds)));
       node.append(element('p','没有保存结果及尚未结束的日期不计为零；这是读取时的保存结果，不代表当前完整用量或预约资格。','muted small'));
-      const link=element('a','按月查看每日用量');link.href='/internal/usage/ui#monthly';node.append(link);
+      const link=element('a','按月查看每日用量');link.href='/internal/usage/ui#monthly?node='+encodeURIComponent(facts.node_id)+'&month='+encodeURIComponent(facts.month.slice(0,7));node.append(link);
     } else if (['lyra.reports.daily.mine','lyra.reports.daily.node'].includes(source.tool)) {
       const nodeReport=source.tool==='lyra.reports.daily.node',report=facts.report,hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
       node.append(element('p',facts.node_id+' · '+facts.day+' · '+(nodeReport?'节点':'本人')+'已保存日报'+(facts.timezone?' · '+facts.timezone:'')));

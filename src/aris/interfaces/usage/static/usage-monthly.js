@@ -3,6 +3,16 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
   let active=false, version=0, current=null, input=null;
   const text=(tag,value,style)=>{const item=document.createElement(tag);item.textContent=value;if(style)item.className=style;return item;};
   const hours=value=>value===null?'—':(value/3600000000).toLocaleString('zh-CN',{maximumFractionDigits:3});
+  function fromLink(params,nodes){
+    if(!params.has('node') && !params.has('month'))return null;
+    const node=params.get('node'),month=params.get('month');
+    if(params.getAll('node').length!==1 || params.getAll('month').length!==1
+      || !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month || '')
+      || Number(month.slice(0,4))<1970 || Number(month.slice(0,4))>9998
+      || !nodes.some(item=>item.node_id===node && item.mine))
+      return {error:'这份本人月度用量链接不可用，请重新选择有权限的节点和月份。'};
+    return {node,month};
+  }
   function clear(){current=input=null;el('monthly-days').replaceChildren();for(const id of ['monthly-period','monthly-total','monthly-note','monthly-read-at'])el(id).textContent='';el('monthly-csv').disabled=true;}
   function render(result){
     el('monthly-period').textContent=`${result.node_id} · ${result.mode==='mine'?'我的用量':'节点用量'} · ${result.month.slice(0,7)} · ${result.timezone}`;
@@ -47,5 +57,5 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
     }catch(error){if(version===operation)message(error.message,true);}
     finally{if(version===operation){lock(false);el('monthly-csv').disabled=!current;}}
   });
-  return {load,reset(){version++;clear();},setBusy(value){el('monthly-csv').disabled=value || !current;},get active(){return active;},set active(value){active=value;}};
+  return {load,fromLink,reset(){version++;clear();},setBusy(value){el('monthly-csv').disabled=value || !current;},get hasResult(){return current!==null;},get active(){return active;},set active(value){active=value;}};
 };

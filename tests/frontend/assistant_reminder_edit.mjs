@@ -82,7 +82,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   run.evidence[2].facts={node_ids:['node-a','node-b'],week:'2026-11-09',state:'not_saved',recorded_microseconds:null,nodes:[]};await surface.open();assert(walk($('models-messages')).some(node=>node.textContent==='所选节点该周没有适用的本人保存周报；这不表示用量为零。'));
   run.evidence[2]={id:'saved-month',tool:'lyra.reports.monthly.mine',read_at:now,facts:{node_id:'node-a',month:'2026-11-01',timezone:'America/Vancouver',saved_days:7,days:Array(30).fill({}),recorded_microseconds:0,retained_gap_microseconds:null,session_microseconds:null}};
   await surface.open();const monthTexts=walk($('models-messages')).map(node=>node.textContent);assert(monthTexts.includes('Lyra · 本人月度用量'));assert(monthTexts.includes('node-a · 2026-11 · 本人每日汇总 · America/Vancouver'));assert(monthTexts.includes('已保存用量 0.000 GPU 小时 · 7 / 30 天有汇总'));
-  assert(walk($('models-messages')).some(node=>node.tagName==='a' && node.textContent==='按月查看每日用量' && /^(?:\/internal\/usage\/ui|\/usage)#monthly$/.test(node.href)));
+  assert(walk($('models-messages')).some(node=>node.tagName==='a' && node.textContent==='按月查看每日用量' && /^(?:\/internal\/usage\/ui|\/usage)#monthly\?node=node-a&month=2026-11$/.test(node.href)));
   run.evidence[2].facts={...run.evidence[2].facts,saved_days:0,recorded_microseconds:null};await surface.open();assert(walk($('models-messages')).some(node=>node.textContent==='已保存用量 未知 · 0 / 30 天有汇总'));
   canManage=false;run.evidence[2]=originalQuota;await surface.open();
   const button=walk($('models-messages')).find(node=>node.textContent==='核对修改提醒');assert(button);

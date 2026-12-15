@@ -44,6 +44,7 @@ layouts = [
         "source": layout.render((assets / "members.js").read_text()),
         "usage_html": layout.render((USAGE_ASSETS / "index.html").read_text()),
         "usage_source": layout.render(usage_dependencies()),
+        "usage_controller": layout.render((USAGE_ASSETS / "usage.js").read_text()),
         "workflow_manifests": [value.model_dump(mode="json") for value in built_in_manifests()],
         "account": layout.account,
         "commands": layout.commands,
