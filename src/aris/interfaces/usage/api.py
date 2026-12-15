@@ -16,7 +16,12 @@ from aris.interfaces.usage.monthly_export import (
     monthly_usage_csv,
     monthly_usage_html,
 )
-from aris.interfaces.usage.monthly_service import MonthlyUsageQuery, monthly_usage
+from aris.interfaces.usage.monthly_service import (
+    MonthlyDayQuery,
+    MonthlyUsageQuery,
+    monthly_day,
+    monthly_usage,
+)
 from aris.interfaces.usage.reporting_history import ReportingHistoryInput, reporting_history
 from aris.interfaces.usage.sampling_history import SamplingHistoryInput, sampling_history
 from aris.interfaces.usage.saved_service import (
@@ -65,6 +70,16 @@ def build_router(
     service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PATHS, *, embedded: bool = False
 ) -> APIRouter:
     router = APIRouter(tags=["recorded-usage"])
+
+    @router.post(paths.usage + "/monthly/day")
+    async def month_day(request: Request) -> JSONResponse:
+        if request.query_params:
+            raise DomainError("VALIDATION_ERROR", "Unexpected daily query parameters", 422)
+        selection = await bounded_input(request, MonthlyDayQuery)
+        result = await run_in_threadpool(
+            monthly_day, service, authorization(request), request.state.request_id, selection
+        )
+        return JSONResponse(result.model_dump(mode="json"), headers=PAGE_HEADERS)
 
     @router.post(paths.usage + "/monthly/query")
     @router.post(paths.usage + "/monthly/csv")

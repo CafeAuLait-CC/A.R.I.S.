@@ -149,4 +149,11 @@
 .usage-month-missing {color:var(--muted,#607582);}
 .usage-month-missing .usage-month-bar {background:repeating-linear-gradient(90deg,#e1e7ea 0 3px,transparent 3px 6px);}
 .usage-month-quality {grid-column:3;text-align:right;font-size:.8rem;color:#956324;}
+.usage-surface button.usage-month-open {padding:0;border:0;border-radius:0;background:none;text-align:left;color:var(--accent,#006d7d);font:inherit;text-decoration:underline;text-underline-offset:.2em;cursor:pointer;}
+.usage-surface button.usage-month-open:hover:not(:disabled) {background:none;text-decoration-thickness:2px;}
+.usage-month-open:focus-visible {outline:2px solid var(--accent,#006d7d);outline-offset:3px;}
+.usage-month-detail {margin-top:1.5rem;padding-top:1rem;border-top:1px solid var(--line,#d4dee2);}
+.usage-month-detail h3 {margin:0;font-size:1rem;}
+.usage-month-detail .section-head {gap:.75rem;flex-wrap:wrap;}
+.usage-month-detail .number {text-align:right;}
 @media(max-width:560px){.usage-month-day{grid-template-columns:3rem minmax(2rem,1fr) 8rem;gap:.5rem;}.usage-month-total{font-size:1rem;}}

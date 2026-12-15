@@ -19,11 +19,12 @@ from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.interfaces.usage.saved_node_access import require_saved_node_access
-from aris.interfaces.usage.service import UsageHistorySurface
+from aris.interfaces.usage.service import UsageGpuLabels, UsageHistorySurface
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.report_correction_schemas import ReportVersionReference
 from aris.modules.nova.report_selection import ReportVersionRead
-from aris.modules.nova.saved_day_reader import selected_saved_days
+from aris.modules.nova.saved_day_reader import SelectedSavedDay, selected_saved_days
+from aris.modules.vega.target_schemas import GpuLabelQuery
 
 
 class PersonalMonthlyQuery(AccessContract):
@@ -133,6 +134,86 @@ class MonthlyUsageSummary(MonthlyUsageQuery):
         return self
 
 
+class MonthlyDayQuery(PersonalMonthlyQuery):
+    mode: Literal["mine", "node"] = "mine"
+    timezone: str = Field(min_length=1, max_length=128)
+    expected_day: MonthlyUsageDay
+
+    @model_validator(mode="after")
+    def saved_day_in_month(self) -> "MonthlyDayQuery":
+        if self.expected_day.day.replace(day=1) != self.month or self.expected_day.state != "saved":
+            raise ValueError("Select a saved day from this month")
+        return self
+
+
+class MonthlyDayGpu(AccessContract):
+    gpu_uuid: str = Field(min_length=1, max_length=128)
+    index: int | None = Field(default=None, ge=0)
+    recorded_microseconds: int = Field(ge=0)
+
+
+class MonthlyDayDetails(AccessContract):
+    node_id: str
+    mode: Literal["mine", "node"]
+    month: date
+    timezone: str
+    read_at: AwareDatetime
+    day: MonthlyUsageDay
+    gpus: tuple[MonthlyDayGpu, ...] = Field(max_length=128)
+
+    @model_validator(mode="after")
+    def exact_day_totals(self) -> "MonthlyDayDetails":
+        if (
+            self.day.state != "saved"
+            or self.day.day.replace(day=1) != self.month
+            or len({row.gpu_uuid for row in self.gpus}) != len(self.gpus)
+            or sum(row.recorded_microseconds for row in self.gpus) != self.day.recorded_microseconds
+        ):
+            raise ValueError("GPU totals differ from this saved day")
+        return self
+
+
+def monthly_day_value(row: SelectedSavedDay, today: date) -> MonthlyUsageDay:
+    summary = row.summary
+    return MonthlyUsageDay(
+        day=row.day,
+        state="saved" if summary else "not_closed" if row.day >= today else "not_saved",
+        coverage=summary.coverage if summary else None,
+        snapshot_id=summary.snapshot_id if summary else None,
+        snapshot_fingerprint=summary.snapshot_fingerprint if summary else None,
+        source_summary_fingerprint=summary.source_summary_fingerprint if summary else None,
+        original=row.original,
+        version=row.version,
+        recorded_microseconds=summary.verified_usage_microseconds if summary else None,
+        retained_gap_microseconds=summary.verified_retained_gap_microseconds if summary else None,
+        session_microseconds=summary.verified_session_microseconds if summary else None,
+    )
+
+
+def _current_access(
+    sessions: sessionmaker[Session],
+    reader: CoverageScheduleReader,
+    subject: ExternalSubject,
+    actor: ActorContext,
+    query: MonthlyUsageQuery | MonthlyDayQuery,
+    deadline: float,
+) -> None:
+    # A fresh transaction must not hide a revocation behind the saved-source snapshot.
+    with sessions() as db, db.no_autoflush:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SET TRANSACTION READ ONLY"))
+        transaction_budget(db, 100, 1000, 1000)
+        after = reader.access.resolve_external_in_transaction(db, subject)
+        if after is None or after.user_id != actor.actor_id:
+            raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
+        if query.mode == "node":
+            require_saved_node_access(reader, db, actor, query.node_id)
+        else:
+            reader.require_report_in_transaction(db, actor, query.node_id, query.mode)
+        if monotonic() >= deadline:
+            raise DomainError("RETRYABLE_DATABASE_ERROR", "Monthly read budget exceeded", 503)
+
+
 def monthly_usage(
     surface: UsageHistorySurface,
     authorization: str | None,
@@ -145,6 +226,105 @@ def monthly_usage(
     if query.node_id not in surface.node_ids or reader is None or surface.daily_summaries is None:
         raise DomainError("PERMISSION_DENIED", "Saved monthly scope is unavailable", 403)
     return monthly_usage_for_subject(surface.history.sessions, reader, subject, request_id, query)
+
+
+def monthly_day(
+    surface: UsageHistorySurface,
+    authorization: str | None,
+    request_id: str,
+    query: MonthlyDayQuery,
+) -> MonthlyDayDetails:
+    query = MonthlyDayQuery.model_validate(query.model_dump(mode="json"))
+    subject = surface.authenticator.authenticate(authorization)
+    reader = surface.coverage_plans
+    if query.node_id not in surface.node_ids or reader is None or surface.daily_summaries is None:
+        raise DomainError("PERMISSION_DENIED", "Saved monthly scope is unavailable", 403)
+    return monthly_day_for_subject(
+        surface.history.sessions, reader, subject, request_id, query, surface.gpu_labels
+    )
+
+
+def monthly_day_for_subject(
+    sessions: sessionmaker[Session],
+    reader: CoverageScheduleReader,
+    subject: ExternalSubject,
+    request_id: str,
+    query: MonthlyDayQuery,
+    gpu_labels: UsageGpuLabels | None = None,
+) -> MonthlyDayDetails:
+    if reader.sessions.kw.get("bind") is not sessions.kw.get("bind"):
+        raise ValueError("Monthly day reading requires one configured database")
+    query = MonthlyDayQuery.model_validate(query.model_dump(mode="json"))
+    subject = ExternalSubject.model_validate(subject.model_dump(mode="json"))
+    deadline = monotonic() + 8
+    try:
+        with sessions() as db, db.no_autoflush:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            transaction_budget(db, 100, 1500, 7000)
+            principal = reader.access.resolve_external_in_transaction(db, subject)
+            if principal is None:
+                raise DomainError("PERMISSION_DENIED", "Current identity is unavailable", 403)
+            actor = ActorContext(actor_id=principal.user_id, request_id=request_id)
+            if query.mode == "node":
+                require_saved_node_access(reader, db, actor, query.node_id)
+            read_at = reader.clock()
+            (selected,) = selected_saved_days(
+                reader,
+                db,
+                actor,
+                query.node_id,
+                (query.expected_day.day,),
+                mode=query.mode,
+                include_owner_usage=False,
+            )
+            if selected.summary is None or selected.timezone != query.timezone:
+                raise DomainError("CONFLICT", "Selected daily source changed; query again", 409)
+            day = monthly_day_value(selected, read_at.astimezone(ZoneInfo(query.timezone)).date())
+            if day != query.expected_day:
+                raise DomainError("CONFLICT", "Selected daily source changed; query again", 409)
+            amounts: dict[str, int] = {}
+            for row in selected.summary.durations:
+                amounts[row.gpu_uuid] = amounts.get(row.gpu_uuid, 0) + row.microseconds
+            if len(amounts) > 128:
+                raise DomainError("USAGE_REPORT_TOO_LARGE", "Selected day has too many GPUs", 503)
+            indices = {}
+            ids = tuple(sorted(amounts))
+            if gpu_labels is not None:
+                for offset in range(0, len(ids), 100):
+                    indices.update(
+                        {
+                            label.gpu_uuid: label.index
+                            for label in gpu_labels.labels_in_transaction(
+                                db, GpuLabelQuery(gpu_uuids=ids[offset : offset + 100])
+                            )
+                            if label.node_id == query.node_id
+                        }
+                    )
+            result = MonthlyDayDetails(
+                node_id=query.node_id,
+                mode=query.mode,
+                month=query.month,
+                timezone=query.timezone,
+                read_at=read_at,
+                day=day,
+                gpus=tuple(
+                    MonthlyDayGpu(
+                        gpu_uuid=id, index=indices.get(id), recorded_microseconds=amounts[id]
+                    )
+                    for id in sorted(amounts, key=lambda id: (indices.get(id, 2**31), id))
+                ),
+            )
+        _current_access(sessions, reader, subject, actor, query, deadline)
+        return result
+    except DBAPIError:
+        raise DomainError(
+            "DEPENDENCY_UNAVAILABLE", "Saved daily database is unavailable", 503
+        ) from None
+    except (ValueError, TypeError, RecursionError):
+        raise DomainError(
+            "DEPENDENCY_UNAVAILABLE", "Saved daily sources are inconsistent", 503
+        ) from None
 
 
 def monthly_usage_for_subject(
@@ -190,34 +370,7 @@ def monthly_usage_for_subject(
                 )
             timezone = zones.pop()
             today = read_at.astimezone(ZoneInfo(timezone)).date()
-            days = tuple(
-                MonthlyUsageDay(
-                    day=row.day,
-                    state="saved"
-                    if row.summary
-                    else "not_closed"
-                    if row.day >= today
-                    else "not_saved",
-                    coverage=row.summary.coverage if row.summary else None,
-                    snapshot_id=row.summary.snapshot_id if row.summary else None,
-                    snapshot_fingerprint=row.summary.snapshot_fingerprint if row.summary else None,
-                    source_summary_fingerprint=row.summary.source_summary_fingerprint
-                    if row.summary
-                    else None,
-                    original=row.original,
-                    version=row.version,
-                    recorded_microseconds=row.summary.verified_usage_microseconds
-                    if row.summary
-                    else None,
-                    retained_gap_microseconds=row.summary.verified_retained_gap_microseconds
-                    if row.summary
-                    else None,
-                    session_microseconds=row.summary.verified_session_microseconds
-                    if row.summary
-                    else None,
-                )
-                for row in selected
-            )
+            days = tuple(monthly_day_value(row, today) for row in selected)
             saved = tuple(row for row in days if row.state == "saved")
             recorded = sum(row.recorded_microseconds or 0 for row in saved) if saved else None
             gaps = (
@@ -247,21 +400,8 @@ def monthly_usage_for_subject(
                 and query.expected_fingerprint != result.fingerprint
             ):
                 raise DomainError("CONFLICT", "Monthly saved sources changed; query again", 409)
-        # A fresh READ COMMITTED transaction prevents the monthly snapshot from hiding a revocation.
-        with sessions() as db, db.no_autoflush:
-            if db.get_bind().dialect.name == "postgresql":
-                db.execute(text("SET TRANSACTION READ ONLY"))
-            transaction_budget(db, 100, 1000, 1000)
-            after = reader.access.resolve_external_in_transaction(db, subject)
-            if after is None or after.user_id != user_id:
-                raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
-            if query.mode == "node":
-                require_saved_node_access(reader, db, actor, query.node_id)
-            else:
-                reader.require_report_in_transaction(db, actor, query.node_id, query.mode)
-            if monotonic() >= deadline:
-                raise DomainError("RETRYABLE_DATABASE_ERROR", "Monthly read budget exceeded", 503)
-            return result
+        _current_access(sessions, reader, subject, actor, query, deadline)
+        return result
     except DBAPIError:
         raise DomainError(
             "DEPENDENCY_UNAVAILABLE", "Saved monthly database is unavailable", 503

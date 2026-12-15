@@ -65,8 +65,16 @@
       <div class="section-head"><div><h2>每日用量</h2><p id="monthly-period" class="muted"></p></div><div class="page-actions"><button id="monthly-report" class="secondary" type="button" disabled>下载报告</button><button id="monthly-csv" class="secondary" type="button" disabled>导出 CSV</button></div></div>
       <p id="monthly-total" class="usage-month-total"></p>
       <p id="monthly-note" class="muted"></p>
+      <p class="muted small">点击已保存的日期，查看当天各张 GPU 的使用量。</p>
       <div id="monthly-days" class="usage-month-days"></div>
       <p id="monthly-read-at" class="muted small"></p>
+      <section id="monthly-day-detail" class="usage-month-detail" aria-labelledby="monthly-day-title" hidden>
+        <div class="section-head"><h3 id="monthly-day-title" tabindex="-1">当日用量</h3><button id="monthly-day-close" class="secondary" type="button">收起当日用量</button></div>
+        <p id="monthly-day-context" class="muted small"></p>
+        <p id="monthly-day-totals"></p>
+        <p id="monthly-day-note" class="muted small"></p>
+        <div class="table-scroll"><table><thead><tr><th scope="col">GPU</th><th scope="col" class="number">已记录 GPU 小时</th></tr></thead><tbody id="monthly-day-gpus"></tbody></table></div>
+      </section>
     </section>
     <section id="saved-results" role="tabpanel" aria-labelledby="tab-saved" hidden>
       <div class="saved-intro section-head">

@@ -8,11 +8,12 @@ const script=fs.readFileSync(new URL('../../src/aris/interfaces/usage/static/usa
 for(const layout of layouts){
   const elements=new Map([...layout.usage_html.matchAll(/\bid="([^"]+)"/g)].map(([,id])=>[id,new Element()]));
   const $=id=>elements.get(id),window={},requests=[],messages=[],downloads=[];
-  let input={node_id:'node-a',mode:'mine',month:'2026-11'},busy=false,pending;
-  let result={...input,month:'2026-11-01',timezone:'America/Vancouver',read_at:'2026-12-15T00:00:00Z',saved_days:1,recorded_microseconds:0,session_microseconds:null,fingerprint:'a'.repeat(64),days:[{day:'2026-11-01',state:'not_saved',recorded_microseconds:null},{day:'2026-11-02',state:'saved',coverage:'partial',recorded_microseconds:0},{day:'2026-11-03',state:'not_closed',recorded_microseconds:null}]};
+  let input={node_id:'node-a',mode:'mine',month:'2026-11'},busy=false,pending,dayOverride=null;
+  let result={...input,month:'2026-11-01',timezone:'America/Vancouver',read_at:'2026-12-15T00:00:00Z',saved_days:1,recorded_microseconds:0,session_microseconds:null,fingerprint:'a'.repeat(64),days:[{day:'2026-11-01',state:'not_saved',recorded_microseconds:null},{day:'2026-11-02',state:'saved',coverage:'partial',recorded_microseconds:0,retained_gap_microseconds:null,session_microseconds:null},{day:'2026-11-03',state:'not_closed',recorded_microseconds:null}]};
   const document={createElement:tag=>{const item=new Element(tag);if(tag==='a')item.click=()=>downloads.push(item.download);return item;},createElementNS:(_ns,tag)=>new Element(tag)};
   vm.runInNewContext(script,{window,document,Intl,Date,URL:{createObjectURL:()=> 'blob:fixture',revokeObjectURL(){}},setTimeout:fn=>fn()});
-  const view=window.createMonthlyUsage({el:$,selection:()=>input,lock:value=>{busy=value;view.setBusy(value);},isBusy:()=>busy,message:(...args)=>messages.push(args),request:async(path,query)=>{requests.push([path,query]);if(pending)return pending;return {json:async()=>result,blob:async()=>({})};}});
+  const details=query=>({node_id:query.node_id,mode:query.mode,month:query.month,timezone:query.timezone,day:query.expected_day,gpus:[{gpu_uuid:'GPU-do-not-display',index:2,recorded_microseconds:0}],...dayOverride});
+  const view=window.createMonthlyUsage({el:$,selection:()=>input,lock:value=>{busy=value;view.setBusy(value);},isBusy:()=>busy,message:(...args)=>messages.push(args),request:async(path,query)=>{requests.push([path,query]);if(pending)return pending;return {json:async()=>path==='monthly/day'?details(query):result,blob:async()=>({})};}});
   assert.equal(requests.length,0);
   assert.equal(await view.load(),true);
   assert.equal($('monthly-days').children.length,3);
@@ -27,6 +28,30 @@ for(const layout of layouts){
   await $('monthly-report').listeners.click[0]();
   assert.equal(requests[2][0],'monthly/html');assert.equal(requests[2][1].expected_fingerprint,result.fingerprint);
   assert.equal(downloads[1],'aris-daily-usage-2026-11.html');
+  const dateButton=$('monthly-days').children[1].children[0];
+  assert.equal(dateButton.tagName,'button');assert.equal($('monthly-days').children[0].children[0].tagName,'span');
+  const beforeDay=requests.length;await dateButton.listeners.click[0]();
+  assert.equal(requests[beforeDay][0],'monthly/day');assert.equal(requests[beforeDay][1].month,'2026-11-01');
+  assert.equal($('monthly-day-detail').hidden,false);assert.equal($('monthly-day-gpus').children[0].children[0].textContent,'GPU 2');
+  assert.equal($('monthly-day-gpus').children[0].children[1].textContent,'0');
+  assert.doesNotMatch($('monthly-day-totals').textContent,/NaN|undefined/);assert.match($('monthly-day-note').textContent,/覆盖不完整/);
+  assert.match($('monthly-day-totals').textContent,/短空档 尚未核实/);
+  const beforeCollapse=requests.length;await dateButton.listeners.click[0]();
+  assert.equal($('monthly-day-detail').hidden,true);assert.equal(requests.length,beforeCollapse);
+  await dateButton.listeners.click[0]();
+  $('monthly-day-close').listeners.click[0]();assert.equal($('monthly-day-detail').hidden,true);assert.equal($('monthly-day-gpus').children.length,0);
+  let completeDay;pending=new Promise(resolve=>completeDay=resolve);
+  const closeDuringRead=dateButton.listeners.click[0]();const pendingCount=requests.length;
+  await dateButton.listeners.click[0]();assert.equal(requests.length,pendingCount);
+  $('monthly-day-close').listeners.click[0]();completeDay({json:async()=>details(requests.at(-1)[1])});await closeDuringRead;
+  assert.equal($('monthly-day-detail').hidden,true);assert.equal(busy,false);
+  pending=null;dayOverride={node_id:'different-node'};await dateButton.listeners.click[0]();
+  assert.equal($('monthly-day-detail').hidden,true);assert.match(messages.at(-1)[0],/请重新查询本月/);
+  dayOverride=null;pending=new Promise(resolve=>completeDay=resolve);
+  const oldDay=dateButton.listeners.click[0]();const oldQuery=requests.at(-1)[1];view.reset();busy=false;
+  completeDay({json:async()=>details(oldQuery)});await oldDay;
+  assert.equal($('monthly-day-detail').hidden,true);assert.equal($('monthly-day-gpus').children.length,0);
+  pending=null;assert.equal(await view.load(),true);
   let finish;pending=new Promise(resolve=>finish=resolve);
   const stale=view.load();view.reset();busy=false;
   finish({json:async()=>result});await stale;
@@ -37,4 +62,4 @@ for(const layout of layouts){
   input={...input,month:''};const count=requests.length;
   assert.equal(await view.load(),false);assert.equal(requests.length,count);
 }
-console.log('Monthly usage: lazy saved-day reads, verified zero versus missing, exact CSV versions, failed scope binding and cleared-session replies passed');
+console.log('Monthly usage: lazy saved-day reads, zero versus missing, exact exports and selected-day GPU details, close/duplicate/stale-scope/logout guards passed');
