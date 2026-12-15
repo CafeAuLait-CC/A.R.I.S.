@@ -466,6 +466,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       node.append(element('p','日界 '+dayTime(report.start_at)+' – '+dayTime(report.end_at)+' · '+facts.timezone,'muted small'));
       node.append(element('p',(facts.source==='saved_weekly_report'?(facts.version?.source==='published'?'已发布周报修订中的日汇总':'原保存周报中的日汇总'):'周报生成前的已保存日汇总')+'；这是保存的统计，不代表当前预约资格。','muted small'));
       if(nodeReport)appendReportOwners(node,report,hours);
+      else {const link=element('a','查看当日 GPU 用量');link.href='/internal/usage/ui#monthly?node='+encodeURIComponent(facts.node_id)+'&month='+encodeURIComponent(facts.day.slice(0,7))+'&day='+encodeURIComponent(facts.day);node.append(link);}
     } else if (source.tool === 'lyra.reports.weekly.combined.mine') {
       const hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
       node.append(element('p',(facts.node_ids || []).join(' + ')+' · '+facts.week+' 当周 · 本人跨节点已保存周报'));

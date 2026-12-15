@@ -23,8 +23,9 @@ for(const layout of layouts){
   const fetch=async(path,request)=>{
     const query=JSON.parse(request.body);calls.push({path,query});
     if(pending)await pending;
+    if(path.endsWith('/monthly/day'))return {ok:true,json:async()=>({node_id:query.node_id,mode:query.mode,month:query.month,timezone:query.timezone,day:query.expected_day,gpus:[]})};
     assert.match(path,/\/usage\/monthly\/query$/);
-    return {ok:true,json:async()=>({...query,timezone:'America/Vancouver',read_at:'2026-12-15T00:00:00Z',saved_days:1,recorded_microseconds:0,retained_gap_microseconds:null,session_microseconds:null,fingerprint:'a'.repeat(64),days:[{day:query.month,state:'saved',coverage:'complete',recorded_microseconds:0}]})};
+    return {ok:true,json:async()=>({...query,timezone:'America/Vancouver',read_at:'2026-12-15T00:00:00Z',saved_days:2,recorded_microseconds:0,retained_gap_microseconds:null,session_microseconds:null,fingerprint:'a'.repeat(64),days:[1,2].map(day=>({day:query.month.slice(0,8)+String(day).padStart(2,'0'),state:'saved',coverage:'complete',recorded_microseconds:0,retained_gap_microseconds:null,session_microseconds:null}))})};
   };
   const document={getElementById:$,createElement:tag=>new Item(tag),createElementNS:(_ns,tag)=>new Item(tag)};
   const context=vm.createContext({window,document,fetch,URLSearchParams,Intl,Date,Option:Choice,AbortSignal,structuredClone,console});
@@ -44,7 +45,7 @@ for(const layout of layouts){
   await open('weekly');await open('monthly?node=node-b&month=2026-12');assert.equal(calls.length,2,'The same saved view can be restored');
   await open('monthly?node=node-a&month=2026-11');assert.equal(calls.length,3,'A different month/node cannot reuse an old month');
   assert.match($('monthly-period').textContent,/node-a.*2026-11/);
-  for(const query of ['node=node-a','month=2026-11','node=missing&month=2026-11','node=admin-node&month=2026-11','node=node-a&month=2026-00','node=node-a&month=2026-13','node=node-a&month=0001-01','node=node-a&month=9999-01','node=node-a&month=2026-11&month=2026-12','node=node-a&node=node-b&month=2026-11']){
+  for(const query of ['node=node-a','month=2026-11','node=missing&month=2026-11','node=admin-node&month=2026-11','node=node-a&month=2026-00','node=node-a&month=2026-13','node=node-a&month=0001-01','node=node-a&month=9999-01','node=node-a&month=2026-11&month=2026-12','node=node-a&node=node-b&month=2026-11','day=2026-11-01','node=node-a&month=2026-11&day=','node=node-a&month=2026-11&day=2026-12-01','node=node-a&month=2026-11&day=2026-11-31','node=node-a&month=2026-02&day=2026-02-29','node=node-a&month=2026-11&day=2026-11-01&day=2026-11-02']){
     const count=calls.length;await open('monthly?'+query);
     assert.equal(calls.length,count,'Invalid personal links send no usage request');
     assert.equal($('monthly-days').children.length,0);assert.equal($('monthly-csv').disabled,true);assert.match($('message').textContent,/链接不可用/);
@@ -52,19 +53,30 @@ for(const layout of layouts){
   const recover=calls.length;
   await open('monthly?node=node-a&month=2026-11');
   assert.equal(calls.length,recover+1,'An invalid link cleared the result; the next valid matching link must read again');
-  assert.equal($('monthly-days').children.length,1);assert.equal($('monthly-csv').disabled,false);assert.equal($('message').textContent,'');
+  assert.equal($('monthly-days').children.length,2);assert.equal($('monthly-csv').disabled,false);assert.equal($('message').textContent,'');
   await open('monthly?node=node-b&month=2026-11&mode=node&owner=other-person');
   assert.equal(calls.at(-1).query.mode,'mine');assert(!('owner' in calls.at(-1).query),'Link parameters cannot request another owner or a node total');
   await open('monthly?node='+encodeURIComponent('node:&/中')+'&month=2024-02');
   assert.equal(calls.at(-1).query.node_id,'node:&/中');assert.equal(calls.at(-1).query.month,'2024-02-01');
+  await open('monthly?node=node-a&month=2026-11&day=2026-11-01');
+  assert.match(calls.at(-1).path,/\/monthly\/day$/);assert.equal(calls.at(-1).query.expected_day.day,'2026-11-01');
+  assert.equal($('monthly-day-detail').hidden,false);assert.equal(surface.destination('monthly?node=node-a&month=2026-11&day=2026-11-01').ready,true);
+  let same=calls.length;await open('weekly');await open('monthly?node=node-a&month=2026-11&day=2026-11-01');assert.equal(calls.length,same,'The exact same selected day can be restored');
+  await open('monthly?node=node-a&month=2026-11&day=2026-11-02');assert.equal(calls.length,same+1);assert.match(calls.at(-1).path,/\/monthly\/day$/);
+  assert.equal(calls.at(-1).query.expected_day.day,'2026-11-02');
+  same=calls.length;await open('monthly?node=node-a&month=2026-11&day=2026-11-03');assert.equal(calls.length,same);assert.equal($('monthly-day-detail').hidden,true);assert.match($('message').textContent,/没有可查看/);
   const count=calls.length;let release;pending=new Promise(resolve=>release=resolve);
   const older=surface.prepare('monthly?node=node-a&month=2026-10');await settle();
   let latest=true;const superseded=surface.prepare('monthly?node=node-a&month=2026-09',()=>latest);latest=false;
   release();await older;await superseded;pending=null;
   assert.equal(calls.length,count+1,'A superseded waiting route does not query');
   surface.present('monthly');
+  let complete;pending=new Promise(resolve=>complete=resolve);let live=true;
+  const beforeCancelledDay=calls.length, cancelledDay=surface.prepare('monthly?node=node-b&month=2026-08&day=2026-08-01',()=>live);await settle();live=false;complete();await cancelledDay;pending=null;
+  assert.equal(calls.length,beforeCancelledDay+1,'A superseded source link does not issue a day read');assert.equal($('monthly-day-detail').hidden,true);
+  const beforeRecover=calls.length;await open('monthly');assert.equal(calls.length,beforeRecover+1,'An empty cached month after cancellation must reload');
   let finish;pending=new Promise(resolve=>finish=resolve);
   const signingOut=surface.prepare('monthly?node=node-b&month=2026-10');await settle();surface.clear();finish();await signingOut;
   assert.equal($('monthly-days').children.length,0);assert.equal($('monthly-csv').disabled,true,'A late linked response after logout cannot restore usage');
 }
-console.log('Monthly links: exact node/month, personal-only view, cached route changes, invalid/unavailable scopes, encoded nodes, superseded navigation and logout passed');
+console.log('Saved day links: exact personal node/month/day, calendar validation, cached day changes, missing days, superseded routing, cleared views and logout passed');

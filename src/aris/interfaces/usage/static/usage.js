@@ -165,6 +165,7 @@
       modes();
       message(...(views.get(tab)?.message || ['']));
     }
+    if(tab==='monthly')monthly.revealDay();
     return view;
   }
   function destination(hash) {
@@ -176,6 +177,7 @@
     const archiveNode=target==='activity' && allowed.includes(requestedNode)?requestedNode:null;
     const monthLink=target==='monthly'?monthly.fromLink(params,session.nodes):null;
     const matchesMonth=values=>!monthLink || (!monthLink.error && values.node===monthLink.node && values['usage-month']===monthLink.month && values.mode==='mine');
+    const matchesDay=()=>!monthLink?.day || monthly.hasDay(monthLink.day);
     let review=null;
     if(target==='weekly' && correctionNodes.includes(requestedNode) && session.daily_weekly_reports_available
       && session.nodes.some(node=>node.node_id===requestedNode && node.node)){
@@ -189,17 +191,17 @@
     }
     const cached=views.get(target);
     return {
-      target,archiveNode,allowed,review,monthLink,matchesMonth,
+      target,archiveNode,allowed,review,monthLink,matchesMonth,matchesDay,
       view:target==='activity'?'activity':'records',
-      ready:!review && Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node) && matchesMonth(cached.form.values) && (!monthLink || monthly.hasResult),
+      ready:!review && Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node) && matchesMonth(cached.form.values) && matchesDay() && (target!=='monthly' || monthly.hasResult),
     };
   }
   async function prepare(hash, stillCurrent=()=>true) {
     while(busy || staging)await new Promise(resolve=>waiting.push(resolve));
     if(!session || !stillCurrent())return 'records';
-    const {target,archiveNode,allowed,review,monthLink,matchesMonth}=destination(hash);
+    const {target,archiveNode,allowed,review,monthLink,matchesMonth,matchesDay}=destination(hash);
     const cached=views.get(target);
-    if(!review && activeTab===target && (!archiveNode || archiveNode===filter('node')) && matchesMonth((preparedForm || form()).values) && (!monthLink || monthly.hasResult))return target;
+    if(!review && activeTab===target && (!archiveNode || archiveNode===filter('node')) && matchesMonth((preparedForm || form()).values) && matchesDay() && (target!=='monthly' || monthly.hasResult))return target;
     if(activeTab)views.get(activeTab).form=preparedForm || form();
     saved.active=target==='saved';weekly.active=target==='weekly';group.active=target==='group';activity.active=target==='activity';monthly.active=target==='monthly';
     activeTab=target;
@@ -213,13 +215,13 @@
     const changeNode=archiveNode && archiveNode!==values.node;
     if(changeNode)values.node=archiveNode;
     if(review)Object.assign(values,{node:review.node,mode:'node',range:'custom',start:review.week,end:review.end});
-    const changeMonth=!matchesMonth(values) || (monthLink && !monthly.hasResult);
+    const changeMonth=!matchesMonth(values) || (target==='monthly' && !monthly.hasResult);
     if(monthLink && !monthLink.error)Object.assign(values,{node:monthLink.node,'usage-month':monthLink.month,mode:'mine'});
     const enabled=target==='group'?session.nodes:session.nodes.filter(node=>node.node_id===values.node);
     const possible=enabled.some(node=>node[values.mode]);
     if(!possible)values.mode=enabled.some(node=>node.mine)?'mine':'node';
     preparedForm=review || monthLink?{...base,values,owner:''}:{...base,values};
-    if(cached && !changeNode && !review && !changeMonth)return target;
+    if(cached && !changeNode && !review && !changeMonth && matchesDay())return target;
     const operation=epoch;
     staging=true;
     pendingMessage=null;
@@ -234,7 +236,11 @@
       else if(saved.active)await saved.load();
       else if(monthly.active){
         if(monthLink?.error){monthly.reset();message(monthLink.error,true);}
-        else await monthly.load();
+        else {
+          if(!cached || changeMonth)await monthly.load();
+          if(monthLink?.day && operation===epoch && stillCurrent() && monthly.hasResult)await monthly.openLinkedDay(monthLink.day);
+          if(operation===epoch && !stillCurrent())monthly.reset();
+        }
       }
       else await load();
     } finally {

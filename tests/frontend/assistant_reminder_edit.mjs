@@ -64,6 +64,9 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(texts.includes('部分覆盖 · 完整用量 未知 · America/Vancouver'));assert(texts.includes('未保存'));assert(texts.includes('该周没有已保存的本人周报；这不表示用量为零。'));
   assert(texts.includes('已记录 0.000 GPU 小时 · 核实短空档 0.000 GPU 小时 · 会话占用 0.000 GPU 小时'));assert(texts.some(text=>text.includes('已发布修订')));
   assert(texts.includes('Lyra · 本人已保存日报'));assert(texts.includes('node-a · 2026-11-16 · 本人已保存日报 · America/Vancouver'));
+  const dailyLinks=walk($('models-messages')).filter(node=>node.tagName==='a' && node.textContent==='查看当日 GPU 用量');
+  assert(dailyLinks.some(node=>/^(?:\/internal\/usage\/ui|\/usage)#monthly\?node=node-a&month=2026-11&day=2026-11-16$/.test(node.href)));
+  assert(dailyLinks.every(node=>!/[?&](?:owner|mode)=/.test(node.href)),'Personal source links never request another owner or node totals');
   assert(texts.includes('已记录 1.000 GPU 小时 · 核实短空档 未知 · 会话占用 未知'));assert(texts.includes('完整覆盖 · 完整用量 0.000 GPU 小时'));
   assert(texts.includes('该日没有已保存的本人日汇总；这不表示用量为零。'));assert(texts.some(text=>text.startsWith('周报生成前的已保存日汇总')));assert(texts.some(text=>text.startsWith('已发布周报修订中的日汇总')));
   const originalQuota=run.evidence[2];canManage=true;

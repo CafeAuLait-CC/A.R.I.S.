@@ -4,6 +4,8 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
   const text=(tag,value,style)=>{const item=document.createElement(tag);item.textContent=value;if(style)item.className=style;return item;};
   const hours=value=>value===null?'—':(value/3600000000).toLocaleString('zh-CN',{maximumFractionDigits:3});
   const stable=value=>JSON.stringify(value,(_,item)=>item && typeof item==='object' && !Array.isArray(item)?Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b))):item);
+  const hasDay=day=>openDate===day && !el('monthly-day-detail').hidden;
+  function revealDay(){if(openDate && !el('monthly-day-detail').hidden && !el('monthly-results').hidden){el('monthly-day-title').focus();el('monthly-day-detail').scrollIntoView?.({block:'nearest'});}}
   function clearDay(restoreFocus=false){const trigger=dayTrigger;dayVersion++;openDate=dayTrigger=null;el('monthly-day-detail').hidden=true;el('monthly-day-gpus').replaceChildren();for(const id of ['monthly-day-title','monthly-day-context','monthly-day-totals','monthly-day-note'])el(id).textContent='';for(const button of dayButtons)button.setAttribute('aria-expanded','false');if(restoreFocus && trigger && !trigger.disabled)trigger.focus();}
   async function openDay(day,button){
     if(isBusy() || !current || !input || day.state!=='saved')return;
@@ -22,20 +24,28 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
       el('monthly-day-note').textContent=(day.coverage==='complete'?'':'当天覆盖不完整，以下为已核实的用量。')+'按 GPU 列出已记录用量；核实短空档计入上方会话占用。';
       const rows=result.gpus.map(gpu=>{const row=text('tr','');row.append(text('td',Number.isInteger(gpu.index)?'GPU '+gpu.index:'历史 GPU（编号未知）'),text('td',hours(gpu.recorded_microseconds),'number'));return row;});
       if(!rows.length){const row=text('tr',''),cell=text('td','当天没有已核实的使用。','muted');cell.colSpan=2;row.append(cell);rows.push(row);}
-      el('monthly-day-gpus').replaceChildren(...rows);el('monthly-day-title').focus();el('monthly-day-detail').scrollIntoView?.({block:'nearest'});message('');
+      el('monthly-day-gpus').replaceChildren(...rows);revealDay();message('');
     }catch(error){if(visible()){clearDay();message(error.message,true);}}
     finally{if(operation===version)lock(false);}
   }
   el('monthly-day-close').addEventListener('click',()=>{clearDay(true);message('');});
+  async function openLinkedDay(day){
+    if(hasDay(day))return true;
+    const value=current?.days.find(value=>value.day===day && value.state==='saved'),button=dayButtons.find(button=>button.dataset.day===day);
+    if(!value || !button){clearDay();message('这一天没有可查看的已保存汇总，请重新选择日期。',true);return false;}
+    await openDay(value,button);return hasDay(day);
+  }
   function fromLink(params,nodes){
-    if(!params.has('node') && !params.has('month'))return null;
-    const node=params.get('node'),month=params.get('month');
+    if(!params.has('node') && !params.has('month') && !params.has('day'))return null;
+    const node=params.get('node'),month=params.get('month'),day=params.get('day');
     if(params.getAll('node').length!==1 || params.getAll('month').length!==1
       || !/^\d{4}-(?:0[1-9]|1[0-2])$/.test(month || '')
       || Number(month.slice(0,4))<1970 || Number(month.slice(0,4))>9998
       || !nodes.some(item=>item.node_id===node && item.mine))
       return {error:'这份本人月度用量链接不可用，请重新选择有权限的节点和月份。'};
-    return {node,month};
+    if(params.has('day') && (params.getAll('day').length!==1 || !/^\d{4}-\d{2}-\d{2}$/.test(day || '') || day.slice(0,7)!==month || Number(day.slice(8))<1 || Number(day.slice(8))>new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).getUTCDate()))
+      return {error:'这份本人每日用量链接不可用，请重新选择有权限的节点和日期。'};
+    return {node,month,...(day?{day}:{})};
   }
   const exportButtons=['monthly-csv','monthly-report'];
   function clear(){clearDay();dayButtons=[];current=input=null;el('monthly-days').replaceChildren();for(const id of ['monthly-period','monthly-total','monthly-note','monthly-read-at'])el(id).textContent='';exportButtons.forEach(id=>el(id).disabled=true);}
@@ -47,7 +57,7 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
     const max=Math.max(1,...result.days.map(day=>day.recorded_microseconds || 0));
     el('monthly-days').replaceChildren(...result.days.map(day=>{
       const row=text('div','','usage-month-day'),date=text(day.state==='saved'?'button':'span',day.day.slice(5),'usage-month-date');
-      if(day.state==='saved'){date.type='button';date.classList.add('usage-month-open');date.setAttribute('aria-label',day.day+' 查看当日用量');date.setAttribute('aria-controls','monthly-day-detail');date.setAttribute('aria-expanded','false');date.disabled=isBusy();date.addEventListener('click',()=>openDay(day,date));dayButtons.push(date);}
+      if(day.state==='saved'){date.type='button';date.dataset.day=day.day;date.classList.add('usage-month-open');date.setAttribute('aria-label',day.day+' 查看当日用量');date.setAttribute('aria-controls','monthly-day-detail');date.setAttribute('aria-expanded','false');date.disabled=isBusy();date.addEventListener('click',()=>openDay(day,date));dayButtons.push(date);}
       const amount=text('span',day.state==='saved'?`${hours(day.recorded_microseconds)} GPU 小时`:day.state==='not_closed'?'尚未结束':'暂无汇总','usage-month-value');
       const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),bar=document.createElementNS(ns,'rect');
       svg.setAttribute('viewBox','0 0 100 5');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');svg.classList.add('usage-month-bar');bar.setAttribute('width',String((day.recorded_microseconds || 0)/max*100));bar.setAttribute('height','5');svg.append(bar);
@@ -83,5 +93,5 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
     }catch(error){if(version===operation)message(error.message,true);}
     finally{if(version===operation){lock(false);exportButtons.forEach(id=>el(id).disabled=!current);}}
   });
-  return {load,fromLink,reset(){version++;clear();},setBusy(value){exportButtons.forEach(id=>el(id).disabled=value || !current);for(const button of dayButtons)button.disabled=value;},get hasResult(){return current!==null;},get active(){return active;},set active(value){active=value;}};
+  return {load,fromLink,openLinkedDay,hasDay,revealDay,reset(){version++;clear();},setBusy(value){exportButtons.forEach(id=>el(id).disabled=value || !current);for(const button of dayButtons)button.disabled=value;},get hasResult(){return current!==null;},get active(){return active;},set active(value){active=value;}};
 };
