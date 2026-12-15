@@ -29,6 +29,7 @@ from aris.interfaces.usage.combined_weekly import (
     CombinedWeeklyQuery,
     CombinedWeeklySummary,
 )
+from aris.interfaces.usage.monthly_service import PersonalMonthlyQuery
 from aris.interfaces.usage.node_daily import NodeDailyQueries, NodeDailySummary
 from aris.interfaces.usage.node_weekly import NodeWeeklyQueries, NodeWeeklySummary
 from aris.interfaces.usage.personal import PersonalUsageQueries, PersonalUsageSummary, ReportPeriod
@@ -41,6 +42,7 @@ from aris.interfaces.usage.personal_daily import (
     PersonalDailyQuery,
     PersonalDailySummary,
 )
+from aris.interfaces.usage.personal_monthly import PersonalMonthlyQueries, PersonalMonthlySummary
 from aris.interfaces.usage.personal_weekly import (
     PersonalWeeklyQueries,
     PersonalWeeklyQuery,
@@ -100,6 +102,10 @@ class PersonalDailyIntent(PersonalDailyQuery):
     intent: Literal["personal_daily_report"]
 
 
+class PersonalMonthlyIntent(PersonalMonthlyQuery):
+    intent: Literal["personal_monthly_report"]
+
+
 class NodeWeeklyIntent(PersonalWeeklyQuery):
     intent: Literal["node_weekly_report"]
 
@@ -143,6 +149,7 @@ FunctionalReadIntent = Annotated[
     | PersonalDailyIntent
     | NodeWeeklyIntent
     | NodeDailyIntent
+    | PersonalMonthlyIntent
     | CombinedWeeklyIntent
     | PersonalCombinedWeeklyIntent
     | ReservationsIntent
@@ -177,6 +184,8 @@ def dispatch_functional_read(
         tool = "lyra.reports.weekly.mine"
     elif isinstance(request, PersonalDailyIntent):
         tool = "lyra.reports.daily.mine"
+    elif isinstance(request, PersonalMonthlyIntent):
+        tool = "lyra.reports.monthly.mine"
     elif isinstance(request, NodeWeeklyIntent):
         tool = "lyra.reports.weekly.node"
     elif isinstance(request, NodeDailyIntent):
@@ -259,6 +268,7 @@ def build_functional_reads(
     quota: OwnPolicyUsageService | None = None,
     weekly_reports: PersonalWeeklyQueries | None = None,
     daily_reports: PersonalDailyQueries | None = None,
+    monthly_reports: PersonalMonthlyQueries | None = None,
     node_weekly_reports: NodeWeeklyQueries | None = None,
     node_daily_reports: NodeDailyQueries | None = None,
     combined_weekly_reports: CombinedWeeklyQueries | None = None,
@@ -276,6 +286,7 @@ def build_functional_reads(
             quota,
             weekly_reports,
             daily_reports,
+            monthly_reports,
             node_weekly_reports,
             node_daily_reports,
             combined_weekly_reports,
@@ -314,6 +325,15 @@ def build_functional_reads(
                 PersonalDailyQuery,
                 PersonalDailySummary,
                 daily_reports.mine,
+            )
+        )
+    if monthly_reports is not None:
+        tools.append(
+            bind_read_tool(
+                "lyra.reports.monthly.mine",
+                PersonalMonthlyQuery,
+                PersonalMonthlySummary,
+                monthly_reports.mine,
             )
         )
     if node_daily_reports is not None:

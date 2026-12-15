@@ -350,7 +350,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       return node;
     }));
   }
-  const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','lyra.reports.daily.mine':'Lyra · 本人已保存日报','lyra.reports.daily.node':'Lyra · 节点已保存日报','lyra.reports.weekly.mine':'Lyra · 本人已保存周报','lyra.reports.weekly.node':'Lyra · 节点已保存周报','lyra.reports.weekly.combined.node':'Lyra · 跨节点已保存周报','lyra.reports.weekly.combined.mine':'Lyra · 本人跨节点已保存周报','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览','nova.reminders.mine':'Nova · 本人提醒','nova.reminders.create_preview':'Nova · 新建提醒预览','nova.reminders.cancel_preview':'Nova · 取消提醒预览'};
+  const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','lyra.reports.monthly.mine':'Lyra · 本人月度用量','lyra.reports.daily.mine':'Lyra · 本人已保存日报','lyra.reports.daily.node':'Lyra · 节点已保存日报','lyra.reports.weekly.mine':'Lyra · 本人已保存周报','lyra.reports.weekly.node':'Lyra · 节点已保存周报','lyra.reports.weekly.combined.node':'Lyra · 跨节点已保存周报','lyra.reports.weekly.combined.mine':'Lyra · 本人跨节点已保存周报','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览','nova.reminders.mine':'Nova · 本人提醒','nova.reminders.create_preview':'Nova · 新建提醒预览','nova.reminders.cancel_preview':'Nova · 取消提醒预览'};
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
   sourceTitles['nova.reminders.replace_preview']='Nova · 修改提醒预览';
   sourceTitles['nova.quota.mine']='Nova · 本人额度';
@@ -449,6 +449,13 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } else if (source.tool === 'lyra.usage.mine') {
       node.append(element('p', facts.node_id + ' · ' + (facts.period === 'today' ? '今天' : '本周') + ' · 已记录 ' + (facts.recorded_microseconds/3600000000).toFixed(3) + ' GPU 小时'));
       node.append(element('p','这是已记录部分，不代表完整用量或当前预约资格。','muted small'));
+    } else if (source.tool === 'lyra.reports.monthly.mine') {
+      const hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
+      node.append(element('p',facts.node_id+' · '+facts.month.slice(0,7)+' · 本人每日汇总 · '+facts.timezone));
+      node.append(element('p','已保存用量 '+hours(facts.recorded_microseconds)+' · '+facts.saved_days+' / '+facts.days.length+' 天有汇总'));
+      if(facts.session_microseconds!==null)node.append(element('p','核实短空档 '+hours(facts.retained_gap_microseconds)+' · 会话占用 '+hours(facts.session_microseconds)));
+      node.append(element('p','没有保存结果及尚未结束的日期不计为零；这是读取时的保存结果，不代表当前完整用量或预约资格。','muted small'));
+      const link=element('a','按月查看每日用量');link.href='/internal/usage/ui#monthly';node.append(link);
     } else if (['lyra.reports.daily.mine','lyra.reports.daily.node'].includes(source.tool)) {
       const nodeReport=source.tool==='lyra.reports.daily.node',report=facts.report,hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
       node.append(element('p',facts.node_id+' · '+facts.day+' · '+(nodeReport?'节点':'本人')+'已保存日报'+(facts.timezone?' · '+facts.timezone:'')));

@@ -111,6 +111,17 @@ gaps and session occupancy are distinct; microseconds / 3,600,000,000 are GPU ho
 Unknown coverage and total usage remain unknown. This is not live usage or booking authority.
 Do not request another owner, a node-wide mode, report ID, timezone or automatic generation.
 """
+SAVED_MONTH_INSTRUCTIONS = """
+For one calendar month, use lyra_reports_monthly_mine with the first date of that month and node.
+It reads only the current member's saved daily summaries in the returned reporting timezone.
+This is a point-in-time saved subtotal, not live use, a generated monthly report or quota authority.
+Each date is saved, not_saved or not_closed. Missing and unfinished dates never mean zero usage.
+Only saved days contribute to recorded_microseconds.
+Divide microseconds by 3,600,000,000 for GPU hours.
+Report saved_days and the returned timezone. Preserve unknown coverage, gaps, session and total use.
+Currently adopted weekly revisions are included; unadopted candidates are not. Do not fetch raw
+intervals, request another owner, node-wide mode, report IDs, timezone or automatic generation.
+"""
 SAVED_WEEK_INSTRUCTIONS = """
 For an earlier natural week, use lyra_reports_weekly_mine with its exact Monday date and node.
 It reads the current member's already saved weekly report and daily summaries, not raw samples.
@@ -331,6 +342,11 @@ class ModelExecutor:
                         + (QUOTA_INSTRUCTIONS if "nova_quota_mine" in aliases else "")
                         + (SAVED_WEEK_INSTRUCTIONS if "lyra_reports_weekly_mine" in aliases else "")
                         + (SAVED_DAY_INSTRUCTIONS if "lyra_reports_daily_mine" in aliases else "")
+                        + (
+                            SAVED_MONTH_INSTRUCTIONS
+                            if "lyra_reports_monthly_mine" in aliases
+                            else ""
+                        )
                         + (NODE_WEEK_INSTRUCTIONS if "lyra_reports_weekly_node" in aliases else "")
                         + (NODE_DAY_INSTRUCTIONS if "lyra_reports_daily_node" in aliases else "")
                         + (

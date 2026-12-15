@@ -12,23 +12,23 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session, sessionmaker
 
-from aris.core.access.schemas import AccessContract
+from aris.core.access.schemas import AccessContract, ExternalSubject
 from aris.core.commands.budgets import transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.interfaces.usage.saved_node_access import require_saved_node_access
 from aris.interfaces.usage.service import UsageHistorySurface
+from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.report_correction_schemas import ReportVersionReference
 from aris.modules.nova.report_selection import ReportVersionRead
 from aris.modules.nova.saved_day_reader import selected_saved_days
 
 
-class MonthlyUsageQuery(AccessContract):
+class PersonalMonthlyQuery(AccessContract):
     node_id: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
-    mode: Literal["mine", "node"] = "mine"
     month: date = Field(ge=date(1970, 1, 1), le=date(9998, 12, 1))
-    expected_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @field_validator("month")
     @classmethod
@@ -36,6 +36,11 @@ class MonthlyUsageQuery(AccessContract):
         if value.day != 1:
             raise ValueError("Select the first date of a calendar month")
         return value
+
+
+class MonthlyUsageQuery(PersonalMonthlyQuery):
+    mode: Literal["mine", "node"] = "mine"
+    expected_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class MonthlyUsageDay(AccessContract):
@@ -139,10 +144,25 @@ def monthly_usage(
     reader = surface.coverage_plans
     if query.node_id not in surface.node_ids or reader is None or surface.daily_summaries is None:
         raise DomainError("PERMISSION_DENIED", "Saved monthly scope is unavailable", 403)
+    return monthly_usage_for_subject(surface.history.sessions, reader, subject, request_id, query)
+
+
+def monthly_usage_for_subject(
+    sessions: sessionmaker[Session],
+    reader: CoverageScheduleReader,
+    subject: ExternalSubject,
+    request_id: str,
+    query: MonthlyUsageQuery,
+) -> MonthlyUsageSummary:
+    """Trusted composition fixes the reader/node ceiling; current grants are still required."""
+    if reader.sessions.kw.get("bind") is not sessions.kw.get("bind"):
+        raise ValueError("Monthly reading requires one configured database")
+    query = MonthlyUsageQuery.model_validate(query.model_dump(mode="json"))
+    subject = ExternalSubject.model_validate(subject.model_dump(mode="json"))
     deadline = monotonic() + 8
     count = calendar.monthrange(query.month.year, query.month.month)[1]
     try:
-        with surface.history.sessions() as db, db.no_autoflush:
+        with sessions() as db, db.no_autoflush:
             if db.get_bind().dialect.name == "postgresql":
                 db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
             transaction_budget(db, 100, 1500, 7000)
@@ -228,7 +248,7 @@ def monthly_usage(
             ):
                 raise DomainError("CONFLICT", "Monthly saved sources changed; query again", 409)
         # A fresh READ COMMITTED transaction prevents the monthly snapshot from hiding a revocation.
-        with surface.history.sessions() as db, db.no_autoflush:
+        with sessions() as db, db.no_autoflush:
             if db.get_bind().dialect.name == "postgresql":
                 db.execute(text("SET TRANSACTION READ ONLY"))
             transaction_budget(db, 100, 1000, 1000)

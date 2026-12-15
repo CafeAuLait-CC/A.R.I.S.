@@ -67,6 +67,7 @@ from aris.interfaces.usage.node_weekly import NodeWeeklyQueries
 from aris.interfaces.usage.personal import PersonalUsageQueries
 from aris.interfaces.usage.personal_combined_weekly import PersonalCombinedWeeklyQueries
 from aris.interfaces.usage.personal_daily import PersonalDailyQueries
+from aris.interfaces.usage.personal_monthly import PersonalMonthlyQueries
 from aris.interfaces.usage.personal_weekly import PersonalWeeklyQueries
 from aris.interfaces.usage.service import UsageHistorySurface
 from aris.modules.gpu_watches.commands import CancelGpuWatchCommand, CreateGpuWatchCommand
@@ -706,6 +707,11 @@ def build_member_components(
             if coverage_plans is not None
             else None,
             daily_reports=PersonalDailyQueries(
+                sessions, config.namespace, config.node_ids, coverage_plans
+            )
+            if coverage_plans is not None and config.personal_node_snapshots
+            else None,
+            monthly_reports=PersonalMonthlyQueries(
                 sessions, config.namespace, config.node_ids, coverage_plans
             )
             if coverage_plans is not None and config.personal_node_snapshots

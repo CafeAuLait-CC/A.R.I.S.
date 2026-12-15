@@ -10,6 +10,7 @@ FALLBACK_QUERY_TOOLS = frozenset(
         "vega.hardware.general",
         "lyra.usage.mine",
         "lyra.reports.daily.mine",
+        "lyra.reports.monthly.mine",
         "lyra.reports.weekly.mine",
         "nova.reservations.mine",
         "nova.reservations.choices",
