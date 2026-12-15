@@ -14,7 +14,11 @@ from aris.apps.composition.closed_ledger_retention import authoritative_closed_d
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.core.time import natural_week_start_utc, utc
-from aris.modules.lyra.closed_ledger_models import ClosedLedgerDeletionRow, ClosedLedgerWorkRow
+from aris.modules.lyra.closed_ledger_models import (
+    ClosedLedgerBoundaryRow,
+    ClosedLedgerDeletionRow,
+    ClosedLedgerWorkRow,
+)
 from aris.modules.lyra.closed_ledger_repo import ClosedLedgerRepository
 from aris.modules.lyra.closed_ledger_service import ClosedLedgerMaintenance
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
@@ -24,6 +28,7 @@ from aris.modules.lyra.ledger_segment_schemas import ledger_read_configuration
 from aris.modules.lyra.ledger_window_read import LedgerWindowQuery
 from aris.modules.lyra.ledger_window_service import LedgerWindowReader
 from aris.modules.lyra.models import (
+    LedgerSegmentRow,
     UsageLedgerClaim,
     UsageLedgerEntryRow,
     UsageLedgerOperationRow,
@@ -138,6 +143,30 @@ def test_real_week_full_rows_exit_with_retained_head_and_summary_alternative(
         assert boundary is not None and boundary.segment.head == head
         closed = ClosedLedgerRepository(db)
         assert closed.retained_report_boundary("node-a", boundary.sealed_before) == boundary
+        row = db.get(ClosedLedgerBoundaryRow, "node-a")
+        source_work = db.get(ClosedLedgerWorkRow, row.work_id)
+        segment = db.get(LedgerSegmentRow, row.segment_id)
+        for read_boundary in (
+            lambda: closed.boundary("node-a"),
+            lambda: closed.retained_report_boundary("node-a", boundary.sealed_before),
+        ):
+            # Held ORM instances must be refreshed by the one joined SELECT;
+            # unflushed local metadata cannot replace the committed proof.
+            row.fingerprint = "f" * 64
+            source_work.canonical_proof = "{}"
+            segment.fingerprint = "e" * 64
+            statements.clear()
+            event.listen(engine, "before_cursor_execute", record_sql)
+            try:
+                with db.no_autoflush:
+                    assert read_boundary() == boundary
+            finally:
+                event.remove(engine, "before_cursor_execute", record_sql)
+            assert len(statements) == 1 and statements[0].startswith("SELECT")
+        for work_input, segment_input in ((None, segment), (source_work, None)):
+            with pytest.raises(DomainError) as incomplete:
+                closed._verified_boundary(row, work_input, segment_input)
+            assert incomplete.value.code == "DEPENDENCY_UNAVAILABLE"
         with pytest.raises(DomainError) as old_window:
             closed.retained_report_boundary("node-a", boundary.sealed_before - timedelta(seconds=1))
         assert old_window.value.status == 410

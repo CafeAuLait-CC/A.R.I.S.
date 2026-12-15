@@ -99,10 +99,23 @@ class ClosedLedgerRepository:
         return snapshot_closed_boundary(self.db, node_id, lambda: self._boundary(node_id))
 
     def _boundary(self, node_id: str) -> ClosedLedgerBoundary | None:
-        row = self.db.get(ClosedLedgerBoundaryRow, node_id, populate_existing=True)
-        return self._verified_boundary(row) if row is not None else None
+        selected = self.db.execute(
+            select(ClosedLedgerBoundaryRow, ClosedLedgerWorkRow, LedgerSegmentRow)
+            .outerjoin(
+                ClosedLedgerWorkRow, ClosedLedgerWorkRow.work_id == ClosedLedgerBoundaryRow.work_id
+            )
+            .outerjoin(LedgerSegmentRow, LedgerSegmentRow.id == ClosedLedgerBoundaryRow.segment_id)
+            .where(ClosedLedgerBoundaryRow.node_id == node_id)
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        return self._verified_boundary(*selected) if selected is not None else None
 
-    def _verified_boundary(self, row: ClosedLedgerBoundaryRow) -> ClosedLedgerBoundary:
+    def _verified_boundary(
+        self,
+        row: ClosedLedgerBoundaryRow,
+        work: ClosedLedgerWorkRow | None,
+        segment: LedgerSegmentRow | None,
+    ) -> ClosedLedgerBoundary:
         try:
             # Import only when a closed range exists; the public verifier owns
             # the successor contract, not a second projection of its tables.
@@ -111,8 +124,6 @@ class ClosedLedgerRepository:
             if len(row.canonical_boundary.encode()) > 8192:
                 raise ValueError("oversized closed header")
             value = ClosedLedgerBoundary.model_validate_json(row.canonical_boundary)
-            work = self.db.get(ClosedLedgerWorkRow, row.work_id, populate_existing=True)
-            segment = self.db.get(LedgerSegmentRow, row.segment_id, populate_existing=True)
             if work is None or segment is None or len(work.canonical_proof.encode()) > 16384:
                 raise ValueError("missing closed-range receipt")
             proof = VerifiedDailyAggregateWeek.model_validate_json(work.canonical_proof)
@@ -176,6 +187,7 @@ class ClosedLedgerRepository:
     ) -> ClosedLedgerBoundary | None:
         """Read the detail cutoff and, for an empty closed week, its work in one snapshot."""
         historical_work = aliased(ClosedLedgerWorkRow)
+        boundary_work = aliased(ClosedLedgerWorkRow)
         latest = (
             select(historical_work.work_id)
             .where(
@@ -187,8 +199,8 @@ class ClosedLedgerRepository:
             .limit(1)
             .scalar_subquery()
         )
-        row, work = self.db.execute(
-            select(ClosedLedgerBoundaryRow, ClosedLedgerWorkRow)
+        row, work, source_work, segment = self.db.execute(
+            select(ClosedLedgerBoundaryRow, ClosedLedgerWorkRow, boundary_work, LedgerSegmentRow)
             .select_from(select(literal(1).label("one")).subquery())
             .outerjoin(ClosedLedgerBoundaryRow, ClosedLedgerBoundaryRow.node_id == node_id)
             .outerjoin(
@@ -197,10 +209,12 @@ class ClosedLedgerRepository:
                     ClosedLedgerBoundaryRow.node_id.is_(None), ClosedLedgerWorkRow.work_id == latest
                 ),
             )
+            .outerjoin(boundary_work, boundary_work.work_id == ClosedLedgerBoundaryRow.work_id)
+            .outerjoin(LedgerSegmentRow, LedgerSegmentRow.id == ClosedLedgerBoundaryRow.segment_id)
             .execution_options(populate_existing=True)
         ).one()
         if row is not None:
-            boundary = self._verified_boundary(row)
+            boundary = self._verified_boundary(row, source_work, segment)
             boundary.require_retained(start_at)
             return boundary
         if work is not None:
