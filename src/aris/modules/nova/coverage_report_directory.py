@@ -1,5 +1,6 @@
 """A bounded directory of published weekly results, with own totals only for members."""
 
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID, uuid5
@@ -12,10 +13,13 @@ from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.usage_history import UsageHistoryQuery
 from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
-from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleStatus
+from aris.modules.nova.coverage_schedule_schemas import (
+    CoverageScheduleStatus,
+    DailyCoveragePeriodResult,
+)
 from aris.modules.nova.policy_schemas import PolicyContract
 from aris.modules.nova.report_correction_repo import ReportPublicationRepository
-from aris.modules.nova.report_selection import checked_report_selection
+from aris.modules.nova.report_selection import SelectedCoverageReport, checked_report_selection
 
 if TYPE_CHECKING:
     from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
@@ -52,6 +56,15 @@ class CoverageReportPage(PolicyContract):
     next_cursor: CoverageReportCursor | None
 
 
+@dataclass(frozen=True)
+class SavedReportDirectory:
+    """Transaction-local checked sources; never a cache across reads or subjects."""
+
+    page: CoverageReportPage
+    selected: tuple[tuple[DailyCoveragePeriodResult, SelectedCoverageReport], ...]
+    active: CoverageScheduleStatus | None
+
+
 def daily_report_directory(
     reader: "CoverageScheduleReader",
     db: Session,
@@ -62,6 +75,21 @@ def daily_report_directory(
     before: CoverageReportCursor | None = None,
     limit: int = 16,
 ) -> CoverageReportPage:
+    return saved_report_directory(
+        reader, db, actor, query, mode=mode, before=before, limit=limit
+    ).page
+
+
+def saved_report_directory(
+    reader: "CoverageScheduleReader",
+    db: Session,
+    actor: ActorContext,
+    query: UsageHistoryQuery,
+    *,
+    mode: Literal["mine", "node"],
+    before: CoverageReportCursor | None = None,
+    limit: int = 16,
+) -> SavedReportDirectory:
     query = UsageHistoryQuery.model_validate(query.model_dump(mode="json"))
     if before is not None:
         before = CoverageReportCursor.model_validate(before.model_dump(mode="json"))
@@ -80,7 +108,7 @@ def daily_report_directory(
         raise DomainError("CONFLICT", "Multiple daily report schedules for this node", 409)
     if not active:
         reader.require_report_in_transaction(db, actor, query.node_id, mode)
-        return CoverageReportPage(items=(), next_cursor=None)
+        return SavedReportDirectory(CoverageReportPage(items=(), next_cursor=None), (), None)
     current = active[0]
     earlier = tuple(
         sorted(
@@ -104,7 +132,7 @@ def daily_report_directory(
             by_id[status.definition.id] = status
     if not ranges:
         reader.require_report_in_transaction(db, actor, query.node_id, mode)
-        return CoverageReportPage(items=(), next_cursor=None)
+        return SavedReportDirectory(CoverageReportPage(items=(), next_cursor=None), (), current)
     zone = ZoneInfo(current.definition.calendar.timezone)
     first, last = (
         query.start_at.astimezone(zone).date(),
@@ -119,6 +147,7 @@ def daily_report_directory(
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Weekly directory clock requires a timezone")
     items = []
+    checked = []
     selections = (
         ReportPublicationRepository(db).current_many(tuple(value.id for value in values))
         if values
@@ -138,6 +167,7 @@ def daily_report_directory(
             or report.start_at >= query.end_at
         ):
             raise DomainError("CONFLICT", "Saved weekly report differs from its directory", 409)
+        checked.append((value, selected))
         items.append(
             CoverageReportSummary(
                 id=value.id,
@@ -161,9 +191,13 @@ def daily_report_directory(
         )
     reader.require_report_in_transaction(db, actor, query.node_id, mode)
     page = tuple(items[:limit])
-    return CoverageReportPage(
-        items=page,
-        next_cursor=CoverageReportCursor(week=page[-1].week, id=page[-1].id)
-        if len(items) > limit
-        else None,
+    return SavedReportDirectory(
+        CoverageReportPage(
+            items=page,
+            next_cursor=CoverageReportCursor(week=page[-1].week, id=page[-1].id)
+            if len(items) > limit
+            else None,
+        ),
+        tuple(checked[:limit]),
+        current,
     )

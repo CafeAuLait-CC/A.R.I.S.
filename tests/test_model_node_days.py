@@ -86,7 +86,7 @@ def admin_access(sessions):
 
 
 def test_node_day_before_week_uses_one_saved_summary_with_current_admin_scope(
-    partition_recording, settings, monkeypatch
+    partition_recording, settings
 ):
     schedules, config, old, clock, graph = setup(partition_recording, settings)
     definition = CoverageScheduleDefinition.model_validate(
@@ -99,13 +99,18 @@ def test_node_day_before_week_uses_one_saved_summary_with_current_admin_scope(
     service = NodeDailyQueries(schedules.sessions, NAMESPACE, ("node-a",), reader)
     query = PersonalDailyQuery(node_id="node-a", day=definition.calendar.first_week)
     reads = []
-    original = reader.list_reports_in_transaction
 
-    def directory(*args, **kwargs):
-        reads.append(True)
-        return original(*args, **kwargs)
+    def report_read(conn, cursor, statement, *args):
+        if any(
+            name in statement.lower()
+            for name in (
+                "weekly_coverage_schedules",
+                "weekly_daily_coverage_results",
+                "usage_daily",
+            )
+        ):
+            reads.append(statement)
 
-    monkeypatch.setattr(reader, "list_reports_in_transaction", directory)
     with schedules.sessions() as db:
         from aris.core.commands.schemas import ActorContext
 
@@ -116,8 +121,13 @@ def test_node_day_before_week_uses_one_saved_summary_with_current_admin_scope(
             "node-a",
             "node",
         )
-    with pytest.raises(DomainError) as denied:
-        service.read(member, query)
+    engine = schedules.sessions.kw["bind"]
+    event.listen(engine, "before_cursor_execute", report_read)
+    try:
+        with pytest.raises(DomainError) as denied:
+            service.read(member, query)
+    finally:
+        event.remove(engine, "before_cursor_execute", report_read)
     assert denied.value.status == 403 and not reads
     assert service.read(actor, query).state == "not_saved"
     for _ in range(64):

@@ -14,11 +14,11 @@ from aris.core.contracts import DomainError
 from aris.modules.lyra.saved_daily_summary import SavedDailySummary, SavedDailySummaryReader
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
 from aris.modules.lyra.window_reader import UsageWindowReader
-from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
+from aris.modules.nova.coverage_report_directory import saved_report_directory
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.published_shared_day import PublishedSharedDay
 from aris.modules.nova.report_correction_schemas import ReportVersionReference
-from aris.modules.nova.report_selection import ReportVersionRead, select_report
+from aris.modules.nova.report_selection import ReportVersionRead
 
 if TYPE_CHECKING:
     from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
@@ -94,7 +94,8 @@ def selected_saved_days(
     first = days[0] - timedelta(days=days[0].weekday())
     last = days[-1] - timedelta(days=days[-1].weekday())
     start = datetime.combine(first, time.min, UTC)
-    page = reader.list_reports_in_transaction(
+    directory = saved_report_directory(
+        reader,
         db,
         actor,
         UsageHistoryQuery(
@@ -106,25 +107,15 @@ def selected_saved_days(
         mode=mode,
         limit=8,
     )
+    page = directory.page
     if page.next_cursor is not None or len({item.week for item in page.items}) != len(page.items):
         raise DomainError("CONFLICT", "Saved daily calendar is ambiguous", 409)
     reports = {}
-    for item in page.items:
-        if not first <= item.week <= last:
+    for result, selected in directory.selected:
+        if not first <= result.week <= last:
             continue
-        result = reader._published_report(db, actor, item.id, node_id=node_id, mode=mode)
-        selected = select_report(db, result, now=reader.clock())
-        reports[item.week] = (result, selected)
-    repo = CoverageScheduleRepository(db)
-    active = tuple(
-        status
-        for id in reader.plan_ids
-        if (status := repo.get(id)) is not None
-        and status.definition.daily_rollups
-        and status.definition.calendar.scope.id == node_id
-    )
-    if len(active) > 1:
-        raise DomainError("CONFLICT", "Multiple daily report calendars for this node", 409)
+        reports[result.week] = (result, selected)
+    active = directory.active
     sources = []
     for day in days:
         week = day - timedelta(days=day.weekday())
@@ -143,7 +134,7 @@ def selected_saved_days(
             expected = (entry.snapshot_fingerprint, entry.rollup_fingerprint)
             source = "saved_weekly_report"
         elif active:
-            status = active[0]
+            status = active
             zone = status.definition.calendar.timezone
             if week == status.next_week:
                 target = next(
