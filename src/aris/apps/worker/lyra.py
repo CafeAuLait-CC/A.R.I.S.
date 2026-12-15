@@ -1,7 +1,9 @@
 """Explicit opt-in runner; never migrate, initialize identities or start other services."""
 
 import json
+import select
 import signal
+import socket
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -18,17 +20,45 @@ from aris.core.db import build_engine, check_database, session_factory
 from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
 
 
+class _TickStop:
+    """A signal handler writes a persistent wakeup without acquiring a Python lock."""
+
+    def __init__(self, reader: socket.socket, writer: socket.socket) -> None:
+        self.reader, self.writer = reader, writer
+        self.requested = False
+
+    def is_set(self) -> bool:
+        return self.requested
+
+    def set(self) -> None:
+        self.requested = True
+        try:
+            self.writer.send(b"\0")
+        except BlockingIOError:
+            pass  # A full wakeup buffer is already readable.
+
+    def wait(self, timeout: float) -> None:
+        if not self.requested:
+            select.select([self.reader], [], [], timeout)
+
+
 @contextmanager
-def _stop_after_tick(once: bool) -> Iterator[Event]:
-    stopping = Event()
+def _stop_after_tick(once: bool) -> Iterator[Event | _TickStop]:
     if once or current_thread() is not main_thread():
-        yield stopping
+        yield Event()
         return
-    previous = signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    reader, writer = socket.socketpair()
     try:
-        yield stopping
+        writer.setblocking(False)
+        stopping = _TickStop(reader, writer)
+        previous = signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+        try:
+            yield stopping
+        finally:
+            signal.signal(signal.SIGTERM, previous)
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        reader.close()
+        writer.close()
 
 
 def _existing_target(settings: Settings) -> None:
