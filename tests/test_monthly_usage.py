@@ -3,6 +3,7 @@
 import csv
 import io
 from datetime import date, timedelta
+from html.parser import HTMLParser
 from uuid import uuid4
 
 import pytest
@@ -15,7 +16,7 @@ from aris.core.access.models import RoleBinding
 from aris.core.contracts import DomainError
 from aris.interfaces.commands.auth import BoundSubjectTokens, UserTokenBinding
 from aris.interfaces.slack.config import SlackSettings
-from aris.interfaces.usage.monthly_export import monthly_usage_csv
+from aris.interfaces.usage.monthly_export import monthly_usage_csv, monthly_usage_html
 from aris.interfaces.usage.monthly_service import MonthlyUsageQuery, monthly_usage
 from aris.interfaces.usage.service import UsageHistorySurface
 from aris.modules.lyra.saved_daily_summary import SavedDailySummaryReader
@@ -74,6 +75,32 @@ def fixture_surface(state):
     return surface, tuple("Bearer " + token for token in tokens), query, other
 
 
+class ReportTable(HTMLParser):
+    def __init__(self, source):
+        super().__init__()
+        self.rows = []
+        self.row = self.cell = None
+        self.feed(source)
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.row = []
+        elif tag in {"td", "th"}:
+            self.cell = ""
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell += data
+
+    def handle_endtag(self, tag):
+        if tag in {"td", "th"}:
+            self.row.append(self.cell)
+            self.cell = None
+        elif tag == "tr":
+            self.rows.append(self.row)
+            self.row = None
+
+
 def test_month_uses_saved_revised_days_after_raw_retirement_and_unknowns_stay_blank(
     corrections, settings
 ):
@@ -122,6 +149,17 @@ def test_month_uses_saved_revised_days_after_raw_retirement_and_unknowns_stay_bl
         rows = list(csv.DictReader(io.StringIO(monthly_usage_csv(empty).decode("utf-8-sig"))))
         assert len(rows) == 30 and rows[0]["recorded_microseconds"] == ""
         assert rows[15]["recorded_microseconds"] == "0"
+        report = monthly_usage_html(empty).decode()
+        table = ReportTable(report).rows
+        assert len(table) == 31 and table[1][1:4] == ["—"] * 3
+        assert table[16][1] == "0" and "暂无汇总" in table[1]
+        assert "本人用量" in report and empty.timezone in report
+        assert "不能用作当前剩余额度或预约依据" in report
+        assert not any(tag in report.lower() for tag in ("<script", "<link", "<iframe", "<img"))
+        untrusted = empty.model_copy(update={"node_id": '<img/src=x/onerror="alert(1)">'})
+        escaped = monthly_usage_html(untrusted).decode()
+        assert '<img/src=x/onerror="alert(1)">' not in escaped
+        assert "&lt;img/src=x/onerror=&quot;alert(1)&quot;&gt;" in escaped
         app = create_app(
             settings,
             SlackSettings(_env_file=None, signing_secret="", bot_token="", team_id=""),
@@ -141,6 +179,36 @@ def test_month_uses_saved_revised_days_after_raw_retirement_and_unknowns_stay_bl
                 headers={"Authorization": tokens[1]},
             )
             assert exported.status_code == 200 and exported.content == monthly_usage_csv(empty)
+            readable = client.post(
+                "/internal/usage/monthly/html",
+                json={**query.model_dump(mode="json"), "expected_fingerprint": empty.fingerprint},
+                headers={"Authorization": tokens[1]},
+            )
+            assert readable.status_code == 200 and readable.content == monthly_usage_html(empty)
+            assert readable.headers["content-type"].startswith("text/html")
+            assert "attachment" in readable.headers["content-disposition"]
+            assert "no-store" in readable.headers["cache-control"]
+            assert "script-src 'none'" in readable.headers["content-security-policy"]
+            assert "style-src 'unsafe-inline'" in readable.headers["content-security-policy"]
+            assert (
+                client.post(
+                    "/internal/usage/monthly/html",
+                    json=query.model_dump(mode="json"),
+                    headers={"Authorization": tokens[1]},
+                ).status_code
+                == 422
+            )
+            assert (
+                client.post(
+                    "/internal/usage/monthly/html",
+                    json={
+                        **query.model_dump(mode="json"),
+                        "expected_fingerprint": before.fingerprint,
+                    },
+                    headers={"Authorization": tokens[0]},
+                ).status_code
+                == 409
+            )
             stale = client.post(
                 "/internal/usage/monthly/csv",
                 json={**query.model_dump(mode="json"), "expected_fingerprint": before.fingerprint},

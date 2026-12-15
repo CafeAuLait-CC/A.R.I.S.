@@ -13,7 +13,8 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
       return {error:'这份本人月度用量链接不可用，请重新选择有权限的节点和月份。'};
     return {node,month};
   }
-  function clear(){current=input=null;el('monthly-days').replaceChildren();for(const id of ['monthly-period','monthly-total','monthly-note','monthly-read-at'])el(id).textContent='';el('monthly-csv').disabled=true;}
+  const exportButtons=['monthly-csv','monthly-report'];
+  function clear(){current=input=null;el('monthly-days').replaceChildren();for(const id of ['monthly-period','monthly-total','monthly-note','monthly-read-at'])el(id).textContent='';exportButtons.forEach(id=>el(id).disabled=true);}
   function render(result){
     el('monthly-period').textContent=`${result.node_id} · ${result.mode==='mine'?'我的用量':'节点用量'} · ${result.month.slice(0,7)} · ${result.timezone}`;
     el('monthly-total').textContent=result.recorded_microseconds===null?'暂无已保存用量':`已保存用量 ${hours(result.recorded_microseconds)} GPU 小时${result.session_microseconds!==null?` · 会话占用 ${hours(result.session_microseconds)} GPU 小时`:''}`;
@@ -32,7 +33,7 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
     }));
     const stamp=new Intl.DateTimeFormat('zh-CN',{timeZone:result.timezone,dateStyle:'short',timeStyle:'short'});
     el('monthly-read-at').textContent=`读取于 ${stamp.format(new Date(result.read_at))} · 日汇总保留当时的结果，已采用的报告修订计入本次读取。`;
-    el('monthly-csv').disabled=false;
+    exportButtons.forEach(id=>el(id).disabled=false);
   }
   async function load(){
     if(isBusy())return false;
@@ -47,15 +48,15 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
     }catch(error){if(version===operation){clear();message(error.message,true);}return false;}
     finally{if(version===operation)lock(false);}
   }
-  el('monthly-csv').addEventListener('click',async()=>{
+  for(const [id,format] of [['monthly-csv','csv'],['monthly-report','html']])el(id).addEventListener('click',async()=>{
     if(isBusy() || !current || !input)return;
     const operation=version;lock(true);
     try{
-      const response=await request('monthly/csv',{...input,expected_fingerprint:current.fingerprint});
+      const response=await request('monthly/'+format,{...input,expected_fingerprint:current.fingerprint});
       const blob=await response.blob();if(version!==operation)return;
-      const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`aris-daily-usage-${input.month.slice(0,7)}.csv`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message('每日用量 CSV 已导出。');
+      const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`aris-daily-usage-${input.month.slice(0,7)}.${format}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message(format==='csv'?'每日用量 CSV 已导出。':'每日用量报告已导出，可用浏览器阅读或打印。');
     }catch(error){if(version===operation)message(error.message,true);}
-    finally{if(version===operation){lock(false);el('monthly-csv').disabled=!current;}}
+    finally{if(version===operation){lock(false);exportButtons.forEach(id=>el(id).disabled=!current);}}
   });
-  return {load,fromLink,reset(){version++;clear();},setBusy(value){el('monthly-csv').disabled=value || !current;},get hasResult(){return current!==null;},get active(){return active;},set active(value){active=value;}};
+  return {load,fromLink,reset(){version++;clear();},setBusy(value){exportButtons.forEach(id=>el(id).disabled=value || !current);},get hasResult(){return current!==null;},get active(){return active;},set active(value){active=value;}};
 };

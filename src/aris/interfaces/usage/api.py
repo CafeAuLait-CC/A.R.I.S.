@@ -11,7 +11,11 @@ from aris.interfaces.usage.activity_service import ActivityPreviewInput, activit
 from aris.interfaces.usage.assets import ASSETS, usage_dependencies
 from aris.interfaces.usage.gpu_presence_history import GpuPresenceHistoryInput, gpu_presence_history
 from aris.interfaces.usage.group_service import GroupUsageInput, group_usage
-from aris.interfaces.usage.monthly_export import monthly_usage_csv
+from aris.interfaces.usage.monthly_export import (
+    MONTHLY_REPORT_CSP,
+    monthly_usage_csv,
+    monthly_usage_html,
+)
 from aris.interfaces.usage.monthly_service import MonthlyUsageQuery, monthly_usage
 from aris.interfaces.usage.reporting_history import ReportingHistoryInput, reporting_history
 from aris.interfaces.usage.sampling_history import SamplingHistoryInput, sampling_history
@@ -64,10 +68,13 @@ def build_router(
 
     @router.post(paths.usage + "/monthly/query")
     @router.post(paths.usage + "/monthly/csv")
+    @router.post(paths.usage + "/monthly/html")
     async def month(request: Request) -> Response:
         if request.query_params:
             raise DomainError("VALIDATION_ERROR", "Unexpected monthly query parameters", 422)
         selection = await bounded_input(request, MonthlyUsageQuery)
+        if request.url.path.endswith("/html") and selection.expected_fingerprint is None:
+            raise DomainError("VALIDATION_ERROR", "Query a saved month before exporting it", 422)
         result = await run_in_threadpool(
             monthly_usage, service, authorization(request), request.state.request_id, selection
         )
@@ -78,6 +85,16 @@ def build_router(
                 headers={
                     **PAGE_HEADERS,
                     "Content-Disposition": 'attachment; filename="aris-monthly-usage.csv"',
+                },
+            )
+        if request.url.path.endswith("/html"):
+            return Response(
+                monthly_usage_html(result),
+                media_type="text/html; charset=utf-8",
+                headers={
+                    **PAGE_HEADERS,
+                    "Content-Disposition": 'attachment; filename="aris-monthly-usage.html"',
+                    "Content-Security-Policy": MONTHLY_REPORT_CSP + "; frame-ancestors 'none'",
                 },
             )
         return JSONResponse(result.model_dump(mode="json"), headers=PAGE_HEADERS)

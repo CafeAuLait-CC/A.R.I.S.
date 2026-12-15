@@ -24,10 +24,13 @@ for(const layout of layouts){
   await $('monthly-csv').listeners.click[0]();
   assert.equal(requests[1][0],'monthly/csv');assert.equal(requests[1][1].expected_fingerprint,result.fingerprint);
   assert.equal(downloads[0],'aris-daily-usage-2026-11.csv');
+  await $('monthly-report').listeners.click[0]();
+  assert.equal(requests[2][0],'monthly/html');assert.equal(requests[2][1].expected_fingerprint,result.fingerprint);
+  assert.equal(downloads[1],'aris-daily-usage-2026-11.html');
   let finish;pending=new Promise(resolve=>finish=resolve);
   const stale=view.load();view.reset();busy=false;
   finish({json:async()=>result});await stale;
-  assert.equal($('monthly-days').children.length,0);assert.equal($('monthly-csv').disabled,true);
+  assert.equal($('monthly-days').children.length,0);assert.equal($('monthly-csv').disabled,true);assert.equal($('monthly-report').disabled,true);
   pending=null;result={...result,mode:'node'};
   assert.equal(await view.load(),false);assert.equal($('monthly-days').children.length,0);
   assert.match(messages.at(-1)[0],/当前选择不同/);
