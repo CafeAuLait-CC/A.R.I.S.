@@ -158,6 +158,7 @@
       $('tab-'+name).setAttribute('aria-selected',String(tab===name));
       $(sections[name]).hidden=tab!==name || (name==='records' && !current);
     }
+    if(tab==='weekly')window.arisReportCorrections?.resume();
     $('trend-back').hidden=tab!=='records' || !drillParent;
     if(preparedForm){restore(preparedForm);preparedForm=null;}
     if(session){
@@ -367,7 +368,7 @@
       prepare,
       destination,
       present,
-      close(){ $('export-dialog').close(); },
+      close(){ $('export-dialog').close();window.arisReportCorrections?.pause(); },
       clear:clearConnection,
     };
   } else {
