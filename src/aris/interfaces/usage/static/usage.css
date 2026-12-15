@@ -138,3 +138,15 @@
 #results[data-scope="mine"] .records-panel tr > :first-child,
 #saved-detail[data-scope="mine"] tr > :nth-child(2),
 #saved-summary-detail[data-scope="mine"] tr > :nth-child(2) {display:none;}
+/* Monthly history stays a compact list, with gaps distinct from verified zero. */
+.usage-month-total {font-size:1.1rem;font-weight:650;margin:1rem 0 .5rem;}
+.usage-month-days {margin-top:1.25rem;}
+.usage-month-day {display:grid;grid-template-columns:4rem minmax(3rem,1fr) 10rem;gap:.5rem 1rem;align-items:center;padding:.65rem 0;border-bottom:1px solid var(--line,#d4dee2);}
+.usage-month-date,.usage-month-value {font-variant-numeric:tabular-nums;}
+.usage-month-value {text-align:right;}
+.usage-month-bar {width:100%;height:5px;background:var(--soft,#edf2f4);}
+.usage-month-bar rect {fill:var(--accent,#006d7d);}
+.usage-month-missing {color:var(--muted,#607582);}
+.usage-month-missing .usage-month-bar {background:repeating-linear-gradient(90deg,#e1e7ea 0 3px,transparent 3px 6px);}
+.usage-month-quality {grid-column:3;text-align:right;font-size:.8rem;color:#956324;}
+@media(max-width:560px){.usage-month-day{grid-template-columns:3rem minmax(2rem,1fr) 8rem;gap:.5rem;}.usage-month-total{font-size:1rem;}}

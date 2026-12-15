@@ -6,6 +6,7 @@ ASSETS = Path(__file__).with_name("static")
 USAGE_DEPENDENCIES = (
     "usage-saved.js",
     "usage-weekly.js",
+    "usage-monthly.js",
     "usage-group.js",
     "usage-hardware-chart.js",
     "usage-hardware.js",

@@ -25,6 +25,7 @@
     <section class="panel filters" aria-label="查询条件">
       <div class="filter-row">
         <label id="usage-format-label" hidden>查看内容<select id="usage-format"></select></label>
+        <label id="usage-month-label" hidden>月份<input id="usage-month" type="month" min="1970-01" max="9998-12" required></label>
         <label id="node-filter">节点<select id="node"></select></label>
         <label>视图<select id="mode"><option value="mine">我的用量</option><option value="node">节点用量</option></select></label>
         <label>时间范围<select id="range"><option value="week">本周</option><option value="previous_week">上周</option><option value="seven">近 7 天</option><option value="custom">自定义</option></select></label>
@@ -39,6 +40,7 @@
       <button id="tab-records" type="button" role="tab" aria-controls="results" aria-selected="true">已记录用量</button>
       <button id="tab-saved" type="button" role="tab" aria-controls="saved-results" aria-selected="false" hidden>统计快照</button>
       <button id="tab-weekly" type="button" role="tab" aria-controls="weekly-results" aria-selected="false" hidden>周报</button>
+      <button id="tab-monthly" type="button" role="tab" aria-controls="monthly-results" aria-selected="false" hidden>每日汇总</button>
       <button id="tab-group" type="button" role="tab" aria-controls="group-results" aria-selected="false" hidden>跨节点汇总</button>
       <button id="tab-activity" type="button" role="tab" aria-controls="activity-results" aria-selected="false" hidden>归档观测</button>
     </div>
@@ -59,6 +61,13 @@
         <div class="pagination"><span id="page-note"></span><div><button id="previous" class="secondary" type="button">上一页</button><button id="next" class="secondary" type="button">下一页</button></div></div>
       </section>
     </div>
+    <section id="monthly-results" role="tabpanel" aria-labelledby="tab-monthly" hidden>
+      <div class="section-head"><div><h2>每日用量</h2><p id="monthly-period" class="muted"></p></div><button id="monthly-csv" class="secondary" type="button" disabled>导出 CSV</button></div>
+      <p id="monthly-total" class="usage-month-total"></p>
+      <p id="monthly-note" class="muted"></p>
+      <div id="monthly-days" class="usage-month-days"></div>
+      <p id="monthly-read-at" class="muted small"></p>
+    </section>
     <section id="saved-results" role="tabpanel" aria-labelledby="tab-saved" hidden>
       <div class="saved-intro section-head">
         <div><h2>历史统计</h2><p class="muted">按日期查看保存的用量和使用时段。</p></div>

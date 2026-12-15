@@ -11,6 +11,8 @@ from aris.interfaces.usage.activity_service import ActivityPreviewInput, activit
 from aris.interfaces.usage.assets import ASSETS, usage_dependencies
 from aris.interfaces.usage.gpu_presence_history import GpuPresenceHistoryInput, gpu_presence_history
 from aris.interfaces.usage.group_service import GroupUsageInput, group_usage
+from aris.interfaces.usage.monthly_export import monthly_usage_csv
+from aris.interfaces.usage.monthly_service import MonthlyUsageQuery, monthly_usage
 from aris.interfaces.usage.reporting_history import ReportingHistoryInput, reporting_history
 from aris.interfaces.usage.sampling_history import SamplingHistoryInput, sampling_history
 from aris.interfaces.usage.saved_service import (
@@ -59,6 +61,26 @@ def build_router(
     service: UsageHistorySurface, paths: BrowserPaths = INTERNAL_PATHS, *, embedded: bool = False
 ) -> APIRouter:
     router = APIRouter(tags=["recorded-usage"])
+
+    @router.post(paths.usage + "/monthly/query")
+    @router.post(paths.usage + "/monthly/csv")
+    async def month(request: Request) -> Response:
+        if request.query_params:
+            raise DomainError("VALIDATION_ERROR", "Unexpected monthly query parameters", 422)
+        selection = await bounded_input(request, MonthlyUsageQuery)
+        result = await run_in_threadpool(
+            monthly_usage, service, authorization(request), request.state.request_id, selection
+        )
+        if request.url.path.endswith("/csv"):
+            return Response(
+                monthly_usage_csv(result),
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    **PAGE_HEADERS,
+                    "Content-Disposition": 'attachment; filename="aris-monthly-usage.csv"',
+                },
+            )
+        return JSONResponse(result.model_dump(mode="json"), headers=PAGE_HEADERS)
 
     if service.activity is not None:
 

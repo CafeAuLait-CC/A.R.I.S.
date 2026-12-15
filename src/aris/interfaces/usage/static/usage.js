@@ -15,7 +15,7 @@
     const view=views.get(activeTab);
     if(view && (error || !value))view.message=error?[value,error]:null;
     $('message').textContent = value; $('message').hidden = !value; $('message').classList.toggle('error', error);}
-  function lock(value) {busy = value; ['trend-back','query','export','previous','next','node','mode','range','start','end','owner','tab-records','tab-saved','saved-more','saved-report','saved-csv','saved-summary-report','saved-summary-csv','open-combined-weekly','tab-weekly','weekly-more','weekly-report','weekly-csv','combined-week-date','combined-week-query','combined-week-html','combined-week-csv','tab-group','group-report','group-csv','tab-activity'].forEach(id => $(id).disabled = value);group.setBusy(value);activity.setBusy(value);if(!value)$('node').disabled=group.active; if(!value && current){$('previous').disabled = current.offset === 0; $('next').disabled = !current.has_more;}
+  function lock(value) {busy = value; ['trend-back','query','export','previous','next','node','mode','range','start','end','owner','tab-records','tab-saved','saved-more','saved-report','saved-csv','saved-summary-report','saved-summary-csv','open-combined-weekly','tab-weekly','weekly-more','weekly-report','weekly-csv','combined-week-date','combined-week-query','combined-week-html','combined-week-csv','tab-monthly','usage-month','tab-group','group-report','group-csv','tab-activity'].forEach(id => $(id).disabled = value);group.setBusy(value);activity.setBusy(value);monthly.setBusy(value);if(!value)$('node').disabled=group.active; if(!value && current){$('previous').disabled = current.offset === 0; $('next').disabled = !current.has_more;}
     releaseWaiters();
   }
   function releaseWaiters() {
@@ -37,15 +37,17 @@
     $('end').value=end;
   }
   function dateFields() {
-    $('range').closest('label').hidden=activity.active;
-    for(const id of ['start','end'])$(id).closest('label').hidden=activity.active || (embedded && $('range').value!=='custom');
+    $('range').closest('label').hidden=activity.active || monthly.active;
+    $('usage-month-label').hidden=!monthly.active;
+    $('timezone').textContent=monthly.active?'日期按已保存报告的时区划分':'时区 '+session.actor.timezone;
+    for(const id of ['start','end'])$(id).closest('label').hidden=activity.active || monthly.active || (embedded && $('range').value!=='custom');
   }
   function modes() {
     const node=group.active ? {mine:session.nodes.some(item=>item.mine),node:session.nodes.some(item=>item.node)} : session.nodes.find(item=>item.node_id===$('node').value);
     if(!node)return;
     for(const option of $('mode').options)option.disabled=!node[option.value];
     if($('mode').selectedOptions[0]?.disabled)$('mode').value=node.mine?'mine':'node';
-    $('owner-filter').hidden=activity.active || group.active || weekly.active || $('mode').value!=='node';
+    $('owner-filter').hidden=activity.active || group.active || weekly.active || monthly.active || $('mode').value!=='node';
     $('node-filter').hidden=group.active;
     $('node').disabled=group.active || busy;
     $('tab-activity').hidden=(embedded ? portalActor?.role!=='admin' : $('mode').value!=='node') || !session.activity_preview_nodes.includes($('node').value);
@@ -112,9 +114,10 @@
   const group=window.createGroupUsage({el:$,request,lock,message,isBusy:()=>busy,
     selection:()=>({mode:filter('mode'),window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone}})});
   const activity=window.createActivityUsage({el:$,request,lock,message,isBusy:()=>busy,selection:()=>filter('node'),timezone:()=>session.actor.timezone});
-  const tabs=['records','saved','weekly','group','activity'];
-  const sections={records:'results',saved:'saved-results',weekly:'weekly-results',group:'group-results',activity:'activity-results'};
-  const fields=['node','mode','range','start','end'];
+  const monthly=window.createMonthlyUsage({el:$,request,lock,message,isBusy:()=>busy,selection:()=>({node_id:filter('node'),mode:filter('mode'),month:filter('usage-month')})});
+  const tabs=['monthly','records','saved','weekly','group','activity'];
+  const sections={monthly:'monthly-results',records:'results',saved:'saved-results',weekly:'weekly-results',group:'group-results',activity:'activity-results'};
+  const fields=['usage-month','node','mode','range','start','end'];
   function form() {
     return {
       values:Object.fromEntries(fields.map(id=>[id,$(id).value])),
@@ -131,7 +134,7 @@
     $('owner').value=values.owner;
   }
   function usageNavigation(tab) {
-    const reports=tab==='weekly' || tab==='saved';
+    const reports=tab==='weekly' || tab==='saved' || tab==='monthly';
     const reportLink=$('usage-reports-link');
     reportLink.hidden=!session?.weekly_reports_available && !session?.saved_snapshots_available;
     reportLink.hash=session?.weekly_reports_available?'weekly':'saved';
@@ -140,7 +143,7 @@
       if(selected)link.setAttribute('aria-current','page');
       else link.removeAttribute('aria-current');
     }
-    const options=reports ? [['weekly','周报',session?.weekly_reports_available],['saved','历史统计',session?.saved_snapshots_available]]
+    const options=reports ? [['monthly','每日汇总',session?.daily_summaries_available],['weekly','周报',session?.weekly_reports_available],['saved','历史统计',session?.saved_snapshots_available]]
       : [['records','单节点明细',true],['group','多节点合计',session?.group_reports_available]];
     const select=$('usage-format');
     select.replaceChildren(...options.filter(([, ,allowed])=>allowed).map(([value,label])=>new Option(label,value)));
@@ -195,7 +198,7 @@
     const cached=views.get(target);
     if(!review && activeTab===target && (!archiveNode || archiveNode===filter('node')))return target;
     if(activeTab)views.get(activeTab).form=preparedForm || form();
-    saved.active=target==='saved';weekly.active=target==='weekly';group.active=target==='group';activity.active=target==='activity';
+    saved.active=target==='saved';weekly.active=target==='weekly';group.active=target==='group';activity.active=target==='activity';monthly.active=target==='monthly';
     activeTab=target;
     const base=cached?.form || form();
     const values={...base.values};
@@ -224,6 +227,7 @@
       else if(group.active){group.refreshNodes();await group.load();}
       else if(weekly.active)await weekly.load(false,review);
       else if(saved.active)await saved.load();
+      else if(monthly.active)await monthly.load();
       else await load();
     } finally {
       if(operation===epoch){
@@ -247,6 +251,7 @@
   async function load(offset=0, fixed=false) {
     if(activity.active)return activity.load();
     if(group.active)return group.load();
+    if(monthly.active)return monthly.load();
     if(weekly.active)return weekly.load();
     if(saved.active)return saved.load();
     if(busy)return;
@@ -265,6 +270,8 @@
     group.configure(session.nodes);
     weekly.configureCombined(session.combined_weekly_reports_available,session.actor.timezone);
     $('tab-saved').hidden=!session.saved_snapshots_available;
+    $('tab-monthly').hidden=!session.daily_summaries_available;
+    $('usage-month').value=window.arisCalendarRange(session.actor.timezone,'week')[1].slice(0,7);
     $('tab-weekly').hidden=!session.weekly_reports_available;
     $('tab-group').hidden=!session.group_reports_available;
     $('node').replaceChildren(...session.nodes.map(node=>new Option(node.node_id,node.node_id)));
@@ -275,7 +282,7 @@
   }
   function clearConnection() {
     epoch++;token='';csrf='';session=null;portalActor=null;correctionNodes=[];current=null;selection=null;activeTab=null;staging=false;pendingMessage=null;preparedForm=null;views.clear();
-    clearDrill();$('export-dialog').close();
+    clearDrill();$('export-dialog').close();monthly.active=false;monthly.reset();
     saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();
     $('trend').replaceChildren();$('owner-summary').replaceChildren();$('records').replaceChildren();
     $('node').replaceChildren();$('owner').replaceChildren(new Option('全部用户',''));
