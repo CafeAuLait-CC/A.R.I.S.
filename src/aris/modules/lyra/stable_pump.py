@@ -1,8 +1,10 @@
 """A bounded live-identity stable source/preparation/recording loop, opt-in only."""
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from time import monotonic_ns
 from uuid import UUID, uuid5
 
 from aris.core.contracts import DomainError
@@ -26,6 +28,18 @@ from aris.modules.lyra.trace_consumer_schemas import TraceConsumptionIdle, Usage
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHead, UsageArchiveHeadQuery
 
 _SOURCE_NAMESPACE = UUID("b1f3831f-884b-54b8-8e4e-8aba39be1f63")
+
+
+@contextmanager
+def _timed_stage(timings: dict[str, int] | None, stage: str) -> Iterator[None]:
+    if timings is None:
+        yield
+        return
+    started = monotonic_ns()
+    try:
+        yield
+    finally:
+        timings[stage] = max(0, (monotonic_ns() - started) // 1_000_000)
 
 
 class StableRecordingPump:
@@ -212,7 +226,9 @@ class StableRecordingPump:
             else None,
         )
 
-    def tick(self, context: UsagePostingContext) -> StableRecordingPumpTick:
+    def tick(
+        self, context: UsagePostingContext, *, timings: dict[str, int] | None = None
+    ) -> StableRecordingPumpTick:
         context = UsagePostingContext.model_validate(context.model_dump(mode="json"))
         if self.configuration is None:
             return StableRecordingPumpTick(paused=True, generated_at=self._now())
@@ -230,7 +246,8 @@ class StableRecordingPump:
             producer = self.pipelines[self._source_index % len(self.pipelines)]
             self._source_index += 1
             try:
-                source_step = self._source(context, producer, config)
+                with _timed_stage(timings, "source"):
+                    source_step = self._source(context, producer, config)
                 self._cohort(config)
             except DomainError as error:
                 consumer = (
@@ -244,19 +261,22 @@ class StableRecordingPump:
                 failures.append(self._failure("source", error, consumer))
         try:
             self._cohort(config)
-            dispatched = self.dispatcher.dispatch_next(
-                context, config.selection, limit=config.dispatch_limit
-            )
+            with _timed_stage(timings, "dispatch"):
+                dispatched = self.dispatcher.dispatch_next(
+                    context, config.selection, limit=config.dispatch_limit
+                )
             self._cohort(config)
         except DomainError as error:
             failures.append(self._failure("dispatch", error))
         try:
             self._cohort(config)
-            claim = self.jobs.claim(context, selection=config.selection)
+            with _timed_stage(timings, "claim"):
+                claim = self.jobs.claim(context, selection=config.selection)
             if isinstance(claim, RecordingJobClaim):
                 claimed_id = claim.id
                 self._cohort(config)
-                job_result = self.jobs.execute(context, claim)
+                with _timed_stage(timings, "execute"):
+                    job_result = self.jobs.execute(context, claim)
             elif isinstance(claim, RecordingJobResult):
                 job_result = claim
             self._cohort(config)
@@ -265,9 +285,10 @@ class StableRecordingPump:
         if self.ledger_index is not None:
             try:
                 self._cohort(config)
-                index_step = self.ledger_index.step(
-                    context, activity=job_result is not None and job_result.state == "completed"
-                )
+                with _timed_stage(timings, "ledger_index"):
+                    index_step = self.ledger_index.step(
+                        context, activity=job_result is not None and job_result.state == "completed"
+                    )
                 self._cohort(config)
             except DomainError as error:
                 failures.append(self._failure("ledger_index", error))

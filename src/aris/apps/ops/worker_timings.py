@@ -66,6 +66,15 @@ def _distribution(values: list[int]) -> dict[str, int]:
     }
 
 
+def _stage_label(item: dict[str, Any], key: str) -> str | None:
+    stage = item.get(key)
+    if not isinstance(stage, dict):
+        return None
+    status = stage.get("state")
+    label = status if isinstance(status, str) and status in RECORDING_STATES[key] else "other"
+    return f"{key}.{label}"
+
+
 def _classify(item: dict[str, Any], kind: Kind, counters: Counter[str]) -> str:
     if kind == "reports":
         plans = item.get("plans")
@@ -78,12 +87,9 @@ def _classify(item: dict[str, Any], kind: Kind, counters: Counter[str]) -> str:
         return "exception"
     if not isinstance(item.get("failures"), list):
         return "unattributed"
-    for key, known in RECORDING_STATES.items():
-        stage = item.get(key)
-        if isinstance(stage, dict):
-            status = stage.get("state")
-            label = status if isinstance(status, str) and status in known else "other"
-            counters[f"{key}.{label}"] += 1
+    for key in RECORDING_STATES:
+        if (label := _stage_label(item, key)) is not None:
+            counters[label] += 1
     if item["failures"]:
         return "with_failures"
     if item.get("job") is not None:
@@ -104,6 +110,7 @@ def summarize(
         raise ValueError("A schedule filter requires a periodic report log")
     counts: Counter[str] = Counter()
     stages: Counter[str] = Counter()
+    stage_times: dict[str, list[int]] = defaultdict(list)
     phases: dict[str, list[int]] = defaultdict(list)
     starts: list[datetime] = []
     elapsed: list[int] = []
@@ -174,6 +181,25 @@ def summarize(
             phases[phase].append(ms)
             starts.append(started)
             elapsed.append(ms)
+            if kind == "recording":
+                timings = item.get("stage_elapsed_ms")
+                if timings is None:
+                    counts["without_stage_times"] += 1
+                elif (
+                    not isinstance(timings, dict)
+                    or not timings
+                    or set(timings) - {"source", "dispatch", "claim", "execute", "ledger_index"}
+                    or any(type(value) is not int or value < 0 for value in timings.values())
+                    or sum(timings.values()) > ms
+                ):
+                    counts["invalid_stage_times"] += 1
+                else:
+                    for key, value in timings.items():
+                        if key in ("claim", "execute"):
+                            label = f"{key}.{phase}"
+                        else:
+                            label = _stage_label(item, key) or f"{key}.unreported"
+                        stage_times[label].append(value)
             if phase == "day_saved":
                 try:
                     due = _instant(item["plans"][0].get("due_at"))
@@ -208,6 +234,7 @@ def summarize(
         "observed": _distribution(elapsed) if elapsed else None,
         "by_tick": {name: _distribution(values) for name, values in phases.items()},
         "recording_stage_counts": dict(stages),
+        "recording_stage_times": {key: _distribution(v) for key, v in stage_times.items()},
         "day_saves": days,
     }
 

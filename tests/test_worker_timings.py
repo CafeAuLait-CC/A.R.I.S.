@@ -162,3 +162,37 @@ def test_cli_limits_and_timezone_offsets(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(timings, "MAX_LINE", 10)
     with pytest.raises(ValueError, match="Oversized"):
         timings.summarize(path, "reports", since=START, until=END)
+
+
+def test_stage_costs_never_cover_other_work_or_include_untrusted_keys(tmp_path):
+    row = tick(
+        220,
+        mode="lyra-recording-stable",
+        failures=[],
+        source={"state": "prepared"},
+        dispatch={"state": "enqueued"},
+        job={"id": "hidden", "state": "completed"},
+    )
+    results = [
+        {"source": 12, "dispatch": 150, "execute": 55, "claim": 1},
+        {"source": 220, "execute": 10},
+        {"private": 1},
+        {"execute": True},
+        {"claim": -2},
+        "secret",
+    ]
+    path = write(tmp_path / "log", row, *(dict(row, stage_elapsed_ms=x) for x in results))
+    report = timings.summarize(path, "recording", since=START, until=END)
+    assert report["observed_ticks"] == 7
+    assert report["input_counts"] == {
+        "lines": 7,
+        "without_stage_times": 1,
+        "invalid_stage_times": 5,
+    }
+    assert {k: v["sum_ms"] for k, v in report["recording_stage_times"].items()} == {
+        "source.prepared": 12,
+        "dispatch.enqueued": 150,
+        "execute.with_job": 55,
+        "claim.with_job": 1,
+    }
+    assert all(word not in json.dumps(report) for word in ("private", "hidden", "secret"))

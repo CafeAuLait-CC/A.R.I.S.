@@ -248,8 +248,16 @@ class LyraComponents:
                 else RecordingPumpTick(paused=True, generated_at=self.clock()),
                 self.configuration_fingerprint,
             )
-        tick = self.pump.tick(UsagePostingContext(request_id="lyra-recording-worker"))
+        context = UsagePostingContext(request_id="lyra-recording-worker")
+        timings: dict[str, int] = {}
+        tick = (
+            self.pump.tick(context, timings=timings)
+            if isinstance(self.pump, StableRecordingPump)
+            else self.pump.tick(context)
+        )
         summary = summarize_recording_tick(tick, self.configuration_fingerprint)
+        if timings:
+            summary["stage_elapsed_ms"] = dict(timings)
         if (
             coverage_hints
             and isinstance(self.pump, StableRecordingPump)

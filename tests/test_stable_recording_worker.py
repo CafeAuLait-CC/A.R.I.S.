@@ -79,6 +79,11 @@ def test_private_stable_graph_records_a_live_prefix_then_resumes_closure_without
                 == "open"
             )
     assert [item["source"]["after_seq"] for item in reports] == [10, 18, 24, 24, 24, 24]
+    for item in reports:
+        stages = item["stage_elapsed_ms"]
+        assert {"source", "dispatch", "claim"} <= set(stages)
+        assert ("execute" in stages) == (item["claimed_job_id"] is not None)
+        assert all(type(ms) is int and ms >= 0 for ms in stages.values())
     assert all(not item["failures"] and item["mode"] == "lyra-recording-stable" for item in reports)
     assert all(
         not item["quota_usage_available"] and item["time_window_coverage"] == "not_assessed"
@@ -141,7 +146,10 @@ def test_source_page_backpressure_is_relearned_without_losing_durable_cursor(
         return original(context, request)
 
     monkeypatch.setattr(pipeline, "consume", bounded)
-    first = service.tick(POST)
+    timings = {}
+    first = service.tick(POST, timings=timings)
+    assert {"source", "dispatch", "claim"} <= set(timings)
+    assert "stage_elapsed_ms" not in first.model_dump()
     assert (
         first.failures[0].code == "PIPELINE_BATCH_TOO_LARGE"
         and pipeline.trace.position().after_seq == 2
