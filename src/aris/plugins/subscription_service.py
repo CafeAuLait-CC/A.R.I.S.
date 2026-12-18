@@ -28,6 +28,7 @@ from aris.plugins.subscription_repo import ReadSubscriptionRepository
 from aris.plugins.subscription_retention import retire_subscription_history
 from aris.plugins.subscription_schemas import (
     PERMISSION,
+    UNCHANGED,
     WAKE_CHANNEL,
     CreateReadSubscription,
     RescheduleReadSubscription,
@@ -55,6 +56,12 @@ GLOBAL = AccessScope(type="global", id="*")
 
 def digest(value: object) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
+
+
+def result_digest(content: NoticeContent, reason: str | None) -> str:
+    values = content.model_dump(mode="json")
+    # Bind an intentional no-send decision without rewriting existing delivery evidence.
+    return digest({"content": values, "reason": reason} if reason == UNCHANGED else values)
 
 
 def unavailable() -> DomainError:
@@ -193,9 +200,13 @@ class ReadSubscriptionService:
                 content = NoticeContent.model_validate_json(row.canonical_result)
                 if (
                     canonical(content.model_dump(mode="json")) != row.canonical_result
-                    or digest(content.model_dump(mode="json")) != row.result_fingerprint
+                    or result_digest(content, row.reason) != row.result_fingerprint
                 ):
                     raise ValueError("Subscription result fingerprint differs")
+            if row.reason == UNCHANGED and (
+                request.notify != "on_change" or row.state != "ready" or row.ordinal == 0
+            ):
+                raise ValueError("Invalid unchanged result")
             if row.state == "ready" and (
                 content is None
                 or row.read_at is None
@@ -269,6 +280,7 @@ class ReadSubscriptionService:
             source=request.source,
             name=row.name,
             parameters=request.parameters,
+            notify=request.notify,
             first_at=request.first_at,
             repeat=request.repeat,
             state=cast(SubscriptionState, row.state),
@@ -321,6 +333,7 @@ class ReadSubscriptionService:
                         "id": str(draft.id),
                         "source": source.model_dump(mode="json"),
                         "parameters": draft.workflow.parameters,
+                        "notify": draft.notify,
                         "first_at": draft.first_at,
                         "repeat": draft.repeat,
                     }
@@ -428,6 +441,7 @@ class ReadSubscriptionService:
                     id=draft.replacement_id,
                     source=original.source,
                     parameters=original.parameters,
+                    notify=draft.notify if draft.notify is not None else original.notify,
                     first_at=draft.first_at,
                     repeat=draft.repeat,
                 )
@@ -690,7 +704,7 @@ class ReadSubscriptionService:
         row.version += 1
         row.updated_at = now
         db.flush()
-        retire_subscription_history(db, row, self.notifications, now)
+        retire_subscription_history(db, row, self, now)
         notify_database_work(db, WAKE_CHANNEL, "changed")
         return {"state": run.state, "run_id": run.id, "subscription_id": row.id}
 
@@ -705,6 +719,7 @@ class ReadSubscriptionService:
             row is None
             or row.state not in ("active", "completed")
             or run.state != "ready"
+            or run.reason == UNCHANGED
             or self.now() > utc(run.scheduled_for) + timedelta(days=1)
         ):
             raise DomainError(

@@ -22,16 +22,18 @@ from aris.plugins.subscription_models import ReadSubscriptionRow, ReadSubscripti
 from aris.plugins.subscription_repo import ReadSubscriptionRepository
 from aris.plugins.subscription_retention import retire_subscription_history
 from aris.plugins.subscription_schemas import (
+    UNCHANGED,
     WAKE_CHANNEL,
     CreateReadSubscription,
     subscription_notice_id,
+    subscription_run_id,
 )
 from aris.plugins.subscription_service import (
     ReadSubscriptionService,
     ReadSubscriptionTemplate,
-    digest,
+    result_digest,
 )
-from aris.plugins.subscription_summary import subscription_summary
+from aris.plugins.subscription_summary import same_summary, subscription_summary
 
 
 @dataclass(frozen=True)
@@ -246,6 +248,33 @@ class ReadSubscriptionRuns:
                 "SUBSCRIPTION_UNAVAILABLE", "Query check is unavailable", 503
             ) from None
 
+    def unchanged(
+        self,
+        db: Session,
+        claim: ReadSubscriptionClaim,
+        parent: ReadSubscriptionRow,
+        run: ReadSubscriptionRunRow,
+        content: NoticeContent,
+    ) -> bool:
+        """Only the adjacent slot of this locked plan can suppress a new notice."""
+        if claim.request.notify != "on_change" or run.ordinal == 0:
+            return False
+        previous = self.repo(db).run(subscription_run_id(claim.subscription_id, run.ordinal - 1))
+        if previous is None or previous.state != "ready":
+            return False
+        saved = self.service.result(previous, parent)
+        if saved.content is None or not same_summary(saved.content, content):
+            return False
+        if saved.reason == UNCHANGED:
+            return True
+        event = subscription_notice_id(saved.run_id)
+        states = self.service.notifications.delivery_states_in_transaction(
+            db, (event,), claim.owner_id
+        )
+        # Only a definite failure warrants another notice for an equal new observation.
+        # An uncertain outcome must never be treated as evidence that delivery failed.
+        return states.get(event) != "failed"
+
     def finish(
         self,
         claim: ReadSubscriptionClaim,
@@ -274,8 +303,8 @@ class ReadSubscriptionRuns:
                 if pause:
                     self.pause(db, parent, run, code or "READ_ACCESS_CHANGED", now)
                     return "paused"
-                self.release(run, now, code)
                 if content is None:
+                    self.release(run, now, code)
                     if run.attempts < 3 and now < utc(run.scheduled_for) + timedelta(days=1):
                         run.state = "retry"
                         run.available_at = now + timedelta(seconds=30 * run.attempts)
@@ -285,31 +314,35 @@ class ReadSubscriptionRuns:
                 else:
                     if now > utc(run.scheduled_for) + timedelta(days=1):
                         run.state = "skipped"
-                        run.reason = "OCCURRENCE_EXPIRED"
+                        self.release(run, now, "OCCURRENCE_EXPIRED")
                         parent.skipped += 1
                         parent.version += 1
                         parent.updated_at = now
                         self.record(db, parent, run)
                         return "skipped"
+                    muted = self.unchanged(db, claim, parent, run, content)
+                    self.release(run, now, UNCHANGED if muted else None)
                     run.state, run.read_at = "ready", now
                     run.canonical_result = canonical(content.model_dump(mode="json"))
-                    run.result_fingerprint = digest(content.model_dump(mode="json"))
+                    run.result_fingerprint = result_digest(content, run.reason)
+                    # Ready occurrences each own a durable event, including silent results.
                     run.notice_event_id = str(subscription_notice_id(claim.run_id))
                     self.record(db, parent, run)
-                    self.service.notifications.enqueue(
-                        db,
-                        NotificationIntent(
-                            event_id=UUID(run.notice_event_id),
-                            recipient_user_id=claim.owner_id,
-                            template_id=ReadSubscriptionTemplate.definition.template_id,
-                            parameters={"content": content.model_dump(mode="json")},
-                            request_id=claim.actor.request_id,
-                        ),
-                    )
+                    if not muted:
+                        self.service.notifications.enqueue(
+                            db,
+                            NotificationIntent(
+                                event_id=UUID(run.notice_event_id),
+                                recipient_user_id=claim.owner_id,
+                                template_id=ReadSubscriptionTemplate.definition.template_id,
+                                parameters={"content": content.model_dump(mode="json")},
+                                request_id=claim.actor.request_id,
+                            ),
+                        )
                 notify_database_work(db, WAKE_CHANNEL, "changed")
                 db.flush()
                 if run.state in ("ready", "unavailable"):
-                    retire_subscription_history(db, parent, self.service.notifications, now)
+                    retire_subscription_history(db, parent, self.service, now)
                 return run.state
         except DBAPIError:
             raise DomainError(

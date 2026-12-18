@@ -28,6 +28,18 @@ def _hours(microseconds: int) -> str:
     return f"{Decimal(microseconds) / Decimal(3_600_000_000):,.3f} GPU 小时"
 
 
+def same_summary(previous: NoticeContent, current: NoticeContent) -> bool:
+    """Compare what a recipient sees, except the generated query timestamp."""
+
+    def stable(value: NoticeContent) -> NoticeContent:
+        context = value.context
+        if context and context[0].startswith("查询于 "):
+            context = context[1:]
+        return value.model_copy(update={"context": context})
+
+    return stable(previous) == stable(current)
+
+
 def _line(task: ReadTaskResult, read_at: datetime, timezone: str) -> str:
     label = LABELS.get(task.tool, "快捷查询")
     if task.state != "available" or task.fact is None:

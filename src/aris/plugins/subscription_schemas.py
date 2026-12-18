@@ -18,6 +18,8 @@ SUBSCRIPTION_CAPABILITIES = frozenset(
     {"vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine", "nova.quota.mine"}
 )
 SubscriptionState = Literal["active", "stopped", "paused", "completed"]
+NotificationMode = Literal["always", "on_change"]
+UNCHANGED = "SUMMARY_UNCHANGED"
 RunState = Literal["pending", "running", "retry", "ready", "unavailable", "cancelled", "skipped"]
 
 
@@ -34,6 +36,8 @@ class CreateReadSubscription(AccessContract):
     parameters: dict[str, str] = Field(default_factory=dict, max_length=8, repr=False)
     first_at: AwareDatetime
     repeat: RecurrenceRule
+    # Keep existing command payloads, pending confirmations and stored fingerprints identical.
+    notify: NotificationMode = Field(default="always", exclude_if=lambda value: value == "always")
 
     @field_validator("first_at")
     @classmethod
@@ -77,6 +81,7 @@ class SubscriptionDraft(AccessContract):
     workflow: RunReadWorkflow
     first_at: AwareDatetime
     repeat: RecurrenceRule
+    notify: NotificationMode = "always"
 
 
 class RescheduleReadSubscription(AccessContract):
@@ -95,6 +100,7 @@ class SubscriptionRescheduleDraft(AccessContract):
     replacement_id: UUID
     first_at: AwareDatetime
     repeat: RecurrenceRule
+    notify: NotificationMode | None = None
 
 
 class SubscriptionQuery(AccessContract):
@@ -142,6 +148,7 @@ class SubscriptionView(AccessContract):
     parameters: dict[str, str] = Field(repr=False)
     first_at: AwareDatetime
     repeat: RecurrenceRule
+    notify: NotificationMode = "always"
     state: SubscriptionState
     version: int = Field(ge=1)
     next_due_at: AwareDatetime | None
