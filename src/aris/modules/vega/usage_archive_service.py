@@ -424,26 +424,22 @@ class VegaUsageArchive:
     def _source_rows(
         session: Session, query: UsageArchiveQuery
     ) -> tuple[tuple[StoredUsageMessage, ...], int]:
-        repo = VegaRepository(session)
-        binding, metadata = repo.usage_source_metadata(query)
+        budget = min(MAX_ARCHIVE_SOURCE_CHARACTERS, query.source_character_budget)
+        binding, characters, rows = VegaRepository(session).usage_prefix(
+            query, max_characters=budget
+        )
         if binding is None:
             raise DomainError("NOT_FOUND", "Archived usage source is unknown", 404)
         if binding != query.node_id:
             raise DomainError("CONFLICT", "Archived usage source binding differs", 409)
-        selected = []
-        characters = 0
-        for index, (message_id, seq, size) in enumerate(metadata, start=1):
-            if seq != query.after_seq + index:
-                break
-            characters += size
-            if characters > min(MAX_ARCHIVE_SOURCE_CHARACTERS, query.source_character_budget):
-                raise DomainError(
-                    "USAGE_ARCHIVE_TOO_LARGE", "Archive page exceeds its source budget", 503
-                )
-            selected.append(message_id)
-        rows = repo.usage_messages(query.agent_id, tuple(selected)) if selected else ()
-        if len(rows) != len(selected) or tuple(row.message_id for row in rows) != tuple(selected):
-            raise ValueError("archived source prefix changed while loading")
+        if characters > budget:
+            raise DomainError(
+                "USAGE_ARCHIVE_TOO_LARGE", "Archive page exceeds its source budget", 503
+            )
+        if len(rows) > query.limit or any(
+            row.seq != query.after_seq + offset for offset, row in enumerate(rows, start=1)
+        ):
+            raise ValueError("archived source prefix differs from query")
         return rows, characters
 
     def envelope_page_in_transaction(

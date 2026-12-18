@@ -7,6 +7,7 @@ from sqlalchemy import String, and_, case, cast, func, literal, or_, select, tru
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.selectable import CTE, Subquery
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
@@ -29,6 +30,7 @@ from aris.modules.vega.storage_schemas import (
 from aris.modules.vega.target_schemas import GpuInventoryLabel
 from aris.modules.vega.usage_archive_schemas import (
     MAX_ARCHIVE_MESSAGES,
+    MAX_ARCHIVE_SOURCE_CHARACTERS,
     ArchivedUsageReference,
     UsageArchiveFreeze,
     UsageArchiveHeadQuery,
@@ -383,17 +385,22 @@ class VegaRepository:
         )
         return tuple((row[0], row[1], row[2]) for row in rows)
 
-    def usage_source_metadata(
-        self, query: UsageArchiveQuery
-    ) -> tuple[str | None, tuple[tuple[str, int, int], ...]]:
-        """Bind the source and its bounded prefix in one fresh SQL snapshot, without bodies."""
+    @staticmethod
+    def _bound_page(query: UsageArchiveQuery) -> tuple[CTE, Subquery]:
         source = (
             select(Node.id).where(Node.agent_id == query.agent_id).cte("archive_source_binding")
         )
         metadata = (
             select(
+                AgentMessage.id,
+                AgentMessage.agent_id,
+                AgentMessage.node_id,
                 AgentMessage.message_id,
                 AgentMessage.seq,
+                AgentMessage.message_kind,
+                AgentMessage.observed_at,
+                AgentMessage.received_at,
+                AgentMessage.fingerprint,
                 func.length(cast(AgentMessage.payload, String)).label("characters"),
             )
             .select_from(AgentMessage)
@@ -408,6 +415,13 @@ class VegaRepository:
             .limit(MAX_ARCHIVE_MESSAGES)
             .subquery("archive_bounded_metadata")
         )
+        return source, metadata
+
+    def usage_source_metadata(
+        self, query: UsageArchiveQuery
+    ) -> tuple[str | None, tuple[tuple[str, int, int], ...]]:
+        """Bind the source and its bounded prefix in one fresh SQL snapshot, without bodies."""
+        source, metadata = self._bound_page(query)
         rows = tuple(
             self.session.execute(
                 select(source.c.id, metadata.c.message_id, metadata.c.seq, metadata.c.characters)
@@ -420,6 +434,48 @@ class VegaRepository:
         if len({row[0] for row in rows}) != 1:
             raise ValueError("Archive source metadata has inconsistent bindings")
         return rows[0][0], tuple((row[1], row[2], row[3]) for row in rows if row[1] is not None)
+
+    def usage_prefix(
+        self, query: UsageArchiveQuery, *, max_characters: int
+    ) -> tuple[str | None, int, tuple[StoredUsageMessage, ...]]:
+        """Only retrieve payloads for a complete, budgeted contiguous prefix."""
+        source, metadata = self._bound_page(query)
+        numbered = select(
+            *metadata.c, func.row_number().over(order_by=metadata.c.seq).label("position")
+        ).subquery()
+        # Unique agent sequences make the difference positive after the first gap.
+        prefix = (
+            select(*numbered.c, func.sum(numbered.c.characters).over().label("total"))
+            .where(numbered.c.seq - query.after_seq == numbered.c.position)
+            .subquery()
+        )
+        budget = min(max_characters, MAX_ARCHIVE_SOURCE_CHARACTERS, query.source_character_budget)
+        # A correlated primary-key probe keeps unbounded JSON out of the
+        # window functions. CASE gates it on the size of the entire prefix.
+        body = select(AgentMessage.payload).where(AgentMessage.id == prefix.c.id).scalar_subquery()
+        rows = self.session.execute(
+            select(
+                source.c.id,
+                prefix.c.total,
+                prefix.c.agent_id,
+                prefix.c.node_id,
+                prefix.c.message_id,
+                prefix.c.seq,
+                prefix.c.message_kind,
+                prefix.c.observed_at,
+                prefix.c.received_at,
+                prefix.c.fingerprint,
+                case((prefix.c.total <= budget, body)),
+            )
+            .select_from(source.outerjoin(prefix, true()))
+            .order_by(prefix.c.seq)
+        ).all()
+        if not rows:
+            return None, 0, ()
+        binding, total = rows[0][:2]
+        if total is None or total > budget:
+            return binding, int(total or 0), ()
+        return binding, int(total), tuple(StoredUsageMessage(*row[2:]) for row in rows)
 
     def usage_messages(
         self, agent_id: str, message_ids: tuple[str, ...]

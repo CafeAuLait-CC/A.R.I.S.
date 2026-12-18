@@ -239,3 +239,50 @@ def test_postgresql_generic_archive_window_uses_index_only_metadata(
     record_property(
         "late_arrivals_heap_fetches", sum(v.get("Heap Fetches", 0) for v in arrivals_scans)
     )
+
+    # Exercise the exact SQLAlchemy query against the same large archive and
+    # inspect the body probe separately from the lightweight length checks.
+    import re
+
+    from aris.modules.vega.repo import VegaRepository
+    from aris.modules.vega.usage_archive_schemas import UsageArchiveQuery
+
+    query = UsageArchiveQuery(
+        agent_id="agent-a", node_id="node-a", after_seq=12000, through_seq=12032
+    )
+    captured.clear()
+
+    def capture_prefix(_conn, _cursor, statement, parameters, _ctx, _many):
+        captured.append((statement, parameters))
+
+    with Session(engine) as db:
+        db.execute(text("SET LOCAL plan_cache_mode=force_generic_plan"))
+        event.listen(engine, "before_cursor_execute", capture_prefix)
+        try:
+            for budget in (1, 2097152):
+                _, size, selected = VegaRepository(db).usage_prefix(query, max_characters=budget)
+                assert size > 1 and len(selected) == (0 if budget == 1 else 32)
+        finally:
+            event.remove(engine, "before_cursor_execute", capture_prefix)
+        assert len(captured) == 2
+        with db.connection().connection.driver_connection.cursor() as cursor:
+            for (statement, params), loops in zip(captured, (0, 32), strict=True):
+                names = list(params)
+                prepared = re.sub(
+                    r"%\((\w+)\)s",
+                    lambda m, names=names: "$" + str(names.index(m[1]) + 1),
+                    statement,
+                )
+                cursor.execute("PREPARE prefix_test AS " + prepared)
+                cmd = sql.SQL("EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE prefix_test({})").format(
+                    sql.SQL(",").join(sql.Literal(params[name]) for name in names)
+                )
+                cursor.execute(cmd)
+                nodes.clear()
+                visit(cursor.fetchone()[0][0]["Plan"])
+                cursor.execute("DEALLOCATE prefix_test")
+                scans = [n for n in nodes if n.get("Relation Name") == "agent_messages"]
+                assert len(scans) == 2 and all(n["Node Type"] == "Index Scan" for n in scans)
+                body = [n for n in scans if n.get("Parent Relationship") == "SubPlan"]
+                assert len(body) == 1 and body[0]["Actual Loops"] == loops
+                assert all(n["Actual Rows"] <= 32 for n in scans)

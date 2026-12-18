@@ -299,6 +299,47 @@ def test_source_binding_and_bounded_metadata_share_one_query_without_loading_bod
         assert repo.usage_source_metadata(query(agent_id="missing")) == (None, ())
 
 
+def test_one_bound_statement_only_returns_affordable_rows_before_first_gap(client):
+    from aris.modules.vega.repo import VegaRepository
+
+    seed(client)
+    assert beat(client, heartbeat(seq=7)).status_code == 200
+    engine = client.app.state.engine
+    with sessionmaker(engine)() as db:
+        repo = VegaRepository(db)
+        metadata = repo.usage_range_metadata("agent-a", 0, 5)
+        size = sum(row[2] for row in metadata)
+        expected = repo.usage_messages("agent-a", tuple(row[0] for row in metadata))
+        calls = []
+
+        def capture(_conn, _cursor, sql, _args, _ctx, _many):
+            calls.append(sql)
+
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            assert repo.usage_prefix(query(), max_characters=size) == ("node-a", size, expected)
+            assert repo.usage_prefix(query(), max_characters=size - 1) == ("node-a", size, ())
+            assert repo.usage_prefix(
+                query(source_character_budget=size - 1), max_characters=size
+            ) == ("node-a", size, ())
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert len(calls) == 3
+        last_size = metadata[-1][2]
+        assert repo.usage_prefix(query(after_seq=4, through_seq=7), max_characters=last_size) == (
+            "node-a",
+            last_size,
+            expected[-1:],
+        )
+        assert repo.usage_prefix(query(after_seq=5, through_seq=7), max_characters=size) == (
+            "node-a",
+            0,
+            (),
+        )
+        assert repo.usage_prefix(query(node_id="another"), max_characters=size) == ("node-a", 0, ())
+        assert repo.usage_prefix(query(agent_id="unknown"), max_characters=size) == (None, 0, ())
+
+
 def test_high_sequence_and_later_arrival_do_not_advance_over_an_archive_gap(client):
     assert put(client, resource_batch(seq=3)).status_code == 200
     service = archive(client)
