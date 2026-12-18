@@ -54,6 +54,7 @@ from aris.core.db import build_engine, check_database, session_factory
 from aris.core.scheduler.schemas import SchedulerContext
 from aris.interfaces.slack.weekly_digest import combined_week_slack_preview
 from aris.interfaces.usage.combined_week_export import combined_week_csv, combined_week_html
+from aris.modules.lyra.coverage_fragment_service import FragmentLedgerBusy
 from aris.modules.lyra.current_coverage_service import CurrentCoverageRuntimeConfig
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
 from aris.modules.nova.coverage_schedule_service import CoverageScheduleService
@@ -65,6 +66,7 @@ from aris.modules.nova.weekly_coverage import weekly_coverage_target
 from aris.modules.vega.payload_retirement_schemas import PayloadRetirementContext
 
 MAX_PLAN_FAILURES = 3
+MAX_LEDGER_YIELDS = 2
 
 
 class WeeklyCoverageConfig(AccessContract):
@@ -236,6 +238,11 @@ def run_tick(
                     "schedule_id": str(definition.id),
                     "state": "waiting" if waiting else "failed",
                     "error_code": error.code,
+                    **(
+                        {"retry_reason": "FRAGMENT_LEDGER_BUSY"}
+                        if isinstance(error, FragmentLedgerBusy)
+                        else {}
+                    ),
                 }
             )
     return {
@@ -275,6 +282,8 @@ def _periodic_wait_seconds(
     if not isinstance(plan, dict):
         return retry_seconds
     match plan.get("state"):
+        case "waiting_ledger":
+            return min(5, retry_seconds)
         case "waiting" if plan.get("error_code") == "COVERAGE_SOURCE_NOT_CAUGHT_UP":
             if source_driven:
                 # The matching producer wakes this active report when its source
@@ -347,6 +356,7 @@ def run_periodic(
             in consolidation_sources
         )
         failures = 0
+        ledger_yields = 0
         while not stopping():
             with source_condition:
                 source_version = source_versions.get(definition.calendar.scope.id, 0)
@@ -359,7 +369,25 @@ def run_periodic(
             )
             result["tick_started_at"] = tick_started_at.isoformat()
             result["tick_elapsed_ms"] = max(0, round((monotonic() - tick_started) * 1000))
-            failures = failures + 1 if result.get("needs_attention") else 0
+            plans = result.get("plans")
+            plan = plans[0] if isinstance(plans, list) and len(plans) == 1 else None
+            # A short contention burst must not use up all ordinary error retries.
+            # Never clear a real failure on a yield. Only a completed check resets it.
+            if (
+                uses_stream
+                and isinstance(plan, dict)
+                and plan.get("state") == "failed"
+                and plan.get("retry_reason") == "FRAGMENT_LEDGER_BUSY"
+                and ledger_yields < MAX_LEDGER_YIELDS
+            ):
+                ledger_yields += 1
+                plan["state"] = "waiting_ledger"
+                plan["yield_attempt"] = ledger_yields
+                result["needs_attention"] = False
+            elif result.get("needs_attention"):
+                failures += 1
+            else:
+                failures = ledger_yields = 0
             with output_lock:
                 emit(result)
                 if failures >= MAX_PLAN_FAILURES:
@@ -371,7 +399,6 @@ def run_periodic(
                             "consecutive_failures": failures,
                         }
                     )
-            plans = result.get("plans")
             if (
                 (digests is not None or retentions is not None)
                 and isinstance(plans, list)

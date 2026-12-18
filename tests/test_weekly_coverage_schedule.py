@@ -1979,3 +1979,69 @@ def test_configured_status_tracks_due_dates_saved_quality_and_personal_scope_wit
     with pytest.raises(DomainError) as rejected:
         read("mine")
     assert rejected.value.code == "PERMISSION_DENIED"
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_node_gate_yields_are_bounded_and_keep_prior_failures(
+    partition_recording, settings, monkeypatch, recover
+):
+    import aris.apps.ops.weekly_coverage as operator
+    from aris.modules.lyra.coverage_fragment_service import FragmentLedgerBusy
+
+    schedules, config, original, clock, _ = setup(partition_recording, settings)
+    plan = original.model_copy(update={"daily_rollups": True})
+    config = config.model_copy(update={"plans": (plan,), "poll_seconds": 60})
+    external_stop = Event()
+    delays, logs = [], []
+    actions = iter(["other", "gate", "gate"] + (["future"] if recover else ["gate", "gate"]))
+
+    def step(*args, **kwargs):
+        assert kwargs["wait_for_stream"]
+        action = next(actions)
+        if action == "other":
+            raise DomainError("RETRYABLE_DATABASE_ERROR", "unrelated cancellation", 503)
+        if action == "gate":
+            raise FragmentLedgerBusy()
+        return {"state": "future_day", "due_at": (clock["now"] + timedelta(hours=12)).isoformat()}
+
+    class Wait(operator.Condition):
+        def wait_for(self, predicate, timeout=None):
+            if predicate():
+                return True
+            delays.append(timeout)
+            if timeout == 43200:
+                external_stop.set()
+            return predicate()
+
+    class Producer:
+        def run(self, stopping, emit):
+            pass
+
+        def notify(self):
+            pass
+
+    monkeypatch.setattr(operator, "daily_coverage_step", step)
+    monkeypatch.setattr(operator, "Condition", Wait)
+    rc = run_periodic(
+        config,
+        schedules,
+        external_stop.is_set,
+        logs.append,
+        current_coverage=Producer(),
+        consolidation_sources=frozenset({(plan.configuration.fingerprint, plan.calendar.timezone)}),
+    )
+    assert rc == int(not recover)
+    assert delays == [60, 5, 5, 43200 if recover else 60]
+    assert "retry_reason" not in logs[0]["plans"][0]
+    for attempt in (1, 2):
+        result = logs[attempt]
+        item = result["plans"][0]
+        assert not result["needs_attention"] and not result["made_progress"]
+        assert item["state"] == "waiting_ledger" and item["yield_attempt"] == attempt
+        assert item["retry_reason"] == "FRAGMENT_LEDGER_BUSY"
+    if recover:
+        assert logs[-1]["plans"][0]["state"] == "future_day"
+    else:
+        assert logs[-1]["state"] == "plan_retry_paused"
+        assert logs[-1]["consecutive_failures"] == 3
+    assert next(actions, None) is None

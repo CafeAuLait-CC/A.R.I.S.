@@ -541,3 +541,58 @@ def test_consolidated_day_detail_exit_keeps_its_rollup_and_compact_source(fragme
         )
     )
     assert status.state == "empty"
+
+
+def test_day_refresh_recognizes_only_node_lock_timeout_and_rolls_back(fragments, monkeypatch):
+    from sqlalchemy.exc import DBAPIError
+
+    from aris.core.contracts import DomainError
+    from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
+    from aris.modules.lyra.coverage_fragment_service import FragmentLedgerBusy
+    from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+    from tests.test_ledger_segments import measurement
+
+    service, target, _, _ = finalized_day(fragments, monkeypatch)
+    with service.sessions() as db:
+        if db.get_bind().dialect.name != "postgresql":
+            pytest.skip("Requires an independent PostgreSQL transaction holding the node gate")
+        ledger = UsageLedgerRepository(db)
+        head = ledger.head(target.query.node_id)
+        entry = ledger.revision(target.query.node_id, head.revision)
+        count = select(func.count()).select_from(CoverageFragmentRow)
+        before = db.scalar(count)
+    _, fixed = measurement(
+        service, entry, head, service.windows.clock(), start=NOW + timedelta(seconds=40)
+    )
+
+    def capture():
+        return service.capture(
+            CONTEXT, target, wait_for_stream_until=service.windows.clock() + timedelta(minutes=2)
+        )
+
+    with service.sessions() as blocker:
+        UsageLedgerRepository(blocker).lock("node", target.query.node_id)
+        with pytest.raises(FragmentLedgerBusy) as busy:
+            capture()
+        assert busy.value.code == "RETRYABLE_DATABASE_ERROR"
+        assert blocker.scalar(count) == before
+        assert blocker.scalar(select(func.count()).select_from(UsageWindowSnapshotRow)) == 0
+
+    class Cancelled(Exception):
+        sqlstate = "57014"
+
+    def cancel(*args, **kwargs):
+        raise DBAPIError(None, None, Cancelled())
+
+    with monkeypatch.context() as patch:
+        patch.setattr(UsageLedgerRepository, "lock", cancel)
+        with pytest.raises(DomainError) as cancelled:
+            capture()
+        assert cancelled.value.code == "RETRYABLE_DATABASE_ERROR"
+        assert not isinstance(cancelled.value, FragmentLedgerBusy)
+    saved = capture()
+    assert saved.state == "saved" and saved.refreshed == 2
+    assert saved.receipt.snapshot.window.ledger == fixed
+    assert capture().receipt.duplicate
+    with service.sessions() as db:
+        assert db.scalar(count) == before + 2

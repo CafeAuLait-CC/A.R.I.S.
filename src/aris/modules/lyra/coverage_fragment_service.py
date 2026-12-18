@@ -35,6 +35,13 @@ from aris.modules.lyra.method_handoff import apply_method_handoff
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
 
 
+class FragmentLedgerBusy(DomainError):
+    """Only a fixed fragment's node advisory lock timed out. The caller must roll back."""
+
+    def __init__(self) -> None:
+        super().__init__("RETRYABLE_DATABASE_ERROR", "Fragment database ledger is busy", 503)
+
+
 class CoverageFragmentService:
     def __init__(self, coverage: ProcessingCoverageService) -> None:
         self.coverage, self.sessions = coverage, coverage.sessions
@@ -107,7 +114,19 @@ class CoverageFragmentService:
             ):
                 raise DomainError("CONFLICT", "Coverage fragment configuration differs", 409)
             ledger = UsageLedgerRepository(db)
-            ledger.lock("node", config.trace.node_id)
+            if fixed:
+                # The 1s statement deadline would mask a 1s lock timeout as cancellation.
+                # Keep the same exclusive lock, lock order and transaction boundary.
+                try:
+                    ledger.lock("node", config.trace.node_id, timeout_ms=750)
+                except DBAPIError as error:
+                    if getattr(error.orig, "sqlstate", None) == "55P03":
+                        raise FragmentLedgerBusy() from None
+                    raise
+                # Match ledger.lock's normal postcondition for all subsequent queries.
+                db.execute(text("SET LOCAL lock_timeout = '1s'"))
+            else:
+                ledger.lock("node", config.trace.node_id)
             if not fixed_snapshot and ledger.head(config.trace.node_id) != request.ledger:
                 raise DomainError(
                     "CONFLICT", "Capture requires the current committed ledger head", 409
