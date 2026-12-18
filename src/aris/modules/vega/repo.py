@@ -558,6 +558,25 @@ class VegaRepository:
             messages=count, late_arrivals=late, first_seq=first, last_seq=last
         )
 
+    def arrival_metadata(
+        self, node_id: str, start: datetime, end: datetime, limit: int
+    ) -> tuple[tuple[str, datetime, datetime], ...]:
+        agent = self.session.scalar(select(Node.agent_id).where(Node.id == node_id))
+        if agent is None:
+            raise DomainError("NOT_FOUND", "Unknown reporting node", 404)
+        row = AgentMessage
+        rows = self.session.execute(
+            select(row.message_kind, row.observed_at, row.received_at)
+            .where(
+                row.agent_id == agent,
+                row.node_id == node_id,
+                row.observed_at >= start,
+                row.observed_at < end,
+            )
+            .limit(limit)
+        )
+        return tuple((kind, utc(observed), utc(received)) for kind, observed, received in rows)
+
     def oldest_payload_metadata(
         self, agent_id: str, limit: int
     ) -> tuple[tuple[int, str, datetime, datetime], ...]:
