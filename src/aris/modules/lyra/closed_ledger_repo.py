@@ -221,11 +221,11 @@ class ClosedLedgerRepository:
             self._reject_retired_work(node_id, work)
         return None
 
-    def require_retained(self, node_id: str, start_at: datetime) -> None:
+    def require_retained(self, node_id: str, start_at: datetime) -> ClosedLedgerBoundary | None:
         value = self.boundary(node_id)
         if value is not None:
             value.require_retained(start_at)
-            return
+            return value
         # A node with no ledger entries has no segment to retain as a chain
         # anchor. Its completed, source-verified week still closes old writes.
         work = self.db.scalar(
@@ -239,6 +239,7 @@ class ClosedLedgerRepository:
         )
         if work is not None and start_at < utc(work.sealed_before):
             self._reject_retired_work(node_id, work)
+        return None
 
     def _reject_retired_work(self, node_id: str, work: ClosedLedgerWorkRow) -> None:
         try:

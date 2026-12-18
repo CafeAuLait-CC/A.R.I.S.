@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import LargeBinary, cast, exists, func, select
+from sqlalchemy import LargeBinary, Select, cast, exists, func, select
 from sqlalchemy.orm import Session, aliased
 
 from aris.core.contracts import DomainError
@@ -40,17 +40,21 @@ class LedgerSegmentRepository:
         cached = reused_segment(self.session, id)
         if cached is not None:
             return cached
-        row = (
-            self.session.execute(
-                select(*LedgerSegmentRow.__table__.c).where(LedgerSegmentRow.id == str(id))
-            )
-            .mappings()
-            .one_or_none()
+        return self._one(
+            select(*LedgerSegmentRow.__table__.c).where(LedgerSegmentRow.id == str(id))
         )
+
+    def _one(self, query: Select[Any], reuse_by_id: bool = False) -> StoredLedgerSegment | None:
+        # Only an explicit read-only snapshot can already own a validated
+        # body under a different query key. Otherwise fetch the row atomically.
+        if reuse_by_id:
+            id = self.session.scalar(query.with_only_columns(LedgerSegmentRow.id))
+            return self.get(UUID(id)) if id is not None else None
+        row = self.session.execute(query).mappings().one_or_none()
         if row is None:
             return None
         if row["canonical_segment"].startswith('{"assessment_scope":"closed_ledger_segment",'):
-            if ClosedLedgerRepository(self.session).for_segment(id) is None:
+            if ClosedLedgerRepository(self.session).for_segment(UUID(row["id"])) is None:
                 raise segment_inconsistent()
             raise expired_ledger_detail()
         return decode_segment_row(self.session, dict(row), self._stored)
@@ -110,17 +114,18 @@ class LedgerSegmentRepository:
 
     def latest(self, node_id: str) -> StoredLedgerSegment | None:
         return snapshot_segment_query(
-            self.session, ("latest", node_id, 0), lambda: self._latest(node_id)
+            self.session,
+            ("latest", node_id, 0),
+            lambda reuse: self._one(
+                select(*LedgerSegmentRow.__table__.c)
+                .where(
+                    LedgerSegmentRow.node_id == node_id, LedgerSegmentRow.tail_entry_id.is_not(None)
+                )
+                .order_by(LedgerSegmentRow.last_revision.desc())
+                .limit(1),
+                reuse,
+            ),
         )
-
-    def _latest(self, node_id: str) -> StoredLedgerSegment | None:
-        id = self.session.scalar(
-            select(LedgerSegmentRow.id)
-            .where(LedgerSegmentRow.node_id == node_id, LedgerSegmentRow.tail_entry_id.is_not(None))
-            .order_by(LedgerSegmentRow.last_revision.desc())
-            .limit(1)
-        )
-        return self.get(UUID(id)) if id is not None else None
 
     def latest_position(self, node_id: str) -> tuple[UUID, int, str] | None:
         """Scheduling metadata only; capture/read authority still verifies the canonical segment."""
@@ -269,22 +274,21 @@ class LedgerSegmentRepository:
 
     def covering(self, node_id: str, revision: int) -> StoredLedgerSegment | None:
         return snapshot_segment_query(
-            self.session, ("covering", node_id, revision), lambda: self._covering(node_id, revision)
+            self.session,
+            ("covering", node_id, revision),
+            lambda reuse: self._one(
+                select(*LedgerSegmentRow.__table__.c)
+                .where(
+                    LedgerSegmentRow.node_id == node_id,
+                    LedgerSegmentRow.tail_entry_id.is_not(None),
+                    LedgerSegmentRow.first_revision <= revision,
+                    LedgerSegmentRow.last_revision >= revision,
+                )
+                .order_by(LedgerSegmentRow.last_revision)
+                .limit(1),
+                reuse,
+            ),
         )
-
-    def _covering(self, node_id: str, revision: int) -> StoredLedgerSegment | None:
-        id = self.session.scalar(
-            select(LedgerSegmentRow.id)
-            .where(
-                LedgerSegmentRow.node_id == node_id,
-                LedgerSegmentRow.tail_entry_id.is_not(None),
-                LedgerSegmentRow.first_revision <= revision,
-                LedgerSegmentRow.last_revision >= revision,
-            )
-            .order_by(LedgerSegmentRow.last_revision)
-            .limit(1)
-        )
-        return self.get(UUID(id)) if id is not None else None
 
     def covering_many(
         self, node_id: str, revisions: tuple[int, ...], *, max_bytes: int

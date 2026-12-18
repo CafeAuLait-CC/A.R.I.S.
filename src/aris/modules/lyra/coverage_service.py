@@ -149,7 +149,11 @@ class ProcessingCoverageService:
             )
         ClosedLedgerRepository(session).require_retained(config.trace.node_id, request.start_at)
         entries = () if indexed else UsageLedgerRepository(session).prefix(request.ledger)
-        anchor = UsageLedgerRepository(session).retained_anchor(config.trace.node_id)
+        anchor = (
+            None
+            if indexed
+            else UsageLedgerRepository(session).retained_anchor(config.trace.node_id)
+        )
         if not indexed and anchor is not None:
             ledger_context = original_coverage_ledger(
                 request.ledger, entries, read_at, anchor=anchor

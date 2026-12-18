@@ -138,14 +138,14 @@ def snapshot_ledger_head(
 def snapshot_segment_query(
     session: Session,
     key: tuple[str, str, int],
-    read: Callable[[], StoredLedgerSegment | None],
+    read: Callable[[bool], StoredLedgerSegment | None],
 ) -> StoredLedgerSegment | None:
     scope = _snapshot_scope(session)
     if scope is None:
-        return read()
+        return read(False)
     if key in scope.queries:
         return scope.queries[key]
-    value = read()
+    value = read(True)
     # Positive results share the existing bounded, fully validated row storage.
     if len(scope.queries) < MAX_SNAPSHOT_QUERIES and (
         value is None or scope.by_id.get(value.request.id) is value

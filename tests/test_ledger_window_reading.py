@@ -155,6 +155,31 @@ def test_semantic_result_survives_index_growth_after_original_data_read_time(led
     )
 
 
+def test_latest_and_covering_read_full_verified_segment_once_per_lookup(ledger):
+    service, first, _ = fixture(ledger)
+    head = UsageLedgerHead(node_id=first.node_id, revision=1, fingerprint=first.fingerprint)
+    service.capture(CONTEXT, request(service, head))
+    engine = service.sessions.kw["bind"]
+    statements = []
+
+    def executed(_db, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    with service.sessions() as db:
+        repo = LedgerSegmentRepository(db)
+        event.listen(engine, "before_cursor_execute", executed)
+        try:
+            segment = repo.latest(first.node_id)
+            assert segment is not None and segment.request.target == head
+            assert repo.covering(first.node_id, 1) == segment
+            assert repo.covering(first.node_id, 2) is None
+            assert repo.latest(first.node_id) == segment
+        finally:
+            event.remove(engine, "before_cursor_execute", executed)
+    assert len(statements) == 4
+    assert all("canonical_segment" in statement for statement in statements)
+
+
 def test_verified_segments_reuse_only_the_same_read_only_database_snapshot(ledger, monkeypatch):
     service, first, data_at = fixture(ledger)
     engine = service.sessions.kw["bind"]

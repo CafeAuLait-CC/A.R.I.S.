@@ -149,8 +149,7 @@ class LedgerWindowReader:
         transaction_budget(db, min(100, remaining), min(1000, remaining), remaining)
         ledger = UsageLedgerRepository(db)
         repo = LedgerSegmentRepository(db)
-        closed = ClosedLedgerRepository(db).boundary(query.node_id)
-        ClosedLedgerRepository(db).require_retained(query.node_id, query.start_at)
+        closed = ClosedLedgerRepository(db).require_retained(query.node_id, query.start_at)
         current = ledger.head(query.node_id)
         head = query.snapshot or current
         if head.revision > current.revision:
