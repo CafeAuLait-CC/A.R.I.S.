@@ -167,8 +167,16 @@ class NodeUserHistoryService:
             for query in request.queries:
                 frozen = query.model_copy(update={"through_revision": bound})
                 if frozen not in cache:
-                    latest, current = projections[(frozen.node_id, frozen.os_username)]
-                    entries = self._entries(repo, frozen, revision, bound, latest, current)
+                    projection = projections[(frozen.node_id, frozen.os_username)]
+                    entries = self._entries(
+                        repo,
+                        frozen,
+                        revision,
+                        bound,
+                        projection.latest,
+                        projection.current,
+                        latest_by_time=projection.latest_by_time,
+                    )
                     cache[frozen] = self._resolution(frozen, bound, entries)
                 answers.append(cache[frozen])
             if repo.revision() != revision:
@@ -212,11 +220,22 @@ class NodeUserHistoryService:
         bound: int,
         latest: MappingHistoryEntry | None,
         current: HistoricalMappingValue | None,
+        *,
+        latest_by_time: bool = False,
     ) -> tuple[MappingHistoryEntry, ...]:
         if latest is not None and (latest.after != current or latest.revision > revision):
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Mapping projection differs from its history", 503
             )
+        # A batch can share its verified final fact only for windows entirely
+        # after it. A frozen older revision still needs its own timeline.
+        if (
+            latest_by_time
+            and latest is not None
+            and latest.revision <= bound
+            and latest.effective_at <= query.start_at
+        ):
+            return (latest,)
         head = repo.covering(query, bound)
         entries = (head, *repo.changes(query, bound)) if head is not None else ()
         for previous, next_entry in zip(entries, entries[1:], strict=False):
