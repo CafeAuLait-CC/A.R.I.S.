@@ -1,5 +1,6 @@
 """Pinned declarations and current read grants; preparation never invokes a role tool."""
 
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -18,7 +19,10 @@ from aris.plugins.subscription_schemas import (
     SUBSCRIPTION_CAPABILITIES,
     CreateReadSubscription,
     SubscriptionSource,
+    SubscriptionUpgrade,
 )
+
+SourceChange = SubscriptionUpgrade | Literal["unavailable", "incompatible"] | None
 
 
 class SubscriptionSources:
@@ -32,6 +36,74 @@ class SubscriptionSources:
             raise ValueError("Read subscriptions require explicit unique node scopes")
         self.registry, self.runtime, self.nodes = registry, runtime, node_ids
         self.access = AccessService(registry.sessions)
+
+    def changes(
+        self, db: Session, sources: tuple[SubscriptionSource, ...]
+    ) -> tuple[SourceChange, ...]:
+        """Only an unchanged declaration may be explicitly re-pinned by its owner."""
+        repo = ReadWorkflowRepository(db, self.registry.namespace.namespace)
+        pairs = {
+            (prior.plugin_id, prior.revision): (
+                self.registry.view(row),
+                self.registry.historical(prior),
+            )
+            for row, prior in repo.enabled_pairs(
+                {(s.plugin_id, s.revision) for s in sources if s.revision > 0}
+            )
+        }
+        result: list[SourceChange] = []
+        for source in sources:
+            if not source.revision:
+                result.append(None)
+                continue
+            pair = pairs.get((source.plugin_id, source.revision))
+            if pair is None:
+                result.append("unavailable")
+                continue
+            current, prior = pair
+            if (
+                prior.state != "enabled"
+                or prior.fingerprint != source.fingerprint
+                or prior.manifest.version != source.version
+                or current.revision < source.revision
+            ):
+                result.append("unavailable")
+                continue
+            if current.revision == source.revision:
+                result.append(None if current.fingerprint == source.fingerprint else "unavailable")
+                continue
+            # Compare the entire declaration, including defaults and limits. Future fields
+            # participate automatically. A matching set of permissions alone is insufficient.
+            old = prior.manifest.model_copy(
+                update={
+                    "version": current.manifest.version,
+                    "name": current.manifest.name,
+                    "description": current.manifest.description,
+                }
+            )
+            if old.fingerprint != current.fingerprint:
+                result.append("incompatible")
+                continue
+            result.append(
+                SubscriptionUpgrade(
+                    name=current.manifest.name,
+                    source=SubscriptionSource(
+                        plugin_id=source.plugin_id,
+                        version=current.manifest.version,
+                        revision=current.revision,
+                        fingerprint=current.fingerprint,
+                    ),
+                )
+            )
+        return tuple(result)
+
+    def require_upgrade(
+        self, db: Session, source: SubscriptionSource, upgrade: SubscriptionUpgrade
+    ) -> None:
+        if self.changes(db, (source,))[0] != upgrade:
+            raise DomainError(
+                "PLUGIN_CHANGED", "Review the current workflow and schedule again", 409
+            )
 
     def current(
         self, db: Session, request: RunReadWorkflow, *, lock: bool = False

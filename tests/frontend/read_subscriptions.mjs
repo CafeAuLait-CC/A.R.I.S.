@@ -36,7 +36,7 @@ for(const layout of layouts){
       return {subscription_id:historyCorrupt?'other-plan':row.id,name:row.name,timezone:row.repeat.timezone,next_before_ordinal:older?null:0,read_at:new Date().toISOString(),results:older?[]:[{state:'ready',scheduled_for:new Date().toISOString(),read_at:new Date().toISOString(),delivery_state:'uncertain',content:{summary:'<b>保存时为未知</b>',context:['采样尚不可用']}},{state:'ready',scheduled_for:new Date().toISOString(),reason:'READ_ACCESS_CHANGED',content:null}]};
     }
     if(payload.intent==='preview_reschedule_read_subscription'){
-      const input=payload.request;return {command:'plugin.reschedule_read_subscription',previous:{...structuredClone(row),...(staleVersion?{version:8}:{})},request:{previous:input.previous,replacement:{id:input.replacement_id,source:row.source,parameters:corrupt?{node_id:'node-b'}:row.parameters,notify:wrongNotify?"always":input.notify,first_at:input.first_at,repeat:input.repeat}}};
+      const input=payload.request;return {command:'plugin.reschedule_read_subscription',previous:{...structuredClone(row),...(staleVersion?{version:8}:{})},request:{previous:input.previous,...(input.upgrade?{upgrade:structuredClone(row.upgrade)}:{}),replacement:{id:input.replacement_id,source:input.upgrade?.source || row.source,parameters:corrupt?{node_id:'node-b'}:row.parameters,notify:wrongNotify?"always":input.notify,first_at:input.first_at,repeat:input.repeat}}};
     }
     const input=payload.request;return {command:'plugin.create_read_subscription',name:'GPU 状态',request:{id:input.id,source:{plugin_id:input.workflow.plugin_id,version:input.workflow.version,fingerprint:input.workflow.fingerprint,revision:0},parameters:corrupt?{node_id:'node-b'}:input.workflow.parameters,notify:wrongNotify?"always":input.notify,first_at:input.first_at,repeat:input.repeat}};
   },begin:(...args)=>intents.push(args),session:()=>state,held:()=>held,localDateInput,selection:()=>selected});
@@ -120,6 +120,28 @@ for(const layout of layouts){
   wrongNotify=false;notify.value='always';notify.listeners.change();assert(note.hidden);await submit();
   assert.equal(intents.at(-1)[1].replacement.notify,'always');
   assert(intents.at(-1)[4].lines.some(line=>line.includes('每次查询后通知')));
+  const refresh=async()=>{$('scheduled-query-refresh').listeners.click();await settle();};
+  const cardText=()=>walk($('scheduled-query-list')).map(e=>e.textContent).join(' ');
+  const upgradeButton=()=>walk($('scheduled-query-list')).find(e=>e.textContent==='按新版安排');
+  row.source={...row.source,revision:1,plugin_id:'plugin.fixture.status'};
+  row.source_issue='unavailable';await refresh();
+  assert(!upgradeButton() && !change() && resultsButton() && cardText().includes('暂不可用'));
+  row.source_issue='incompatible';await refresh();
+  assert(!upgradeButton() && !change() && cardText().includes('选择新版'));
+  delete row.source_issue;
+  row.upgrade={name:'新版状态',source:{...row.source,revision:2,version:'2.0.0',fingerprint:'b'.repeat(64)}};
+  await refresh();assert(upgradeButton() && !change() && !cardText().includes('下次 '));
+  const previousCount=intents.length;
+  upgradeButton().listeners.click();assert($('scheduled-query-name').textContent.includes('新版状态'));
+  row.upgrade.source.revision=3;await submit();
+  assert.equal(intents.length,previousCount,'A changed target after preview must block confirmation');
+  $('scheduled-query-close').listeners.click();await refresh();upgradeButton().listeners.click();await submit();
+  assert.equal(intents.length,previousCount+1);
+  assert.equal(intents.at(-1)[1].replacement.source.revision,3);
+  assert.equal(intents.at(-1)[1].upgrade.name,'新版状态');
+  assert(intents.at(-1)[4].lines.some(line=>line.includes('新版状态') && line.includes('2.0.0')));
+  row.upgrade.source.version=row.source.version;await refresh();
+  assert(cardText().includes('已重新启用'));
   selected={...original,manifest:{...manifest,permissions:['nova.reminders.create_preview']}};surface.controls();assert($('workspace-schedule').hidden);
   selected=original;surface.controls();delayed=true;$('scheduled-query-refresh').listeners.click();await settle();
   surface.clear();state.epoch++;delayed(page());await settle();assert($('scheduled-query-section').hidden);assert.equal($('scheduled-query-list').children.length,0);

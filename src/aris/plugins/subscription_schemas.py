@@ -84,9 +84,15 @@ class SubscriptionDraft(AccessContract):
     notify: NotificationMode = "always"
 
 
+class SubscriptionUpgrade(AccessContract):
+    source: SubscriptionSource
+    name: str = Field(min_length=1, max_length=96)
+
+
 class RescheduleReadSubscription(AccessContract):
     previous: StopReadSubscription
     replacement: CreateReadSubscription
+    upgrade: SubscriptionUpgrade | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def distinct_plan(self) -> "RescheduleReadSubscription":
@@ -101,6 +107,7 @@ class SubscriptionRescheduleDraft(AccessContract):
     first_at: AwareDatetime
     repeat: RecurrenceRule
     notify: NotificationMode | None = None
+    upgrade: SubscriptionUpgrade | None = None
 
 
 class SubscriptionQuery(AccessContract):
@@ -155,6 +162,10 @@ class SubscriptionView(AccessContract):
     skipped: int = Field(ge=0)
     reason: str | None
     last_result: SubscriptionResult | None = None
+    upgrade: SubscriptionUpgrade | None = Field(default=None, exclude_if=lambda v: v is None)
+    source_issue: Literal["unavailable", "incompatible"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     created_at: AwareDatetime
     updated_at: AwareDatetime
 

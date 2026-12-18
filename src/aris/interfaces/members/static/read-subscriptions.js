@@ -13,6 +13,12 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   const stable=value=>JSON.stringify(value,(_,item)=>item && typeof item==='object' && !Array.isArray(item)?Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b))):item);
   const mode=plan=>plan.notify===undefined?'always':plan.notify;
   const modeText=plan=>mode(plan)==='on_change'?'仅摘要变化时通知':'每次查询后通知';
+  const upgradeLabel=row=>row.source.version===row.upgrade.source.version?'扩展已重新启用，查询内容不变。':'查询已更新到 '+row.upgrade.source.version+'，查询内容不变。';
+  const upgradeReview=row=>[row.name+' · '+row.source.version+' → '+row.upgrade.name+' · '+row.upgrade.source.version,upgradeLabel(row),'按当前版本新建计划，只查询原来的内容。'];
+  function validUpgrade(row){
+    const current=row.upgrade?.source;
+    return current && row.source?.revision>0 && current.plugin_id===row.source.plugin_id && Number.isSafeInteger(current.revision) && current.revision>row.source.revision && /^[a-f0-9]{64}$/.test(current.fingerprint) && typeof current.version==='string' && typeof row.upgrade.name==='string' && row.upgrade.name.length>0;
+  }
   const noticeReview=plan=>mode(plan)==='on_change'?'首次发送。之后仅摘要变化时通知，忽略查询时间。上次未读到结果或明确发送失败时，下次会发送新结果。':'每次查询后通知';
   function notifyNote(){
     $('scheduled-query-notify-note').hidden=$('scheduled-query-notify').value!=='on_change';
@@ -49,11 +55,15 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
       next=data.next_before;buttons=[];
       const rows=data.subscriptions.map(row=>{
         const card=node('article',undefined,'scheduled-query-record'),heading=node('div',undefined,'scheduled-query-heading');
-        heading.append(node('h3',row.name),node('span',state(row),'muted small'));card.append(heading);
+        const outdated=Boolean(row.upgrade || row.source_issue);
+        heading.append(node('h3',row.name),node('span',outdated && row.state==='active'?'需重新安排':state(row),'muted small'));card.append(heading);
         const parameters=Object.entries(row.parameters || {}).filter(([name])=>name==='node_id' || name==='period').map(([name,value])=>name==='period'?({today:'今天',week:'本周'}[value] || value):value);
         card.append(node('p',[...parameters,window.ARISReminderRuleText(row.repeat),modeText(row)].join(' · '),'muted small'));
-        if(row.next_due_at)card.append(node('p','下次 '+stamp(row.next_due_at,row.repeat.timezone),'small'));
-        if(row.reason)card.append(node('p',reason(row.reason),'muted small'));
+        if(row.source_issue==='incompatible')card.append(node('p','查询内容已变化。请在快捷查询中选择新版，核对参数后新建计划。','small'));
+        else if(row.source_issue || (row.upgrade && !validUpgrade(row)))card.append(node('p','这项查询暂不可用。扩展恢复后请刷新列表。','small'));
+        else if(row.upgrade)card.append(node('p',upgradeLabel(row)+' 核对后才能按新版执行。','small'));
+        if(!outdated && row.next_due_at)card.append(node('p','下次 '+stamp(row.next_due_at,row.repeat.timezone),'small'));
+        if(!outdated && row.reason)card.append(node('p',reason(row.reason),'muted small'));
         const result=row.last_result;
         if(result){
           card.append(node('p',stamp(result.scheduled_for,row.repeat.timezone)+' · '+outcome(result),'muted small'));
@@ -63,8 +73,10 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
         if(row.skipped)card.append(node('p','错过的 '+row.skipped+' 次执行已跳过，不会补发积压消息。','muted small'));
         const results=node('button','查询结果','quiet');results.type='button';buttons.push(results);card.append(results);
         results.addEventListener('click',()=>openResults(row));
-        const change=node('button',row.state==='active'?'修改安排':'重新安排','quiet');change.type='button';buttons.push(change);card.append(change);
-        change.addEventListener('click',()=>edit(row));
+        if(!outdated || (!row.source_issue && validUpgrade(row))){
+          const change=node('button',row.upgrade?'按新版安排':row.state==='active'?'修改安排':'重新安排','quiet');change.type='button';buttons.push(change);card.append(change);
+          change.addEventListener('click',()=>edit(row));
+        }
         if(['active','paused'].includes(row.state) || (row.state==='completed' && result && (['pending','running','retry'].includes(result.state) || ['queued','running'].includes(result.delivery_state)))){
           const button=node('button','停止','quiet');button.type='button';buttons.push(button);card.append(button);
           button.addEventListener('click',()=>{if(held() || busy)return;begin('plugin.stop_read_subscription',{id:row.id,expected_version:row.version},[],null,{title:'停止定时查询',scope:{type:'global',id:'*'},lines:[row.name,'停止此计划后续的读取和待发摘要。已保存结果保留；已经开始发送的消息可能仍会送达。'],onSaved:()=>load(true)});});
@@ -122,7 +134,8 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   function edit(row){
     if(held() || busy || !available || !['active','paused','stopped','completed'].includes(row.state))return;
     draft={previous:structuredClone(row)};$('scheduled-query-form').reset();$('scheduled-query-name').textContent=row.name;
-    $('scheduled-query-editor-title').textContent=row.state==='active'?'修改定时查询':'重新安排定时查询';
+    $('scheduled-query-editor-title').textContent=row.upgrade?'按新版安排定时查询':row.state==='active'?'修改定时查询':'重新安排定时查询';
+    if(row.upgrade)$('scheduled-query-name').textContent=upgradeReview(row)[0];
     $('scheduled-query-notify').value=mode(row);notifyNote();
     const next=row.next_due_at && Date.parse(row.next_due_at)>Date.now()+60000?new Date(row.next_due_at):new Date(Date.now()+5*60000);
     $('scheduled-query-first').value=localDateInput(next);$('scheduled-query-repeat').value=row.repeat.frequency;$('scheduled-query-until').value=row.repeat.until || '';
@@ -139,11 +152,13 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     try{
       if(captured.previous){
         const old=captured.previous,input={notify,previous:{id:old.id,expected_version:old.version},replacement_id:crypto.randomUUID(),first_at:first.toISOString(),repeat:{frequency,timezone:old.repeat.timezone,until:until || null}};
+        if(old.upgrade)input.upgrade=old.upgrade;
         const data=await call({intent:'preview_reschedule_read_subscription',request:input});
         if(!current())return;
         const change=data.request,plan=change?.replacement,before=data.previous;
-        if(data.command!=='plugin.reschedule_read_subscription' || stable(change.previous)!==stable(input.previous) || before?.id!==old.id || before.version!==old.version || before.name!==old.name || mode(before)!==mode(old) || stable(before.source)!==stable(old.source) || stable(before.parameters)!==stable(old.parameters) || !plan || mode(plan)!==notify || plan.id!==input.replacement_id || stable(plan.source)!==stable(old.source) || stable(plan.parameters)!==stable(old.parameters) || Date.parse(plan.first_at)!==first.getTime() || stable(plan.repeat)!==stable(input.repeat))throw Error('Revised preview differs');
-        dialog.close();begin(data.command,change,[],null,{title:old.state==='active'?'修改定时查询':'重新安排定时查询',scope:{type:'global',id:'*'},lines:[old.name,'原安排：'+window.ARISReminderRuleText(old.repeat)+' · '+modeText(old),...(old.next_due_at?['原下次 '+stamp(old.next_due_at,old.repeat.timezone)]:[]),'新安排：首次 '+stamp(plan.first_at,plan.repeat.timezone),window.ARISReminderRuleText(plan.repeat),noticeReview(plan),'查询内容与本人范围保持。原安排将停止，已保存结果保留；已经开始发送的消息可能仍会送达。'],onSaved:async()=>{$('scheduled-query-filter').value='current';$('scheduled-query-browser').hidden=false;cursor=next=null;back=[];await load(true);}});
+        if(data.command!=='plugin.reschedule_read_subscription' || stable(change.previous)!==stable(input.previous) || before?.id!==old.id || before.version!==old.version || before.name!==old.name || mode(before)!==mode(old) || stable(before.source)!==stable(old.source) || stable(before.parameters)!==stable(old.parameters) || !plan || mode(plan)!==notify || plan.id!==input.replacement_id || stable(change.upgrade)!==stable(old.upgrade) || stable(plan.source)!==stable(old.upgrade?.source || old.source) || stable(plan.parameters)!==stable(old.parameters) || Date.parse(plan.first_at)!==first.getTime() || stable(plan.repeat)!==stable(input.repeat))throw Error('Revised preview differs');
+        const review=old.upgrade?upgradeReview(old):[old.name];
+        dialog.close();begin(data.command,change,[],null,{title:old.upgrade?'按新版安排定时查询':old.state==='active'?'修改定时查询':'重新安排定时查询',scope:{type:'global',id:'*'},lines:[...review,'原安排：'+window.ARISReminderRuleText(old.repeat)+' · '+modeText(old),...(!old.upgrade && old.next_due_at?['原下次 '+stamp(old.next_due_at,old.repeat.timezone)]:[]),'新安排：首次 '+stamp(plan.first_at,plan.repeat.timezone),window.ARISReminderRuleText(plan.repeat),noticeReview(plan),'查询内容与本人范围保持。原安排将停止，已保存结果保留；已经开始发送的消息可能仍会送达。'],onSaved:async()=>{$('scheduled-query-filter').value='current';$('scheduled-query-browser').hidden=false;cursor=next=null;back=[];await load(true);}});
         return;
       }
       const input={notify,id:crypto.randomUUID(),workflow:{plugin_id:captured.manifest.plugin_id,version:captured.manifest.version,fingerprint:captured.fingerprint,parameters:captured.parameters},first_at:first.toISOString(),repeat:{frequency,timezone:zone(),until:until || null}};

@@ -1,7 +1,7 @@
 import hashlib
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.orm import Session
 
 from aris.plugins.registry_models import ReadWorkflowHistoryRow, ReadWorkflowRow
@@ -24,7 +24,33 @@ class ReadWorkflowRepository:
         query = select(ReadWorkflowRow).where(
             ReadWorkflowRow.namespace == self.namespace, ReadWorkflowRow.plugin_id == plugin_id
         )
-        return self.db.scalar(query.with_for_update() if lock else query)
+        return self.db.scalar(
+            query.with_for_update().execution_options(populate_existing=True) if lock else query
+        )
+
+    def enabled_pairs(
+        self, keys: set[tuple[str, int]]
+    ) -> tuple[tuple[ReadWorkflowRow, ReadWorkflowHistoryRow], ...]:
+        """One owner's visible page only. Each historical key is unique in this namespace."""
+        if not keys:
+            return ()
+        if len(keys) > 20:
+            raise ValueError("Expected one bounded subscription page")
+        current, prior = ReadWorkflowRow, ReadWorkflowHistoryRow
+        query = (
+            select(current, prior)
+            .join(
+                prior,
+                (current.namespace == prior.namespace) & (current.plugin_id == prior.plugin_id),
+            )
+            .where(
+                current.namespace == self.namespace,
+                current.state == "enabled",
+                tuple_(prior.plugin_id, prior.revision).in_(sorted(keys)),
+            )
+            .execution_options(populate_existing=True)
+        )
+        return tuple((row, history) for row, history in self.db.execute(query))
 
     def catalog(self, *, enabled_only: bool = False) -> tuple[ReadWorkflowRow, ...]:
         query = select(ReadWorkflowRow).where(ReadWorkflowRow.namespace == self.namespace)

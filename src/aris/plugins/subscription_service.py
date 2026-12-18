@@ -309,12 +309,19 @@ class ReadSubscriptionService:
                 owner,
             )
             validations: dict[str, bool] = {}
+            views = tuple(
+                self.view(db, row, saved_runs=runs, delivery_states=states, validations=validations)
+                for row in visible
+            )
+            changes = self.sources.changes(db, tuple(view.source for view in views))
             result = SubscriptionPage(
                 subscriptions=tuple(
-                    self.view(
-                        db, row, saved_runs=runs, delivery_states=states, validations=validations
+                    view.model_copy(
+                        update={"source_issue" if isinstance(change, str) else "upgrade": change}
                     )
-                    for row in visible
+                    if change is not None
+                    else view
+                    for view, change in zip(views, changes, strict=True)
                 ),
                 next_before=UUID(rows[query.limit - 1].id) if len(rows) > query.limit else None,
             )
@@ -436,17 +443,19 @@ class ReadSubscriptionService:
                 raise DomainError(
                     "CONFLICT", "Rescheduling must retain the original calendar timezone", 409
                 )
+            if draft.upgrade is not None:
+                self.sources.require_upgrade(db, original.source, draft.upgrade)
             try:
                 replacement = CreateReadSubscription(
                     id=draft.replacement_id,
-                    source=original.source,
+                    source=draft.upgrade.source if draft.upgrade else original.source,
                     parameters=original.parameters,
                     notify=draft.notify if draft.notify is not None else original.notify,
                     first_at=draft.first_at,
                     repeat=draft.repeat,
                 )
                 request = RescheduleReadSubscription(
-                    previous=draft.previous, replacement=replacement
+                    previous=draft.previous, replacement=replacement, upgrade=draft.upgrade
                 )
             except ValidationError:
                 raise DomainError(
@@ -603,12 +612,17 @@ class ReadSubscriptionService:
             raise DomainError("NOT_FOUND", "Scheduled query was not found", 404)
         original = self.definition(row)
         if (
-            request.replacement.source != original.source
+            request.replacement.source
+            != (request.upgrade.source if request.upgrade else original.source)
             or request.replacement.parameters != original.parameters
             or request.replacement.repeat.timezone != original.repeat.timezone
         ):
             raise DomainError("CONFLICT", "Rescheduling cannot change the saved query", 409)
         previous = self.stop_in_transaction(db, execution, request.previous, strict_version=True)
+        if request.upgrade is not None:
+            self.sources.require_upgrade(db, original.source, request.upgrade)
+        if repo.get(request.replacement.id, lock=True) is not None:
+            raise DomainError("CONFLICT", "Rescheduling requires a new subscription ID", 409)
         replacement = self.create_in_transaction(db, execution, request.replacement)
         db.add(
             AuditEntry(
@@ -621,6 +635,14 @@ class ReadSubscriptionService:
                 changes={
                     "previous_id": str(previous.id),
                     "previous_version": request.previous.expected_version,
+                    **(
+                        {
+                            "from_revision": original.source.revision,
+                            "to_revision": request.upgrade.source.revision,
+                        }
+                        if request.upgrade
+                        else {}
+                    ),
                     "replacement_id": str(replacement.id),
                     "replacement_fingerprint": self.fingerprint(
                         request.replacement, execution.actor_id
