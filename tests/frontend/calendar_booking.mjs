@@ -103,7 +103,18 @@ try {
     const old={...row,status:'completed',gpu_uuid:'GPU-2',purpose:'My earlier project',
       start_at:'2026-10-20T05:00:00Z',end_at:'2026-10-20T05:15:00Z'};
     const historical={...device,gpu_uuid:'GPU-2',model:'Fixture'};
-    const repeat=p.hooks.reservationRecord(old,historical).children.at(-1).children.at(-1);
+    const card=p.hooks.reservationRecord(old,historical);
+    assert.equal(card.tagName,'article');
+    assert.equal(card.querySelector('.reservation-purpose').textContent,old.purpose);
+    assert.match(card.querySelector('.reservation-time').textContent,/15 分钟/);
+    const priorZone=p.hooks.state.session.actor.timezone;
+    p.hooks.state.session.actor.timezone='America/Toronto';
+    const crossing=p.hooks.reservationRecord({...old,start_at:'2026-11-01T05:30:19Z',end_at:'2026-11-01T06:30:19Z'},historical);
+    assert.match(crossing.querySelector('.reservation-time').textContent,/01:30:19.*GMT-4.*01:30:19.*GMT-5.*1 小时/);
+    const overnight=p.hooks.reservationRecord({...old,start_at:'2026-11-02T04:58:01Z',end_at:'2026-11-02T05:00:03Z'},historical);
+    assert.match(overnight.querySelector('.reservation-time').textContent,/11.01.*23:58:01.*11.02.*00:00:03.*2 分钟 2 秒/);
+    p.hooks.state.session.actor.timezone=priorZone;
+    const repeat=card.children.at(-1).children.at(-1);
     assert.equal(repeat.textContent,'再次预约');
     await repeat.listeners.click[0]();
     const draft=p.hooks.bookingValues();

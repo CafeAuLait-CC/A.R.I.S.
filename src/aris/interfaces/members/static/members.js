@@ -1387,12 +1387,15 @@
     const remaining=state.session.reservation_booking.max_duration_seconds-(base-start)/1000;
     return {base,remaining,extending};
   }
+  function reservationDuration(seconds) {
+    return [Math.floor(seconds/3600)+' 小时',Math.floor(seconds%3600/60)+' 分钟',seconds%60+' 秒'].filter(part=>!part.startsWith('0 ')).join(' ');
+  }
   function showDuration() {
     const range=durationWindow();
     $('booking-durations').hidden=!range;
     if(!range){$('booking-duration').textContent='';return;}
     const {base,remaining,extending}=range,seconds=(bookingTime('end')-base)/1000;
-    const duration=[Math.floor(seconds/3600)+' 小时',Math.floor(seconds%3600/60)+' 分钟',seconds%60+' 秒'].filter(part=>!part.startsWith('0 ')).join(' ');
+    const duration=reservationDuration(seconds);
     $('booking-duration').textContent=remaining<=0?'已达单次预约时长上限':seconds>0?(extending?'延长 ':'共 ')+duration+(seconds>remaining?' · 超出单次时长上限':''):'请选择有效时段';
     $('booking-durations').setAttribute('aria-label',extending?'从原结束时间延长':'选择预约时长');
     for(const minutes of bookingLengths){
@@ -1570,17 +1573,25 @@
     reservationControls();
   }
   function reservationRecord(row,label) {
-    const record=el('details',undefined,'reservation-record'),summary=el('summary');
+    const record=el('article',undefined,'reservation-record'),summary=el('div',undefined,'reservation-summary');
     const statuses={pending:'待确认',confirmed:'已预约',active:'使用时段内',cancelled:'已取消',completed:'已结束',rejected:'未获批准',reclaiming:'回收处理中'};
     const zone=state.session.actor.timezone;
-    const format=value=>new Date(value).toLocaleString('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-    summary.append(el('strong',label?label.node_id+' · GPU '+label.index:'设备编号暂不可用'),el('span',statuses[row.status] || '状态待确认','muted small'),el('small',format(row.start_at)+' – '+format(row.end_at),'muted'));
-    const fields=el('dl',undefined,'reservation-fields');
-    for(const [name,value] of [['设备',label?.model || '设备型号暂不可用'],['开始',format(row.start_at)],['结束',format(row.end_at)],['时长',number.format((new Date(row.end_at)-new Date(row.start_at))/60000)+' 分钟'],['用途',row.purpose]])fields.append(el('dt',name),el('dd',value));
-    record.append(summary,fields);
+    const start=Date.parse(row.start_at),end=Date.parse(row.end_at),duration=end-start;
+    const date=new Intl.DateTimeFormat('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'});
+    const clock=new Intl.DateTimeFormat('zh-CN',{timeZone:zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23',
+      ...(start%60000 || end%60000?{second:'2-digit'}:{}),timeZoneName:'shortOffset'});
+    const from=date.format(start),to=date.format(end);
+    const offset=t=>clock.formatToParts(t).find(p=>p.type==='timeZoneName').value;
+    const full=offset(start-3600000)!==offset(end+3600000);
+    const time=t=>clock.formatToParts(t).filter(p=>p.type!=='timeZoneName').map(p=>p.value).join('').trim()+(full?' ('+offset(t)+')':'');
+    const interval=from+' '+time(start)+' – '+(from===to?'':to+' ')+time(end);
+    summary.append(el('strong',label?label.node_id+' · GPU '+label.index:'设备编号暂不可用'),
+      el('span',label?.model || '设备型号暂不可用','muted small'),
+      el('span',statuses[row.status] || '状态待确认','reservation-state'));
+    record.append(summary,el('p',interval+' · '+reservationDuration(duration/1000),'reservation-time'));
+    if(row.purpose)record.append(el('p',row.purpose,'muted reservation-purpose'));
     const version=reservationVersion;
-    const actions=reservationActions(row,label,format(row.start_at)+' – '+format(row.end_at),()=>version===reservationVersion && $('reservation-dialog').open);
-    const duration=Date.parse(row.end_at)-Date.parse(row.start_at);
+    const actions=reservationActions(row,label,interval+' · '+timezoneLabel(zone),()=>version===reservationVersion && $('reservation-dialog').open);
     const canRepeat=()=>label && label.gpu_uuid===row.gpu_uuid && ['completed','cancelled'].includes(row.status) &&
       state.session?.reservation_booking?.create_nodes.includes(label.node_id) &&
       duration>0 && duration<=state.session.reservation_booking.max_duration_seconds*1000;
