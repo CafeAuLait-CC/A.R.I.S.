@@ -15,7 +15,14 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   const picker=()=>$('calendar-body').hidden?$('own-quota-node'):$('calendar-node');
   const alertButton=$('own-quota-alert');
   let opening=false;
+  function refreshLabel(value){
+    const when=Number.isFinite(Date.parse(value?.assessed_at)) ? ' · 上次核对 '+moment(value.assessed_at) : '';
+    const button=$('own-quota-refresh');
+    button.title='刷新额度'+when;
+    button.setAttribute('aria-label',button.title);
+  }
   function resetAlert(){
+    refreshLabel();
     opening=false;alertButton.hidden=true;alertButton.textContent='设置额度提醒';
   }
   function controls(){
@@ -215,7 +222,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     $('own-quota-panel').hidden=!allowed && $('own-quota-picker').hidden;
     busy=allowed;controls();
     $('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy',String(busy));
-    status(allowed?'正在读取额度…':'');
+    status(allowed?node+' · 正在读取额度…':'');
     if(!allowed)return;
     const owner=session().session.actor.user_id, previous=recent.get(node);
     const now=Date.now();
@@ -223,7 +230,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       entry.generation===generation && now>=entry.started && now-entry.started<12000;
     const started=reuse?entry.started:now;
     if(previous?.epoch===epoch && previewable(previous.value,owner,node)){
-      summary(previous.value);status('上次结果 · 正在更新…');
+      summary(previous.value);refreshLabel(previous.value);status('上次结果 · 正在更新…');
     }else recent.delete(node);
     try{
       const value=await (reuse?entry.promise:read(node,epoch,owner));
@@ -240,11 +247,11 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       }
       if(previewable(value,owner,node))recent.set(node,{epoch,value});
       else recent.delete(node);
-      summary(value);status('');
+      summary(value);refreshLabel(value);status('');
       alertButton.hidden=!(permitsAlerts() && value.mode==='enforced' && value.limit?.kind==='limited' && value.limit.gpu_seconds>0);
     }catch(error){
       if(!valid(token,epoch))return;
-      recent.delete(node);$('own-quota-result').replaceChildren();
+      recent.delete(node);refreshLabel();$('own-quota-result').replaceChildren();
       status(error.status===403?'没有此节点的额度查看权限。':error.status===401?'请重新登录。':'暂时无法读取额度，请重试。',true);
     }finally{
       if(valid(token,epoch)){busy=false;$('own-quota-result').setAttribute('aria-busy','false');controls();}

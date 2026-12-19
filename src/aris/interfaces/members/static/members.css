@@ -765,11 +765,21 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .quota-balance small { display:block; font-size:.76rem; font-weight:400; line-height:1.4; }
 .quota-balance { color:var(--aris-action-hover); }
 .calendar-quota { container-type:inline-size; }
+#own-quota-result[aria-busy="true"]:empty + #own-quota-status::before {
+  content:""; width:.9rem; height:.9rem; margin-right:.5rem; border-radius:50%;
+  border:2px solid var(--aris-border); border-top-color:var(--aris-action);
+}
+@media (prefers-reduced-motion:no-preference) {
+  #own-quota-result[aria-busy="true"]:empty + #own-quota-status::before { animation:quota-reading 1s linear infinite; }
+}
+@keyframes quota-reading { to { transform:rotate(360deg); } }
 #own-quota-result { min-height:2.45rem; }
 #own-quota-result:empty + #own-quota-status { display:flex; align-items:center; min-height:2.45rem; }
 @container (max-width:940px) {
   #own-quota-result { order:2; width:100%; gap:5px 10px; font-size:.84rem; }
   #own-quota-status { order:3; }
+  #own-quota-result:empty + #own-quota-status { width:100%; }
+  #own-quota-result[aria-busy="true"]:not(:empty) + #own-quota-status { order:1; }
   .quota-actions { gap:3px 6px; }
 }
 @container (max-width:535px) {
@@ -777,6 +787,8 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
   #own-quota-result progress { grid-column:1/-1; width:100%; }
   #own-quota-result .quota-balance { grid-column:1/-1; display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 9px; }
   #own-quota-result:empty { display:none; }
+  #own-quota-result:empty + #own-quota-status { min-height:3.7rem; }
+  #own-quota-result[aria-busy="true"]:not(:empty) + #own-quota-status { order:3; }
 }
 @media (max-width:760px) {
   .calendar-quota { gap:6px 10px; }

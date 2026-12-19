@@ -32,6 +32,8 @@ for(const layout of layouts){
   assert.equal(calls,1);assert.equal($('own-quota-result').children.length,0);
   await panel.show(entering);assert.equal(calls,1);
   assert($('own-quota-picker').hidden);assert(!$('own-quota-panel').hidden);
+  const refresh=$('own-quota-refresh');
+  assert.match(refresh.title,/上次核对.*15:00:00/,'quota check time uses the account time zone');
   const link=$('own-quota-details');
   assert(!link.hidden && link.href.endsWith('#records?node=node-a&period=week'));
   let output=content($('own-quota-result'));
@@ -60,6 +62,8 @@ for(const layout of layouts){
   let finish;
   deferred=new Promise(resolve=>{finish=resolve;});
   const stale=$('own-quota-refresh').listeners.click();deferred=null;
+  assert.match($('own-quota-status').textContent,/node-a.*正在读取额度/);
+  assert.equal(refresh.title,'刷新额度');
   value={...value,node_id:'node-b',recorded_balance:{
     captured_uncertainty_gpu_microseconds:3600000000,
     minimum_used_gpu_seconds:{numerator:7200,denominator:1},
@@ -112,7 +116,7 @@ for(const layout of layouts){
   assert.equal(calls,count+1,'a second visit to the same node joins the pending request');
   finish({...value,owner_id:'other'});await Promise.all([first,second]);
   assert.equal($('own-quota-result').children.length,0);
-  assert.match($('own-quota-status').textContent,/重试/);
+  assert.match($('own-quota-status').textContent,/重试/);assert.equal(refresh.title,'刷新额度');
   deferred=null;const reread=panel.show();assert.equal($('own-quota-result').children.length,0);await reread;
   panel.invalidate();
   const fresh=panel.show();assert.equal($('own-quota-result').children.length,0);await fresh;
