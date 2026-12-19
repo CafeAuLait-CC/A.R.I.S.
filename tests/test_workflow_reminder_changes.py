@@ -158,7 +158,7 @@ def test_custom_change_source_staleness_and_domain_failure_preserve_original(rem
     management = registry.management(
         ExternalCommandActor(subject=s.subject, request_id="fixture-change-management")
     )
-    assert len(management.builtins) == 13 and len(management.approved_capabilities) == 12
+    assert len(management.builtins) == 14 and len(management.approved_capabilities) == 12
     template = next(
         value for value in built_in_manifests() if value.plugin_id == "plugin.aris.delay_reminder"
     )

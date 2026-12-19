@@ -36,7 +36,7 @@
     }
   }
   function liveShortcut(){
-    return ['plugin.aris.personal_overview','plugin.aris.node_status','plugin.aris.own_quota','plugin.aris.own_reminders'].includes(selectedWorkflow()?.manifest.plugin_id);
+    return ['plugin.aris.personal_overview','plugin.aris.node_status','plugin.aris.own_quota','plugin.aris.own_agenda','plugin.aris.own_reminders'].includes(selectedWorkflow()?.manifest.plugin_id);
   }
   let workspaceCatalog = null;
   let workspaceFieldsVersion = 0, fieldSource=null, preferredQueryNode=null;
@@ -1487,12 +1487,15 @@
     if(facts.next_cursor)card.append(el('p','仅显示前 20 条，完整列表可在“我的提醒”查看。','muted small'));
     return card;
   }
-  function workspaceReservations(section,readAt) {
-    const card=workspaceCard('我的最近预约（全部节点）');
+  function workspaceReservations(section,readAt,liveQuery,agenda=false) {
+    const card=workspaceCard(agenda?'当前与未来 · 全部节点':'我的最近预约（全部节点）');
     if(!section?.facts)return workspaceUnavailable(card,section);
     const facts=section.facts, rows=facts.page.reservations;
-    const browse=el('button','查看全部预约','quiet');browse.type='button';browse.id='open-reservations';browse.addEventListener('click',openReservationBrowser);
-    if(!rows.length){card.append(el('p','还没有预约记录。','muted small'),browse);return card;}
+    const more=agenda && facts.page.next_cursor;
+    const browse=el('button',more?'查看完整日程':'查看全部预约','quiet');
+    browse.type='button';browse.id='open-reservations';
+    browse.addEventListener('click',()=>{if(!liveQuery || liveQuery())return openReservationBrowser(more?'upcoming':'all');});
+    if(!rows.length){card.append(el('p',agenda?'目前没有进行中或即将开始的预约。':'还没有预约记录。','muted small'),browse);return card;}
     const labels=new Map(facts.labels.map(label=>[label.gpu_uuid,label]));
     const statuses={pending:'待确认',confirmed:'已预约',active:'使用时段内',cancelled:'已取消',completed:'已结束',rejected:'未获批准',reclaiming:'回收处理中'};
     const list=el('ul',undefined,'workspace-reservations');
@@ -1507,6 +1510,10 @@
       const start=new Date(row.start_at), end=new Date(row.end_at);
       const options={timeZone:state.session.actor.timezone,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'};
       item.append(el('span',start.toLocaleString('zh-CN',options)+' – '+end.toLocaleString('zh-CN',options)+' · '+(past(row)?'时段已过':statuses[row.status] || '状态待确认'),'muted small'));
+      if(liveQuery && !archived(row)){
+        const locate=calendarLocation(row,label,()=>state.view==='shortcuts' && liveQuery());
+        if(locate)item.append(locate);
+      }
       (archived(row)?history:list).append(item);
     }
     if(current.length)card.append(list);
@@ -1517,7 +1524,9 @@
       card.append(details);
     }
     card.append(browse);
-    if(facts.page.next_cursor)card.append(el('p','此处仅显示最近 '+rows.length+' 条。','muted small'));
+    if(facts.page.next_cursor){
+      card.append(el('p',agenda?'按开始时间展示前 '+rows.length+' 笔。':'此处仅显示最近 '+rows.length+' 条。','muted small'));
+    }
     return card;
   }
   function reservationSuccess(intent) {
@@ -1818,6 +1827,26 @@
     if($('reservation-dialog').open)$('reservation-dialog').close();
     reservationControls();
   }
+  function calendarLocation(row,label,valid,fromDialog=false) {
+    const start=Date.parse(row.start_at),end=Date.parse(row.end_at);
+    const canLocate=()=>calendar && label?.gpu_uuid && label.gpu_uuid===row.gpu_uuid &&
+      state.session?.reservation_history_available && state.session.nodes.includes(label.node_id) &&
+      row.id && ['confirmed','active'].includes(row.status) && start<end && Date.now()<end;
+    if(canLocate()){
+      const epoch=state.epoch,locate=el('button','在日历中查看','quiet');
+      locate.type='button';
+      locate.addEventListener('click',()=>{
+        if(epoch!==state.epoch || !valid() || held() || !canLocate())return;
+        const changed=$('calendar-node').value!==label.node_id;
+        if(!calendar.focusReservation(label.node_id,row))return;
+        if(fromDialog)$('reservation-dialog').close();
+        if(state.view!=='reservations')return navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
+        if(changed)ownQuota.show();
+        return calendar.load();
+      });
+      return locate;
+    }
+  }
   function reservationRecord(row,label) {
     const record=el('article',undefined,'reservation-record'),summary=el('div',undefined,'reservation-summary');
     const statuses={pending:'待确认',confirmed:'已预约',active:'使用时段内',cancelled:'已取消',completed:'已结束',rejected:'未获批准',reclaiming:'回收处理中'};
@@ -1838,23 +1867,8 @@
     if(row.purpose)record.append(el('p',row.purpose,'muted reservation-purpose'));
     const version=reservationVersion;
     const actions=reservationActions(row,label,interval+' · '+timezoneLabel(zone),()=>version===reservationVersion && $('reservation-dialog').open);
-    const canLocate=()=>calendar && label?.gpu_uuid && label.gpu_uuid===row.gpu_uuid &&
-      state.session?.reservation_history_available && state.session.nodes.includes(label.node_id) &&
-      row.id && ['confirmed','active'].includes(row.status) && start<end && Date.now()<end;
-    if(canLocate()){
-      const epoch=state.epoch,locate=el('button','在日历中查看','quiet');
-      locate.type='button';
-      locate.addEventListener('click',()=>{
-        if(epoch!==state.epoch || version!==reservationVersion || !$('reservation-dialog').open || held() || !canLocate())return;
-        const changed=$('calendar-node').value!==label.node_id;
-        if(!calendar.focusReservation(label.node_id,row))return;
-        $('reservation-dialog').close();
-        if(state.view!=='reservations')return navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
-        if(changed)ownQuota.show();
-        return calendar.load();
-      });
-      actions.append(locate);
-    }
+    const locate=calendarLocation(row,label,()=>version===reservationVersion && $('reservation-dialog').open,true);
+    if(locate)actions.append(locate);
     const canRepeat=()=>label && label.gpu_uuid===row.gpu_uuid && ['completed','cancelled'].includes(row.status) &&
       state.session?.reservation_booking?.create_nodes.includes(label.node_id) &&
       duration>0 && duration<=state.session.reservation_booking.max_duration_seconds*1000;
@@ -1989,7 +2003,7 @@
   $('previous-reservations').addEventListener('click',()=>{if(reservationBusy || !reservationBack.length)return;reservationCursor=reservationBack.pop();loadReservationPage();});
   const commonQueries=new Map([
     ['plugin.aris.personal_overview','个人概览'],['plugin.aris.node_status','GPU 状态'],
-    ['plugin.aris.own_quota','我的额度'],['plugin.aris.personal_saved_day','日报'],
+    ['plugin.aris.own_agenda','预约日程'],['plugin.aris.own_quota','我的额度'],['plugin.aris.personal_saved_day','日报'],
     ['plugin.aris.personal_saved_week','周报'],['plugin.aris.own_reminders','待办提醒']
   ]);
   function buildQueryNavigation(){
@@ -2275,7 +2289,7 @@
     return card;
   }
   function availableTemplates(catalog) {
-    return catalog.workflows.filter(item=>(state.session.reminders_available || !item.manifest.permissions.some(name=>name.startsWith('nova.reminders.'))) && (state.session.reservation_booking?.create_nodes?.length || !item.manifest.permissions.includes('nova.reservations.create_preview')) && (state.session.own_quota_nodes?.length || !item.manifest.permissions.includes('nova.quota.mine')));
+    return catalog.workflows.filter(item=>(state.session.reservation_history_available || item.manifest.plugin_id!=='plugin.aris.own_agenda') && (state.session.reminders_available || !item.manifest.permissions.some(name=>name.startsWith('nova.reminders.'))) && (state.session.reservation_booking?.create_nodes?.length || !item.manifest.permissions.includes('nova.reservations.create_preview')) && (state.session.own_quota_nodes?.length || !item.manifest.permissions.includes('nova.quota.mine')));
   }
   async function openUpdatedTemplate(source,active,supported) {
     const version=workspaceVersion,fields=workspaceFieldsVersion,epoch=state.epoch;
@@ -2358,7 +2372,7 @@
           return hardware;
         }
         if(task.tool==='nova.reservations.mine'){
-          const bookings=workspaceReservations(section,data.read_at);
+          const bookings=workspaceReservations(section,data.read_at,current,selected.manifest.plugin_id==='plugin.aris.own_agenda');
           if(section.facts && selected.manifest.plugin_id==='plugin.aris.personal_overview')workspaceSlotLink(bookings,parameters.node_id,current);
           return bookings;
         }

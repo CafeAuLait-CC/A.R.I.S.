@@ -367,6 +367,11 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 .workspace-history[open] summary { border-bottom: 1px solid var(--aris-border); }
 .workspace-reservations { list-style: none; padding: 0; margin: 0; max-height: 220px; overflow: auto; }
 .workspace-reservations li { display: grid; gap: 3px; padding: 6px 0; border-bottom: 1px solid var(--aris-border); overflow-wrap: anywhere; }
+.workspace-reservations button.quiet {justify-self:start;font-size:.82rem;padding:4px 8px;}
+.workspace-facts > :only-child .workspace-reservations {max-height:none;}
+@media (min-width:801px) {
+  .workspace-facts > :only-child .workspace-reservations li {grid-template-columns:minmax(8rem,.4fr) 1fr auto;align-items:center;gap:12px;}
+}
 .reservation-toolbar, .reservation-pages { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-block: 14px; }
 .reservation-toolbar p { margin: 0; }
 .reservation-toolbar label { min-width: 0; }

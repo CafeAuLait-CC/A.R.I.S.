@@ -214,7 +214,7 @@ for(const layout of layouts){
     assert.equal(p.control.submitted,0);checks++;
   }
   {
-    const workflows=['node_status','personal_overview','own_reminders','quick_reminder','own_quota']
+    const workflows=['node_status','personal_overview','own_reminders','quick_reminder','own_quota','own_agenda']
       .map((name,i)=>({manifest:layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.'+name),fingerprint:String(i).repeat(64)}));
     const reads=[];let hold=false,finish,signal;
     const p=await page(layout,{overview:async (query,request)=>{
@@ -225,18 +225,22 @@ for(const layout of layouts){
         hold=false;signal=request.signal;
         await new Promise(resolve=>finish=resolve); // simulate a transport ignoring cancellation
       }
+      if(query.request.plugin_id==='plugin.aris.own_agenda')return {body:{
+        state:'completed',read_at:new Date().toISOString(),
+        tasks:[{tool:'nova.reservations.mine',fact:{facts:{labels:[],page:{reservations:[],next_cursor:null}}}}],
+      }};
       if(query.request.plugin_id==='plugin.aris.own_reminders')return {body:{
         state:'completed',read_at:new Date().toISOString(),
         tasks:[{tool:'nova.reminders.mine',fact:{facts:{reminders:[]}}}],
       }};
       return {body:{state:'completed',tasks:[],read_at:new Date().toISOString()}};
     }});
-    Object.assign(p.hooks.state.session,{workspace_overview_available:true,reminders_available:true,own_quota_nodes:[]});
+    Object.assign(p.hooks.state.session,{workspace_overview_available:true,reservation_history_available:true,reminders_available:true,own_quota_nodes:[]});
     p.$('workspace-detail').hidden=false;
     await p.hooks.refreshPersonalWorkspace();
     const row=p.$('workspace-access');
     assert(!row.hidden);
-    assert.deepEqual(row.querySelectorAll('button').map(node=>node.textContent),['个人概览','GPU 状态','待办提醒']);
+    assert.deepEqual(row.querySelectorAll('button').map(node=>node.textContent),['个人概览','GPU 状态','预约日程','待办提醒']);
     const more=row.querySelector('select');
     assert.equal(more.children.length,2);
     const pending=row.querySelectorAll('button').at(-1);
@@ -258,6 +262,9 @@ for(const layout of layouts){
     assert.equal(create.textContent,'新建提醒');
     await create.listeners.click[0]();await settle();
     assert(p.$('reminders-dialog').open);p.$('reminders-dialog').close();
+    await row.querySelectorAll('button').find(b=>b.textContent==='预约日程').listeners.click[0]();
+    assert.equal(reads.at(-1),'plugin.aris.own_agenda');
+    assert(p.$('workspace-facts').querySelectorAll('p').some(el=>el.textContent.includes('目前没有进行中或即将开始的预约')));
     const prior=reads.length;
     more.value='plugin.aris.quick_reminder';await more.listeners.change[0]();
     assert.equal(more.dataset.active,'true');

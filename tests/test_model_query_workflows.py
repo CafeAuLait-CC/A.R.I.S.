@@ -12,6 +12,7 @@ from aris.core.contracts import DomainError
 from aris.intelligence.functional import TOOL_ROLES, FunctionalReadRuntime, bind_read_tool
 from aris.intelligence.model_evidence import ModelRunDetails
 from aris.intelligence.model_executor import ModelExecutor
+from aris.intelligence.model_schemas import MAX_TOOL_DEFINITIONS
 from aris.intelligence.model_transport import ModelTransport
 from aris.intelligence.model_workflows import WORKFLOW_TOOL
 from aris.intelligence.model_workspace_schemas import AskModel
@@ -60,7 +61,7 @@ def test_saved_personal_reports_can_be_captured_as_approved_queries_without_owne
     )
     adapter = ApprovedQueryWorkflows(registry, tools)
     management = registry.management(m.actor)
-    assert len(management.builtins) == 13 and len(management.approved_capabilities) == 12
+    assert len(management.builtins) == 14 and len(management.approved_capabilities) == 12
     assert {"lyra.reports.daily.mine", "lyra.reports.weekly.mine"} <= set(
         management.approved_capabilities
     )
@@ -181,7 +182,7 @@ def test_full_registered_catalogue_keeps_query_workflows_and_the_shared_eight_re
                 "aris_read_plan",
                 WORKFLOW_TOOL,
             }
-            assert len(aliases) == 21
+            assert len(body["tools"]) == len(aliases) == len(TOOL_ROLES) + 2 <= MAX_TOOL_DEFINITIONS
             calls = [
                 (
                     WORKFLOW_TOOL,

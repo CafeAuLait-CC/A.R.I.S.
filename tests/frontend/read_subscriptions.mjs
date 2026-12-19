@@ -221,6 +221,8 @@ for(const layout of layouts){
   assert(idleChoice.hidden && idleChoice.disabled);
   const initialCalls=calls.length;notify.value='if_idle';await submit();
   assert.equal(calls.length,initialCalls);notify.value='always';
+  const agendaChoice=$('scheduled-query-agenda');
+  assert(agendaChoice.hidden && agendaChoice.disabled);
   const pendingChoice=$('scheduled-query-pending');
   assert(!pendingChoice.hidden && !pendingChoice.disabled);
   assert.equal(notify.value,'always');
@@ -228,6 +230,15 @@ for(const layout of layouts){
   assert.match(note.textContent,/没有待办时只保存结果/);
   await submit();assert.equal(intents.at(-1)[1].notify,'if_pending');
   assert(intents.at(-1)[4].lines.some(line=>line.includes('有待办才发送')));
+  $('scheduled-query-close').listeners.click();
+  selected={...original,manifest:layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.own_agenda'),parameters:{},labels:[]};
+  surface.controls();$('workspace-schedule').listeners.click();
+  assert(!agendaChoice.hidden && !agendaChoice.disabled && pendingChoice.hidden);
+  assert.equal(notify.value,'always');
+  notify.value='if_upcoming';notify.listeners.change();
+  assert.match(note.textContent,/没有预约时只保存结果/);
+  await submit();assert.equal(intents.at(-1)[1].notify,'if_upcoming');
+  assert(intents.at(-1)[4].lines.some(line=>line.includes('不含预约用途')));
   $('scheduled-query-close').listeners.click();
   selected={...original,manifest:{...manifest,permissions:['nova.reminders.create_preview']}};surface.controls();assert($('workspace-schedule').hidden);
   selected={...original,manifest:layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.own_quota')};

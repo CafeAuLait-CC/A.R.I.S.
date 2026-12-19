@@ -80,7 +80,7 @@ class RegisteredReadWorkflow(AccessContract):
 class ReadWorkflowManagement(AccessContract):
     workflows: tuple[RegisteredReadWorkflow, ...] = Field(max_length=64)
     approved_capabilities: tuple[str, ...] = Field(max_length=12)
-    builtins: tuple[ReadWorkflowManifest, ...] = Field(max_length=13)
+    builtins: tuple[ReadWorkflowManifest, ...] = Field(max_length=14)
     read_at: AwareDatetime
 
 

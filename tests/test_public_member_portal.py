@@ -280,8 +280,21 @@ def test_public_workspace_uses_cookie_csrf_and_current_member_authority(public_p
             == 403
         )
         catalog = post(client, "/account/general", catalog_query, accept=WORKSPACE_MEDIA_TYPE)
-        assert catalog.status_code == 200 and len(catalog.json()["workflows"]) == 2
-        item = catalog.json()["workflows"][0]
+        assert catalog.status_code == 200
+        items = {w["manifest"]["plugin_id"]: w for w in catalog.json()["workflows"]}
+        assert set(items) == {
+            "plugin.aris.node_status",
+            "plugin.aris.personal_overview",
+            "plugin.aris.own_agenda",
+        }
+        agenda = items["plugin.aris.own_agenda"]["manifest"]
+        assert agenda["permissions"] == ["nova.reservations.mine"]
+        assert agenda["steps"][0]["arguments"] == {
+            "limit": {"source": "constant", "value": 10},
+            "upcoming_only": {"source": "constant", "value": True},
+            "by_start": {"source": "constant", "value": True},
+        }
+        item = items["plugin.aris.node_status"]
         workflow = {
             "intent": "read_workflow",
             "request": {
