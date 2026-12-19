@@ -2,6 +2,8 @@
 
 from datetime import datetime
 from decimal import Decimal
+from fractions import Fraction
+from math import ceil, floor
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -13,6 +15,7 @@ from aris.interfaces.members.general_hardware import GeneralNode
 from aris.interfaces.reservations.schemas import LabeledMinePage
 from aris.interfaces.usage.personal import PersonalUsageSummary
 from aris.modules.nova.own_policy_usage import OwnPolicyUsage
+from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.schemas import BLOCKING_STATUSES
 from aris.plugins.host import ReadWorkflowResult
 
@@ -26,6 +29,45 @@ LABELS = {
 
 def _hours(microseconds: int) -> str:
     return f"{Decimal(microseconds) / Decimal(3_600_000_000):,.3f} GPU 小时"
+
+
+def _quota_hours(value: ExactGpuSeconds) -> str:
+    return f"{Decimal(value.numerator) / Decimal(value.denominator * 3600):,.3f} GPU 小时"
+
+
+def _quota_line(quota: OwnPolicyUsage) -> str:
+    mode = "本周额度" if quota.mode == "enforced" else "本周试运行额度"
+    limit = quota.limit
+    ceiling = (
+        "尚未配置"
+        if limit is None
+        else "不限额"
+        if limit.kind == "unlimited"
+        else f"{Decimal(limit.gpu_seconds) / Decimal(3600):,.3f} GPU 小时"
+    )
+    prefix = f"{quota.node_id}：{mode} {ceiling}"
+    balance = quota.recorded_balance
+    if balance is None:
+        weighted = quota.recorded_weighted_gpu_seconds
+        recorded = _quota_hours(weighted) if weighted is not None else "暂不可用"
+        suffix = "" if limit and limit.kind == "unlimited" else "；剩余额度待核实"
+        return f"{prefix}；已记录用量 {recorded}{suffix}"
+
+    # Round outwards, never making a saved estimate narrower than the captured bounds.
+    def thousandths(value: ExactGpuSeconds) -> Fraction:
+        return Fraction(value.numerator * 1000, value.denominator * 3600)
+
+    upper = balance.remaining_upper_bound_gpu_seconds
+    lower = balance.captured_remaining_lower_bound_gpu_seconds
+    high = ceil(thousandths(upper))
+    remaining = f"最多剩余 {Decimal(high) / 1000:,.3f} GPU 小时"
+    if not high:
+        remaining = "本周额度已用完"
+    elif lower is not None:
+        low = floor(thousandths(lower))
+        span = "" if low == high else f"{Decimal(low) / 1000:,.3f} – "
+        remaining = f"预计剩余 {span}{Decimal(high) / 1000:,.3f} GPU 小时"
+    return f"{prefix}；已核实使用 {_quota_hours(balance.minimum_used_gpu_seconds)}；{remaining}"
 
 
 def same_summary(previous: NoticeContent, current: NoticeContent) -> bool:
@@ -99,19 +141,7 @@ def _line(task: ReadTaskResult, read_at: datetime, timezone: str) -> str:
                 return f"本人预约：本页未结束 {len(upcoming)} 笔；" + "；".join(items)
             case "nova.quota.mine":
                 quota = OwnPolicyUsage.model_validate(facts)
-                weighted = quota.recorded_weighted_gpu_seconds
-                used = "暂不可用"
-                if weighted is not None:
-                    hours = Decimal(weighted.numerator) / Decimal(weighted.denominator * 3600)
-                    used = f"{hours:,.3f} GPU 小时"
-                limit = (
-                    "尚未配置"
-                    if quota.limit is None
-                    else "不限额"
-                    if quota.limit.kind == "unlimited"
-                    else f"{Decimal(quota.limit.gpu_seconds) / Decimal(3600):,.3f} GPU 小时"
-                )
-                return f"{quota.node_id}：当前额度 {limit}；已记录用量 {used}；完整剩余额度尚未评估"
+                return _quota_line(quota)
     except ValidationError:
         raise DomainError(
             "TOOL_OUTPUT_INVALID", "Scheduled query output is unavailable", 503
