@@ -520,7 +520,8 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 .slot-options label { display:flex; flex-direction:row; gap:6px; align-items:center; font-size:inherit; color:var(--aris-muted); }
 #calendar-suggestions { flex-basis:100%; }
 .slot-options select { width:auto; min-height:34px; padding:5px 28px 5px 9px; font-size:inherit; }
-#calendar-suggestions button { font-size:.84rem; min-height:34px; padding:6px 10px; font-variant-numeric:tabular-nums; }
+.slot-paging:not([hidden]) { display:flex; gap:5px; margin-inline-start:auto; }
+.slot-paging button, #calendar-suggestions button { font-size:.84rem; min-height:34px; padding:6px 10px; font-variant-numeric:tabular-nums; }
 #calendar-slot-note { margin:4px 0 12px; }
 .calendar-days {--half-hour:1.12rem;--head-height:4.1rem;--axis-width:3.4rem;
   width:100%;min-width:0;overflow:auto;max-height:clamp(17rem,65vh,50rem);position:relative;isolation:isolate;

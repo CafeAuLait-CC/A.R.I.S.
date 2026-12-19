@@ -151,6 +151,9 @@ for (const [monday, midnights, events, expected] of [
   await loading;
   assert.equal(grid.querySelectorAll('.calendar-track').filter(lane=>lane.dataset.selected).length,7);
   assert.match($('calendar-status').textContent,/已选 GPU 2/);
+  $('calendar-finder').open=true;$('calendar-finder').listeners.toggle[0]();
+  assert.match($('calendar-suggestions').children[0].textContent,/^GPU 2/,'overview GPU comes first');
+  $('calendar-finder').open=false;
   $('calendar-create').listeners.click[0]();
   assert.equal(opened.at(-1).gpuIndex,2);
   await $('calendar-node').listeners.change[0]();
@@ -178,6 +181,16 @@ for (const [monday, midnights, events, expected] of [
     day.listeners.change[0]();
     after.value='09:30';after.listeners.change[0]();
     assert.match(results.children[0].textContent,/09:30 – 10:30/);
+    const earlier=$('calendar-earlier'),later=$('calendar-later'),prior=results.children[0],count=opened.length;
+    assert(earlier.disabled && !later.disabled && !$('calendar-slot-paging').hidden);
+    later.listeners.click[0]();
+    assert.match(results.children[0].textContent,/10:00 – 11:00/);
+    assert(!earlier.disabled);prior.listeners.click[0]();assert.equal(opened.length,count);
+    earlier.listeners.click[0]();
+    assert.match(results.children[0].textContent,/09:30 – 10:30/);
+    picker.value='90';picker.listeners.change[0]();
+    assert.match(results.children[0].textContent,/09:30 – 11:00/);
+    picker.value='60';picker.listeners.change[0]();
     results.children[0].listeners.click[0]();
     assert.equal(opened.pop().start,Date.parse(bounds[7])-14.5*3600000);
     after.value='02:00';after.listeners.change[0]();
@@ -202,6 +215,7 @@ for (const [monday, midnights, events, expected] of [
   now=Date.parse(bounds[7])-1800000;
   picker.listeners.change[0]();assert.equal(results.children.length,0);
   picker.value='30';picker.listeners.change[0]();assert.equal(results.children.length,2);
+  assert($('calendar-slot-paging').hidden,'single start needs no paging');
   const previous=results.children[0];
   week.truncated=true;await view.load();assert(finder.hidden);previous.listeners.click[0]();assert.equal(opened.length,before);
   week.truncated=false;week.includes_other_bookings=false;await view.load();assert(finder.hidden);

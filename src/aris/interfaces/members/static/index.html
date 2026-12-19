@@ -354,6 +354,10 @@
           <label>开始日期<select id="calendar-slot-day"></select></label>
           <label>最早开始<select id="calendar-slot-after"></select></label>
           <label>时长<select id="calendar-length" aria-label="查找空档的时长"></select></label>
+          <div class="slot-paging" id="calendar-slot-paging" hidden>
+            <button type="button" class="quiet" id="calendar-earlier" aria-controls="calendar-suggestions">更早</button>
+            <button type="button" class="quiet" id="calendar-later" aria-controls="calendar-suggestions">更晚</button>
+          </div>
           <div id="calendar-suggestions" aria-live="polite"></div>
         </div>
         <p class="muted small" id="calendar-slot-note"></p>

@@ -15,7 +15,11 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   let cancelRange, stopClock, suggest;
   const finder=$('calendar-finder'),lengthPicker=$('calendar-length'),results=$('calendar-suggestions');
   const dayPicker=$('calendar-slot-day'),afterPicker=$('calendar-slot-after');
+  const paging=$('calendar-slot-paging'),earlier=$('calendar-earlier'),later=$('calendar-later');
+  earlier.addEventListener('click',()=>suggest?.(-1));
+  later.addEventListener('click',()=>suggest?.(1));
   function resetFinder(){
+    paging.hidden=true;
     suggest=null;finder.hidden=true;results.replaceChildren();
     $('calendar-slot-note').textContent='';
   }
@@ -25,10 +29,10 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const node=week.node_id,rules=session().session?.reservation_booking;
     if(!week.includes_other_bookings || week.truncated || !week.gpu_indices.length ||
        !bookingWindow(node,bounds[0],bounds[7]))return;
-    const lengths=[30,60,120,240].filter(minutes=>minutes*60<=rules.max_duration_seconds);
+    const lengths=[15,30,60,90,120,180,240,360,480,720,1440].filter(minutes=>minutes*60<=rules.max_duration_seconds);
     if(!lengths.length)return;
     const old=Number(lengthPicker.value);
-    lengthPicker.replaceChildren(...lengths.map(minutes=>new Option(minutes<60?'30 分钟':minutes/60+' 小时',String(minutes))));
+    lengthPicker.replaceChildren(...lengths.map(minutes=>new Option(minutes<60?minutes+' 分钟':minutes/60+' 小时',String(minutes))));
     lengthPicker.value=String(lengths.includes(old)?old:lengths.includes(60)?60:lengths[0]);
     const dayLabel=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,weekday:'short',month:'numeric',day:'numeric'});
     const dates=slots.map((_,i)=>atDay(week.monday,i));
@@ -57,41 +61,57 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       return shortTime(start)+' – '+(localDay.format(start)===localDay.format(end)?formatTime.format(end):shortTime(end));
     };
     const note=$('calendar-slot-note');
-    let revision=0;
-    const showSuggestions=(expired=false)=>{
+    let revision=0,anchor;
+    const showSuggestions=(direction=0,expired=false)=>{
       if(stamp!==generation || !finder.open)return;
       const duration=Number(lengthPicker.value),token=++revision;
       results.replaceChildren();
+      paging.hidden=true;
+      note.textContent='';
       if(!lengths.includes(duration))return;
       const range=bookingWindow(node,bounds[0],bounds[7]);
       const length=duration*60000;
-      const candidates=[];
-      const filtered=choices.filter(slot=>(!dayPicker.value || slot.date===dayPicker.value) &&
-        (!afterPicker.value || slot.label>=afterPicker.value));
-      if(range && week.includes_other_bookings && !week.truncated){
+      const choicesByGpu=new Map(),starts=new Set();
+      if(range && week.includes_other_bookings && !week.truncated && length<=session().session.reservation_booking.max_duration_seconds*1000){
+        const filtered=choices.filter(slot=>(!dayPicker.value || slot.date===dayPicker.value) &&
+          (!afterPicker.value || slot.label>=afterPicker.value) && slot.instant>=range.earliest &&
+          slot.instant<=range.latest && slot.instant+length<=bounds[7]);
         for(const gpu of week.gpu_indices){
           const booked=week.bookings.filter(b=>b.gpu_index===gpu)
             .map(b=>[Date.parse(b.start_at),Date.parse(b.end_at)]);
-          const first=filtered.find(({instant:t})=>t>=range.earliest && t<=range.latest && t+length<=bounds[7] &&
-            !booked.some(([a,b])=>a<t+length && b>t));
-          if(first)candidates.push({gpu,start:first.instant,end:first.instant+length});
+          const free=filtered.map(slot=>slot.instant).filter(t=>!booked.some(([a,b])=>a<t+length && b>t));
+          choicesByGpu.set(gpu,free);
+          for(const t of free)starts.add(t);
         }
       }
-      if(!candidates.length){note.textContent='所选时间内没有合适的空档。请调整日期、最早开始时间或时长。';return;}
-      candidates.sort((a,b)=>a.start-b.start || a.gpu-b.gpu);
+      if(!starts.size){note.textContent='所选时间内没有合适的空档。请调整日期、最早开始时间或时长。';return;}
+      // Page by actual starts, including both instances of a repeated local hour.
+      const ordered=[...starts].sort((a,b)=>a-b);
+      if(direction>0)anchor=ordered.find(t=>t>anchor) ?? ordered.at(-1);
+      else if(direction<0)anchor=ordered.findLast(t=>t<anchor) ?? ordered[0];
+      else anchor=ordered[0];
+      earlier.disabled=anchor===ordered[0];
+      later.disabled=anchor===ordered.at(-1);
+      paging.hidden=ordered.length<2;
+      const candidates=[];
+      for(const [gpu,free] of choicesByGpu){
+        const start=free.find(t=>t>=anchor);
+        if(start!==undefined)candidates.push({gpu,start,end:start+length});
+      }
+      candidates.sort((a,b)=>Number(b.gpu===preferredGpu)-Number(a.gpu===preferredGpu) || a.start-b.start || a.gpu-b.gpu);
       for(const {gpu,start,end} of candidates){
         const button=element('button','GPU '+gpu+' · '+rangeText(start,end));
-        button.type='button';button.className='quiet';button.title=time.format(start)+' – '+time.format(end);
+        button.type='button';button.className=gpu===preferredGpu?'':'quiet';button.title=time.format(start)+' – '+time.format(end);
         button.addEventListener('click',()=>{
           if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions)return;
           const valid=bookingWindow(node,start,end);
           if(valid?.earliest!==start || week.truncated || !week.includes_other_bookings ||
-             length>session().session.reservation_booking.max_duration_seconds*1000){suggest(true);return;}
+             length>session().session.reservation_booking.max_duration_seconds*1000){suggest(0,true);return;}
           openBooking({...valid,start,end,gpuIndex:gpu,checkAvailability:true});
         });
         results.append(button);
       }
-      note.textContent=(expired?'原时段已过，请重新选择。':'')+'按每天的最早开始时间筛选。选择空档后再核对维护和预约冲突。';
+      note.textContent=(expired?'原时段已过，请重新选择。':'')+'每张卡显示一个可选时段，选中后核对维护和预约冲突。';
     };
     suggest=showSuggestions;
     finder.hidden=false;
