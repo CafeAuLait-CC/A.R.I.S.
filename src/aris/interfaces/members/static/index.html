@@ -429,11 +429,14 @@
 <dialog id="booking-dialog" aria-labelledby="booking-title">
   <div class="dialog-header"><h2 id="booking-title">新建预约</h2><button id="close-booking" class="quiet" type="button">关闭</button></div>
   <form id="booking-form">
+    <p id="booking-timezone" class="muted small"></p>
     <p id="booking-resource" class="muted small" hidden></p>
     <label id="booking-target-field" for="booking-target">设备<select id="booking-target" required></select></label>
     <div class="profile-fields">
       <label id="booking-start-field" for="booking-start">开始时间<input id="booking-start" type="datetime-local" step="1" required></label>
+      <label id="booking-start-fold-field" for="booking-start-fold" hidden>开始时间重复出现，请选择<select id="booking-start-fold"></select></label>
       <label for="booking-end">结束时间<input id="booking-end" type="datetime-local" step="1" required></label>
+      <label id="booking-end-fold-field" for="booking-end-fold" hidden>结束时间重复出现，请选择<select id="booking-end-fold"></select></label>
     </div>
     <div class="booking-durations" id="booking-durations" role="group" aria-label="选择预约时长">
       <span id="booking-duration" aria-live="polite"></span>
@@ -443,7 +446,6 @@
       <button id="booking-duration-240" type="button" class="quiet">4 小时</button>
     </div>
     <label id="booking-purpose-field" for="booking-purpose">用途<textarea id="booking-purpose" maxlength="256" rows="2" required></textarea></label>
-    <p id="booking-timezone" class="muted small"></p>
     <p id="booking-message" class="muted small" role="status" aria-live="polite"></p>
     <div class="dialog-actions"><button id="check-booking" class="quiet" type="button">检查时段</button><button id="review-booking" type="submit">核对预约</button></div>
   </form>

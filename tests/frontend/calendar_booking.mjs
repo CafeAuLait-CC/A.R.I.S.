@@ -22,12 +22,15 @@ try {
       assert.equal(body.intent,'reservation_choices');
       return {body:{facts:{labels:[0,...(missing?[]:[2])].map(index=>({node_id:'node-a',index,gpu_uuid:'GPU-'+index,model:'Fixture'}))}}};
     }});
+    p.hooks.state.session.actor.timezone='America/Toronto';
     p.hooks.state.session.reservation_booking={create_nodes:['node-a'],min_notice_seconds:60,max_advance_seconds:604800,max_duration_seconds:3600};
     const selection={node:'node-a',earliest:picked,latest:picked+1799000,start:picked,end:picked+1800000,gpuIndex:2};
     await p.hooks.openCreateBooking(selection);
     assert(p.$('booking-dialog').open);
     assert.equal(p.$('booking-start').value,'2026-11-01T01:30:00');
     assert.equal(p.$('booking-target').value,'GPU-2');
+    assert(!p.$('booking-start-fold-field').hidden);
+    assert.equal(p.$('booking-start-fold').value,String(picked));
     assert.equal(p.$('booking-duration').textContent,'共 30 分钟');
     assert(p.$('booking-duration-120').hidden);
     await p.$('check-booking').listeners.click[0]();
@@ -41,6 +44,12 @@ try {
     p.$('booking-purpose').value='Calendar fixture';
     assert.equal(p.hooks.bookingValues().parameters.start_at,'2026-11-01T06:30:00Z');
     assert.equal(p.hooks.bookingValues().parameters.end_at,'2026-11-01T07:00:00Z');
+    const fold=p.$('booking-start-fold');
+    fold.value=String(picked-3600000);p.$('booking-form').listeners.input[0]({target:fold});
+    assert.equal(p.hooks.bookingValues().parameters.start_at,'2026-11-01T05:30:00Z');
+    assert.equal(p.hooks.bookingValues().parameters.end_at,'2026-11-01T06:00:00Z');
+    fold.value=String(picked);p.$('booking-form').listeners.input[0]({target:fold});
+    assert.equal(p.hooks.bookingValues().parameters.end_at,'2026-11-01T07:00:00Z');
     for(const code of ['MAINTENANCE_NOT_COVERED','MAINTENANCE_UNCONFIGURED','RULES_UNCONFIGURED']){
       reason=code;
       await p.$('check-booking').listeners.click[0]();
@@ -48,6 +57,17 @@ try {
     }
     p.$('booking-start').value='2026-11-01T03:00:00';p.$('booking-end').value='2026-11-01T03:30:00';
     assert.equal(p.hooks.bookingValues().parameters.start_at,'2026-11-01T08:00:00Z','edited fields use the new time');
+    p.$('booking-start').value='2026-11-01T01:20:00';
+    assert.throws(()=>p.hooks.bookingValues(),/开始时间重复出现/);
+    p.hooks.state.session.actor.timezone='Asia/Kathmandu';
+    await p.hooks.openCreateBooking(selection);
+    assert.match(p.$('booking-timezone').textContent,/Asia\/Kathmandu/);
+    assert(p.$('booking-start-fold-field').hidden);
+    assert.equal(p.$('booking-start').value,'2026-11-01T12:15:00');
+    p.$('booking-purpose').value='Remote browser';
+    p.$('booking-end').value='2026-11-01T12:40';
+    assert.equal(p.hooks.bookingValues().parameters.end_at,'2026-11-01T06:55:00Z');
+    p.hooks.state.session.actor.timezone='America/Toronto';
     assert.equal(p.control.submitted,0,'opening and editing a draft sends no command');
     p.hooks.state.session.reservation_booking.max_duration_seconds=7200;
     await p.hooks.openCreateBooking({...selection,end:picked+5400000});

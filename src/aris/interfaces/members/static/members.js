@@ -1393,19 +1393,50 @@
   function localDateInput(value) {
     const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);
   }
+  function calendarClock(instant){
+    const parts=Object.fromEntries(bookingContext.clock.formatToParts(instant).map(part=>[part.type,part.value]));
+    return parts.year+'-'+parts.month+'-'+parts.day+'T'+parts.hour+':'+parts.minute+':'+parts.second;
+  }
+  function describeBookingTime(instant){
+    return new Date(instant).toLocaleString('zh-CN',{timeZone:bookingContext.zone,timeZoneName:'shortOffset'});
+  }
   function setBookingTime(key,instant) {
     const field=$('booking-'+key);
-    field.value=localDateInput(instant);
-    // datetime-local may drop :00 and cannot encode the offset of a repeated hour.
+    field.value=calendarClock(instant);
+    // Preserve an exact calendar choice even if datetime-local drops seconds.
     bookingContext.initialTimes[key]={value:field.value,instant};
+    bookingTime(key);
   }
   function bookingTime(key) {
-    const value=$('booking-'+key).value,initial=bookingContext?.initialTimes?.[key];
-    if(initial?.value===value)return new Date(initial.instant);
-    const date=new Date(value);
-    // A clock time skipped at a DST transition must not roll forward silently.
-    if(!Number.isFinite(date.getTime()) || localDateInput(date)!==(value.length===16?value+':00':value))return new Date(NaN);
-    return date;
+    const value=$('booking-'+key).value,initial=bookingContext.initialTimes[key];
+    const picker=$('booking-'+key+'-fold'),field=$('booking-'+key+'-fold-field');
+    let options=bookingContext.times[key];
+    if(!options || options.value!==value || options.initial!==initial){
+      const local=value.length===16?value+':00':value,wall=Date.parse(local+'Z');
+      const candidates=new Set();
+      // Check both sides of a clock change, including non-hour offsets.
+      if(Number.isFinite(wall)){
+        for(const sample of [wall-86400000,wall,wall+86400000]){
+          const instant=wall-(Date.parse(calendarClock(sample)+'Z')-sample);
+          if(Number.isFinite(instant) && calendarClock(instant)===local)candidates.add(instant);
+        }
+      }
+      const choices=[...candidates].sort((a,b)=>a-b);
+      options=bookingContext.times[key]={value,initial,choices};
+      field.hidden=choices.length<2 || (bookingContext.kind==='extend' && key==='start');
+      picker.disabled=field.hidden;
+      picker.replaceChildren();
+      if(!field.hidden){
+        picker.append(new Option('请选择',''),...choices.map(instant=>new Option(describeBookingTime(instant),String(instant))));
+        picker.value=initial?.value===value?String(Math.floor(initial.instant/1000)*1000):'';
+      }
+    }
+    if(options.choices.length>1 && !field.hidden){
+      if(!picker.value || !options.choices.includes(Number(picker.value)))return new Date(NaN);
+      if(initial?.value===value && Number(picker.value)===Math.floor(initial.instant/1000)*1000)return new Date(initial.instant);
+      return new Date(Number(picker.value));
+    }
+    return new Date(initial?.value===value && value?initial.instant:options.choices[0] ?? NaN);
   }
   const bookingLengths=[30,60,120,240];
   function durationWindow(){
@@ -1470,17 +1501,24 @@
   function resetBookingDialog() {
     bookingVersion++;bookingContext=null;bookingRead=null;
     if($('booking-dialog').open)$('booking-dialog').close();
+    for(const key of ['start','end']){
+      $('booking-'+key+'-fold-field').hidden=true;$('booking-'+key+'-fold').replaceChildren();
+    }
     $('booking-form').reset();$('booking-target').replaceChildren();$('booking-message').textContent='';$('booking-resource').textContent='';
     bookingControls();
   }
   function prepareBookingDialog(kind) {
-    resetBookingDialog();bookingContext={kind,labels:new Map(),initialTimes:{}};
+    resetBookingDialog();
+    const zone=state.session.actor.timezone;
+    const clock=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
+      hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+    bookingContext={kind,labels:new Map(),initialTimes:{},times:{},zone,clock};
     const extending=kind==='extend';
     $('booking-title').textContent=extending?'延长预约':'新建预约';
     for(const id of ['booking-target-field','booking-start-field','booking-purpose-field'])$(id).hidden=extending;
     $('booking-resource').hidden=!extending;$('check-booking').hidden=extending;
     const maximum=state.session?.reservation_booking?.max_concurrent_gpus;
-    $('booking-timezone').textContent='时间采用浏览器时区 '+Intl.DateTimeFormat().resolvedOptions().timeZone+'。'+(maximum?' 每人最多同时预约 '+maximum+' 张 GPU（所有节点合计）。':'');
+    $('booking-timezone').textContent='日历和预约时间均为'+timezoneLabel(zone)+(maximum?' · 最多同时预约 '+maximum+' 张 GPU':'');
     $('booking-dialog').showModal();bookingControls();
   }
   async function openCreateBooking(selection=null) {
@@ -1521,7 +1559,7 @@
     if(!state.session?.reservation_booking?.extend_nodes.includes(label.node_id))return;
     prepareBookingDialog('extend');bookingContext.row=structuredClone(row);bookingContext.label=structuredClone(label);
     const currentEnd=new Date(row.end_at),{remaining}=durationWindow();
-    $('booking-resource').textContent=label.node_id+' · GPU '+label.index+' · 原结束时间 '+currentEnd.toLocaleString('zh-CN');
+    $('booking-resource').textContent=label.node_id+' · GPU '+label.index+' · 原结束时间 '+describeBookingTime(currentEnd);
     setBookingTime('start',new Date(row.start_at).getTime());
     setBookingTime('end',currentEnd.getTime()+Math.max(0,Math.min(remaining,1800))*1000);
     bookingControls();
@@ -1531,7 +1569,12 @@
     const extending=bookingContext.kind==='extend',label=extending?bookingContext.label:bookingContext.labels.get($('booking-target').value);
     if(!label)throw new Error('请选择可预约设备。');
     const start=extending?new Date(bookingContext.row.start_at):bookingTime('start'),end=bookingTime('end');
-    if(!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end<=start)throw new Error('结束时间需要晚于开始时间。');
+    if(!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())){
+      const key=Number.isFinite(start.getTime())?'end':'start';
+      throw new Error((key==='start'?'开始时间':'结束时间')+($('booking-'+key+'-fold-field').hidden?
+        '无效，请检查日期或避开时钟跳过的时段。':'重复出现，请选择对应时区偏移。'));
+    }
+    if(end<=start)throw new Error('结束时间需要晚于开始时间。');
     if(extending && end<=new Date(bookingContext.row.end_at))throw new Error('新的结束时间需要晚于原结束时间。');
     const utc=value=>value.toISOString().replace('.000Z','Z');
     if(extending)return {label,start,end,command:'reservation.extend',parameters:{reservation_id:bookingContext.row.id,expected_version:bookingContext.row.version,new_end_at:utc(end),reason:'Extended by owner from member portal.'}};
@@ -1553,8 +1596,8 @@
   $('booking-form').addEventListener('input',event=>{
     if(event?.target===$('booking-purpose'))return;
     if(bookingContext?.kind==='create'){
-      if(event?.target===$('booking-end'))bookingContext.followDuration=null;
-      if(event?.target===$('booking-start') && bookingContext.followDuration>0){
+      if(event?.target===$('booking-end') || event?.target===$('booking-end-fold'))bookingContext.followDuration=null;
+      if((event?.target===$('booking-start') || event?.target===$('booking-start-fold')) && bookingContext.followDuration>0){
         const end=bookingTime('start').getTime()+bookingContext.followDuration;
         if(Number.isFinite(end))setBookingTime('end',end);
       }
@@ -1564,7 +1607,7 @@
   $('booking-form').addEventListener('submit',event=>{
     event.preventDefault();if(bookingRead)return;try {
       const values=bookingValues();
-      begin(values.command,values.parameters,[],{label:values.label.node_id+' · GPU '+values.label.index,window:values.start.toLocaleString('zh-CN')+' – '+values.end.toLocaleString('zh-CN')+' · '+Intl.DateTimeFormat().resolvedOptions().timeZone,scope:values.command==='reservation.create'?{type:'node',id:values.label.node_id}:{type:'global',id:'*'}});
+      begin(values.command,values.parameters,[],{label:values.label.node_id+' · GPU '+values.label.index,window:describeBookingTime(values.start)+' – '+describeBookingTime(values.end)+' · '+timezoneLabel(bookingContext.zone),scope:values.command==='reservation.create'?{type:'node',id:values.label.node_id}:{type:'global',id:'*'}});
     } catch(error){$('booking-message').textContent=error.message;}
   });
   $('check-booking').addEventListener('click',checkBooking);
