@@ -170,7 +170,7 @@
           <button id="models-new-chat" type="button">＋ 新对话</button>
           <div class="chat-mobile-picker"><label for="models-conversation">本人对话<select id="models-conversation"><option value="">新对话</option></select></label></div>
           <details class="chat-search" id="chat-search"><summary>搜索对话</summary>
-        <form id="models-search-form" class="model-conversation-search"><label for="models-search"><input aria-label="按标题查找" id="models-search" type="search" maxlength="80" placeholder="搜索对话"></label><label for="models-history-purpose"><select aria-label="筛选对话用途" id="models-history-purpose"><option value="">全部用途</option><option value="resources">资源助手</option><option value="chat">通用对话</option><option value="vega">Vega</option><option value="lyra">Lyra</option><option value="nova">Nova</option></select></label><button id="models-search-submit" type="submit" class="quiet">查找</button><button id="models-search-clear" type="button" class="quiet">重置</button></form>
+        <form id="models-search-form" class="model-conversation-search"><label for="models-search"><input aria-label="按标题查找" id="models-search" type="search" maxlength="80" placeholder="按标题查找"></label><label for="models-history-purpose"><select aria-label="筛选对话用途" id="models-history-purpose"><option value="">全部用途</option><option value="resources">资源助手</option><option value="chat">通用对话</option><option value="vega">Vega</option><option value="lyra">Lyra</option><option value="nova">Nova</option></select></label><button id="models-search-submit" type="submit" class="quiet">查找</button><button id="models-search-clear" type="button" class="quiet">重置</button></form>
           </details>
         <p id="models-search-note" class="muted small" role="status" hidden></p>
           <div id="chat-recent" aria-label="最近对话"></div>
@@ -178,7 +178,14 @@
         <details id="models-history" hidden><summary>早前的单次问题</summary><div id="models-history-list"></div></details>
         </aside>
         <div class="chat-main">
-          <div id="chat-title" hidden><div class="model-thread-heading"><h2 id="models-thread-title"></h2><div class="dialog-actions"><button id="models-rename" type="button" class="quiet">重命名</button><button id="models-end" type="button" class="quiet" hidden>结束对话</button></div></div></div>
+          <div id="chat-title" hidden><div class="model-thread-heading"><h2 id="models-thread-title"></h2><div class="dialog-actions"><button id="chat-find-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="chat-find" aria-label="在当前对话中查找">查找</button><button id="models-rename" type="button" class="quiet">重命名</button><button id="models-end" type="button" class="quiet" hidden>结束对话</button></div></div></div>
+          <div id="chat-find" role="search" aria-label="当前对话" hidden>
+            <input id="chat-find-input" type="search" aria-label="查找已加载的问答" autocomplete="off" maxlength="128" placeholder="查找已加载的问答">
+            <span id="chat-find-count" role="status"></span>
+            <button id="chat-find-previous" type="button" class="quiet" aria-label="上一条匹配消息">↑</button>
+            <button id="chat-find-next" type="button" class="quiet" aria-label="下一条匹配消息">↓</button>
+            <button id="chat-find-close" type="button" class="quiet" aria-label="关闭对话内查找">×</button>
+          </div>
           <div id="chat-scroll" tabindex="0" role="region" aria-label="对话内容">
             <div id="chat-start" hidden>
               <h2>想了解什么？</h2>

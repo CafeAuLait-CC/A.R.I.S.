@@ -74,6 +74,25 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     });
     node.append(copy);
   }
+  function appendReuse(node,item){
+    if(!canContinue || sourceRestricted || item.source_access==='restricted' || item.role_dialogue ||
+       item.state!=='completed' || !item.prompt || !conversation || conversation.id!==item.conversation_id)return;
+    const reuse=element('button','再次编辑','quiet chat-reuse'),epoch=session().epoch;
+    reuse.type='button';reuse.dataset.modelReuse=item.id;
+    reuse.title='把这条问题放回输入框，作为新消息编辑';
+    reuse.addEventListener('click',()=>{
+      if(!current(epoch) || !reuse.isConnected || conversation?.id!==item.conversation_id ||
+          busy || held() || pendingAsk || !canContinue || sourceRestricted || question.disabled)return;
+      if(question.value.trim() && question.value!==item.prompt){
+        message('输入框已有草稿。请先发送或清空后再编辑这条问题。',true);
+      }else{
+        question.value=item.prompt;
+        message('已放入输入框，发送时会作为新的追问。');
+      }
+      question.focus();
+    });
+    node.append(reuse);
+  }
   function selectPane(name){
     pane=name;
     for(const item of ['chat','usage','settings']){
@@ -154,6 +173,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     for (const id of ['models-max-turns', 'models-max-tokens', 'models-max-cost', 'models-accept-until', 'models-end-confirm', 'models-end-cancel']) $(id).disabled = busy || active(run) || Boolean(branchDraft?.changeModel && pendingAsk);
     if ($('models-explanation').checked) $('models-max-turns').disabled = true;
     document.querySelectorAll('[data-model-proposal], [data-model-fork], [data-model-switch]').forEach(node => node.disabled = busy || active(run) || held());
+    document.querySelectorAll('[data-model-reuse]').forEach(node=>node.disabled=question.disabled || held() || Boolean(pendingAsk));
     document.querySelectorAll('[data-model-retry]').forEach(node => node.disabled = busy || active(run) || held() || !canContinue || Boolean(pendingAsk));
     document.querySelectorAll('[data-model-recover]').forEach(node => node.disabled = busy || active(run) || held() || Boolean(pendingAsk));
     $('models-cancel').hidden = !active(run);
@@ -386,7 +406,55 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     renderThread(); controls(); $('models-question').focus();
     message('请选择模型并确认发送上下文。点击“发送”才会重新调用，可能产生新的费用；原失败记录保留。点击“新对话”可取消。');
   }
+  const findBar=$('chat-find'),findInput=$('chat-find-input'),findToggle=$('chat-find-toggle');
+  let searchThread=null, hits=[], hit=-1;
+  function selectHit(index,move){
+    hits[hit]?.classList.toggle('chat-match',false);
+    hit=hits.length?(index+hits.length)%hits.length:-1;
+    $('chat-find-previous').disabled=$('chat-find-next').disabled=hits.length<2;
+    $('chat-find-count').textContent=!findInput.value.trim()?'':hit<0?'未找到':(hit+1)+' / '+hits.length;
+    if(hit<0)return;
+    hits[hit].classList.toggle('chat-match',true);
+    if(move)hits[hit].scrollIntoView({block:'center',inline:'nearest'});
+  }
+  function findMessages(move){
+    const query=findInput.value.trim().toLowerCase();
+    hits[hit]?.classList.toggle('chat-match',false);
+    const previous=move?null:hits[hit]?.dataset.messageKey;
+    hits=[];
+    if(query && searchThread && !sourceRestricted){
+      for(const row of $('models-messages').children){
+        for(const field of row.children){
+          if(field.dataset.messageKey && field.textContent.toLowerCase().includes(query))hits.push(field);
+        }
+      }
+    }
+    const last=hits.findIndex(node=>node.dataset.messageKey===previous);
+    hit=-1;selectHit(last<0?hits.length-1:last,move);
+  }
+  function closeFind(focus=false){
+    searchThread=null;findBar.hidden=true;findInput.value='';findMessages(false);
+    findToggle.setAttribute('aria-expanded','false');
+    if(focus)findToggle.focus();
+  }
+  findToggle.addEventListener('click',()=>{
+    if(!conversation || sourceRestricted)return;
+    if(!findBar.hidden){closeFind(true);return;}
+    searchThread=conversation.id;findBar.hidden=false;findToggle.setAttribute('aria-expanded','true');
+    findMessages(false);findInput.focus();
+  });
+  $('chat-find-close').addEventListener('click',()=>closeFind(true));
+  $('chat-find-previous').addEventListener('click',()=>selectHit(hit-1,true));
+  $('chat-find-next').addEventListener('click',()=>selectHit(hit+1,true));
+  findInput.addEventListener('input',event=>{if(!event.isComposing)findMessages(true);});
+  findBar.addEventListener('keydown',event=>{
+    if(event.isComposing || event.keyCode===229)return;
+    if(event.key==='Escape'){event.preventDefault();closeFind(true);}
+    if(event.key==='Enter' && event.target===findInput){event.preventDefault();selectHit(hit+(event.shiftKey?-1:1),true);}
+  });
   function renderThread() {
+    findToggle.hidden=sourceRestricted;
+    if(!conversation || sourceRestricted || conversation.id!==searchThread)closeFind();
     conversationUsage.select(conversation?.id || null);
     $('chat-title').hidden=!conversation;
     if(!conversation)latest.hidden=true;
@@ -427,7 +495,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(Number(limits.max_cost_usd || 0) ? ' · 已记录费用阈值 '+limits.max_cost_usd+' USD' : '')+(limits.accept_until ? ' · 提问截止 '+sourceTime(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
     $('models-messages').replaceChildren(...turns.map(item => {
       const node = element('article', undefined, 'model-turn');
-      node.append(element('h3', '你'), element('div', item.prompt, 'model-prompt'));
+      const prompt=element('div',item.prompt,'model-prompt');
+      node.append(element('h3','你'),prompt);
+      appendReuse(node,item);
       node.append(element('h3', 'Aris'));
       const answer = element('div', undefined, 'model-answer-text');
       if (item.source_access === 'restricted') answer.textContent='当前权限已变更，无法查看这条节点统计回答。请新建对话继续。';
@@ -435,6 +505,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       else answer.textContent = item.answer;
       if (!item.answer && item.source_access!=='restricted') answer.textContent = active(item) ? '正在思考…' : dailyErrors[item.error_code] || (item.state === 'cancelled' ? '已停止回答。' : '这次回答未完成。可继续提问。');
       if (item.role_dialogue && !item.answer && !active(item)) answer.textContent = dailyErrors[item.error_code] || (item.state === 'cancelled' ? '本次说明已停止。' : explanationErrors[item.error_code] || '本次联合说明未完成。');
+      if(item.source_access!=='restricted'){
+        prompt.dataset.messageKey=item.id+'-q';
+        if(item.answer)answer.dataset.messageKey=item.id+'-a';
+      }
       node.append(answer);
       if (item.role_dialogue && item.source_access!=='restricted') {
         const done = item.role_dialogue.responses.length;
@@ -470,17 +544,23 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         recover.type = 'button'; recover.dataset.modelRecover = item.id;
         recover.addEventListener('click', () => recoverQuestion(item, epoch)); node.append(recover);
       }
-      appendCopy(node,item);
+      const actions=element('div',undefined,'chat-turn-actions');
+      appendCopy(actions,item);
       if (item.source_access !== 'restricted' && !item.role_dialogue && item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
         const branchEpoch = session().epoch;
+        const options=element('details',undefined,'chat-branch');
+        options.append(element('summary','分支对话'));
         const fork = element('button','从这里新建对话','quiet'); fork.type = 'button'; fork.dataset.modelFork = item.id;
-        fork.addEventListener('click', () => { if (current(branchEpoch) && conversation?.id === item.conversation_id) forkFrom(item); }); node.append(fork);
+        fork.addEventListener('click', () => { if (current(branchEpoch) && conversation?.id === item.conversation_id) forkFrom(item); }); options.append(fork);
         const switchModel = element('button','换模型继续','quiet'); switchModel.type = 'button'; switchModel.dataset.modelSwitch = item.id;
-        switchModel.addEventListener('click', () => { if (current(branchEpoch) && conversation?.id === item.conversation_id) forkFrom(item, true); }); node.append(switchModel);
+        switchModel.addEventListener('click', () => { if (current(branchEpoch) && conversation?.id === item.conversation_id) forkFrom(item, true); }); options.append(switchModel);
+        actions.append(options);
       }
+      if(actions.children.length)node.append(actions);
       if (item.context_omitted) node.append(element('p', '本次带入最近 ' + item.context_turns + ' 轮；更早的 ' + item.context_omitted + ' 轮未发送给模型。', 'muted small'));
       return node;
     }));
+    if(searchThread)findMessages(false);
   }
   const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','lyra.reports.monthly.mine':'Lyra · 本人月度用量','lyra.reports.daily.mine':'Lyra · 本人已保存日报','lyra.reports.daily.node':'Lyra · 节点已保存日报','lyra.reports.weekly.mine':'Lyra · 本人已保存周报','lyra.reports.weekly.node':'Lyra · 节点已保存周报','lyra.reports.weekly.combined.node':'Lyra · 跨节点已保存周报','lyra.reports.weekly.combined.mine':'Lyra · 本人跨节点已保存周报','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览','nova.reminders.mine':'Nova · 本人提醒','nova.reminders.create_preview':'Nova · 新建提醒预览','nova.reminders.cancel_preview':'Nova · 取消提醒预览'};
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});

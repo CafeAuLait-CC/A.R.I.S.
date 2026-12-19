@@ -10,6 +10,7 @@ class Element {
   addEventListener(name,callback){this.listeners[name]=callback;}
   setAttribute(){}
   focus(){}
+  scrollIntoView(){this.visited=true;}
   showModal(){this.open=true;}
   close(){this.open=false;}
 }
@@ -100,11 +101,30 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert.equal($('models-question').value,'Draft while running');
   assert.equal(viewport.scrollTop,0);assert(!latest.hidden,'a completed reply does not move someone reading history');
   assert(!$('models-send').disabled);
+  const reuse=walk($('models-messages')).find(node=>node.textContent==='再次编辑');
+  reuse.isConnected=true;
+  const beforeReuse=calls.length;
+  $('chat-find-toggle').listeners.click();
+  const find=$('chat-find-input');
+  find.value='E';find.listeners.input({});
+  assert.equal($('chat-find-count').textContent,'2 / 2');
+  $('chat-find-previous').listeners.click();
+  assert.equal($('chat-find-count').textContent,'1 / 2');
+  assert(walk($('models-messages')).find(n=>n.textContent===run.prompt).visited);
+  find.value='[';find.listeners.input({});
+  assert.equal($('chat-find-count').textContent,'未找到');
+  $('chat-find').listeners.keydown({key:'Escape',preventDefault(){}});
+  assert($('chat-find').hidden);assert.equal(find.value,'');
+  $('chat-find-toggle').listeners.click();find.value='Old';find.listeners.input({});
+  reuse.listeners.click();assert.equal($('models-question').value,'Draft while running');
+  $('models-question').value='';reuse.listeners.click();
+  assert.equal($('models-question').value,run.prompt);assert.equal(beforeReuse,calls.length);
+  assert(walk($('models-messages')).some(n=>n.tagName==='details' && !n.open && n.children[0].textContent==='分支对话'));
   const copy=walk($('models-messages')).find(node=>node.textContent==='复制回答');
   copy.isConnected=true;await copy.listeners.click();
   assert.deepEqual(copied,['Kept answer']);assert.match(copy.textContent,/手动/);
   $('models-question').value='Unsaved follow up';
-  $('models-new-chat').listeners.click();
+  $('models-new-chat').listeners.click();assert($('chat-find').hidden);assert.equal(find.value,'');
   assert.equal($('models-question').value,'');
   $('chat-recent').children[0].listeners.click();await settle();
   assert.equal($('models-question').value,'Unsaved follow up');
@@ -125,6 +145,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert.equal(calls.at(-1).action,'close_conversation');assert.equal(calls.at(-1).request.expected_version,1);
   assert($('models-question').disabled);assert($('models-end').hidden);assert(!$('models-end-dialog').open);
   assert(walk($('models-messages')).some(node=>node.textContent==='Kept answer'));
+  assert(!walk($('models-messages')).some(node=>node.textContent==='再次编辑'));
   assert(walk($('models-messages')).some(node=>node.textContent==='从这里新建对话'),'Ended history can still start a branch');
   const switchModel=walk($('models-messages')).find(node=>node.textContent==='换模型继续');assert(switchModel);
   const beforeSwitch=calls.length;switchModel.listeners.click();assert.equal(calls.length,beforeSwitch);assert.equal($('models-connection').value,'');
