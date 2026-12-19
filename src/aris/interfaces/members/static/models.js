@@ -252,6 +252,17 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     chatViewport.scrollTop=chatViewport.scrollHeight;
     latest.hidden=true;
   }
+  // A long answer arrives as one block. Keep its first line on screen, not just
+  // the last few lines. Never move the outer page or interrupt a history read.
+  function followAnswer(follow){
+    if(!follow || !visible || pane!=='chat'){latestVisibility();return;}
+    const answer=run?.state==='completed' && run.conversation_id &&
+      $('models-messages').lastElementChild?.querySelector('.model-answer-text');
+    if(!answer || !chatViewport.clientHeight){scrollEnd();return;}
+    const start=chatViewport.scrollTop+answer.getBoundingClientRect().top-chatViewport.getBoundingClientRect().top;
+    chatViewport.scrollTop=Math.max(0,Math.min(chatViewport.scrollHeight-chatViewport.clientHeight,start-44));
+    latestVisibility();
+  }
   chatViewport.addEventListener('scroll',latestVisibility,{passive:true});
   latest.addEventListener('click',()=>{
     scrollEnd();
@@ -498,12 +509,15 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   async function refreshDialogue() {
     if (!conversation) return;
-    const epoch = session().epoch, id = conversation.id;
+    const epoch = session().epoch, id = conversation.id,shown=conversation;
     const value = await call({action:'conversation',conversation_id:id});
     if (!current(epoch) || conversation?.id !== id) return;
+    if(shown!==conversation && value.source_access!=='restricted')return;
+    const preserveMessages=!sourceRestricted && value.source_access!=='restricted' &&
+      conversation.version===value.conversation.version && canContinue===value.can_continue;
     conversation = value.conversation; sourceRestricted=value.source_access==='restricted'; canContinue = value.can_continue; keepConversation(conversation);
     if(sourceRestricted){drafts.delete(id);question.value='';turns=value.runs;run=turns.at(-1) || null;}
-    renderConversationList(); renderThread(); controls();
+    renderConversationList(); renderThread({preserveMessages}); controls();
     await conversationUsage.refreshVisible();
   }
   function keepConversation(value) {
@@ -782,8 +796,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(event.key==='Escape'){event.preventDefault();closeFind(true);}
     if(event.key==='Enter' && event.target===findInput){event.preventDefault();selectHit(hit+(event.shiftKey?-1:1),true);}
   });
-  function renderThread() {
-    closeReading?.();
+  function renderThread({preserveMessages=false}={}) {
+    if(!preserveMessages)closeReading?.();
     findToggle.hidden=sourceRestricted;
     if(!conversation || sourceRestricted || conversation.id!==searchThread)closeFind();
     conversationUsage.select(conversation?.id || null);
@@ -832,6 +846,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const limits = conversation?.limits;
     $('models-dialogue-note').hidden = !limits;
     $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(Number(limits.max_cost_usd || 0) ? ' · 已记录费用阈值 '+limits.max_cost_usd+' USD' : '')+(limits.accept_until ? ' · 提问截止 '+window.arisClockLabel(chatZone()).format(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
+    // Post-answer metadata can arrive after a user expands sources or selects text.
+    if(preserveMessages)return;
     $('models-messages').replaceChildren(...turns.map(item => {
       const node = element('article', undefined, 'model-turn');
       const prompt=element('div',item.prompt,'model-prompt');
@@ -1434,7 +1450,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
     const follow=nearBottom();
     run=value;renderRun();
-    if(follow)scrollEnd();else latestVisibility();
+    followAnswer(follow);
     if(active(run)){schedule();return;}
     if(!run.conversation_id)recent=[{id:run.id,prompt_excerpt:run.prompt.slice(0,160),state:run.state},...recent.filter(item=>item.id!==run.id)].slice(0,20);
     renderHistory();
@@ -1486,7 +1502,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       const follow=nearBottom();
       clearOutgoing();pendingAsk=null;
       resetLimits();run=value;$('chat-options').open=false;renderRun();
-      if(follow)scrollEnd();else latestVisibility();
+      followAnswer(follow);
       schedule();
       if(!active(run)){
         try{await refreshDialogue();}

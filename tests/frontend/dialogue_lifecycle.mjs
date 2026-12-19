@@ -228,6 +228,27 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert.equal($('models-question').value,'Draft while running');
   deferredRun({...run,state:'running'});await late;deferredRun=null;
   assert.equal(timers.size,0);assert($('models-cancel').hidden,'late status cannot resurrect cancellation');
+  run.state='running';await surface.open();
+  const transcript=$('models-messages');
+  Object.assign(viewport,{scrollTop:1400,scrollHeight:2000,clientHeight:600,
+    getBoundingClientRect:()=>({top:100})});
+  transcript.lastElementChild={querySelector:()=>{
+    viewport.scrollHeight=3600; // layout after the answer is rendered
+    return {getBoundingClientRect:()=>({top:550})};
+  }};
+  deferredRun=true;delayThread=true;
+  const arriving=tick(1500);await settle();
+  deferredRun({...run,state:'completed'});await settle();
+  assert.equal(viewport.scrollTop,1806,'a new long reply starts at its heading');
+  assert(!latest.hidden);
+  const accepted=transcript.children[0];
+  viewport.scrollTop=1900;
+  delayThread({conversation:structuredClone(summary),can_continue:true});
+  await arriving;
+  assert.equal(transcript.children[0],accepted,'metadata refresh preserves expanded sources and selection');
+  assert.equal(viewport.scrollTop,1900);
+  delete transcript.lastElementChild;
+  delayThread=null;deferredRun=null;
   run.state='running';await surface.open();viewport.scrollTop=0;
   await tick(1500);
   assert.equal($('models-question').value,'Draft while running');
