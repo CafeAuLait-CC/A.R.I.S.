@@ -6,12 +6,12 @@ window.createActivityUsage = ({el:$, request, lock, message, isBusy, selection, 
   let samplingCursor=null,samplingLoaded=false,samplingCount=0;
   let presenceCursor=null,presenceLoaded=false,presenceCount=0;
   const text=(tag,value,cls)=>{const item=document.createElement(tag);item.textContent=value;if(cls)item.className=cls;return item;};
-  const states={reported_busy:'报告有计算进程',reported_idle:'报告无计算进程',unknown:'未知'};
+  const states={reported_busy:'有计算进程',reported_idle:'无计算进程',unknown:'未知'};
   const reasons={PROCESSES_REPORTED:'有计算进程',NO_COMPUTE_PROCESSES_REPORTED:'无计算进程',COMPONENT_TIME_STALE:'组件采样陈旧',GPU_OBSERVATION_UNAVAILABLE:'GPU 采集不可用',NOT_IN_REPORTED_INVENTORY:'未出现在该次 GPU 清单',COMPUTE_OBSERVATION_UNAVAILABLE:'计算进程采集不可用',SOURCE_CLOCK_REGRESSION:'原采样时钟回拨',SAME_TIME_FACT_CONFLICT:'同一时点事实冲突'};
-  const boundaries={RANGE_START:'所选范围首次观测',SAMPLE_GAP:'采样间隔超限',CLOCK_OR_FACT_CONFLICT:'时钟或事实冲突',OBSERVATION_CHANGED:'状态、归属或质量变化'};
+  const boundaries={RANGE_START:'本批首次采样',SAMPLE_GAP:'采样间隔超限',CLOCK_OR_FACT_CONFLICT:'时钟或事实冲突',OBSERVATION_CHANGED:'状态、归属或质量变化'};
   const hardware=window.createHardwarePreview({el:$,text,stamp});
   function stamp(value){return new Intl.DateTimeFormat('zh-CN',{timeZone:timezone(),month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date(value));}
-  function reset(keepWindow=false){if(!keepWindow){windowEnd=null;historyCeiling=null;}hardware.reset();generation++;resetHistory();report=null;offset=0;$('activity-data').hidden=true;$('activity-rows').replaceChildren();$('activity-gaps').replaceChildren();$('activity-gpu').replaceChildren(new Option('全部 GPU',''));['title','range','quality','rule','fingerprint','page-note','packets','packet-note','frames','cache-note','groups','coverage'].forEach(id=>$(`activity-${id}`).textContent='');$('activity-evidence')?.removeAttribute('open');navigation(false);}
+  function reset(keepWindow=false){if(!keepWindow){windowEnd=null;historyCeiling=null;}hardware.reset();generation++;resetHistory();report=null;offset=0;$('activity-data').hidden=true;$('activity-rows').replaceChildren();$('activity-gaps').replaceChildren();$('activity-gpu').replaceChildren(new Option('全部 GPU',''));['title','range','quality','sequences','retention','rule','fingerprint','page-note','packets','packet-note','frames','cache-note','groups','coverage'].forEach(id=>$(`activity-${id}`).textContent='');$('activity-evidence')?.removeAttribute('open');navigation(false);}
   function resetHistory(){historyCursor=null;historyLoaded=false;historyCount=0;$('reporting-history').open=false;$('reporting-history-list').replaceChildren();$('reporting-history-current').textContent='';$('reporting-history-note').textContent='展开后查看已保存的异常记录。';$('reporting-history-older').hidden=true;resetSampling();}
   function resetSampling(){samplingCursor=null;samplingLoaded=false;samplingCount=0;$('sampling-history').open=false;$('sampling-history-list').replaceChildren();$('sampling-history-note').textContent='展开后查看已保存的采集故障与恢复。';$('sampling-history-older').hidden=true;resetPresence();}
   function resetPresence(){presenceCursor=null;presenceLoaded=false;presenceCount=0;$('presence-history').open=false;$('presence-history-list').replaceChildren();$('presence-history-note').textContent='展开后查看已保存的设备缺席与重新出现记录。';$('presence-history-older').hidden=true;}
@@ -78,22 +78,50 @@ window.createActivityUsage = ({el:$, request, lock, message, isBusy, selection, 
   function retainedFloor(){return BigInt(report?.source_retention?.retired_through_seq || '0');}
   function navigation(value){$('activity-older').disabled=value || !report || BigInt(report.requested_after_seq)<=retainedFloor();$('activity-newer').disabled=value || !report || !historyCeiling || BigInt(report.selected_through_seq)>=BigInt(historyCeiling);$('activity-latest').disabled=value || windowEnd===null;}
   function rows(){if(!report)return;hardware.filter($('activity-gpu').value);const values=report.groups.filter(value=>!$('activity-gpu').value || value.gpu_uuid===$('activity-gpu').value), page=values.slice(offset,offset+size);
-    $('activity-rows').replaceChildren(...page.map(group=>{const row=document.createElement('tr'),gpu=text('td',group.index===null?'GPU 未列入清单':`GPU ${group.index}`),status=text('span',states[group.state] || '未知',`activity-state ${group.state}`);gpu.append(text('small',group.model || group.gpu_uuid),status);
-      const times=text('td',stamp(group.first_compute_observed_at));times.append(text('small',stamp(group.last_compute_observed_at)));
-      const packets=text('td',`${group.envelopes} 个包`);packets.append(text('small',`seq ${group.first_source.seq}–${group.last_source.seq}`),text('small',`包时点 ${stamp(group.first_source.observed_at)} → ${stamp(group.last_source.observed_at)}`));
-      const samples=text('td',`${group.distinct_compute_samples} 次独立采样`);samples.append(text('small',`${group.repeated_compute_envelopes} 次重复缓存`));
-      const basis=text('td',reasons[group.reason] || group.reason);basis.append(text('small',boundaries[group.boundary] || group.boundary),text('small',`GPU ${group.gpu_quality} · Compute ${group.compute_quality}`));row.append(gpu,times,packets,samples,basis);return row;}));
+    $('activity-rows').replaceChildren(...page.map(group=>{
+      const row=document.createElement('tr'),gpu=text('td',group.index===null?'未列入清单':`GPU ${group.index}`);
+      gpu.append(text('small',group.model || group.gpu_uuid));
+      const status=text('td',states[group.state] || '未知',`activity-state ${group.state}`);
+      if(group.state==='unknown')status.append(text('small',reasons[group.reason] || '无法确认状态'));
+      const times=text('td',stamp(group.first_compute_observed_at));
+      times.append(text('small',stamp(group.last_compute_observed_at)));
+      const samples=text('td',`${group.distinct_compute_samples} 次`);
+      if(group.repeated_compute_envelopes)samples.append(text('small',`另有 ${group.repeated_compute_envelopes} 次重复上报`));
+      const source=text('td',''),detail=text('details','');
+      detail.append(text('summary','采样详情'),text('small',boundaries[group.boundary] || group.boundary),
+        text('small',reasons[group.reason] || group.reason),
+        text('small',`${group.envelopes} 条上报 · seq ${group.first_source.seq}–${group.last_source.seq}`),
+        text('small',`上报时间 ${stamp(group.first_source.observed_at)} → ${stamp(group.last_source.observed_at)}`),
+        text('small',`GPU ${group.gpu_quality} · Compute ${group.compute_quality}`));
+      source.append(detail);
+      row.append(gpu,status,times,samples,source);
+      return row;
+    }));
     $('activity-empty').hidden=values.length!==0;$('activity-page-note').textContent=values.length?`第 ${offset+1}–${offset+page.length} 组，共 ${values.length} 组`:'0 个分组';$('activity-previous').disabled=offset===0;$('activity-next').disabled=offset+size>=values.length;
   }
-  function render(){const value=report;hardware.render(value.hardware);$('activity-data').hidden=false;$('activity-packets').textContent=value.source_packets;$('activity-packet-note').textContent=`${value.telemetry_packets} 个遥测 · ${value.heartbeat_packets} 个心跳`;$('activity-frames').textContent=value.distinct_compute_frames;$('activity-cache-note').textContent=`另有 ${value.repeated_compute_frames} 个重复缓存帧`;$('activity-groups').textContent=value.groups.length;
-    const retired=retainedFloor();$('activity-retention').hidden=retired===0n;$('activity-retention').textContent=retired>0n?`原始采样保留自 seq ${retired+1n} 起；更早采样已按保留规则清理。历史统计请查看已保存的快照与周报。`:'';
-    $('activity-title').textContent=`${value.node_id} · 归档观测`;$('activity-range').textContent=value.selected_through_seq==='0'?`暂无归档原包 · ${stamp(value.read_at)}`:`所选 seq ${BigInt(value.requested_after_seq)+1n}–${value.selected_through_seq}；已读至 ${value.last_read_seq} · 本次归档上界 ${value.highest_committed_seq} · ${stamp(value.read_at)}`;
-    $('activity-coverage').textContent=value.range_complete?'所选原包范围齐全':'原包范围有缺口';$('activity-coverage').className=`coverage-badge ${value.range_complete?'complete':'partial'}`;
-    const notes=[value.missing_seq?`在 seq ${value.missing_seq} 停止读取；后面的包未纳入结果。`:'只检查本次所选原包的连续性。',`采样间隔超过 ${value.rule.max_gap_seconds} 秒断组；共 ${value.gaps.length} 处。`];if(value.missing_inventory_markers)notes.push(`${value.missing_inventory_markers} 次已知 GPU 未出现在后续清单。`);if(value.no_target_telemetry)notes.push(`${value.no_target_telemetry} 个遥测包没有 GPU 目标。`);$('activity-quality').textContent=notes.join(' ');
+  function render(){const value=report;hardware.render(value.hardware);$('activity-data').hidden=false;$('activity-packets').textContent=value.source_packets;$('activity-packet-note').textContent=`${value.telemetry_packets} 次设备上报 · ${value.heartbeat_packets} 次心跳`;$('activity-frames').textContent=value.distinct_compute_frames;$('activity-cache-note').textContent=`另有 ${value.repeated_compute_frames} 次重复上报`;$('activity-groups').textContent=value.groups.length;
+    const retired=retainedFloor();
+    $('activity-retention').hidden=retired===0n || BigInt(value.requested_after_seq)>retired;
+    $('activity-retention').textContent=retired>0n?'已到最早保留的采样。更早的用量请查看周报。':'';
+    $('activity-title').textContent=`${value.node_id} · 进程状态`;
+    const times=value.groups.flatMap(group=>[Date.parse(group.first_compute_observed_at),Date.parse(group.last_compute_observed_at)]).filter(Number.isFinite);
+    const period=times.length?`${stamp(Math.min(...times))} – ${stamp(Math.max(...times))}`:'暂无进程采样';
+    $('activity-range').textContent=`${period} · 读取于 ${stamp(value.read_at)}`;
+    const span=value.selected_through_seq==='0'?'暂无记录':`所选 seq ${BigInt(value.requested_after_seq)+1n}–${value.selected_through_seq}，已读至 ${value.last_read_seq}，最新 ${value.highest_committed_seq}`;
+    $('activity-sequences').textContent=span+(retired>0n?`。保留起点 seq ${retired+1n}`:'')+(value.missing_seq?`。缺少 seq ${value.missing_seq}`:'');
+    $('activity-coverage').textContent=!value.range_complete?'上报记录有缺口':value.source_packets?'本批上报齐全':'暂无上报';
+    $('activity-coverage').className=`coverage-badge ${value.range_complete && value.source_packets?'complete':'partial'}`;
+    const notes=[];
+    if(value.missing_seq)notes.push('已在缺失记录处停止，后续数据未计入本批。');
+    if(value.gaps.length)notes.push(`有 ${value.gaps.length} 处采样间隔超过 ${value.rule.max_gap_seconds} 秒，已分段显示。`);
+    if(value.missing_inventory_markers)notes.push(`有 ${value.missing_inventory_markers} 次未检测到先前的 GPU。`);
+    if(value.no_target_telemetry)notes.push(`有 ${value.no_target_telemetry} 条上报不含 GPU 数据。`);
+    $('activity-quality').textContent=notes.join(' ');
+    $('activity-quality').hidden=!notes.length;
     const targets=new Map();value.groups.forEach(group=>{if(!targets.has(group.gpu_uuid))targets.set(group.gpu_uuid,group);});$('activity-gpu').replaceChildren(new Option('全部 GPU',''),...[...targets.values()].map(group=>new Option(`${group.index===null?'GPU':`GPU ${group.index}`} · ${group.model || group.gpu_uuid}`,group.gpu_uuid)));
-    $('activity-rule').textContent=`诊断规则 ${value.rule.source_ref} · ${value.rule_fingerprint}`;$('activity-fingerprint').textContent=`原结果 ${value.source_result_fingerprint} · 归档上界 ${value.source_ceiling_fingerprint}`;$('activity-gaps').replaceChildren(...value.gaps.map(gap=>text('li',`采样间隔：seq ${gap.before.seq} (${stamp(gap.before.observed_at)}) → ${gap.after.seq} (${stamp(gap.after.observed_at)})`)));rows();
+    $('activity-rule').textContent=`采样间隔超过 ${value.rule.max_gap_seconds} 秒分段。诊断规则 ${value.rule.source_ref} · ${value.rule_fingerprint}`;$('activity-fingerprint').textContent=`原结果 ${value.source_result_fingerprint} · 归档上界 ${value.source_ceiling_fingerprint}`;$('activity-gaps').replaceChildren(...value.gaps.map(gap=>text('li',`采样间隔：seq ${gap.before.seq} (${stamp(gap.before.observed_at)}) → ${gap.after.seq} (${stamp(gap.after.observed_at)})`)));rows();
   }
-  async function load(){if(isBusy() || !active)return;reset(true);const current=generation,input={node_id:selection(),max_messages:Number($('activity-limit').value),through_seq:windowEnd};lock(true);message('正在读取归档观测…');try{const result=await(await request('activity/query',input)).json();if(current!==generation || !active)return;report=result;if(windowEnd===null || historyCeiling===null)historyCeiling=result.highest_committed_seq;render();message('');}catch(error){if(current===generation){message(error.message,true);$('activity-data').hidden=true;}}finally{if(current===generation)lock(false);}}
+  async function load(){if(isBusy() || !active)return;reset(true);const current=generation,input={node_id:selection(),max_messages:Number($('activity-limit').value),through_seq:windowEnd};lock(true);message('正在读取 GPU 采样…');try{const result=await(await request('activity/query',input)).json();if(current!==generation || !active)return;report=result;if(windowEnd===null || historyCeiling===null)historyCeiling=result.highest_committed_seq;render();message('');}catch(error){if(current===generation){message(error.message,true);$('activity-data').hidden=true;}}finally{if(current===generation)lock(false);}}
   $('activity-older').addEventListener('click',()=>{if(isBusy() || !report || BigInt(report.requested_after_seq)<=retainedFloor())return;windowEnd=report.requested_after_seq;load();});
   $('activity-newer').addEventListener('click',()=>{if(isBusy() || !report || !historyCeiling)return;const next=BigInt(report.selected_through_seq)+BigInt($('activity-limit').value);windowEnd=String(next>BigInt(historyCeiling)?BigInt(historyCeiling):next);load();});
   $('activity-latest').addEventListener('click',()=>{if(isBusy())return;windowEnd=null;historyCeiling=null;load();});

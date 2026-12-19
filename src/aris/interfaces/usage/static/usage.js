@@ -264,7 +264,7 @@
   function present(tab) {
     const view=tab==='activity'?'activity':'records';
     if(embedded)usageNavigation(tab);
-    $('usage-title').textContent={activity:'归档观测',records:'用量与报告'}[view];
+    $('usage-title').textContent={activity:'GPU 采样历史',records:'用量与报告'}[view];
     for(const name of tabs) {
       $('tab-'+name).setAttribute('aria-selected',String(tab===name));
       $(sections[name]).hidden=tab!==name || (name==='records' && !current);

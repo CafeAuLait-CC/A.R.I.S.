@@ -32,5 +32,25 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   failure=true;await $('presence-history-refresh').listeners.click();assert.equal($('presence-history-list').children.length,0);assert($('presence-history-older').hidden);assert.match($('presence-history-note').textContent,/未加载/);
   failure=false;surface.active=false;await $('presence-history-refresh').listeners.click();assert.equal(calls.length,5,'inactive archive pages do not query or poll');
   assert(calls.every(value=>!('owner_id' in value.input) && !('agent_id' in value.input)));
+  surface.active=true;
+  const source={seq:'9007199254740993',observed_at:item.first_missing_at};
+  const group={gpu_uuid:item.gpu_uuid,index:1,first_source:source,last_source:source,first_compute_observed_at:item.first_missing_at,last_compute_observed_at:item.first_missing_at,state:'unknown',reason:'COMPONENT_TIME_STALE',boundary:'RANGE_START',distinct_compute_samples:1,repeated_compute_envelopes:0,envelopes:1};
+  result={node_id:node,source_retention:{retired_through_seq:'9007199254740992'},requested_after_seq:'9007199254740992',selected_through_seq:'9007199254740995',highest_committed_seq:'9007199254740995',last_read_seq:source.seq,source_packets:1,range_complete:false,missing_seq:'9007199254740994',gaps:[],rule:{max_gap_seconds:45},read_at:item.recovered_at,groups:[group,{...group,index:0,first_compute_observed_at:item.previous_present_at}]};
+  $('activity-limit').value='128';
+  await surface.load();
+  assert.match($('activity-range').textContent,/00:00:00.*00:00:15/);
+  assert.doesNotMatch($('activity-range').textContent,/seq/);
+  assert.match($('activity-sequences').textContent,/9007199254740993.*9007199254740994/);
+  assert(!$('activity-retention').hidden && !$('activity-quality').hidden);
+  const row=$('activity-rows').children[0];
+  assert.equal(row.children[1].textContent,'未知');
+  assert.equal(row.children[4].children[0].tagName,'details');
+  assert.match(row.children[4].children[0].children[3].textContent,/9007199254740993/);
+  result={...result,groups:[],missing_seq:null,source_packets:0,range_complete:true,requested_after_seq:source.seq};
+  await surface.load();
+  assert.equal($('activity-coverage').textContent,'暂无上报');
+  assert($('activity-retention').hidden && $('activity-quality').hidden);
+  assert(!$('activity-empty').hidden);
+  surface.reset();assert.equal($('activity-sequences').textContent,'');
 }
 console.log('GPU presence: lazy authorized-history reads, complete simultaneous-card cursors, unknown continuity, inactive pages and cleared-session replies passed');

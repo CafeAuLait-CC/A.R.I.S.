@@ -46,7 +46,7 @@
       <button id="tab-weekly" type="button" role="tab" aria-controls="weekly-results" aria-selected="false" hidden>周报</button>
       <button id="tab-monthly" type="button" role="tab" aria-controls="monthly-results" aria-selected="false" hidden>每日汇总</button>
       <button id="tab-group" type="button" role="tab" aria-controls="group-results" aria-selected="false" hidden>跨节点汇总</button>
-      <button id="tab-activity" type="button" role="tab" aria-controls="activity-results" aria-selected="false" hidden>归档观测</button>
+      <button id="tab-activity" type="button" role="tab" aria-controls="activity-results" aria-selected="false" hidden>GPU 采样历史</button>
     </div>
     <div id="results" role="tabpanel" aria-labelledby="tab-records" hidden>
       <div class="summary-grid">
@@ -170,9 +170,9 @@
     </section>
     <section id="activity-results" role="tabpanel" aria-labelledby="tab-activity" hidden>
       <section class="panel activity-controls">
-        <div><h2>计算进程观测分组</h2><p class="muted">按原包分段查看，不使用日期筛选；点击查询读取当前窗口。</p></div>
-        <label>每段原包数量<select id="activity-limit"><option value="128">128</option><option value="256">256</option><option value="512">512</option><option value="1024">1024</option></select></label>
-        <div class="activity-window-navigation" aria-label="归档窗口浏览"><button id="activity-older" class="secondary" type="button" disabled>更早一段</button><button id="activity-newer" class="secondary" type="button" disabled>较新一段</button><button id="activity-latest" class="secondary" type="button" disabled>返回最新</button></div>
+        <div><h2>采样范围</h2><p class="muted">每次查看一批上报记录，包含 GPU 数据和节点心跳。</p></div>
+        <label>每批记录数<select id="activity-limit"><option value="128">128</option><option value="256">256</option><option value="512">512</option><option value="1024">1024</option></select></label>
+        <div class="activity-window-navigation" aria-label="浏览采样历史"><button id="activity-older" class="secondary" type="button" disabled>更早一批</button><button id="activity-newer" class="secondary" type="button" disabled>较新一批</button><button id="activity-latest" class="secondary" type="button" disabled>返回最新</button></div>
       </section>
       <details id="reporting-history" class="panel reporting-history">
         <summary>上报异常历史</summary>
@@ -190,7 +190,7 @@
         <ul id="sampling-history-list" class="reporting-history-list"></ul>
       </details>
       <details id="presence-history" class="panel reporting-history">
-        <summary>GPU 设备缺席历史</summary>
+        <summary>GPU 消失与恢复</summary>
         <p class="muted">记录曾出现的 GPU 未出现在后续有效采样列表的情况及重新出现的时间。编号为缺席前最后一次报告值，不能据此判断故障原因；采集不可用或观测中断不等同于设备缺席。</p>
         <div class="export-actions"><button id="presence-history-refresh" type="button" class="secondary">刷新设备历史</button><button id="presence-history-older" type="button" class="secondary" hidden>更早的记录</button></div>
         <p id="presence-history-note" class="muted" aria-live="polite"></p>
@@ -199,12 +199,12 @@
       <div id="activity-data" hidden>
         <p id="activity-retention" class="muted" hidden></p>
         <div class="summary-grid">
-          <section class="panel metric"><p>原始归档包</p><strong id="activity-packets">—</strong><span id="activity-packet-note"></span></section>
-          <section class="panel metric"><p>独立计算采样帧</p><strong id="activity-frames">—</strong><span id="activity-cache-note"></span></section>
-          <section class="panel metric"><p>GPU 观测分组</p><strong id="activity-groups">—</strong><span>状态、归属或质量变化时断组</span></section>
+          <section class="panel metric"><p>上报记录</p><strong id="activity-packets">—</strong><span id="activity-packet-note"></span></section>
+          <section class="panel metric"><p>进程采样次数</p><strong id="activity-frames">—</strong><span id="activity-cache-note"></span></section>
+          <section class="panel metric"><p>GPU 状态段</p><strong id="activity-groups">—</strong><span>状态、用户或采样质量变化时分段</span></section>
         </div>
         <details id="activity-hardware" class="panel hardware-panel" hidden>
-          <summary>GPU 硬件样本统计 <span id="hardware-counts"></span></summary>
+          <summary>GPU 利用率、显存与温度 <span id="hardware-counts"></span></summary>
           <p id="hardware-quality" class="muted"></p>
           <section id="hardware-charts" hidden aria-label="原硬件采样趋势">
             <label class="hardware-series-picker">趋势系列<select id="hardware-series"></select></label>
@@ -228,12 +228,12 @@
           <div class="section-head"><div><h2 id="activity-title"></h2><p id="activity-range" class="muted"></p></div><span id="activity-coverage" class="coverage-badge"></span></div>
           <p id="activity-quality" class="activity-quality"></p>
           <label class="activity-gpu-filter">GPU<select id="activity-gpu"><option value="">全部 GPU</option></select></label>
-          <div class="table-scroll"><table><thead><tr><th>GPU / 状态</th><th>首次 / 最后计算观测</th><th>归档原包</th><th>采样 / 重复缓存</th><th>分组依据</th></tr></thead><tbody id="activity-rows"></tbody></table></div>
-          <p id="activity-empty" class="empty" hidden>这次范围没有可显示的 GPU 观测；不能据此判断空闲。</p>
+          <div class="table-scroll"><table><thead><tr><th>GPU</th><th>进程状态</th><th>首次 / 末次采样</th><th>采样次数</th><th>详情</th></tr></thead><tbody id="activity-rows"></tbody></table></div>
+          <p id="activity-empty" class="empty" hidden>这批记录没有可用的 GPU 采样，无法判断是否空闲。</p>
           <div class="pagination"><span id="activity-page-note"></span><div><button id="activity-previous" class="secondary" type="button">上一页</button><button id="activity-next" class="secondary" type="button">下一页</button></div></div>
-          <details id="activity-evidence" class="activity-evidence"><summary>查看原始依据</summary><p id="activity-rule"></p><p id="activity-fingerprint"></p><ul id="activity-gaps"></ul></details>
+          <details id="activity-evidence" class="activity-evidence"><summary>查看采样编号与诊断依据</summary><p id="activity-sequences"></p><p id="activity-rule"></p><p id="activity-fingerprint"></p><ul id="activity-gaps"></ul></details>
         </section>
-        <p class="coverage-note">这里归纳的是计算进程报告，不是连续使用时长或计费记录。所选范围之前的上下文未加载；原包齐全也不能证明采样间隙持续工作。心跳不作为 GPU 采样，原始数据保持不变。</p>
+        <p class="coverage-note">这里只显示采样时刻的进程状态，无法推断两次采样之间的使用时长。实际用量请查看“用量与报告”。</p>
       </div>
     </section>
   </section>
