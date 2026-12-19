@@ -40,7 +40,7 @@
   }
   let workspaceCatalog = null;
   let workspaceFieldsVersion = 0, fieldSource=null, preferredQueryNode=null;
-  let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
+  let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false, reservationRead=null, upcomingOnly=false;
   let bookingContext=null, bookingVersion=0, bookingRead=null;
   const state = {session:null, view:null, csrf:"", epoch:0, directoryBusy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
   const held=()=>state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh));
@@ -1804,13 +1804,14 @@
     $('previous-reservations').disabled=reservationBusy || !reservationBack.length;
     $('next-reservations').disabled=reservationBusy || !reservationNext;
     $('refresh-reservations').disabled=reservationBusy;
-    $('reservation-filter').disabled=reservationBusy;
+    $('reservations-upcoming').setAttribute('aria-pressed',String(upcomingOnly));
+    $('reservations-all').setAttribute('aria-pressed',String(!upcomingOnly));
     $('reservation-records').setAttribute('aria-busy',String(reservationBusy));
   }
   function resetReservationBrowser() {
     resetBookingDialog();
     reservationVersion++;reservationCursor=null;reservationNext=null;reservationBack=[];reservationBusy=false;
-    $('reservation-filter').value='all';
+    reservationRead?.abort();reservationRead=null;upcomingOnly=false;
     $('create-reservation').hidden=!state.session?.reservation_booking?.create_nodes.length;
     $('booking-availability-status').hidden=!state.session?.reservation_booking_unavailable;
     $('reservation-records').replaceChildren();$('reservation-message').textContent='';
@@ -1951,30 +1952,39 @@
     if(!state.session?.workspace_overview_available || !$('reservation-dialog').open || reservationBusy)return;
     const epoch=state.epoch,version=++reservationVersion;
     const current=()=>state.epoch===epoch && reservationVersion===version && $('reservation-dialog').open;
+    const controller=reservationRead=new AbortController();
     reservationBusy=true;reservationNext=null;reservationControls();
     $('reservation-records').replaceChildren();$('reservation-message').textContent='正在读取预约…';
     try {
-      const data=await request('/internal/members/general',{intent:'personal_reservations',limit:10,cursor:reservationCursor,upcoming_only:$('reservation-filter').value==='upcoming'},'POST',null,'application/vnd.aris.workspace+json');
+      const data=await request('/internal/members/general',{intent:'personal_reservations',limit:10,cursor:reservationCursor,upcoming_only:upcomingOnly},'POST',null,'application/vnd.aris.workspace+json',controller);
       if(!current())return;
       const facts=data.facts,labels=new Map(facts.labels.map(label=>[label.gpu_uuid,label]));
       const records=facts.page.reservations.map(row=>reservationRecord(row,labels.get(row.gpu_uuid)));
       $('reservation-records').replaceChildren(...records);
       reservationNext=facts.page.next_cursor;
-      $('reservation-message').textContent=records.length?(reservationBack.length || reservationNext?'第 '+(reservationBack.length+1)+' 页 · ':'')+records.length+' 条记录 · '+timezoneLabel(state.session.actor.timezone):$('reservation-filter').value==='upcoming' && !reservationBack.length?'目前没有进行中或即将开始的预约。':'没有更多预约记录。';
+      $('reservation-message').textContent=records.length?(reservationBack.length || reservationNext?'第 '+(reservationBack.length+1)+' 页 · ':'')+records.length+' 条记录 · '+timezoneLabel(state.session.actor.timezone):upcomingOnly && !reservationBack.length?'目前没有进行中或即将开始的预约。':'没有更多预约记录。';
     } catch(error) {
       if(current())$('reservation-message').textContent=error.status===401?'登录已过期，请重新登录。':error.status===403?'当前账号没有本人预约查看权限。':'暂时无法读取预约，请刷新重试。';
-    } finally {if(current()){reservationBusy=false;reservationControls();}}
+    } finally {if(current()){reservationRead=null;reservationBusy=false;reservationControls();}}
   }
   function openReservationBrowser(filter='all') {
     resetReservationBrowser();
-    $('reservation-filter').value=filter==='upcoming'?'upcoming':'all';
+    upcomingOnly=filter==='upcoming';
     $('reservation-dialog').showModal();
     return loadReservationPage();
   }
   $('close-reservations').addEventListener('click',()=>$('reservation-dialog').close());
   $('reservation-dialog').addEventListener('close',()=>{if(!$('reservation-dialog').open)resetReservationBrowser();});
   $('refresh-reservations').addEventListener('click',()=>{reservationCursor=null;reservationBack=[];loadReservationPage();});
-  $('reservation-filter').addEventListener('change',()=>{reservationCursor=null;reservationBack=[];loadReservationPage();});
+  function switchReservations(upcoming) {
+    if(!$('reservation-dialog').open || upcomingOnly===upcoming)return;
+    reservationRead?.abort();
+    reservationVersion++;reservationBusy=false;reservationCursor=null;reservationBack=[];
+    upcomingOnly=upcoming;
+    return loadReservationPage();
+  }
+  $('reservations-upcoming').addEventListener('click',()=>switchReservations(true));
+  $('reservations-all').addEventListener('click',()=>switchReservations(false));
   $('next-reservations').addEventListener('click',()=>{if(reservationBusy || !reservationNext)return;reservationBack.push(reservationCursor);reservationCursor=reservationNext;loadReservationPage();});
   $('previous-reservations').addEventListener('click',()=>{if(reservationBusy || !reservationBack.length)return;reservationCursor=reservationBack.pop();loadReservationPage();});
   const commonQueries=new Map([

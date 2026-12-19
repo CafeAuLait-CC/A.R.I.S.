@@ -75,10 +75,25 @@ for(const layout of layouts){
     await p.$('overview-reservations').listeners.click[0]();
     assert.equal(requests.at(-1).upcoming_only,true);assert(p.$('reservation-pages').hidden);
     assert.match(p.$('reservation-message').textContent,/即将开始/);
-    p.$('reservation-filter').value='all';p.$('reservation-filter').listeners.change[0]();await settle();
+    await p.$('reservations-all').listeners.click[0]();
     assert.equal(requests.at(-1).upcoming_only,false);assert(!p.$('reservation-pages').hidden);
     p.$('next-reservations').listeners.click[0]();await settle();assert.equal(requests.at(-1).cursor,'more');
     assert(!p.$('reservation-pages').hidden && !p.$('previous-reservations').disabled);
+    let release,signal,pressed;
+    p.$('reservations-all').setAttribute=(name,value)=>{if(name==='aria-pressed')pressed=value;};
+    const saved=p.control.overview;
+    p.control.overview=async(query,request)=>{
+      signal=request.signal;await new Promise(resolve=>{release=resolve;});return saved(query);
+    };
+    const slow=p.$('reservations-upcoming').listeners.click[0]();
+    await settle();
+    p.control.overview=saved;
+    await p.$('reservations-all').listeners.click[0]();
+    assert(signal.aborted);
+    assert.equal(requests.at(-1).cursor,null);
+    release();await slow;
+    assert(!p.$('reservation-pages').hidden,'late empty upcoming response cannot hide the current history pages');
+    assert.equal(pressed,'true');
     assert.equal(p.control.submitted,0);checks+=3;
   }
   for(const operation of ['create','stop','reschedule'])for(const action of ['cancel','save','scope',...(operation==='reschedule'?['changed']:[])]){
