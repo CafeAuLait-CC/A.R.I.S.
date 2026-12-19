@@ -23,13 +23,13 @@
     message('');
   }
   let replacePeriod=null;
-  function syncWeek(){
+  function syncWeek(day=null){
     if(!replacePeriod || beforeReview)return;
     const week=shiftReportPeriod(0),node=$('node').value,scope=$('mode').value;
     const allowed=['mine','node'].includes(scope) && session.nodes.some(n=>n.node_id===node && n[scope]);
-    replacePeriod(week && allowed?'weekly?'+new URLSearchParams({node,scope,week:week.start}):'weekly');
+    replacePeriod(week && allowed?'weekly?'+new URLSearchParams({node,scope,week:week.start,...(day && day>=week.start && day<=week.end?{day}:{})}):'weekly');
   }
-  async function autoWeekly(updateAddress=true){
+  async function autoWeekly(updateAddress=true,day=null){
     if(!embedded || !weekly.active || busy || staging || !session)return;
     cancelWeekly();
     if(updateAddress)syncWeek();
@@ -38,7 +38,7 @@
     needsWeekly=false;
     weeklyPending(true);
     try{
-      await weekly.load(false,null,true);
+      await weekly.load(false,null,true,day);
     }finally{
       if(weeklyRequest===controller){
         weeklyRequest=null;
@@ -210,6 +210,7 @@
     timezone:()=>session.actor.timezone});
   const weekly = window.createWeeklyUsage({el:$,lock,message,isBusy:()=>busy || Boolean(weeklyRequest),
     request:(path,body,accept)=>request(path,body,accept,weeklyRequest),
+    selectDate:day=>{if(weekly.active && !busy && !staging)syncWeek(day);},
     dailyReportsAvailable:()=>Boolean(session?.daily_weekly_reports_available),
     recordedReportsAvailable:()=>Boolean(session?.recorded_weekly_reports_available ?? session?.weekly_reports_available),
     openSavedDay:async input=>{
@@ -270,13 +271,14 @@
     }
     if(tab==='weekly')window.arisReportCorrections?.resume();
     $('trend-back').hidden=tab!=='records' || !drillParent;
+    const linkedDay=preparedForm?.linkedDay;
     if(preparedForm){restore(preparedForm);preparedForm=null;}
     if(session){
       modes();
       message(...(views.get(tab)?.message || ['']));
     }
     if(tab==='monthly')monthly.revealDay();
-    if(tab==='weekly' && needsWeekly && !weeklyRequest)void autoWeekly(false);
+    if(tab==='weekly' && needsWeekly && !weeklyRequest)void autoWeekly(false,linkedDay);
     if(embedded && session && tab==='records' && needsDetails && !detailRequest){
       void load(0,false,true);
     }
@@ -292,7 +294,10 @@
        !/^\d{4}-\d\d-\d\d$/.test(start) || date.getUTCDay()!==1 || date.toISOString().slice(0,10)!==start ||
        date.getUTCFullYear()<1970 || date.getUTCFullYear()>9998)return {error:true};
     date.setUTCDate(date.getUTCDate()+6);
-    return {node,mode,start,end:date.toISOString().slice(0,10),range:start===detailRange('previous_week')[0]?'previous_week':'custom'};
+    const end=date.toISOString().slice(0,10),day=params.get('day');
+    if(day!==null && (params.getAll('day').length!==1 || !/^\d{4}-\d\d-\d\d$/.test(day) ||
+       day<start || day>end || new Date(day+'T00:00:00Z').toJSON()?.slice(0,10)!==day))return {error:true};
+    return {node,mode,start,end,day,range:start===detailRange('previous_week')[0]?'previous_week':'custom'};
   }
   function destination(hash) {
     if(!session)return {target:'records',view:'records',ready:true};
@@ -357,8 +362,9 @@
       weekly.reset();
       $('query').disabled=false;
       needsWeekly=!weekLink.error;
-      if(needsWeekly)Object.assign(values,weekLink);
-      preparedForm={...base,values,owner:''};
+      const {day,...period}=weekLink;
+      if(needsWeekly)Object.assign(values,period);
+      preparedForm={...base,values,owner:'',linkedDay:day};
       views.set(target,{form:preparedForm,message:needsWeekly?null:['周报链接不可用，请重新选择节点和日期。',true]});
       return target;
     }

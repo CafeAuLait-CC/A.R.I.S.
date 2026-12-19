@@ -83,7 +83,9 @@ for(const layout of layouts){
   assert.equal(links.at(-1),'weekly?node=node-a&scope=mine&week=2026-11-30');
   await open('weekly?node=node-a&scope=node&week=2026-11-16');await settle();
   assert.equal($('mode').value,'node');assert.equal($('range').value,'previous_week');
-  for(const bad of [mine+'&node=node-a',mine+'&scope=node',mine.replace('mine','node'),mine.replace('12-07','12-08'),route+'&scope=mine',mine.replace('node-b','admin-node')]){
+  assert.equal(surface.destination(mine+'&day=2026-12-13').weekLink.day,'2026-12-13');
+  for(const bad of [mine+'&day=2026-12-14',mine+'&day=2026-12-06',mine+'&day=2026-12-08&day=2026-12-09',
+    mine.replace('12-07','11-30')+'&day=2026-11-31',mine+'&node=node-a',mine+'&scope=node',mine.replace('mine','node'),mine.replace('12-07','12-08'),route+'&scope=mine',mine.replace('node-b','admin-node')]){
     const target=surface.destination(bad);assert(target.weekLink.error && !target.review);
   }
   surface.clear();surface.configure(identity,()=>{},()=>{},value=>links.push(value));

@@ -42,7 +42,8 @@ const request=async(path,q)=>{
     verified_session_microseconds:null,start_at:week,end_at:'2026-12-14',saved_at:'2026-12-14',durations:[],
     version:{source:original?'original':'published'}}})};
 };
-const weekly=window.createWeeklyUsage({el,request,lock:value=>locked=value,isBusy:()=>locked,
+const selections=[];
+const weekly=window.createWeeklyUsage({el,request,selectDate:day=>selections.push(day),lock:value=>locked=value,isBusy:()=>locked,
   message:(value,error)=>{if(error)messages.push(value);},selection:()=>({node_id,mode:'node'}),
   plansAvailable:()=>plans,dailyReportsAvailable:()=>true,recordedReportsAvailable:()=>false,openSavedDay(){}});
 weekly.active=true;
@@ -113,4 +114,14 @@ assert(!locked,'automatic weekly view keeps filters usable');
 weekly.reset();
 await automatic;
 assert(el('weekly-detail').hidden && el('weekly-directory').hidden,'discard stale report after switching filters');
+assert.equal(selections.at(-1),'2026-12-08');
+fail=false;
+for(const day of ['2026-12-08','2026-12-09']){
+  await weekly.load(false,null,true,day);resolveDaily();await settle();
+  const chart=el('weekly-trend').querySelector('.weekly-daily-bars');
+  const buttons=chart.querySelectorAll('button');
+  assert.equal(buttons[0]['aria-pressed'],'false','a linked day cannot fall back to the peak');
+  if(day==='2026-12-08')assert.equal(buttons[1]['aria-pressed'],'true');
+  else assert.match(chart.querySelector('.week-focus').textContent,/2026-12-09.*不可用/);
+}
 console.log('Weekly navigation: non-blocking daily reads, lazy links, publication refresh and stale chart isolation passed');

@@ -1,5 +1,5 @@
 "use strict";
-window.createWeeklyUsage = function ({el, request, lock, message, isBusy, selection, plansAvailable, dailyReportsAvailable=()=>false, recordedReportsAvailable=()=>true, openSavedDay=null}) {
+window.createWeeklyUsage = function ({el, request, lock, message, isBusy, selection, plansAvailable, dailyReportsAvailable=()=>false, recordedReportsAvailable=()=>true, openSavedDay=null, selectDate=null}) {
   let active=false, cursor={recorded:null,daily_rollups:null}, selectedQuery=null, chosen=null, version=0;
   const directory=new Map();
   const node=(tag,value,className)=>{const item=document.createElement(tag);item.textContent=value;if(className)item.className=className;return item;};
@@ -32,7 +32,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     }
     summary.append(list);
   }
-  function plotWeek(days,interactive,devices){
+  function plotWeek(days,interactive,devices,linkedDay=null){
     const chart=node('div','','weekly-daily-bars'),axis=node('div','','week-scale');
     const peak=Math.max(0,...days.map(day=>day.available?day.verified_usage_microseconds:0));
     const [unit,label]=peak>0 && peak<60000000?[1000000,'秒']:peak>0 && peak<3600000000?[60000000,'分钟']:[3600000000,'小时'];
@@ -45,7 +45,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     axis.append(...[ceiling,ceiling/2,0].map(mark=>node('span',number(mark))));
     plot.append(axis);
     const controls=[];
-    let showPeak;
+    let showPeak,showLinked;
     for(const day of days){
       const column=node(interactive && day.available?'button':'div','','week-column');
       const date=new Date(day.day+'T12:00:00Z');
@@ -75,7 +75,11 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
               node('span',coverage[day.coverage] || ''));
             deviceBreakdown(summary,day,devices?.[day.day]);
           };
-          column.addEventListener('click',selectDay);
+          column.addEventListener('click',()=>{
+            if(!active || isBusy() || chart!==el('weekly-trend').querySelector('.weekly-daily-bars'))return;
+            selectDay();selectDate?.(day.day);
+          });
+          if(linkedDay===day.day)showLinked=selectDay;
           if(!showPeak && value===peak && peak>0)showPeak=selectDay;
         }
       }else track.classList.add('week-no-data');
@@ -86,8 +90,10 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     }
     const missing=days.some(day=>!day.available);
     chart.append(node('p','每日用量 · GPU '+label+(missing?'　斜纹表示没有日汇总':''),'week-unit'),plot);
-    if(interactive && controls.length){
-      if(showPeak && devices)showPeak();
+    if(interactive && (controls.length || linkedDay)){
+      if(showLinked)showLinked();
+      else if(linkedDay)summary.textContent=linkedDay+' 的日汇总暂不可用';
+      else if(showPeak && devices)showPeak();
       else summary.textContent='选择日期，查看当天的驻留和会话占用';
       chart.append(summary);
     }
@@ -172,7 +178,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     const usage=item.verified_microseconds ?? item.recorded_microseconds;
     return hours(usage)+' GPU 小时 · '+item.timezone;
   }
-  async function openItem(item,input,ticket,review=null){
+  async function openItem(item,input,ticket,review=null,linkedDay=null){
     clearRetention();
     const source=item.source || 'recorded',query={node_id:input.node_id,mode:input.mode,id:item.id,source,...(item.version?{version:item.version}:{})};
     const report=await (await request('weekly/read',{...query,...(source==='daily_rollups'?{include_labels:true}:{})})).json();if(ticket!==version)return;
@@ -214,7 +220,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
         openVersion:target=>{if(!isBusy())openItem({...item,version:target},input,++version).catch(error=>message(error.message,true));}});
     }
     for(const button of el('weekly-list').querySelectorAll('button'))button.setAttribute('aria-current',String(button.dataset.report===item.id && button.dataset.source===source));
-    if(source==='daily_rollups')dailyUsagePanel(query,ticket,!review);
+    if(source==='daily_rollups')dailyUsagePanel(query,ticket,!review,linkedDay);
     if(source==='daily_rollups' && query.mode==='node')retentionPanel(query,ticket);
     if(source==='daily_rollups' && openSavedDay) {
       const coveragePanel=el('weekly-coverage');
@@ -244,7 +250,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   }
 
   function clearRetention(){el('weekly-coverage').ontoggle=null;window.arisReportCorrections?.clear();for(const selector of ['.day-retention-panel','.weekly-daily-usage','.report-corrections-panel','.report-versions-panel'])el('weekly-detail').querySelector(selector)?.remove();}
-  function dailyUsagePanel(query,ticket,automatic){
+  function dailyUsagePanel(query,ticket,automatic,linkedDay){
     const panel=node('section','','weekly-daily-usage'),button=node('button','查看每日用量','secondary'),download=node('button','导出每日 CSV','secondary'),actions=node('div','','export-actions'),content=node('div','');button.type='button';download.type='button';download.dataset.export='daily-csv';actions.append(button,download);panel.append(actions,content);el('weekly-trend').append(panel);
     download.addEventListener('click',async()=>{
       if(isBusy() || ticket!==version || button.disabled)return;lock(true);button.disabled=true;download.disabled=true;
@@ -259,7 +265,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
         const data=await(await request('weekly/read',{...query,source:'daily_usage',include_gpus:true})).json();
         if(ticket!==version || chosen!==query)return;
         if(data.id!==query.id || data.node_id!==query.node_id || data.scope!==query.mode)throw Error('Daily usage differs from selected week');
-        const list=plotWeek(data.days,true,data.devices);
+        const list=plotWeek(data.days,true,data.devices,linkedDay);
         const table=node('table',''),head=node('thead',''),headRow=node('tr',''),body=node('tbody','');for(const title of ['日期','进程驻留','核实短空档','会话占用'])headRow.append(node('th',title));head.append(headRow);table.append(head,body);
         const amount=value=>value===null?'未评估':hours(value);
         for(const day of data.days){
@@ -300,7 +306,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   }
 
   async function open(item,input){if(isBusy())return;const ticket=version;lock(true);message('正在读取周报…');try{await openItem(item,input,ticket);if(ticket===version)message('');}catch(error){if(ticket===version){el('weekly-detail').hidden=true;chosen=null;message(error.message,true);}}finally{if(ticket===version)lock(false);}}
-  async function load(more=false,review=null,automatic=false){
+  async function load(more=false,review=null,automatic=false,linkedDay=null){
     if(!automatic && isBusy())return;
     if(!automatic)lock(true);
     message('正在读取已保存的周报…');
@@ -324,7 +330,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
       el('weekly-directory').hidden=false;
       if(review){
         await openItem({id:review.id,source:'daily_rollups'},input,ticket,review);
-      }else if(!more && ordered.length)await openItem(ordered[0],input,ticket);
+      }else if(!more && ordered.length)await openItem(ordered[0],input,ticket,null,linkedDay);
       if(ticket===version){
         // A single selected week already has its own title, period, total and coverage.
         el('weekly-directory').hidden=el('weekly-more').hidden && (!ordered.length ||
