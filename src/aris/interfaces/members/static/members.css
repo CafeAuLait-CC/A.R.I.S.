@@ -781,8 +781,8 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .chat-sidebar :is(input,select,button) { min-width:0; max-width:100%; font-size:.865rem; }
 #chat-search-toggle { display:none; }
 #models-search-form { display:grid; grid-template-columns:minmax(0,1fr) 34px; gap:5px; align-items:center; }
-#models-search, #models-history-purpose { width:100%; min-height:35px; padding:6px 9px; font-weight:400; }
-#models-history-purpose { grid-column:1/-1; }
+#models-search, #models-history-purpose, #models-history-period, #models-history-day { min-width:0; width:100%; min-height:35px; padding:6px 9px; font-weight:400; }
+#models-history-purpose, #models-history-period, #models-history-day { grid-column:1/-1; }
 #chat-filter-toggle { display:grid; place-items:center; border:none; padding:0; min-height:34px; background:transparent; }
 #chat-filter-toggle:hover, #chat-filter-toggle[aria-expanded=true], #chat-filter-toggle[data-active=true] { color:var(--aris-action-hover); background:var(--aris-selected); }
 #models-search-clear { align-self:flex-start; border:none; padding:3px 6px; min-height:0; background:transparent; }
