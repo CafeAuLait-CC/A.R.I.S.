@@ -80,6 +80,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       $('assistant-'+item+'-pane').hidden=item!==name;
       $('assistant-'+item).setAttribute('aria-pressed',String(item===name));
     }
+    latestVisibility();
     if(name==='usage' && !busy){void refreshUsage();void dailyBudget.refreshVisible();}
     if(name==='settings' && !$('chatgpt-panel').hidden)$('chatgpt-panel').open=true;
   }
@@ -102,9 +103,24 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(!question.value.trim() || $('models-send').disabled || question.disabled)return;
     event.preventDefault();$('models-question-form').requestSubmit();
   });
+  const chatViewport=$('chat-scroll'),latest=$('chat-latest');
+  const nearBottom=()=>chatViewport.scrollHeight-chatViewport.clientHeight-chatViewport.scrollTop<64;
+  function latestVisibility(){
+    latest.hidden=!visible || pane!=='chat' || !conversation || !chatViewport.clientHeight || nearBottom();
+  }
   function scrollEnd(){
-    const viewport=$('chat-scroll');
-    viewport.scrollTop=viewport.scrollHeight;
+    chatViewport.scrollTop=chatViewport.scrollHeight;
+    latest.hidden=true;
+  }
+  chatViewport.addEventListener('scroll',latestVisibility,{passive:true});
+  latest.addEventListener('click',()=>{
+    scrollEnd();
+    (question.disabled?chatViewport:question).focus({preventScroll:true});
+  });
+  if(window.ResizeObserver){
+    const observer=new window.ResizeObserver(latestVisibility);
+    observer.observe(chatViewport);
+    observer.observe($('models-messages'));
   }
   function modelChangeConfirmed() {
     if (!branchDraft?.changeModel) return true;
@@ -126,7 +142,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-explanation').disabled = busy || active(run) || Boolean(conversation || branchDraft);
     $('models-explanation-pair-field').hidden = !$('models-explanation').checked;
     $('models-explanation-pair').disabled = busy || active(run) || Boolean(conversation || branchDraft) || !$('models-explanation').checked;
-    $('models-question').disabled = busy || active(run) || !canContinue || Boolean(branchDraft?.changeModel && pendingAsk);
+    const drafting=active(run) && conversation && canContinue && !sourceRestricted;
+    question.disabled = busy || (active(run) && !drafting) || !canContinue || Boolean(branchDraft?.changeModel && pendingAsk);
+    question.placeholder=drafting?'可以先写下一条，回答结束后再发送':'发消息给 Aris';
     for (const id of ['models-conversation', 'models-new-chat', 'models-more-chats', 'models-older-turns']) $(id).disabled = busy || active(run);
     for (const id of ['models-search', 'models-history-purpose', 'models-search-submit', 'models-search-clear', 'models-title-input', 'models-rename-save', 'models-rename-cancel']) $(id).disabled = busy || active(run);
     $('models-rename').disabled = busy || active(run) || !conversation || held();
@@ -279,7 +297,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const value = await call({action:'conversation',conversation_id:id});
     if (!current(epoch) || conversation?.id !== id) return;
     conversation = value.conversation; sourceRestricted=value.source_access==='restricted'; canContinue = value.can_continue; keepConversation(conversation);
-    if(sourceRestricted){turns=value.runs;run=turns.at(-1) || null;}
+    if(sourceRestricted){drafts.delete(id);question.value='';turns=value.runs;run=turns.at(-1) || null;}
     renderConversationList(); renderThread(); controls();
     await conversationUsage.refreshVisible();
   }
@@ -371,6 +389,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function renderThread() {
     conversationUsage.select(conversation?.id || null);
     $('chat-title').hidden=!conversation;
+    if(!conversation)latest.hidden=true;
     $('chat-start').hidden=Boolean(conversation || run || branchDraft);
     const available=connections.some(item=>item.enabled && (item.owned || item.shared));
     $('chat-examples').hidden=!available || $('models-purpose').value!=='resources';
@@ -672,7 +691,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function acceptTurn(value) {
     run = value; branchDraft = null;
     sourceRestricted=value.source_access==='restricted';
-    if(sourceRestricted){turns=[];canContinue=false;}
+    if(sourceRestricted){turns=[];canContinue=false;drafts.delete(value.conversation_id);question.value='';}
     if (!value.conversation_id) return;
     conversation = conversation?.id === value.conversation_id ? {...conversation, version:Math.max(conversation.version,value.turn_index)} : {id:value.conversation_id,connection_id:value.connection_id,title:[...value.prompt].slice(0,96).join(''),version:value.turn_index,updated_at:value.created_at};
     turns = [...turns.filter(item => item.id !== value.id), value].sort((a,b) => a.turn_index-b.turn_index);
@@ -781,10 +800,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       return;
     }
     if(!fresh() || !active(run))return;
-    const viewport=$('chat-scroll');
-    const follow=viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<64;
+    // A pending status read should not replace an identical thread and
+    // collapse sources the user is currently reading.
+    if(active(value) && JSON.stringify(value)===JSON.stringify(run)){
+      message('正在思考…',false,true);schedule();return;
+    }
+    const follow=nearBottom();
     run=value;renderRun();
-    if(follow)scrollEnd();
+    if(follow)scrollEnd();else latestVisibility();
     if(active(run)){schedule();return;}
     if(!run.conversation_id)recent=[{id:run.id,prompt_excerpt:run.prompt.slice(0,160),state:run.state},...recent.filter(item=>item.id!==run.id)].slice(0,20);
     renderHistory();
@@ -806,7 +829,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } catch (error) { if (current(epoch)) message(error.message, true); }
   }
   $('models-question-form').addEventListener('submit', async event => {
-    event.preventDefault(); if (busy || active(run)) return;
+    event.preventDefault(); if (busy || active(run) || !canContinue || sourceRestricted) return;
     const epoch = session().epoch, prompt = $('models-question').value.trim(), id = $('models-connection').value;
     if (branchDraft?.changeModel && !modelChangeConfirmed()) { message('请选择模型，并确认将分支之前的问答文字发送给该模型。', true); return; }
     if (!prompt || !id) return;
@@ -980,5 +1003,5 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       }
     }
   }
-  return { clear, open, start, controls, present() { visible = true; if(active(run))schedule(); chatgpt.present(); }, leave() { visible = false; if(active(run))clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
+  return { clear, open, start, controls, present() { visible = true; latestVisibility(); if(active(run))schedule(); chatgpt.present(); }, leave() { visible = false; if(active(run))clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
 };
