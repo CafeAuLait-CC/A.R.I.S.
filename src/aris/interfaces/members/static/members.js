@@ -1210,6 +1210,17 @@
     $('profile-name').value=state.session.actor.display_name;$('profile-email').value=state.session.actor.email || '';
     accountFields();
     if(state.session.actor.role==='admin') {
+      if(intent.command==='identity.edit_own_profile' && state.view!=='members' &&
+         !state.directoryBusy && !loadingViews.has('members') && !state.edits.size && !state.selected.size){
+        // A profile save needs the new session, not an unrelated roster read.
+        // Retire any hidden directory; the next visit must fetch current data.
+        memberLists.clear();readyViews.delete('members');
+        state.rows.clear();state.page=[];state.next=null;state.directoryStatus='';
+        $('members-body').replaceChildren();
+        intent.needsRefresh=false;
+        notice('个人资料已保存。');
+        return;
+      }
       if(!await load(state.source,false,true))throw new Error('Changes saved, but the member list could not refresh. Retrying automatically.');
     } else if(!$('members-panel').hidden) {await navigate(new URL('/internal/members/ui#profile',window.location.origin),{push:true});}
     intent.needsRefresh=false;notice(isNodeAccess(intent.command)?'节点预约权限已保存。':'Changes saved.');

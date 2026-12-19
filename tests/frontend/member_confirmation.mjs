@@ -809,6 +809,22 @@ for(const layout of layouts){
     assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);
     assert(p.$('review-status').textContent.includes('Changes were not saved.'));checks++;
   }
+  for(const visited of [false,true]){
+    const p=await page(layout);
+    const visits=()=>p.calls.filter(call=>call.path===layout.account+'/directory').length;
+    const directory=new URL('#members',p.location),profile=new URL('#profile',p.location);
+    if(visited){
+      await p.hooks.navigate(directory,{push:true});await settle();
+      await p.hooks.navigate(profile,{push:true});await settle();
+    }
+    const before=visits();
+    await p.hooks.applySavedChanges({command:'identity.edit_own_profile',selected:[],needsRefresh:true});
+    assert.equal(visits(),before,'no admin directory read on a personal save');
+    assert.equal(p.$('members-body').children.length,0);
+    await p.hooks.navigate(directory,{push:true});await settle();
+    assert.equal(visits(),before+1,'explicit reentry reads a fresh roster');
+    checks++;
+  }
   {
     const directoryMembers=['active','active','suspended'].map((status,i)=>({
       user_id:'member-'+i,external_id:'UX'+i,status,profile:{display_name:'Fixture '+i,timezone:'UTC'},
