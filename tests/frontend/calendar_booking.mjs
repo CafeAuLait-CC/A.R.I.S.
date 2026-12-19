@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {page} from './helpers/member_page.mjs';
+import {page,settle} from './helpers/member_page.mjs';
 
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 const priorZone=process.env.TZ;
@@ -11,8 +11,14 @@ try {
   class Clock extends Date {static now(){return Date.parse('2026-11-01T00:00:00Z');}}
   for(const layout of layouts){
     let missing=false,reason='MAINTENANCE_NOT_COVERED';
+    let waitForLabels,waitForCheck,checks=0;
     const p=await page(layout,{Date:Clock,overview:async(body)=>{
-      if(body.intent==='reservation_availability')return {body:{facts:{code:'NOT_EVALUATED',reason}}};
+      if(body.intent==='reservation_availability'){
+        checks++;
+        if(waitForCheck)await waitForCheck;
+        return {body:{facts:{code:'NOT_EVALUATED',reason}}};
+      }
+      if(waitForLabels)await waitForLabels;
       assert.equal(body.intent,'reservation_choices');
       return {body:{facts:{labels:[0,...(missing?[]:[2])].map(index=>({node_id:'node-a',index,gpu_uuid:'GPU-'+index,model:'Fixture'}))}}};
     }});
@@ -115,6 +121,30 @@ try {
     await retry.listeners.click[0]();
     assert.equal(p.$('booking-target').value,'','same index cannot stand in for different hardware');
     assert.throws(()=>p.hooks.bookingValues(),/请选择可预约设备/);
+    let releaseLabels,releaseCheck;
+    waitForLabels=new Promise(resolve=>{releaseLabels=resolve;});
+    const before=checks,opening=p.hooks.openCreateBooking({...selection,checkAvailability:true});
+    await settle();
+    assert(!startInput.disabled && !end.disabled && !p.$('booking-duration-60').disabled);
+    assert(p.$('booking-target').disabled && p.$('review-booking').disabled);
+    startInput.value='2026-11-01T11:00';edit(startInput);
+    p.$('booking-duration-60').listeners.click[0]();
+    assert.match(p.$('booking-message').textContent,/读取/);
+    releaseLabels();await opening;
+    assert.equal(checks,before);
+    assert.equal(p.$('booking-target').value,'GPU-2');
+    assert.equal(p.$('booking-duration').textContent,'共 1 小时');
+    waitForCheck=new Promise(resolve=>{releaseCheck=resolve;});
+    const preview=p.$('check-booking').listeners.click[0]();await settle();
+    assert(!startInput.disabled && !end.disabled && !p.$('booking-target').disabled);
+    assert(p.$('review-booking').disabled);
+    p.$('booking-duration-30').listeners.click[0]();
+    assert(!p.$('check-booking').disabled && !p.$('review-booking').disabled);
+    waitForCheck=null;reason='MAINTENANCE_UNCONFIGURED';
+    await p.$('check-booking').listeners.click[0]();
+    assert.match(p.$('booking-message').textContent,/维护日历/);
+    reason='SOMETHING_ELSE';releaseCheck();await preview;
+    assert.match(p.$('booking-message').textContent,/维护日历/,'late preview discarded');
     p.$('reservation-dialog').open=false;
     assert.equal(repeat.listeners.click[0](),undefined);
     actions.children[1].listeners.click[0]();

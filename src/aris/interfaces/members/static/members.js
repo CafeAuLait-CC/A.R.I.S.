@@ -21,7 +21,7 @@
   let workspaceCatalog = null;
   let workspaceFieldsVersion = 0;
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
-  let bookingContext=null, bookingVersion=0, bookingBusy=false;
+  let bookingContext=null, bookingVersion=0, bookingRead=null;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
   const calendar=window.ARISReservationWeek?.({$,request,session:()=>state,openBooking:openCreateBooking,actions:reservationActions});
   const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
@@ -1365,28 +1365,44 @@
       const button=$('booking-duration-'+minutes);
       button.textContent=(extending?'+ ':'')+(minutes<60?minutes+' 分钟':minutes/60+' 小时');
       button.hidden=minutes*60>remaining;
-      button.disabled=bookingBusy || !Number.isFinite(base.getTime()) || (!extending && !bookingContext.labels.size);
+      button.disabled=!Number.isFinite(base.getTime());
       button.setAttribute('aria-pressed',String(minutes*60===seconds));
     }
   }
   for(const minutes of bookingLengths)$('booking-duration-'+minutes).addEventListener('click',()=>{
     const range=durationWindow();
-    if(bookingBusy || !range || minutes*60>range.remaining)return;
+    if(!range || minutes*60>range.remaining)return;
     const instant=range.base.getTime()+minutes*60000;
     if(!Number.isFinite(instant))return;
     setBookingTime('end',instant);
     if(!range.extending)bookingContext.followDuration=minutes*60000;
-    bookingVersion++;$('booking-message').textContent='';showDuration();
+    bookingRangeEdited();
   });
+  function bookingRangeEdited(){
+    if(!bookingContext)return;
+    if(bookingRead==='devices'){
+      // The list depends on the node only. Preserve its request, skip the initial slot check.
+      bookingContext.edited=true;
+    }else{
+      if(bookingRead==='availability'){bookingVersion++;bookingRead=null;}
+      $('booking-message').textContent='';
+    }
+    bookingControls();
+  }
   function bookingControls() {
     showDuration();
-    const extending=bookingContext?.kind==='extend';
-    for(const id of ['booking-target','booking-start','booking-end','booking-purpose','check-booking','review-booking'])$(id).disabled=bookingBusy || !bookingContext || (extending && ['booking-target','booking-start','booking-purpose'].includes(id)) || (!extending && !bookingContext.labels?.size);
-    if(bookingContext?.kind==='create')$('booking-purpose').disabled=false;
-    $('booking-form').setAttribute('aria-busy',String(bookingBusy));
+    const creating=bookingContext?.kind==='create',extending=bookingContext?.kind==='extend';
+    const hasDevices=creating && bookingContext.labels.size>0;
+    $('booking-start').disabled=!creating;
+    $('booking-purpose').disabled=!creating;
+    $('booking-end').disabled=!bookingContext;
+    $('booking-target').disabled=!hasDevices;
+    $('check-booking').disabled=Boolean(bookingRead) || !hasDevices;
+    $('review-booking').disabled=Boolean(bookingRead) || !(extending || hasDevices);
+    $('booking-form').setAttribute('aria-busy',String(Boolean(bookingRead)));
   }
   function resetBookingDialog() {
-    bookingVersion++;bookingContext=null;bookingBusy=false;
+    bookingVersion++;bookingContext=null;bookingRead=null;
     if($('booking-dialog').open)$('booking-dialog').close();
     $('booking-form').reset();$('booking-target').replaceChildren();$('booking-message').textContent='';$('booking-resource').textContent='';
     bookingControls();
@@ -1419,7 +1435,7 @@
     }
     setBookingTime('start',start.getTime());setBookingTime('end',end.getTime());
     let check=false;
-    bookingBusy=true;bookingControls();$('booking-message').textContent='正在读取可预约设备…';
+    bookingRead='devices';bookingControls();$('booking-message').textContent='正在读取可预约设备…';
     try {
       const result=await request('/internal/members/general',{intent:'reservation_choices'},'POST',null,'application/vnd.aris.workspace+json');
       if(!current())return;
@@ -1432,8 +1448,8 @@
       $('booking-message').textContent=result.facts.truncated?'设备列表未完整载入，请按设备编号核对。':labels.length?'保存时会重新核对预约规则和时段冲突。':'当前没有可创建预约的设备。';
       if(selection?.gpuIndex!==undefined && !selected)$('booking-message').textContent='所选 GPU 现已不可预约，请重新选择设备。';
     } catch(error) {if(current())$('booking-message').textContent=error.status===403?'当前账号没有创建预约的权限。':'暂时无法读取设备，请关闭后重试。';}
-    finally {if(current()){bookingBusy=false;bookingControls();}}
-    if(check && current())await checkBooking();
+    finally {if(current()){bookingRead=null;bookingControls();}}
+    if(check && current() && !bookingContext.edited)await checkBooking();
   }
   function openExtendBooking(row,label) {
     if(!state.session?.reservation_booking?.extend_nodes.includes(label.node_id))return;
@@ -1445,7 +1461,7 @@
     bookingControls();
   }
   function bookingRange() {
-    if(!bookingContext || bookingBusy)throw new Error('请等待设备读取完成。');
+    if(!bookingContext || bookingRead)throw new Error('请等待设备读取完成。');
     const extending=bookingContext.kind==='extend',label=extending?bookingContext.label:bookingContext.labels.get($('booking-target').value);
     if(!label)throw new Error('请选择可预约设备。');
     const start=extending?new Date(bookingContext.row.start_at):bookingTime('start'),end=bookingTime('end');
@@ -1477,10 +1493,10 @@
         if(Number.isFinite(end))setBookingTime('end',end);
       }
     }
-    bookingVersion++;$('booking-message').textContent='';showDuration();
+    bookingRangeEdited();
   });
   $('booking-form').addEventListener('submit',event=>{
-    event.preventDefault();if(bookingBusy)return;try {
+    event.preventDefault();if(bookingRead)return;try {
       const values=bookingValues();
       begin(values.command,values.parameters,[],{label:values.label.node_id+' · GPU '+values.label.index,window:values.start.toLocaleString('zh-CN')+' – '+values.end.toLocaleString('zh-CN')+' · '+Intl.DateTimeFormat().resolvedOptions().timeZone,scope:values.command==='reservation.create'?{type:'node',id:values.label.node_id}:{type:'global',id:'*'}});
     } catch(error){$('booking-message').textContent=error.message;}
@@ -1488,7 +1504,7 @@
   $('check-booking').addEventListener('click',checkBooking);
   async function checkBooking(){
     let values;try {values=bookingRange();}catch(error){$('booking-message').textContent=error.message;return;}
-    const epoch=state.epoch,version=++bookingVersion;bookingBusy=true;bookingControls();$('booking-message').textContent='正在检查时段…';
+    const epoch=state.epoch,version=++bookingVersion;bookingRead='availability';bookingControls();$('booking-message').textContent='正在检查时段…';
     const current=()=>epoch===state.epoch && version===bookingVersion && $('booking-dialog').open;
     try {
       const result=await request('/internal/members/general',{intent:'reservation_availability',gpu_uuid:values.parameters.gpu_uuid,start_at:values.parameters.start_at,end_at:values.parameters.end_at},'POST',null,'application/vnd.aris.workspace+json');
@@ -1499,7 +1515,7 @@
           : {AVAILABLE:'当前可预约；保存时会再次核对。',CONFLICT:'所选时段已有预约或维护安排。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',NOT_FOUND:'所选设备已不可用。'}[code] || '暂时无法确认这个时段。';
       }
     } catch(error){if(current())$('booking-message').textContent='暂时无法检查时段，请稍后重试。';}
-    finally {if(current()){bookingBusy=false;bookingControls();}}
+    finally {if(current()){bookingRead=null;bookingControls();}}
   }
   function reservationControls() {
     $('reservation-pages').hidden=!reservationBack.length && !reservationNext;
