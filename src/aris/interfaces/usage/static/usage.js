@@ -7,7 +7,7 @@
   let busy = false, epoch = 0, drillParent = null, activeTab = null, staging = false;
   let pendingMessage = null, preparedForm = null;
   let detailRequest=null, needsDetails=false;
-  let weeklyRequest=null, needsWeekly=false;
+  let weeklyRequest=null, needsWeekly=false, beforeReview=null;
   function weeklyPending(value){
     $('weekly-results').inert=value;
     $('weekly-results').setAttribute('aria-busy',String(value));
@@ -306,7 +306,7 @@
     return {
       target,archiveNode,allowed,review,personalLink,detail,monthLink,matchesMonth,matchesDay,
       view:target==='activity'?'activity':'records',
-      ready:!personalLink && !review && Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node) && matchesMonth(cached.form.values) && matchesDay() && (target!=='monthly' || monthly.hasResult),
+      ready:!personalLink && !review && !(beforeReview && target==='weekly') && Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node) && matchesMonth(cached.form.values) && matchesDay() && (target!=='monthly' || monthly.hasResult),
     };
   }
   async function prepare(hash, stillCurrent=()=>true) {
@@ -314,12 +314,23 @@
     while(busy || staging)await new Promise(resolve=>waiting.push(resolve));
     if(!session || !stillCurrent())return 'records';
     const {target,archiveNode,allowed,review,personalLink,detail,monthLink,matchesMonth,matchesDay}=destination(hash);
+    // A report link opens a temporary administrative scope. Never carry its
+    // node totals, owner list, or custom dates into ordinary personal browsing.
+    if(beforeReview && !review){
+      weekly.reset();
+      views.delete('weekly');
+      needsWeekly=false;
+      activeTab=null;
+      preparedForm=beforeReview;
+      beforeReview=null;
+    }
     const cached=views.get(target);
     if(!personalLink && !review && activeTab===target && (!archiveNode || archiveNode===filter('node')) && matchesMonth((preparedForm || form()).values) && matchesDay() && (target!=='monthly' || monthly.hasResult))return target;
     if(activeTab)views.get(activeTab).form=preparedForm || form();
     saved.active=target==='saved';weekly.active=target==='weekly';group.active=target==='group';activity.active=target==='activity';monthly.active=target==='monthly';
     activeTab=target;
-    const base=cached?.form || form();
+    const base=cached?.form || preparedForm || form();
+    if(review && !beforeReview)beforeReview=base;
     const values={...base.values};
     if(personalLink){
       $('query').disabled=false;
@@ -470,7 +481,7 @@
   }
   function clearConnection() {
     cancelDetails();cancelWeekly();needsWeekly=false;needsDetails=false;
-    epoch++;token='';csrf='';session=null;portalActor=null;correctionNodes=[];current=null;selection=null;activeTab=null;staging=false;pendingMessage=null;preparedForm=null;views.clear();
+    epoch++;token='';csrf='';session=null;portalActor=null;correctionNodes=[];current=null;selection=null;activeTab=null;staging=false;pendingMessage=null;preparedForm=null;beforeReview=null;views.clear();
     clearDrill();$('export-dialog').close();monthly.active=false;monthly.reset();
     saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();
     $('trend').replaceChildren();$('owner-summary').replaceChildren();$('records').replaceChildren();
