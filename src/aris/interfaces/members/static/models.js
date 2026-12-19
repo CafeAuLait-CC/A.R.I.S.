@@ -76,7 +76,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   // Never persist prompts or move them to another conversation or login.
   const drafts=new Map();
   const newDrafts=[];
-  const draftFields=['purpose','explanation-pair','max-turns','max-tokens','max-cost','accept-until'];
+  const draftFields=['purpose','max-turns','max-tokens','max-cost','accept-until'];
   const restoreButton=$('chat-resume-draft'),draftPicker=$('chat-draft-picker');
   function updateDraftPicker(){
     const outside=[...drafts].reverse().filter(([id])=>id!==conversation?.id && !conversations.some(item=>item.id===id));
@@ -107,7 +107,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       const selected=connections.find(item=>item.id===$('models-connection').value);
       newDrafts.unshift({text:question.value,id:selected?.id,version:selected?.version,
         fields:draftFields.map(key=>$('models-'+key).value),
-        explanation:$('models-explanation').checked,explanationTurns});
+        explanationTurns});
       if(newDrafts.length>20)newDrafts.pop();
       updateDraftPicker();
       return;
@@ -193,7 +193,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     lyra:['查看我的用量','我本周用了多少 GPU 小时？','上周我的用量是多少？','对比我本周在各节点的用量。'],
     nova:['管理预约和提醒','我接下来有哪些预约？','我有哪些预约提醒？','帮我查询本周的剩余额度。'],
     chat:['今天想聊些什么？'],
+    'vega,nova':['对照硬件和预约','哪些 GPU 空闲？我今天有哪些预约？','对照当前负载和我的预约时间。','查一下 GPU 状态和我的本周额度。'],
+    'lyra,nova':['核对我的用量与额度','本周用了多少？还剩多少额度？','各节点本周的用量和额度分别是多少？','总结我今天的用量和接下来的预约。'],
+    'vega,lyra':['对照硬件和我的用量','哪些 GPU 空闲？我今天用了多少？','对比各节点当前负载和我的本周用量。','列出显存余量和我本周的 GPU 小时。'],
+    'vega,lyra,nova':['一起看硬件、用量和预约','查一下空闲 GPU、我的用量和剩余额度。','汇总当前负载、今日用量和我的预约。','对比各节点显存、我的用量和额度。'],
   };
+  const jointMode=()=>Object.hasOwn(explanationSequences,$('models-purpose').value);
   const promptLimit=8192;
   function promptLength(value){
     // The API counts Unicode code points. Native maxlength truncates UTF-16 on paste.
@@ -269,14 +274,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     navigationControls();
     catalog.controls();
     dailyBudget.controls();
-    $('chat-options').hidden=Boolean(conversation && !conversation.limits && !branchDraft && !$('models-explanation').checked);
+    $('chat-options').hidden=Boolean(conversation && !conversation.limits && !branchDraft);
     $('models-connection').disabled = busy || active(run) || Boolean(conversation) || Boolean(branchDraft && !branchDraft.changeModel) || Boolean(branchDraft?.changeModel && pendingAsk);
     $('models-model-change-confirm').disabled = busy || active(run) || Boolean(pendingAsk);
     $('models-purpose').disabled = busy || active(run) || Boolean(conversation || branchDraft);
-    $('models-explanation-field').hidden = $('models-purpose').value !== 'resources' || Boolean(branchDraft);
-    $('models-explanation').disabled = busy || active(run) || Boolean(conversation || branchDraft);
-    $('models-explanation-pair-field').hidden = !$('models-explanation').checked;
-    $('models-explanation-pair').disabled = busy || active(run) || Boolean(conversation || branchDraft) || !$('models-explanation').checked;
     const drafting=active(run) && conversation && canContinue && !sourceRestricted;
     question.disabled = (busy && !initialDraft) || (active(run) && !drafting) || !canContinue || Boolean(branchDraft?.changeModel && pendingAsk);
     question.placeholder=initialDraft?'可以先写问题，模型就绪后再发送':drafting?'可以先写下一条，回答结束后再发送':'发消息给 Aris';
@@ -287,7 +288,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-end').disabled = busy || active(run) || held();
     $('models-dialogue-settings').hidden = Boolean(conversation);
     for (const id of ['models-max-turns', 'models-max-tokens', 'models-max-cost', 'models-accept-until', 'models-end-confirm', 'models-end-cancel']) $(id).disabled = busy || active(run) || Boolean(branchDraft?.changeModel && pendingAsk);
-    if ($('models-explanation').checked) $('models-max-turns').disabled = true;
+    if (jointMode()) $('models-max-turns').disabled = true;
     document.querySelectorAll('[data-model-proposal], [data-model-fork], [data-model-switch]').forEach(node => node.disabled = busy || active(run) || held());
     document.querySelectorAll('[data-model-reuse]').forEach(node=>node.disabled=question.disabled || held() || Boolean(pendingAsk));
     document.querySelectorAll('[data-model-retry]').forEach(node => node.disabled = busy || active(run) || held() || !canContinue || Boolean(pendingAsk));
@@ -459,13 +460,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     endingDraft = null; $('models-end-dialog').close(); $('models-end-status').textContent = '';
   }
   function resetLimits() {
-    explanationTurns = null; $('models-explanation').checked = false; $('models-explanation-pair').value = 'vega,nova';
+    explanationTurns=null;
+    if(jointMode())$('models-purpose').value='resources';
     $('models-model-change-confirm').checked = false;
-    $('models-max-turns').value = ''; $('models-max-tokens').value = ''; $('models-max-cost').value = ''; $('models-accept-until').value = ''; $('models-dialogue-settings').open = false;
+    $('models-max-turns').value = ''; $('models-max-tokens').value = ''; $('models-max-cost').value = ''; $('models-accept-until').value = ''; $('chat-options').open = false;
   }
   const chatZone=()=>session().session?.actor?.timezone || 'UTC';
   function requestedLimits() {
-    const count = $('models-explanation').checked ? '1' : $('models-max-turns').value, until = $('models-accept-until').value, tokens = Number($('models-max-tokens').value || 0);
+    const count = jointMode() ? '1' : $('models-max-turns').value, until = $('models-accept-until').value, tokens = Number($('models-max-tokens').value || 0);
     if (!Number.isInteger(tokens) || tokens < 0 || tokens > 1000000000000) throw Error('累计 Token 阈值须为 0 至 1,000,000,000,000 的整数；0 表示不限。');
     const cost = $('models-max-cost').value.trim() || '0';
     if (!/^\d{1,7}(?:\.\d{1,6})?$/.test(cost) || Number(cost) > 1000000) throw Error('费用阈值须为 0 至 1,000,000 USD，最多六位小数；0 表示不限。');
@@ -618,7 +620,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(compatible)$('models-connection').value=saved.id;
     else requireModelChoice();
     draftFields.forEach((key,i)=>{$('models-'+key).value=saved.fields[i];});
-    $('models-explanation').checked=saved.explanation;explanationTurns=saved.explanationTurns;
+    explanationTurns=saved.explanationTurns;
     question.value=saved.text;
     renderThread();controls();question.focus();
     message(compatible?'已恢复新对话草稿，尚未发送。':'已恢复文字，原模型连接有变化，请重新选择模型。',!compatible);
@@ -795,13 +797,18 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
     $('models-model-change-target').textContent = branchDraft?.changeModel ? (selectedModel ? '所选模型：'+selectedModel.label+' · '+selectedModel.model+'。' : '请先选择要使用的模型。')+(branchDraft.recover_run_id ? '只带入失败前已完成的问答文字和本次问题；原失败记录及用量保留。' : '只带入选定回答及之前的问答文字；原对话和之后的内容保持。') : '';
     const general = $('models-purpose').value === 'chat';
-    const explanation = turns.some(item => item.role_dialogue) || (!conversation && !branchDraft && $('models-explanation').checked);
-    if (conversation) { $('models-explanation').checked = explanation; const saved=turns.find(item=>item.role_dialogue)?.role_dialogue.settings.roles || ['vega','nova'];$('models-explanation-pair').value=saved.join(','); }
-    const explanationRoles=explanationSequences[$('models-explanation-pair').value || 'vega,nova'] || ['vega','nova'];
+    const savedExplanation=turns.find(item=>item.role_dialogue)?.role_dialogue;
+    if(conversation && savedExplanation){
+      $('models-purpose').value=(savedExplanation.settings.roles || ['vega','nova']).join(',');
+    }
+    const explanation=Boolean(savedExplanation || (!conversation && !branchDraft && jointMode()));
+    const explanationRoles=explanationSequences[$('models-purpose').value] || ['vega','nova'];
     const focused = {vega:'GPU 状态（Vega）· 仅查询硬件状态，不查询用量或预约。',lyra:'本人用量（Lyra）· 仅查询本人已记录用量。',nova:'预约与提醒（Nova）· 查询本人记录并准备操作建议，保存仍需你确认。'}[$('models-purpose').value];
     const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。',token_limit:'已达到本对话的累计 Token 阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',usage_unverified:'此前调用未返回完整 Token 用量，无法按所选阈值继续本对话。已知用量与历史保留，可以新建对话。',cost_limit:'已达到本对话的已记录费用阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',cost_unverified:'此前调用的费用未知，无法按所选费用阈值继续本对话。已知用量与历史保留，可以新建对话。'}[conversation?.ending?.reason];
     $('models-conversation-note').textContent = (sourceRestricted ? '此对话含节点统计，当前权限不足；请新建对话继续。' : endText) || (branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，'+(branchDraft.changeModel ? '保持原用途，使用你选择的模型。' : '保留原模型和用途。') : !canContinue ? '此对话无法继续，请开始新对话。' : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
-    if (explanation) $('models-conversation-note').textContent = explanationRoles.map(role=>roleLabels[role]+' '+roleDescriptions[role]).join('，再由 ')+'。共用最多 6 次模型调用、8 次工具读取和 3 分钟；各角色分别查询当前事实，不准备预约变更。'+(conversation ? '本次只受理一个问题；结束后可新建对话，已完成步骤保留。' : '发送后开始'+(explanationRoles.length===3?'三':'两')+'步说明。');
+    if (explanation && !sourceRestricted) $('models-conversation-note').textContent = explanationRoles.map(role=>roleLabels[role]+' '+roleDescriptions[role]).join('，再由 ')+'。'+
+      (conversation?'本次只回答一个问题，已完成步骤保留。':'仅回答一个问题，分'+(explanationRoles.length===3?'三':'两')+'步说明，不更改预约。')+
+      '合计最多 6 次模型调用、8 次工具读取，限时 3 分钟。';
     $('models-conversation-note').hidden=!(sourceRestricted || endText || branchDraft || !canContinue || explanation || (!conversation && focused));
     const limits = conversation?.limits;
     $('models-dialogue-note').hidden = !limits;
@@ -1422,10 +1429,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (branchDraft?.changeModel && !modelChangeConfirmed()) { message('请选择模型，并确认将分支之前的问答文字发送给该模型。', true); return; }
     if (!prompt || !id || promptLength(prompt)>promptLimit || !connections.some(item=>item.enabled && item.id===id)) return;
     closeRename();
-    const purpose = $('models-purpose').value;
-    const explanation = !conversation && !branchDraft && purpose === 'resources' && $('models-explanation').checked;
-    const pair=$('models-explanation-pair').value || 'vega,nova';
-    if(explanation && !Object.hasOwn(explanationSequences,pair)){message('请选择一种参与角色组合。',true);return;}
+    // The combined options are UI choices only. Keep the original wire protocol and consent.
+    const pair=$('models-purpose').value;
+    const explanation=jointMode();
+    if(explanation && (conversation || branchDraft))return;
+    const purpose=explanation?'resources':pair;
+    if(!['resources','chat','vega','lyra','nova'].includes(purpose)){message('请选择对话用途。',true);return;}
     const roleSettings=explanation ? (pair==='vega,nova'?{}:{roles:explanationSequences[pair]}) : null;
     let limits;
     try { limits = conversation ? null : branchDraft?.changeModel && pendingAsk ? pendingAsk.dialogue_limits || null : requestedLimits(); }
@@ -1548,9 +1557,18 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
     controls();
   });
-  $('models-purpose').addEventListener('change', () => { if ($('models-purpose').value !== 'resources' && $('models-explanation').checked) { $('models-explanation').checked=false; $('models-max-turns').value=explanationTurns ?? ''; explanationTurns=null; } pendingAsk = null; renderThread(); controls(); });
-  $('models-explanation').addEventListener('change', () => { if (busy || active(run) || conversation || branchDraft) return; if ($('models-explanation').checked) { explanationTurns=$('models-max-turns').value; $('models-max-turns').value='1'; } else { $('models-max-turns').value=explanationTurns ?? ''; explanationTurns=null; } pendingAsk=null; renderThread(); controls(); });
-  $('models-explanation-pair').addEventListener('change', () => { if (busy || active(run) || conversation || branchDraft) return; pendingAsk=null;renderThread();controls(); });
+  $('models-purpose').addEventListener('change',()=>{
+    if(busy || active(run) || conversation || branchDraft)return;
+    const limit=$('models-max-turns');
+    if(jointMode()){
+      if(explanationTurns===null)explanationTurns=limit.value;
+      limit.value='1';
+    }else if(explanationTurns!==null){
+      limit.value=explanationTurns;
+      explanationTurns=null;
+    }
+    pendingAsk=null;renderThread();controls();
+  });
   $('models-conversation').addEventListener('change', () => chooseConversation($('models-conversation').value));
   $('models-older-turns').addEventListener('click', () => chooseConversation(conversation.id, true));
   $('models-more-chats').addEventListener('click', async () => {
