@@ -303,23 +303,50 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     finder.hidden=false;
     if(finder.open)suggest();
   }
-  let pendingWeek;
+  let pendingWeek,entering;
   function cancelWeek(){
     pendingWeek?.controller.abort();
     pendingWeek=null;
   }
-  function fetchWeek(identity,node,reuse){
+  function cancelNavigation(){
+    entering?.controller.abort();
+    entering=null;
+  }
+  function requestWeek(identity,node){
+    const controller=new AbortController();
+    const promise=request('/internal/members/general',{node_id:node,monday,include_my_actions:true},'POST',null,
+      'application/vnd.aris.reservation-week+json',controller);
+    return {identity,node,monday,controller,promise};
+  }
+  // This read must remain invisible until navigation has validated the same permissions.
+  function beginNavigation(){
+    cancelNavigation();
+    const {session:identity,epoch}=session(),node=$('calendar-node').value;
+    if(!identity?.reservation_history_available || !monday || !identity.nodes.includes(node))return null;
+    entering={...requestWeek(identity,node),epoch,generation,started:Date.now()};
+    entering.promise.catch(()=>{});
+    return entering;
+  }
+  function fetchWeek(identity,node,reuse,entry){
     if(reuse && pendingWeek?.identity===identity && pendingWeek.node===node && pendingWeek.monday===monday){
       return pendingWeek.promise;
     }
     cancelWeek();
-    const controller=new AbortController();
-    const promise=request('/internal/members/general',{node_id:node,monday,include_my_actions:true},'POST',null,
-      'application/vnd.aris.reservation-week+json',controller);
-    pendingWeek={identity,node,monday,controller,promise};
-    return promise;
+    const age=entry?Date.now()-entry.started:null;
+    if(entry && entry===entering && entry.epoch===session().epoch && entry.generation+1===generation &&
+        entry.node===node && entry.monday===monday && identity.nodes.includes(node) &&
+        entry.identity.actor.user_id===identity.actor.user_id && entry.identity.actor.timezone===identity.actor.timezone &&
+        age>=0 && age<12000 && !entry.controller.signal.aborted){
+      pendingWeek={...entry,identity};
+      entering=null;
+    }else{
+      cancelNavigation();
+      pendingWeek=requestWeek(identity,node);
+    }
+    return pendingWeek.promise;
   }
   function leave() {
+    cancelNavigation();
     locate=undefined;
     cancelWeek();
     search=undefined;
@@ -779,7 +806,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     }
   }
 
-  async function load(reuse=false,center=false) {
+  async function load(reuse=false,center=false,entry=null) {
     const target=locate && locate.node===$('calendar-node').value && dayIndex!==null && locate.date===atDay(monday,dayIndex) ? locate : null;
     locate=undefined;
     const displayed=visibleWeek?.stamp===generation ? visibleWeek : null;
@@ -831,7 +858,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     status.textContent = '正在读取预约…';
     try {
       const local=previous?.node===node && previous.week?.monday===monday && previous.identity===identity;
-      const week=local?previous.week:await fetchWeek(identity,node,reuse===true);
+      const week=local?previous.week:await fetchWeek(identity,node,reuse===true,entry);
       if (stamp !== generation) return;
       if (week.monday !== monday || week.node_id !== node || week.day_boundaries.length !== 8) throw Error();
       const all = week.day_boundaries.map(Date.parse);
@@ -888,5 +915,5 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const selection = bounds && bookingWindow(node, bounds[0], bounds.at(-1));
     openBooking(bookingTarget(selection || {node}));
   });
-  return {clear, configure, load, focusNode, focusDevice, focusReservation, leave};
+  return {clear, configure, load, beginNavigation, cancelNavigation, focusNode, focusDevice, focusReservation, leave};
 };

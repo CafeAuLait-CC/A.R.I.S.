@@ -163,7 +163,7 @@
     $('general-message').hidden=true;$('gpu-detail').replaceChildren();
     ['manage-id','manage-name','manage-email','manage-username','filter'].forEach(id=>$(id).value='');$('actor-name').textContent='';$('actor-role').textContent='';authMode('login');controls();
   }
-  function displayMember(name,quotaRead=null) {
+  function displayMember(name,quotaRead=null,weekRead=null) {
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
     if(name==='policy' && state.view!==name)void policyWorkspace.present();
@@ -183,7 +183,7 @@
       }
     }
     if(name==='storage' && state.view!==name && state.session?.retention_status_available)toggleRetention(true);
-    if(name==='reservations' && state.view!==name){calendar?.load();ownQuota.show(quotaRead);}
+    if(name==='reservations' && state.view!==name){calendar?.load(false,false,weekRead);ownQuota.show(quotaRead);}
     return name;
   }
   let openingModels;
@@ -314,6 +314,7 @@
       refreshReturnedOverview();
       return;
     }
+    calendar?.cancelNavigation?.();
     const version=++routeVersion;
     pendingUrl=url.href;
     const target=routeFor(url);
@@ -336,8 +337,9 @@
     workbench.pending(true);
     try {
       const validation=validateSession();
-      const quotaRead=validation && target.module==='reservations' && state.view!=='reservations'
-        ? ownQuota.beginNavigation() : null;
+      const enteringCalendar=validation && target.module==='reservations' && state.view!=='reservations' && !held();
+      const quotaRead=enteringCalendar?ownQuota.beginNavigation():null;
+      const weekRead=enteringCalendar?calendar?.beginNavigation?.():null;
       const next=await validation;
       if(version!==routeVersion)return;
       if(next){
@@ -373,7 +375,7 @@
         $('workspace-status').textContent='';
       }
       if(!isUsage)usage?.close();
-      const view=isUsage?usage.present(tab):displayMember(route.module,quotaRead);
+      const view=isUsage?usage.present(tab):displayMember(route.module,quotaRead,weekRead);
       if($('usage-module'))$('usage-module').hidden=!isUsage;
       $('workspace').hidden=isUsage;
       $('login-panel').hidden=true;
@@ -417,7 +419,7 @@
       else workbench.error(error.message);
     } finally {
       clearTimeout(loadingDelay);
-      if(version===routeVersion){pendingUrl=null;workbench.pending(false);}
+      if(version===routeVersion){calendar?.cancelNavigation?.();pendingUrl=null;workbench.pending(false);}
     }
   }
   async function connect() {
