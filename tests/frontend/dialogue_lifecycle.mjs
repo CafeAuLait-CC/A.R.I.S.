@@ -67,7 +67,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
       run.state='completed';return structuredClone(run);
     }
     if(body.action==='cancel'){run.state='cancelled';return structuredClone(run);}
-    if(body.action==='conversations')return delaySearch?new Promise(resolve=>{delaySearch=resolve;}):{items:body.purpose==='lyra'?[]:[{...structuredClone(summary),id:'filtered-chat'}],before:body.purpose==='vega'&&!body.before?'2026-12-01T00:00:00Z':null,before_id:body.purpose==='vega'&&!body.before?'cursor-id':null};
+    if(body.action==='conversations')return delaySearch?new Promise(resolve=>{delaySearch=resolve;}):{items:body.purpose==='lyra'?[]:[{...structuredClone(summary),id:body.search==='Old'||(!body.search && !body.purpose)?summary.id:'filtered-chat'}],before:body.purpose==='vega'&&!body.before?'2026-12-01T00:00:00Z':null,before_id:body.purpose==='vega'&&!body.before?'cursor-id':null};
     if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:serverRun,can_manage_shared:false};
     if(body.action==='conversation' && body.conversation_id===missingThread)throw Object.assign(Error('Unavailable'),{status:404});
     if(body.action==='conversation' && delayThread)return new Promise(resolve=>{delayThread=resolve;});
@@ -224,6 +224,17 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(!$('models-send').disabled);
   const reuse=walk($('models-messages')).find(node=>node.textContent==='再次编辑');
   reuse.isConnected=true;
+  const beforeSearch=calls.length;
+  $('models-search').value='Old';
+  $('models-search-prompts').checked=true;
+  await $('models-search-prompts').listeners.change();
+  await $('chat-recent').children.find(node=>node.dataset.thread===summary.id).listeners.click();
+  assert.equal($('chat-find-input').value,'Old');
+  assert.equal($('chat-find-count').textContent,'1 / 1');
+  assert.equal($('models-question').value,'Draft while running');
+  $('chat-find-close').listeners.click();
+  $('models-search-clear').listeners.click();await settle();
+  assert.deepEqual(calls.slice(beforeSearch).map(row=>row.action),['conversations','conversations']);
   const beforeReuse=calls.length;
   const rename=$('models-rename'),editTitle=$('models-rename-form'),titleInput=$('models-title-input');
   assert(layout.html.indexOf('id="models-rename-form"')<layout.html.indexOf('id="chat-scroll"'));
@@ -507,6 +518,12 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert.equal(calls.at(-1).purpose,'vega');assert.equal(calls.at(-1).search,'_%');assert.equal($('models-question').value,'Keep while filtering');assert.equal(calls.filter(item=>item.action==='ask').length,beforeFilterAsks);
   assert($('models-conversation').children.some(item=>item.textContent.startsWith('当前对话 · ') && item.textContent.endsWith(summary.title)));assert.match($('models-search-note').textContent,/Vega/);
   assert(!$('models-search-clear').hidden);assert.equal(filterToggle.dataset.active,'true');
+  const scope=$('models-search-prompts');
+  assert(!$('chat-search-scope').hidden);
+  assert(!('include_prompts' in calls.at(-1)));
+  scope.checked=true;await scope.listeners.change();
+  assert.equal(calls.at(-1).include_prompts,true);
+  assert.match($('models-search-note').textContent,/标题或提问/);
   const period=$('models-history-period'),date=$('models-history-day');
   assert(!period.hidden && date.hidden);
   session.session.actor.timezone='America/Toronto';
@@ -521,12 +538,14 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(date.hidden && period.hidden);
   searchToggle.listeners.click();assert.equal($('chat-search').dataset.open,'false');
   await $('models-more-chats').listeners.click();assert.equal(calls.at(-1).purpose,'vega');assert.equal(calls.at(-1).before_id,'cursor-id');
+  assert.equal(calls.at(-1).include_prompts,true);
   assert.equal(calls.at(-1).updated_from,'2025-11-02T04:00:00.000Z');
   assert.equal(calls.at(-1).updated_until,'2025-11-03T05:00:00.000Z');
   await surface.open();assert.match($('models-search-note').textContent,/Vega/,'workspace refresh preserves the selected purpose');$('models-question').value='Keep while filtering';
   $('models-history-purpose').value='lyra';$('models-search-form').listeners.submit({preventDefault(){}});await settle();assert.match($('models-search-note').textContent,/Lyra.*：0/);assert.equal($('models-conversation').value,summary.id);
   $('models-search-clear').listeners.click();await settle();assert(!('purpose' in calls.at(-1)));assert(!('updated_from' in calls.at(-1)));assert.equal(period.value,'');session.session.actor.timezone='UTC';assert.equal($('models-history-purpose').value,'');assert.equal($('models-question').value,'Keep while filtering');
   assert($('models-search-clear').hidden);assert.equal(filterToggle.dataset.active,'false');
+  assert(!scope.checked && $('chat-search-scope').hidden);assert(!('include_prompts' in calls.at(-1)));
   $('models-search').value='未';$('models-search').listeners.input({isComposing:true});
   assert(![...timers.values()].some(item=>item.delay===300));
   delaySearch=true;$('models-search').value='old';$('models-search').listeners.input({});

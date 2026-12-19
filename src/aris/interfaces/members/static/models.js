@@ -5,6 +5,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   let version = 0, visible = false, busy = false, timer = null, run = null;
   let connections = [], editId = null, editVersion = 0, proposed = null, saving = false;
   let pendingAsk = null, branchDraft = null, endingDraft = null;
+  const searchPrompts=$('models-search-prompts');
+  let searchedPrompts=false;
   const dateFilter=$('models-history-period'),dayFilter=$('models-history-day');
   let periodQuery=null;
   let searchQuery = '', purposeQuery = '', conversationCursor = null, renameDraft = null;
@@ -282,7 +284,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     question.disabled = (busy && !initialDraft) || (active(run) && !drafting) || !canContinue || Boolean(branchDraft?.changeModel && pendingAsk);
     question.placeholder=initialDraft?'可以先写问题，模型就绪后再发送':drafting?'可以先写下一条，回答结束后再发送':'发消息给 Aris';
     for (const id of ['models-more-chats', 'models-older-turns', 'chat-find-older']) $(id).disabled = busy || active(run);
-    for (const id of ['models-search', 'models-history-purpose', 'models-history-period', 'models-history-day', 'models-search-submit', 'models-search-clear', 'models-title-input', 'models-rename-save', 'models-rename-cancel']) $(id).disabled = busy || active(run);
+    for (const id of ['models-search', 'models-search-prompts', 'models-history-purpose', 'models-history-period', 'models-history-day', 'models-search-submit', 'models-search-clear', 'models-title-input', 'models-rename-save', 'models-rename-cancel']) $(id).disabled = busy || active(run);
     $('models-rename').disabled = busy || active(run) || !conversation || held();
     $('models-end').hidden = !conversation || Boolean(conversation.ending);
     $('models-end').disabled = busy || active(run) || held();
@@ -317,6 +319,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     ++searchVersion; clearTimeout(searchDelay); searchDelay=null;
     searchPanel(false);filterPanel(false);
     periodQuery=null;dateFilter.value=dayFilter.value='';
+    searchPrompts.checked=searchedPrompts=false;
     searchQuery = ''; purposeQuery = ''; conversationCursor = null; $('models-search').value = ''; $('models-history-purpose').value = ''; closeRename(); closeEnding(); resetLimits();
     $('models-purpose').value = 'resources';
     renderConversationList(); renderThread();
@@ -441,7 +444,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       }
       button.setAttribute('aria-current',String(item.id===conversation?.id));
       button.dataset.thread=item.id;
-      button.addEventListener('click',()=>{if(selecting || item.id!==conversation?.id)chooseConversation(item.id);});
+      button.addEventListener('click',()=>openHistoryResult(item.id));
       history.push(button);
     }
     $('chat-recent').replaceChildren(...history);
@@ -451,7 +454,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     updateFilterButtons();
     $('models-search-note').hidden = !searchQuery && !purposeQuery && !periodQuery;
     const purposeLabel={resources:'资源助手',chat:'通用对话',vega:'Vega',lyra:'Lyra',nova:'Nova'}[purposeQuery];
-    $('models-search-note').textContent = searchQuery || purposeQuery || periodQuery ? [purposeLabel,periodQuery?.label,searchQuery?'标题包含“'+searchQuery+'”':null].filter(Boolean).join(' · ')+'：'+conversations.length+(moreChats?' 条以上':' 条') : '';
+    $('models-search-note').textContent = searchQuery || purposeQuery || periodQuery ? [purposeLabel,periodQuery?.label,searchQuery?(searchedPrompts?'标题或提问包含“':'标题包含“')+searchQuery+'”':null].filter(Boolean).join(' · ')+'：'+conversations.length+(moreChats?' 条以上':' 条') : '';
   }
   function closeRename() {
     renameDraft = null; $('models-rename-form').hidden = true; $('models-title-input').value = '';
@@ -497,7 +500,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function keepConversation(value) {
     const outside=periodQuery && !(Date.parse(value.updated_at)>=Date.parse(periodQuery.range.updated_from) &&
       Date.parse(value.updated_at)<Date.parse(periodQuery.range.updated_until));
-    if (outside || (purposeQuery && !conversations.some(item => item.id === value.id)) || (searchQuery && !value.title.toLocaleLowerCase().includes(searchQuery.toLocaleLowerCase()))) {
+    const inResults=conversations.some(item=>item.id===value.id);
+    const titleMatch=value.title.toLowerCase().includes(searchQuery.toLowerCase());
+    if (outside || (purposeQuery && !inResults) || (!titleMatch && !(searchedPrompts && inResults))) {
       conversations = conversations.filter(item => item.id !== value.id); return;
     }
     if (!conversations.some(item => item.id === value.id)) conversations.unshift(value);
@@ -534,7 +539,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function updateFilterButtons(){
     const purpose=$('models-history-purpose').value;
     $('chat-filter-toggle').dataset.active=String(Boolean(purpose || dateFilter.value));
-    $('models-search-clear').hidden=!(searchQuery || purposeQuery || periodQuery || dateFilter.value || purpose || $('models-search').value.trim());
+    $('models-search').placeholder=searchPrompts.checked?'搜索标题和提问':'搜索对话标题';
+    $('models-search').setAttribute('aria-label',searchPrompts.checked?'按标题和本人提问查找':'按标题查找');
+    $('chat-search-scope').hidden=!searchPrompts.checked && !$('models-search').value.trim();
+    $('models-search-clear').hidden=!(searchPrompts.checked || searchQuery || purposeQuery || periodQuery || dateFilter.value || purpose || $('models-search').value.trim());
   }
   $('chat-search-toggle').addEventListener('click',()=>searchPanel($('chat-search').dataset.open!=='true'));
   $('chat-filter-toggle').addEventListener('click',()=>filterPanel($('models-history-purpose').hidden));
@@ -550,19 +558,21 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const token=++searchVersion, epoch=session().epoch;
     if(!current(epoch))return;
     const query=$('models-search').value.trim(), purpose=$('models-history-purpose').value;
+    const include=Boolean(searchPrompts.checked);
     const kind=dateFilter.value,day=dayFilter.value;
     searchRead?.abort();
     const controller=searchRead=new AbortController();
     const note=$('models-search-note');
     const fresh=()=>current(epoch) && token===searchVersion &&
-      kind===dateFilter.value && day===dayFilter.value && query===$('models-search').value.trim() && purpose===$('models-history-purpose').value;
+      include===Boolean(searchPrompts.checked) && kind===dateFilter.value && day===dayFilter.value && query===$('models-search').value.trim() && purpose===$('models-history-purpose').value;
     note.hidden=false;note.textContent='正在查找…';
     $('models-more-chats').hidden=true;
     try {
       let period;
       try{period=historyPeriod();}catch(error){note.textContent=error.message+' 仍显示上次结果。';return;}
-      const value=await call({action:'conversations',search:query,...(purpose?{purpose}:{}),...period?.range},controller);
+      const value=await call({action:'conversations',search:query,...(query && include?{include_prompts:true}:{}),...(purpose?{purpose}:{}),...period?.range},controller);
       if(!fresh())return;
+      searchedPrompts=Boolean(query && include);
       searchQuery=query;purposeQuery=purpose;periodQuery=period;conversations=value.items;moreChats=Boolean(value.before);
       conversationCursor=moreChats?{before:value.before,before_id:value.before_id}:null;
       renderConversationList();
@@ -1270,6 +1280,18 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     else scrollEnd();
     void conversationUsage.refreshVisible();
   }
+  async function openHistoryResult(id){
+    const term=searchedPrompts && searchQuery, token=searchVersion;
+    const item=term && conversations.find(row=>row.id===id);
+    if(selecting || id!==conversation?.id)await chooseConversation(id);
+    if(!item || token!==searchVersion || !visible || conversation?.id!==id || sourceRestricted ||
+       item.title.toLowerCase().includes(term.toLowerCase()))return;
+    ++findVersion;
+    searchThread=id;findBar.hidden=false;findToggle.setAttribute('aria-expanded','true');
+    findInput.value=term;questionIndex();findMessages(true);
+    const prompt=hits.findLastIndex(field=>field.dataset.messageKey.endsWith('-q'));
+    if(prompt>=0 && prompt!==hit)selectHit(prompt,true);
+  }
   async function chooseConversation(id, older = false) {
     if ((busy && !selecting) || active(run) || (selecting && (older || selecting.id===id)))return;
     closeRename();
@@ -1498,6 +1520,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } finally { if (current(epoch)) { busy = false; controls(); } }
   });
   $('models-search').addEventListener('input',queueSearch);
+  searchPrompts.addEventListener('change',()=>{
+    updateFilterButtons();
+    if($('models-search').value.trim() || searchQuery)return findConversations();
+  });
   $('models-history-purpose').addEventListener('change',findConversations);
   dateFilter.addEventListener('change',()=>{
     dayFilter.hidden=dateFilter.value!=='day';
@@ -1510,7 +1536,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   });
   dayFilter.addEventListener('change',findConversations);
   $('models-search-form').addEventListener('submit', event => { event.preventDefault(); findConversations(); });
-  $('models-search-clear').addEventListener('click', () => { if (!busy && !active(run)) { $('models-search').value = ''; $('models-history-purpose').value = ''; dateFilter.value=dayFilter.value=''; filterPanel(false); findConversations(); } });
+  $('models-search-clear').addEventListener('click', () => { if (!busy && !active(run)) { searchPrompts.checked=false; $('models-search').value = ''; $('models-history-purpose').value = ''; dateFilter.value=dayFilter.value=''; filterPanel(false); findConversations(); } });
   $('models-rename').addEventListener('click', () => {
     if (busy || active(run) || !conversation || held()) return;
     if(renameDraft)return;
@@ -1569,13 +1595,13 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
     pendingAsk=null;renderThread();controls();
   });
-  $('models-conversation').addEventListener('change', () => chooseConversation($('models-conversation').value));
+  $('models-conversation').addEventListener('change', () => openHistoryResult($('models-conversation').value));
   $('models-older-turns').addEventListener('click', () => chooseConversation(conversation.id, true));
   $('models-more-chats').addEventListener('click', async () => {
     if (busy || active(run) || !conversationCursor) return;
     const epoch = session().epoch, cursor = {...conversationCursor}, token=++searchVersion; busy = true; controls();
     try {
-      const value = await call({action:'conversations',search:searchQuery,...(purposeQuery?{purpose:purposeQuery}:{}),...periodQuery?.range,...cursor});
+      const value = await call({action:'conversations',search:searchQuery,...(searchedPrompts?{include_prompts:true}:{}),...(purposeQuery?{purpose:purposeQuery}:{}),...periodQuery?.range,...cursor});
       if (!current(epoch) || token!==searchVersion) return;
       conversations = [...conversations, ...value.items.filter(item => !conversations.some(old => old.id === item.id))];
       moreChats = Boolean(value.before); conversationCursor = moreChats ? {before:value.before,before_id:value.before_id} : null; renderConversationList();
