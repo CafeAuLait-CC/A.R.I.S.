@@ -1666,6 +1666,51 @@
     if(actions.children.length)record.append(actions);
     return record;
   }
+  // One local calendar snapshot. No attendees, free text, calendar account or sync.
+  async function bookingCalendarFile(row,label,start,end){
+    const encoder=new TextEncoder();
+    const digest=await crypto.subtle.digest('SHA-256',encoder.encode('aris:booking:'+row.id));
+    const uid=Array.from(new Uint8Array(digest,0,16),n=>n.toString(16).padStart(2,'0')).join('');
+    const stamp=ms=>new Date(ms).toISOString().slice(0,19).replace(/[-:]/g,'')+'Z';
+    const node=label.node_id.replace(/[\x00-\x1f\x7f]/g,' ').replace(/[\\,;]/g,'\\$&');
+    const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//A.R.I.S.//GPU Reservations//EN',
+      'BEGIN:VEVENT','UID:'+uid+'@project-aris.io','DTSTAMP:'+stamp(Date.now()),'SEQUENCE:'+row.version,
+      'DTSTART:'+stamp(start),'DTEND:'+stamp(end),'SUMMARY:'+node+' · GPU '+label.index,
+      'CLASS:PRIVATE','END:VEVENT','END:VCALENDAR'];
+    const folded=[];
+    for(const line of lines){
+      let part='',bytes=0;
+      for(const char of line){
+        const length=encoder.encode(char).length;
+        if(bytes+length>75){folded.push(part);part=' ';bytes=1;}
+        part+=char;bytes+=length;
+      }
+      folded.push(part);
+    }
+    return new Blob([folded.join('\r\n')+'\r\n'],{type:'text/calendar;charset=utf-8'});
+  }
+  function calendarDownload(row,label,start,end,valid){
+    const button=el('button','导出日历','quiet'),epoch=state.epoch;
+    button.type='button';
+    button.title='下载 .ics 文件。预约延长或取消后，已导出的日程不会自动更新。';
+    const available=()=>epoch===state.epoch && valid() && end>Date.now();
+    button.addEventListener('click',async()=>{
+      if(button.disabled || !available())return;
+      button.disabled=true;
+      try{
+        const file=await bookingCalendarFile(row,label,start,end);
+        if(!available())return;
+        const url=URL.createObjectURL(file),link=document.createElement('a');
+        link.download='aris-gpu-'+label.index+'-'+new Date(start).toISOString().slice(0,10)+'.ics';
+        link.href=url;
+        try{document.body.append(link);link.click();}
+        finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+      }catch{
+        if(available())button.textContent='重新导出日历';
+      }finally{button.disabled=false;}
+    });
+    return button;
+  }
   function reservationActions(row,label,windowLabel,valid=()=>true) {
     const actions=el('div',undefined,'dialog-actions'),now=Date.now();
     const start=new Date(row.start_at).getTime(),end=new Date(row.end_at).getTime();
@@ -1681,6 +1726,11 @@
     if(label && Number.isSafeInteger(row.version) && row.version>0 && ['confirmed','active'].includes(row.status) && now<end && state.session.reservation_booking?.extend_nodes.includes(label.node_id)) {
       const button=el('button','延长预约','quiet');button.type='button';button.dataset.reservationAction='extend';button.addEventListener('click',()=>valid() && openExtendBooking(row,label));
       actions.append(button);
+    }
+    if(typeof label?.node_id==='string' && label.node_id && Number.isSafeInteger(label.index) && label.index>=0 &&
+       typeof row.id==='string' && row.id && Number.isSafeInteger(row.version) && row.version>0 &&
+       ['confirmed','active'].includes(row.status) && start<end && now<end){
+      actions.append(calendarDownload(row,label,start,end,valid));
     }
     if(label && state.session.reminders_available && ['confirmed','active'].includes(row.status) && end>=now+120000){
       const upcoming=row.status==='confirmed' && start>=now+120000;

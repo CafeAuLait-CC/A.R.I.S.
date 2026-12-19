@@ -87,6 +87,15 @@ export async function page(layout,options={}) {
     window.arisUsage=options.usage;
   }
   const context=vm.createContext({document,window,URL,URLSearchParams,fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,Intl,Date:options.Date || Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
+  if(options.calendarDownload){
+    context.TextEncoder=TextEncoder;context.Blob=Blob;
+    context.crypto.subtle=crypto.subtle;
+    context.URL=class extends URL {
+      static createObjectURL(blob){return blob;}
+      static revokeObjectURL(){}
+    };
+    document.body={append(link){link.click=()=>options.calendarDownload(link);link.remove=()=>{};}};
+  }
   vm.runInContext(layout.workbench,context);
   if(options.watch)window.ARISPersonalGpuWatches=()=>({open:options.watch,clear(){},configure(){},controls(){}});
   const exposed=options.overviewOnly?'state,readOverviewNode,refreshOverview,displayMember':"state,displayMember,reservationRecord,reservationActions,openCreateBooking,bookingValues,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceHardware,workspaceQuota,workspaceReminders,workspaceReservations,workspaceSavedReport,workflowFields,openUpdatedTemplate,refreshPersonalWorkspace,setWorkflowCatalog:items=>workspaceCatalog=items,workflowChange:proposal=>workspaceReminderChange({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBatch:proposals=>workspaceReminderBatch(proposals,state.epoch,workspaceVersion),workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,\"UTC\")";

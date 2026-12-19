@@ -12,7 +12,8 @@ try {
   for(const layout of layouts){
     let missing=false,reason='MAINTENANCE_NOT_COVERED';
     let waitForLabels,waitForCheck,checks=0;
-    const p=await page(layout,{Date:Clock,overview:async(body)=>{
+    const files=[];
+    const p=await page(layout,{Date:Clock,calendarDownload:link=>files.push(link),overview:async(body)=>{
       if(body.intent==='reservation_availability'){
         checks++;
         if(waitForCheck)await waitForCheck;
@@ -87,7 +88,29 @@ try {
     const row={id:'owned',version:2,status:'confirmed',start_at:picked,end_at:picked+1800000};
     const device={node_id:'node-a',index:2};
     const actions=p.hooks.reservationActions(row,device,'Local times');
-    assert.deepEqual(Array.from(actions.children,b=>b.dataset.reservationAction),['cancel','extend']);
+    assert.deepEqual(Array.from(actions.children,b=>b.dataset.reservationAction).filter(Boolean),['cancel','extend']);
+    const exportButton=items=>items.children.find(b=>b.textContent==='导出日历');
+    const event={...row,id:'private-id',purpose:'private reason',start_at:'2026-11-01T05:30:19Z',end_at:'2026-11-01T06:30:19Z'};
+    const exportEvent=(eventRow,valid)=>exportButton(p.hooks.reservationActions(eventRow,
+      {...device,node_id:'节点'.repeat(25)+';x,y\\z\r\nATTENDEE:bad'},'',valid)).listeners.click[0]();
+    const reads=p.calls.length;
+    await exportEvent(event,()=>false);assert.equal(files.length,0);
+    await exportEvent(event);
+    assert.equal(files.length,1);
+    assert.match(files[0].download,/\.ics$/);
+    const raw=await files[0].href.text();
+    assert(raw.endsWith('END:VCALENDAR\r\n'));
+    assert(raw.split('\r\n').every(line=>Buffer.byteLength(line)<=75));
+    const ics=raw.replaceAll('\r\n ','');
+    assert.match(ics,/DTSTART:20261101T053019Z\r\nDTEND:20261101T063019Z/);
+    assert(!ics.includes('private-id') && !ics.includes('private reason') && !ics.includes('\r\nATTENDEE:'));
+    assert(ics.includes('节点'.repeat(25)+'\\;x\\,y\\\\z  ATTENDEE:bad · GPU 2'));
+    await exportEvent({...event,version:3,end_at:'2026-11-01T07:30:19Z'});
+    const next=await files[1].href.text();
+    assert.equal(ics.match(/UID:.+/)[0],next.match(/UID:.+/)[0]);
+    assert(next.includes('SEQUENCE:3\r\n'));
+    assert.equal(p.calls.length,reads);assert.equal(p.control.submitted,0);
+    assert(!exportButton(p.hooks.reservationActions({...event,status:'cancelled'},device,'')));
     const active={...row,start_at:Clock.now()-1000};
     p.hooks.state.session.reminders_available=true;
     assert.equal(p.hooks.reservationActions(row,device,'').children.at(-1).textContent,'开始提醒');
