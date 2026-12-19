@@ -6,6 +6,26 @@ const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 let checks=0;
 for(const layout of layouts){
   {
+    const opened=[];
+    const {hooks}=await page(layout,{watch:id=>opened.push(id)});
+    hooks.state.session={gpu_watch_nodes:['node-a']};
+    hooks.state.view='shortcuts';
+    let live=true;
+    const busy={state:'busy'};
+    const facts={node_id:'node-a',status:'ONLINE',telemetry_status:'CURRENT',gpus:[busy,busy]};
+    const button=(changes={})=>hooks.workspaceHardware({facts:{...facts,...changes}},()=>live).querySelector('button');
+    assert(!hooks.workspaceHardware({facts}).querySelector('button'),'stored results are read only');
+    for(const changes of [{node_id:'node-b'},{status:'OFFLINE'},{telemetry_status:'STALE'},{gpus:[]},{gpus:[busy,{state:'unknown'}]},{gpus:[busy,{state:'idle'}]}])assert(!button(changes));
+    const watch=button();
+    assert.equal(watch.textContent,'空闲时提醒我');
+    watch.listeners.click[0]();
+    live=false;watch.listeners.click[0]();
+    live=true;hooks.state.view='general';watch.listeners.click[0]();
+    hooks.state.view='shortcuts';hooks.state.session.gpu_watch_nodes=[];watch.listeners.click[0]();
+    hooks.state.session.gpu_watch_nodes=['node-a'];hooks.state.epoch++;watch.listeners.click[0]();
+    assert.deepEqual(opened,['node-a']);
+  }
+  {
     const requests=[];
     const p=await page(layout,{overview:async query=>{
       requests.push(query);

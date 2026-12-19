@@ -7,7 +7,9 @@ window.ARISPersonalGpuWatches=({$,request,begin,session,held})=>{
   const stamp=value=>new Date(value).toLocaleString('zh-CN',{timeZone:session().session?.actor.timezone || 'UTC'});
   const message=(value,error=false)=>{$('gpu-watch-status').textContent=value;$('gpu-watch-status').classList.toggle('error',error);};
   function controls(){
-    for(const id of ['gpu-watch-node','gpu-watch-hours','save-gpu-watch','gpu-watch-filter','refresh-gpu-watches'])$(id).disabled=busy || held() || !allowed().length;
+    const locked=held() || !allowed().length;
+    for(const id of ['gpu-watch-node','gpu-watch-hours'])$(id).disabled=locked;
+    for(const id of ['save-gpu-watch','gpu-watch-filter','refresh-gpu-watches'])$(id).disabled=busy || locked;
     $('previous-gpu-watches').disabled=busy || held() || !back.length;$('next-gpu-watches').disabled=busy || held() || !next;
     $('watch-paging').hidden=!back.length && !next;
     for(const button of buttons)button.disabled=busy || held();

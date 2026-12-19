@@ -1205,12 +1205,27 @@
     card.append(el('p',messages[section?.reason] || messages.unavailable,'muted small'));
     return card;
   }
-  function workspaceHardware(section) {
+  function idleAlert(hardware,current=()=>true) {
+    const epoch=state.epoch,nodeId=hardware.node_id;
+    const allowed=()=>state.epoch===epoch && current() && state.session?.gpu_watch_nodes?.includes(nodeId);
+    if(!gpuWatches || !allowed() || hardware.status!=='ONLINE' || hardware.telemetry_status!=='CURRENT' ||
+        !hardware.gpus.length || !hardware.gpus.every(gpu=>gpu.state==='busy'))return null;
+    const watch=el('button','空闲时提醒我','quiet node-watch');
+    watch.type='button';
+    watch.setAttribute('aria-label',nodeId+' 有 GPU 空闲时提醒我');
+    watch.addEventListener('click',()=>{if(allowed())gpuWatches.open(nodeId);});
+    return watch;
+  }
+  function workspaceHardware(section,liveQuery) {
     const card=workspaceCard('GPU 状态');
     if(!section?.facts)return workspaceUnavailable(card,section);
     const facts=section.facts, fresh=facts.status==='ONLINE' && facts.telemetry_status==='CURRENT';
     card.append(el('strong',facts.status==='ONLINE'?'在线':facts.status==='OFFLINE'?'离线':'状态待确认','workspace-value'));
     card.append(el('p',fresh ? facts.gpus.filter(gpu=>gpu.state==='idle').length+' 张空闲 · '+facts.gpus.filter(gpu=>gpu.state==='busy').length+' 张使用中' : '暂无最新采样，无法判断 GPU 是否空闲。','muted small'));
+    if(liveQuery){
+      const watch=idleAlert(facts,()=>state.view==='shortcuts' && liveQuery());
+      if(watch)card.append(watch);
+    }
     return card;
   }
   function workspaceUsage(section) {
@@ -1845,6 +1860,7 @@
         if(task.tool==='nova.reminders.create_preview')return workspaceReminder(section,proposals.find(p=>p.preview.parameters.id===task.fact?.facts?.parameters?.id),epoch,version,!batch);
         if(['nova.reminders.cancel_preview','nova.reminders.replace_preview'].includes(task.tool))return workspaceReminderChange(section,(data.reminder_change_proposals || []).find(proposal=>proposal.task_id===task.task_id),epoch,version);
         if(task.tool==='nova.reservations.create_preview')return workspaceBooking(section,(data.reservation_proposals || []).find(p=>reviewFingerprint(p.preview)===reviewFingerprint(task.fact?.facts)),epoch,version,parameters.timezone || 'UTC');
+        if(task.tool==='vega.hardware.general')return workspaceHardware(section,current);
         if(task.tool==='nova.reservations.mine')return workspaceReservations(section,data.read_at);
         return renderers[task.tool](section);
       });
@@ -2052,16 +2068,7 @@
     const idle=hardware.gpus.filter(gpu=>gpu.state==='idle').length;
     const status=hardware.status==='ONLINE' && hardware.telemetry_status==='CURRENT' && idle
       ? [idle+' 张空闲','available'] : nodeStates[hardware.status] || ['状态未知','offline'];
-    const allBusy=hardware.status==='ONLINE' && hardware.telemetry_status==='CURRENT' &&
-      hardware.gpus.length && hardware.gpus.every(gpu=>gpu.state==='busy');
-    heading.append(identity);
-    if(allBusy && gpuWatches && state.session?.gpu_watch_nodes?.includes(hardware.node_id)){
-      const watch=el('button','空闲时提醒我','quiet node-watch');
-      watch.type='button';
-      watch.setAttribute('aria-label',hardware.node_id+' 有 GPU 空闲时提醒我');
-      watch.addEventListener('click',()=>gpuWatches.open(hardware.node_id));
-      heading.append(watch);
-    }else heading.append(badge(status));
+    heading.append(identity,idleAlert(hardware) || badge(status));
     node.append(heading);
     if(hardware.gpus.length) {
       const columns=el('div',undefined,'gpu-columns');
