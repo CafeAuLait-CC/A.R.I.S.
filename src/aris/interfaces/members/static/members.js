@@ -1956,7 +1956,7 @@
     reservationBusy=true;reservationNext=null;reservationControls();
     $('reservation-records').replaceChildren();$('reservation-message').textContent='正在读取预约…';
     try {
-      const data=await request('/internal/members/general',{intent:'personal_reservations',limit:10,cursor:reservationCursor,upcoming_only:upcomingOnly},'POST',null,'application/vnd.aris.workspace+json',controller);
+      const data=await request('/internal/members/general',{intent:'personal_reservations',limit:10,cursor:reservationCursor,upcoming_only:upcomingOnly,...(upcomingOnly?{by_start:true}:{})},'POST',null,'application/vnd.aris.workspace+json',controller);
       if(!current())return;
       const facts=data.facts,labels=new Map(facts.labels.map(label=>[label.gpu_uuid,label]));
       const records=facts.page.reservations.map(row=>reservationRecord(row,labels.get(row.gpu_uuid)));

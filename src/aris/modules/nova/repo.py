@@ -16,7 +16,7 @@ from aris.modules.nova.availability_schemas import (
     ConflictSummary,
 )
 from aris.modules.nova.models import Reservation, ReservationEvent
-from aris.modules.nova.reservation_schemas import MineQuery, ReservationView
+from aris.modules.nova.reservation_schemas import MineQuery, ReservationView, UpcomingCursor
 from aris.modules.nova.schemas import BLOCKING_STATUSES, ReservationWindow
 
 
@@ -310,20 +310,32 @@ class ReservationRepository:
                 Reservation.end_at > utc(as_of),
                 Reservation.status.in_(("pending", "confirmed", "active", "reclaiming")),
             )
-        if query is not None and query.cursor is not None:
+        order = (Reservation.created_at.desc(), Reservation.id.desc())
+        if query is not None and query.by_start:
+            order = (Reservation.start_at.asc(), Reservation.id.asc())
+        cursor = query.cursor if query is not None else None
+        if isinstance(cursor, UpcomingCursor):
             statement = statement.where(
                 or_(
-                    Reservation.created_at < query.cursor.created_at,
+                    Reservation.start_at > cursor.start_at,
                     and_(
-                        Reservation.created_at == query.cursor.created_at,
-                        Reservation.id < str(query.cursor.reservation_id),
+                        Reservation.start_at == cursor.start_at,
+                        Reservation.id > str(cursor.reservation_id),
+                    ),
+                )
+            )
+        elif cursor is not None:
+            statement = statement.where(
+                or_(
+                    Reservation.created_at < cursor.created_at,
+                    and_(
+                        Reservation.created_at == cursor.created_at,
+                        Reservation.id < str(cursor.reservation_id),
                     ),
                 )
             )
         rows = self.session.execute(
-            statement.order_by(Reservation.created_at.desc(), Reservation.id.desc()).limit(
-                query.limit + 1 if query is not None else 1
-            )
+            statement.order_by(*order).limit(query.limit + 1 if query is not None else 1)
         ).mappings()
         return tuple(
             ReservationView.model_validate(

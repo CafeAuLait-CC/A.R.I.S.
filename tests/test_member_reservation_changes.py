@@ -151,6 +151,31 @@ def test_portal_changes_use_original_confirmed_nova_commands_without_new_grants(
             if cursor is None:
                 break
         assert cursor is None and upcoming == {ids[0], ids[1], ids[3]}
+        ordered = []
+        for _ in range(4):
+            query = {
+                "intent": "personal_reservations",
+                "limit": 1,
+                "cursor": cursor,
+                "upcoming_only": True,
+                "by_start": True,
+            }
+            response = post(client, WORKSPACE_READ_PATH, query, accept=WORKSPACE_MEDIA_TYPE)
+            assert response.status_code == 200, response.text
+            result = response.json()["facts"]["page"]
+            ordered.extend(row["id"] for row in result["reservations"])
+            cursor = result["next_cursor"]
+            if cursor is None:
+                break
+            assert set(cursor) == {"start_at", "reservation_id"}
+            invalid = post(
+                client,
+                WORKSPACE_READ_PATH,
+                {**query, "by_start": False, "cursor": cursor},
+                accept=WORKSPACE_MEDIA_TYPE,
+            )
+            assert invalid.status_code == 422
+        assert cursor is None and ordered == [ids[1], *sorted([ids[0], ids[3]])]
         for rid, action, expected in (
             (ids[0], "cancel", "cancelled"),
             (ids[1], "release", "completed"),

@@ -73,9 +73,11 @@ for(const layout of layouts){
     }});
     p.hooks.state.session.workspace_overview_available=true;
     await p.$('overview-reservations').listeners.click[0]();
+    assert.equal(requests.at(-1).by_start,true);
     assert.equal(requests.at(-1).upcoming_only,true);assert(p.$('reservation-pages').hidden);
     assert.match(p.$('reservation-message').textContent,/即将开始/);
     await p.$('reservations-all').listeners.click[0]();
+    assert.equal(requests.at(-1).by_start,undefined);
     assert.equal(requests.at(-1).upcoming_only,false);assert(!p.$('reservation-pages').hidden);
     p.$('next-reservations').listeners.click[0]();await settle();assert.equal(requests.at(-1).cursor,'more');
     assert(!p.$('reservation-pages').hidden && !p.$('previous-reservations').disabled);

@@ -228,12 +228,31 @@ class MineCursor(AvailabilityContract):
         return utc(value)
 
 
+class UpcomingCursor(AvailabilityContract):
+    start_at: AwareDatetime
+    reservation_id: UUID
+
+    @field_validator("start_at")
+    @classmethod
+    def utc_cursor(cls, value: datetime) -> datetime:
+        return utc(value)
+
+
 class MineQuery(AvailabilityContract):
     limit: int = Field(default=20, ge=1, le=50, strict=True)
-    cursor: MineCursor | None = None
+    cursor: MineCursor | UpcomingCursor | None = None
     upcoming_only: bool = Field(default=False, strict=True)
+    by_start: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def cursor_order(self) -> "MineQuery":
+        if self.by_start and not self.upcoming_only:
+            raise ValueError("Start order requires upcoming reservations")
+        if self.cursor and self.by_start != isinstance(self.cursor, UpcomingCursor):
+            raise ValueError("Reservation cursor does not match ordering")
+        return self
 
 
 class MineResult(AvailabilityContract):
     reservations: tuple[ReservationView, ...]
-    next_cursor: MineCursor | None
+    next_cursor: MineCursor | UpcomingCursor | None

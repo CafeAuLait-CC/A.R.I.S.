@@ -35,6 +35,7 @@ from aris.modules.nova.reservation_schemas import (
     ReleasedReservation,
     ReleaseReservation,
     ReservationView,
+    UpcomingCursor,
 )
 from aris.modules.vega.target_schemas import GpuTargetQuery
 
@@ -321,11 +322,13 @@ class ReservationService:
                 str(actor.actor_id), query, as_of=self._now() if query.upcoming_only else None
             )
         page = records[: query.limit]
-        cursor = (
-            MineCursor(created_at=page[-1].created_at, reservation_id=page[-1].id)
-            if len(records) > query.limit
-            else None
-        )
+        cursor: MineCursor | UpcomingCursor | None = None
+        if len(records) > query.limit:
+            last = page[-1]
+            if query.by_start:
+                cursor = UpcomingCursor(start_at=last.start_at, reservation_id=last.id)
+            else:
+                cursor = MineCursor(created_at=last.created_at, reservation_id=last.id)
         return MineResult(reservations=page, next_cursor=cursor)
 
     def owned(self, actor: ActorContext, reservation_id: UUID) -> ReservationView:
