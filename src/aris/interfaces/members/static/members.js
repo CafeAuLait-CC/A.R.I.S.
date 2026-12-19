@@ -19,7 +19,7 @@
   let overviewSnapshot = [], renderedHardware = '', livePreview = null, openGpu = null;
   let workspaceVersion = 0;
   let workspaceCatalog = null;
-  let workspaceFieldsVersion = 0;
+  let workspaceFieldsVersion = 0, fieldSource=null, preferredQueryNode=null;
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingRead=null;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
@@ -1215,7 +1215,7 @@
     workspaceVersion++;workspaceFieldsVersion++;
     $('personal-workspace').hidden=true;
     $('workspace-detail').hidden=true;
-    workspaceCatalog=null;
+    workspaceCatalog=null;fieldSource=null;preferredQueryNode=null;
     $('workspace-access').hidden=true;$('workspace-access').replaceChildren();
     $('workspace-period').hidden=true;$('workspace-period').replaceChildren();
     $('workspace-workflow').replaceChildren();$('workspace-parameters').replaceChildren();$('workspace-description').textContent='';
@@ -1876,8 +1876,15 @@
   }
   async function workflowFields() {
     const version=++workspaceFieldsVersion,epoch=state.epoch;
-    const previous=Object.fromEntries(Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]')).map(input=>[input.dataset.workflowParameter,input.value]));
-    const selected=selectedWorkflow();$('workspace-parameters').replaceChildren();subscriptions?.controls();
+    const selected=selectedWorkflow(),id=selected?.manifest.plugin_id;
+    const fields=Object.fromEntries(Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]')).map(input=>[input.dataset.workflowParameter,input.value]));
+    // A parameter name alone does not establish that two templates use it for
+    // the same purpose. Only the active node is shared by built-in reads.
+    if(commonQueries.has(fieldSource?.id) && state.session.nodes.includes(fields.node_id))preferredQueryNode=fields.node_id;
+    const same=id && id===fieldSource?.id && selected.fingerprint===fieldSource.fingerprint;
+    const previous=same?fields:commonQueries.has(id)?{node_id:preferredQueryNode}:{};
+    fieldSource=selected?{id,fingerprint:selected.fingerprint}:null;
+    $('workspace-parameters').replaceChildren();subscriptions?.controls();
     reflectQuery(selected);
     $('workspace-description').textContent=commonQueries.has(selected?.manifest.plugin_id)?'':selected?.manifest.description || '';
     $('workspace-refresh').textContent=selected?.manifest.permissions.includes('nova.reservations.create_preview')?'生成预约建议':selected?.manifest.permissions.some(name=>name.startsWith('nova.reminders.') && name.endsWith('_preview'))?'生成提醒建议':'查询';
@@ -2055,6 +2062,7 @@
     return true;
   }
   async function refreshPersonalWorkspace({refreshCatalog=false,generateSuggestion=false,overviewOnly=false}={}) {
+    const intended=generateSuggestion?selectedWorkflow():null;
     if(refreshCatalog){workspaceCatalog=null;$('workspace-access').hidden=true;}
     if(!state.session?.workspace_overview_available || $('workspace-detail').hidden)return;
     const epoch=state.epoch, version=++workspaceVersion;
@@ -2076,6 +2084,9 @@
       }
       const selected=selectedWorkflow();
       if(!selected){$('workspace-status').textContent='当前没有可用的快捷查询。';return;}
+      if(generateSuggestion && (!intended || intended.manifest.plugin_id!==selected.manifest.plugin_id || intended.fingerprint!==selected.fingerprint)){
+        $('workspace-status').textContent='操作内容已更新，请核对当前选项后再试。';return;
+      }
       if(overviewOnly && selected.manifest.plugin_id!=='plugin.aris.personal_overview'){
         $('workspace-status').textContent='选择查询模板并核对参数后即可查询。';return;
       }
@@ -2114,7 +2125,7 @@
     event.preventDefault();
     const selected=selectedWorkflow();
     const readOnly=selected?.manifest.permissions.every(name=>!name.endsWith('_preview'));
-    return refreshPersonalWorkspace({refreshCatalog:!readOnly,generateSuggestion:true});
+    return refreshPersonalWorkspace({refreshCatalog:!readOnly,generateSuggestion:!readOnly});
   });
   async function switchWorkflow(){
     const epoch=state.epoch,version=++workspaceVersion;

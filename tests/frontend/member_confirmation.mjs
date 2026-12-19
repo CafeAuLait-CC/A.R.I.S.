@@ -162,6 +162,54 @@ for(const layout of layouts){
     assert.equal(reads.length,prior,'action selection and stale shortcuts cannot run workflows');
     assert.equal(p.control.submitted,0);checks++;
   }
+  {
+    const p=await page(layout);
+    p.$('workspace-detail').hidden=false;
+    const session=p.hooks.state.session;session.workspace_overview_available=true;
+    session.nodes=['node-a','node-b'];
+    const menu=p.$('workspace-workflow');
+    const fields=() => p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]');
+    const choose=async(name,revision='a')=>{
+      const manifest=layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.'+name);
+      menu.value=manifest.plugin_id;
+      p.hooks.setWorkflowCatalog([{manifest,fingerprint:revision.repeat(64)}]);await p.hooks.workflowFields();
+    };
+    await choose('node_status');fields().find(f=>f.dataset.workflowParameter==='node_id').value='node-b';
+    await choose('own_reminders');await choose('personal_saved_week');
+    assert.equal(fields().find(f=>f.dataset.workflowParameter==='node_id').value,'node-b');
+    const base=layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.quick_reminder');
+    const custom=async(id,revision)=>{
+      const manifest={...base,plugin_id:id,parameters:[{name:'memo',title:'备注',default:null,choices:[]}]};
+      menu.value=id;p.hooks.setWorkflowCatalog([{manifest,fingerprint:revision.repeat(64)}]);await p.hooks.workflowFields();
+    };
+    await custom('plugin.example.alpha','a');fields()[0].value='private';
+    await custom('plugin.example.alpha','a');assert.equal(fields()[0].value,'private');
+    await custom('plugin.example.alpha','b');assert.equal(fields()[0].value,'');
+    fields()[0].value='other';
+    await custom('plugin.example.beta','b');assert.equal(fields()[0].value,'');
+    assert.equal(p.control.submitted,0);checks++;
+  }
+  for(const changed of [true,false]){
+    const base=layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.quick_reminder');
+    const manifest={...base,parameters:[{name:'memo',title:'备注',default:'Default',choices:[]}]};
+    const requests=[];
+    const p=await page(layout,{overview:async query=>{
+      requests.push(query);
+      if(query.intent==='read_workflow_catalog')return {body:{workflows:[{manifest,fingerprint:(changed?'b':'a').repeat(64)}]}};
+      return {body:{state:'completed',tasks:[],read_at:new Date().toISOString()}};
+    }});
+    p.$('workspace-detail').hidden=false;
+    Object.assign(p.hooks.state.session,{workspace_overview_available:true,reminders_available:true});
+    p.$('workspace-workflow').value=manifest.plugin_id;
+    p.hooks.setWorkflowCatalog([{manifest,fingerprint:'a'.repeat(64)}]);
+    await p.hooks.workflowFields();
+    p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]')[0].value='Private';
+    await p.$('workspace-filters').listeners.submit[0]({preventDefault(){}});
+    assert.equal(requests.length,changed?1:2);
+    if(changed)assert.match(p.$('workspace-status').textContent,/重新|核对/);
+    else assert.equal(requests.at(-1).request.parameters.memo,'Private');
+    assert.equal(p.control.submitted,0);checks++;
+  }
   for(const mode of ['fresh','removed','stale','same','unsupported','away']){
     const template=layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.node_status');
     const manifest={...template,plugin_id:'plugin.custom.changed',name:'新版示例',version:'2.1.0',parameters:[{name:'sample',title:'参数',default:'新默认值',choices:[]}]};
