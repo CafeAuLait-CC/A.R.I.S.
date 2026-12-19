@@ -4,6 +4,7 @@ import vm from 'node:vm';
 export class Element {
   constructor(tag='div'){this.tagName=tag;this.children=[];this.listeners={};this.dataset={};this.value='';this.textContent='';this.hidden=false;this.disabled=false;this.checked=false;const values=new Set();this.classList={toggle:(k,on)=>on?values.add(k):values.delete(k),contains:k=>values.has(k),add:k=>values.add(k)};}
   append(...values){this.children.push(...values);}
+  prepend(...values){this.children.unshift(...values);}
   replaceChildren(...values){this.children=values;}
   setAttribute(){}
   removeAttribute(name){delete this[name];}
@@ -99,7 +100,7 @@ export async function page(layout,options={}) {
   }
   vm.runInContext(layout.workbench,context);
   if(options.watch)window.ARISPersonalGpuWatches=()=>({open:options.watch,clear(){},configure(){},controls(){}});
-  const exposed=options.overviewOnly?'state,readOverviewNode,refreshOverview,displayMember':"state,displayMember,reservationRecord,reservationActions,openCreateBooking,bookingValues,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceHardware,workspaceQuota,workspaceReminders,workspaceReservations,workspaceSavedReport,workflowFields,openUpdatedTemplate,refreshPersonalWorkspace,setWorkflowCatalog:items=>workspaceCatalog=items,workflowChange:proposal=>workspaceReminderChange({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBatch:proposals=>workspaceReminderBatch(proposals,state.epoch,workspaceVersion),workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,\"UTC\")";
+  const exposed=options.overviewOnly?'state,previewHardware,systemResources,readOverviewNode,refreshOverview,displayMember':"state,displayMember,reservationRecord,reservationActions,openCreateBooking,bookingValues,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceHardware,workspaceQuota,workspaceReminders,workspaceReservations,workspaceSavedReport,workflowFields,openUpdatedTemplate,refreshPersonalWorkspace,setWorkflowCatalog:items=>workspaceCatalog=items,workflowChange:proposal=>workspaceReminderChange({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBatch:proposals=>workspaceReminderBatch(proposals,state.epoch,workspaceVersion),workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,\"UTC\")";
   vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={'+exposed+'};\n})();'),context);
   await settle();const hooks=context.testHooks,$=id=>elements.get(id);
   const begin=()=>hooks.begin('identity.edit_own_profile',{expected_revision:2,profile:{display_name:'Updated',timezone:'UTC',email:'draft@example.test'}},new Set());

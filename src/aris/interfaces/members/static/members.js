@@ -2356,7 +2356,7 @@
       }
       disks.append(row);
     }
-    if(!disks.childElementCount)disks.append(el('span','暂无磁盘采样','muted'));
+    if(!disks.children.length)disks.append(el('span','暂无磁盘采样','muted'));
     if(hardware.disks_truncated)disks.append(el('span','仅显示部分磁盘','muted'));
     if(hardware.disks_freshness==='STALE')disks.append(el('span','磁盘采样已过期','muted'));
     content.append(disks);
@@ -2614,32 +2614,43 @@
     status.hidden=!message;
     if(status.textContent!==message)status.textContent=message;
   }
+  function previewHardware(saved,frame,inventory) {
+    const online=frame?.status==='ONLINE';
+    const gpuReady=online && frame.telemetry_status==='CURRENT';
+    const systemReady=online && frame.system_freshness==='CURRENT';
+    const diskReady=online && frame.disks_freshness==='CURRENT';
+    const previous=inventory.get(saved.node_id) || saved.gpus;
+    if(gpuReady)inventory.set(saved.node_id,frame.gpus);
+    return {
+      node_id:saved.node_id,
+      status:frame?.status || 'UNKNOWN',
+      telemetry_status:online?frame.telemetry_status:'MISSING',
+      observed_at:frame?.observed_at || null,
+      system_freshness:online?frame.system_freshness:'MISSING',
+      system_observed_at:frame?.system_observed_at || null,
+      cpu_percent:systemReady?frame.cpu_percent:null,
+      memory_total_bytes:systemReady?frame.memory_total_bytes:null,
+      memory_available_bytes:systemReady?frame.memory_available_bytes:null,
+      heartbeat_at:saved.heartbeat_at,
+      disks_freshness:online?frame.disks_freshness:'MISSING',
+      disks_observed_at:frame?.disks_observed_at || null,
+      disks_truncated:Boolean(frame?.disks_truncated),
+      disks:(frame?.disks || []).map(volume=>({
+        mount_points:volume.mount_points,
+        total_bytes:diskReady?volume.total_bytes:null,
+        used_bytes:diskReady?volume.used_bytes:null,
+      })),
+      gpus:gpuReady?frame.gpus:previous.map(gpu=>({
+        ...gpu,state:'unknown',memory_total_mib:null,memory_used_mib:null,
+        temperature_c:null,utilization_percent:null,
+      })),
+    };
+  }
   function liveHardware(nodes) {
     const byNode=new Map(nodes.map(node=>[node.node_id,node]));
-    renderHardware(overviewSnapshot.map(result=>{
-      const saved=result.hardware,frame=byNode.get(saved.node_id);
-      const previous=livePreview.inventory.get(saved.node_id) || saved.gpus;
-      if(frame?.telemetry_status==='CURRENT')livePreview.inventory.set(saved.node_id,frame.gpus);
-      return {
-        ...result,
-        hardware:{
-          node_id:saved.node_id,
-          status:frame?.status || 'UNKNOWN',
-          telemetry_status:frame?.telemetry_status || 'MISSING',
-          observed_at:frame?.observed_at || null,
-          system_freshness:frame?.system_freshness || 'MISSING',
-          system_observed_at:frame?.system_observed_at || null,
-          cpu_percent:frame?.cpu_percent ?? null,
-          memory_total_bytes:frame?.memory_total_bytes ?? null,
-          memory_available_bytes:frame?.memory_available_bytes ?? null,
-          heartbeat_at:saved.heartbeat_at,
-          gpus:frame?.telemetry_status==='CURRENT'?frame.gpus:previous.map(gpu=>({
-            ...gpu,state:'unknown',memory_total_mib:null,memory_used_mib:null,
-            temperature_c:null,utilization_percent:null,
-          })),
-        },
-      };
-    }),true);
+    renderHardware(overviewSnapshot.map(({hardware})=>({
+      hardware:previewHardware(hardware,byNode.get(hardware.node_id),livePreview.inventory),
+    })),true);
   }
   function stopLivePreview(restore=true) {
     const preview=livePreview;

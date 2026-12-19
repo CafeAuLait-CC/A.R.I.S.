@@ -8,6 +8,24 @@ function hardware(node,count=2){return {node_id:node,status:'ONLINE',telemetry_s
 const failure=status=>({status,body:{error:{code:'DEPENDENCY_UNAVAILABLE',message:'Unavailable'}}});
 let checks=0;
 for(const layout of layouts){
+  {
+    const {hooks}=await page(layout,{overviewOnly:true});
+    const saved=hardware('node-a'),inventory=new Map();
+    const frame={...saved,disks_freshness:'CURRENT',disks_observed_at:'2026-12-04T11:30:00Z',
+      disks_truncated:true,disks:[{mount_points:['/mnt/data'],total_bytes:2**40,used_bytes:2**39}]};
+    const project=next=>hooks.previewHardware(saved,next,inventory);
+    const current=project(frame),readout=contents(hooks.systemResources(current,true));
+    assert.match(readout,/data.*50%.*仅显示部分磁盘.*磁盘采样 11:30:00/);
+    assert.doesNotMatch(readout,/暂无磁盘采样/);
+    const stale=project({...frame,disks_freshness:'STALE'});
+    assert.equal(stale.gpus[0].state,'busy');
+    assert.equal(stale.disks[0].used_bytes,null);
+    assert.match(contents(hooks.systemResources(stale,true)),/暂不可用.*磁盘采样已过期/);
+    const offline=project({...frame,status:'OFFLINE'});
+    assert.equal(offline.disks[0].total_bytes,null);assert.equal(offline.cpu_percent,null);
+    assert.equal(offline.gpus[0].state,'unknown');
+    assert.equal(project(null).disks.length,0);
+  }
   for(const mode of ['healthy','partial','denied','stale','wrong-node','recovered']){
     let p,broken=true;
     const events=[];
