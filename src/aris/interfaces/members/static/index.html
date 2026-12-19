@@ -173,7 +173,8 @@
             </button>
             <button id="models-new-chat" type="button" aria-label="新对话" title="新对话">＋<span> 新对话</span></button>
           </div>
-          <button type="button" id="chat-resume-draft" class="quiet" hidden>继续草稿</button>
+          <button type="button" id="chat-resume-draft" class="quiet" title="继续未发送的新对话，仅保留在当前页面" hidden>继续草稿</button>
+          <select id="chat-draft-picker" aria-label="继续新对话草稿" title="最多保留最近 20 份未发送的新对话草稿，刷新或退出后清空" hidden></select>
           <div class="chat-mobile-picker"><label for="models-conversation">本人对话<select id="models-conversation"><option value="">新对话</option></select></label></div>
           <button type="button" id="chat-search-toggle" class="quiet" aria-expanded="false" aria-controls="chat-search">搜索</button>
           <div class="chat-search" id="chat-search" data-open="false">

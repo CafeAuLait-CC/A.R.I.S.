@@ -100,7 +100,22 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-question').value='';$('models-question').listeners.input();
   assert(!$('chat-example-calendar').disabled);
   $('models-purpose').value='chat';$('models-purpose').listeners.change();
+  const picker=$('chat-draft-picker');
+  const beforeDraftSwitch=calls.length;
+  for(let n=0;n<21;n++){
+    $('models-question').value='Local '+n+' <untrusted>';
+    $('models-new-chat').listeners.click();
+  }
+  assert(!picker.hidden && $('chat-resume-draft').hidden);assert.equal(picker.children.length,21);
+  assert.match(picker.children[1].textContent,/Local 20 <untrusted>/);
+  assert.match(picker.children[20].textContent,/Local 1 /);
+  $('models-question').value='Work in progress';
+  picker.value='19';picker.listeners.change();
+  assert.equal($('models-question').value,'Local 1 <untrusted>');
+  assert.match(picker.children[1].textContent,/Work in progress/);
+  assert.equal(calls.length,beforeDraftSwitch);
   surface.clear();surface.present();
+  assert(picker.hidden && !picker.children.length && $('chat-resume-draft').hidden);
   serverRun={...run,state:'running'};
   const rejoin=surface.start({preferNew:true,allowDraft:true});
   $('models-question').value='Separate from the active conversation';
@@ -207,6 +222,8 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   resumeDraft.listeners.click();
   assert.equal(calls.length,beforeRestore);assert(resumeDraft.hidden);
   assert.equal($('models-question').value,'Unsent first message');
+  assert($('chat-recent').children[0].children.some(child=>child.textContent==='草稿'));
+  assert($('models-conversation').children[1].textContent.startsWith('草稿 · '));
   assert.equal($('models-purpose').value,'vega');assert.equal($('models-connection').value,'other');
   assert.equal($('models-max-tokens').value,'2500');
   $('chat-recent').children[0].listeners.click();await settle();

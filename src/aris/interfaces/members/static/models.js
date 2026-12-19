@@ -54,9 +54,24 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   });
   // Never persist prompts or move them to another conversation or login.
   const drafts=new Map();
-  let newDraft=null;
+  const newDrafts=[];
   const draftFields=['purpose','explanation-pair','max-turns','max-tokens','max-cost','accept-until'];
-  const restoreButton=$('chat-resume-draft');
+  const restoreButton=$('chat-resume-draft'),draftPicker=$('chat-draft-picker');
+  function updateDraftPicker(){
+    const count=newDrafts.length;
+    restoreButton.hidden=count!==1;
+    draftPicker.hidden=count<2;
+    draftPicker.replaceChildren();
+    if(count<2)return;
+    const label=new Option('继续草稿（'+count+'）','');
+    label.disabled=true;
+    draftPicker.append(label);
+    newDrafts.forEach((draft,index)=>{
+      const preview=Array.from(draft.text.trim().replace(/\s+/g,' '));
+      draftPicker.append(new Option((index+1)+'. '+preview.slice(0,32).join('')+(preview.length>32?'…':''),String(index)));
+    });
+    draftPicker.value='';
+  }
   function sameConnection(draft){
     return connections.some(item=>item.id===draft.id && item.version===draft.version && item.enabled && (item.owned || item.shared));
   }
@@ -65,9 +80,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(!conversation){
       if(run || !question.value.trim())return;
       const selected=connections.find(item=>item.id===$('models-connection').value);
-      newDraft={text:question.value,id:selected?.id,version:selected?.version,
+      newDrafts.unshift({text:question.value,id:selected?.id,version:selected?.version,
         fields:draftFields.map(key=>$('models-'+key).value),
-        explanation:$('models-explanation').checked,explanationTurns};
+        explanation:$('models-explanation').checked,explanationTurns});
+      if(newDrafts.length>20)newDrafts.pop();
+      updateDraftPicker();
       return;
     }
     drafts.delete(conversation.id);
@@ -186,8 +203,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function controls() {
     updateExamples();
-    restoreButton.hidden=!newDraft;
-    restoreButton.disabled=busy || active(run) || Boolean(branchDraft || pendingAsk);
+    draftPicker.disabled=restoreButton.disabled=busy || active(run) || Boolean(branchDraft || pendingAsk);
     $('models-refresh').disabled=busy || saving || active(run);
     navigationControls();
     catalog.controls();
@@ -227,7 +243,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     ++pollVersion; clearTimeout(timer); timer=null; pollFailures=0; offerResume();
   }
   function clear() {
-    initialDraft=false;showHistory(true);drafts.clear();newDraft=null;restoreButton.hidden=true;selectPane('chat');
+    initialDraft=false;showHistory(true);drafts.clear();newDrafts.length=0;updateDraftPicker();selectPane('chat');
     $('chat-options').open=false;
     catalog.clear();
     usage.clear();
@@ -331,13 +347,17 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const rows=shown.map(item=>({item,updated:item.updated_at?date.format(new Date(item.updated_at)):''}));
     $('models-conversation').replaceChildren(new Option('新对话', ''), ...rows.map(({item,updated}) => {
       const pinned=(searchQuery || purposeQuery) && !conversations.some(result => result.id === item.id);
-      return new Option((pinned?'当前对话 · ':'')+(updated?updated+' · ':'')+item.title,item.id);
+      return new Option((drafts.has(item.id)?'草稿 · ':'')+(pinned?'当前对话 · ':'')+(updated?updated+' · ':'')+item.title,item.id);
     }));
     if (conversation) $('models-conversation').value = conversation.id;
     $('chat-recent').replaceChildren(...rows.map(({item,updated})=>{
       const button=element('button',undefined,'chat-link');
       button.type='button';button.title=item.title;
       button.append(element('span',item.title));
+      if(drafts.has(item.id)){
+        button.classList.toggle('has-draft',true);
+        button.append(element('small','草稿'));
+      }
       if(updated){
         const time=element('time',updated);
         time.dateTime=item.updated_at;
@@ -479,11 +499,17 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     updateExamples();
     if(!$('models-connection').value)message('请先在「模型连接」中设置模型，再发送问题。');
   }
-  restoreButton.addEventListener('click',()=>{
-    if(!newDraft || busy || active(run) || branchDraft || pendingAsk || held())return;
-    const saved=newDraft;
+  restoreButton.addEventListener('click',()=>restoreDraft(0));
+  draftPicker.addEventListener('change',()=>{
+    const choice=draftPicker.value;
+    draftPicker.value='';
+    if(choice!=='')restoreDraft(Number(choice));
+  });
+  function restoreDraft(index){
+    if(!newDrafts[index] || busy || active(run) || branchDraft || pendingAsk || held())return;
+    const [saved]=newDrafts.splice(index,1);
+    updateDraftPicker();
     const compatible=sameConnection(saved);
-    newDraft=null;
     newChat();
     if(compatible)$('models-connection').value=saved.id;
     else requireModelChoice();
@@ -493,7 +519,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     renderThread();controls();question.focus();
     message(compatible?'已恢复新对话草稿，尚未发送。':'已恢复文字，原模型连接有变化，请重新选择模型。',!compatible);
     draftNotice=true;
-  });
+  }
   function forkFrom(item, changeModel = false) {
     if(item.source_access==='restricted')return;
     if (busy || active(run) || held()) return;
@@ -971,7 +997,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     stopSelecting();
     const epoch = session().epoch, token = ++version;
     clearTimer();busy = true;
-    initialDraft=preferNew && allowDraft && !connections.length && !conversation && !run && !pendingAsk && !branchDraft && !newDraft && !question.value;
+    initialDraft=preferNew && allowDraft && !connections.length && !conversation && !run && !pendingAsk && !branchDraft && !newDrafts.length && !question.value;
     if(initialDraft){
       $('chat-start').hidden=false;
       $('chat-greeting').textContent='想了解什么？';

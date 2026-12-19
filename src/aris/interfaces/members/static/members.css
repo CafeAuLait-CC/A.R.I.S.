@@ -649,6 +649,10 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .chat-link { display:grid; text-align:left; gap:3px; line-height:1.5; min-width:0; }
 .chat-link[aria-busy=true] { box-shadow:inset 3px 0 var(--aris-action); background:var(--aris-navigation); }
 .chat-link > span { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.chat-link.has-draft { grid-template-columns: minmax(0,1fr) auto; align-items:center; column-gap:6px; }
+.chat-link.has-draft small { color:var(--aris-action); font-weight:600; }
+.chat-link.has-draft time { grid-column:1/-1; }
+#chat-draft-picker { width:100%; padding:7px; }
 .chat-link > time { font-size:.75rem; font-weight:400; color:var(--aris-muted); font-variant-numeric:tabular-nums; }
 .chat-sidebar-tools { display:flex; gap:8px; }
 #models-new-chat { flex:1; }
