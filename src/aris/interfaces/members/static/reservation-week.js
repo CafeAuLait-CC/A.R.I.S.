@@ -1,6 +1,6 @@
 "use strict";
 window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
-  let monday = '', generation = 0, visibleWeek;
+  let monday = '', generation = 0, visibleWeek, preferredGpu;
   const atDay = (day, offset) => {
     const value = new Date(day + 'T12:00:00Z');
     value.setUTCDate(value.getUTCDate() + offset);
@@ -14,6 +14,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
 
   function clear() {
     generation++;
+    preferredGpu = undefined;
     visibleWeek = null;
     $('calendar-create').hidden = true;
     $('calendar-create').disabled = true;
@@ -39,6 +40,19 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     $('calendar-create').hidden = !identity.reservation_booking?.create_nodes.length && !identity.reservation_booking_unavailable;
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
     $('calendar-node').replaceChildren(...identity.nodes.map(node => new Option(node, node)));
+  }
+  function focusDevice(node, index) {
+    const identity = session().session;
+    if (!identity?.reservation_history_available || !identity.nodes.includes(node) ||
+        !Number.isInteger(index) || index < 0) return false;
+    $('calendar-node').value = node;
+    if ($('calendar-node').value !== node) return false;
+    monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
+    preferredGpu = index;
+    return true;
+  }
+  function bookingTarget(target) {
+    return preferredGpu === undefined ? target : {...target, gpuIndex:preferredGpu};
   }
   // Match local half-hours across the week. On clock-change days a wall-clock
   // label can be skipped or repeated, even though instants remain ordered.
@@ -81,6 +95,11 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const fullTime = new Intl.DateTimeFormat('zh-CN', {timeZone:zone, month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZoneName:'shortOffset'});
     const currentDay = bounds.findIndex((start, i) => start <= Date.now() && Date.now() < bounds[i + 1]);
     const text = [week.includes_other_bookings ? '节点预约' : '仅本人预约', zone];
+    if (preferredGpu !== undefined && !tracks.includes(preferredGpu)) {
+      text.push('此设备不在当前日历中，请重新选择');
+      preferredGpu = undefined;
+    }
+    if (preferredGpu !== undefined) text.push('已选 GPU ' + preferredGpu);
     if (week.truncated) text.push('本周仅展示前 256 条');
     else if (!week.bookings.length) text.push(week.includes_other_bookings ? '本周无预约' : '本周无本人预约');
     if (session().session?.reservation_booking_unavailable) text.push('新建预约暂不可用：预约规则需要核对，请稍后刷新或联系管理员');
@@ -124,7 +143,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         label.setAttribute('aria-label', '预约 ' + node + ' · ' + date);
         label.addEventListener('click', () => {
           const selection = bookingWindow(node, from, until);
-          if (selection && stamp === generation) openBooking(selection);
+          if (selection && stamp === generation) openBooking(bookingTarget(selection));
         });
       }
       if (index === currentDay) title.setAttribute('aria-current','date');
@@ -133,9 +152,13 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const occupiedRows = new Set(slots[index].map(slot => slot.row));
       const byGpu = new Map();
       for (const gpu of tracks) {
-        headers.append(block('span','calendar-gpu-label','GPU ' + gpu));
+        const heading = block('span','calendar-gpu-label','GPU ' + gpu);
+        headers.append(heading);
         const lane = block('div','calendar-track');
         lane.dataset.gpuIndex = gpu;
+        if (gpu === preferredGpu) {
+          heading.dataset.selected = lane.dataset.selected = 'true';
+        }
         const hover = block('div','calendar-slot-hover');
         hover.hidden = true;
         hover.setAttribute('aria-hidden','true');
@@ -265,14 +288,14 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   $('calendar-today').addEventListener('click', () => {
     monday = window.arisCalendarRange(session().session.actor.timezone,'week')[0]; load();
   });
-  $('calendar-node').addEventListener('change',load);
+  $('calendar-node').addEventListener('change',() => {preferredGpu = undefined; return load();});
   $('calendar-refresh').addEventListener('click',load);
   $('calendar-create').addEventListener('click', () => {
     if (!visibleWeek) return;
     const {node, bounds} = visibleWeek;
     const selection = bookingWindow(node, bounds[0], bounds[7]);
-    if (session().session?.reservation_booking?.create_nodes.includes(node)) openBooking(selection || {node});
+    if (session().session?.reservation_booking?.create_nodes.includes(node)) openBooking(bookingTarget(selection || {node}));
     else load();
   });
-  return {clear, configure, load};
+  return {clear, configure, load, focusDevice};
 };

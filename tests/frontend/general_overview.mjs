@@ -46,6 +46,30 @@ for(const layout of layouts){
     }
     checks++;
   }
+  {
+    const ui=await page(layout,{overviewOnly:true,overview:async query=>{
+      if(query.intent==='reservation_choices')return {body:{facts:{labels:['node-a','node-b'].map(node_id=>({node_id,index:1,gpu_uuid:node_id+'-1',model:'Fixture'}))}}};
+      return {body:hardware(query.node_id)};
+    }});
+    const account=ui.hooks.state.session;
+    Object.assign(account,{nodes:['node-a','node-b'],reservation_booking:{create_nodes:['node-b'],min_notice_seconds:60,max_advance_seconds:86400,max_duration_seconds:3600}});
+    ui.$('general-node').value='';
+    await ui.hooks.refreshOverview();
+    const rows=ui.$('general-data').querySelectorAll('.gpu-row');
+    rows[1].listeners.click[0]();
+    assert(!contents(ui.$('gpu-detail')).includes('预约这张 GPU'));
+    ui.$('gpu-dialog').close();
+    rows[3].listeners.click[0]();
+    const book=ui.$('gpu-detail').querySelector('.gpu-detail-actions').children[0];
+    assert.equal(book.textContent,'预约这张 GPU');
+    book.listeners.click[0]();await settle();
+    assert(!ui.$('gpu-dialog').open && ui.$('booking-dialog').open);
+    assert.equal(ui.$('booking-target').value,'node-b-1');
+    assert.equal(ui.control.submitted,0);
+    ui.$('booking-dialog').close();
+    book.listeners.click[0]();
+    assert(!ui.$('booking-dialog').open);
+  }
   let release;
   {
     let releaseNode;

@@ -1714,8 +1714,33 @@
     const summary=el('p',gpu.name,'gpu-detail-name');
     summary.append(badge(gpuStates[gpu.state]));
     detail.replaceChildren(summary,values,el('p','GPU 采样 '+stamp(hardware.observed_at),'muted small'));
+    const node=hardware.node_id, gpuIndex=gpu.index;
+    const current=()=>state.session?.nodes.includes(node) && $('gpu-dialog').open &&
+      openGpu?.node===node && openGpu.index===gpuIndex && detail.contains(actions);
+    const actions=el('div',undefined,'gpu-detail-actions');
+    if(state.session?.reservation_booking?.create_nodes.includes(node)){
+      const book=el('button','预约这张 GPU');
+      book.type='button';
+      book.addEventListener('click',()=>{
+        if(!current() || !state.session.reservation_booking?.create_nodes.includes(node))return;
+        $('gpu-dialog').close();
+        void openCreateBooking({node,gpuIndex});
+      });
+      actions.append(book);
+    }
+    if(calendar && state.session?.reservation_history_available && state.session.nodes.includes(node)){
+      const show=el('button','查看预约日历','quiet');
+      show.type='button';
+      show.addEventListener('click',()=>{
+        if(!current() || !calendar.focusDevice(node,gpuIndex))return;
+        $('gpu-dialog').close();
+        void navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
+      });
+      actions.append(show);
+    }
+    if(actions.children.length)detail.append(actions);
     if(archiveNodes.includes(hardware.node_id)) {
-      const link=el('a','查看此节点的归档观测','archive-link');
+      const link=el('a','查看节点历史状态','archive-link');
       link.href='/internal/usage/ui#activity?node='+encodeURIComponent(hardware.node_id);
       detail.append(link);
     }
