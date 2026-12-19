@@ -19,7 +19,14 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const elements=new Map([...layout.html.matchAll(/\bid="([^"]+)"/g)].map(v=>[v[1],new Element()]));
   const $=id=>elements.get(id),window={},document={getElementById:()=>null,createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text}),querySelectorAll:()=>[]};
   const Option=function(text,value){const node=new Element('option');node.textContent=text;node.value=value;return node;};
-  vm.runInNewContext(layout.workbench,{window,document,Date,Intl,Option,setTimeout,clearTimeout,crypto:{randomUUID}});
+  const timers=new Map();let tid=0;
+  const tick=async delay=>{
+    const entry=[...timers].find(([,item])=>item.delay===delay);
+    assert(entry,'expected timer '+delay);
+    timers.delete(entry[0]);await entry[1].fn();await settle();
+  };
+  vm.runInNewContext(layout.workbench,{window,document,Date,Intl,Option,
+    setTimeout(fn,delay){timers.set(++tid,{fn,delay});return tid;},clearTimeout(id){timers.delete(id);},crypto:{randomUUID}});
   const copied=[];
   window.navigator={clipboard:{writeText:async text=>{copied.push(text);throw new Error('fixture refusal');}}};
   let usageLoads=0;window.ARISModelUsage=()=>({clear(){},configure(){},refresh:async()=>{usageLoads++;}});
@@ -29,9 +36,17 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',state:'completed',purpose:'chat',created_at:summary.updated_at};
   const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
   let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
-  let restricted=false;
+  let restricted=false, offline=false, runErrors=0, deferredRun=null;
   const request=async(path,body)=>{
     calls.push(body);
+    if(offline)throw Error('offline');
+    if(body.action==='run'){
+      assert.equal(body.run_id,run.id);
+      if(deferredRun)return new Promise(resolve=>{deferredRun=resolve;});
+      if(runErrors-->0)throw Object.assign(Error('offline'),{status:503});
+      run.state='completed';return structuredClone(run);
+    }
+    if(body.action==='cancel'){run.state='cancelled';return structuredClone(run);}
     if(body.action==='conversations')return delaySearch?new Promise(resolve=>{delaySearch=resolve;}):{items:body.purpose==='lyra'?[]:[{...structuredClone(summary),id:'filtered-chat'}],before:body.purpose==='vega'&&!body.before?'2026-12-01T00:00:00Z':null,before_id:body.purpose==='vega'&&!body.before?'cursor-id':null};
     if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:null,can_manage_shared:false};
     if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:run.purpose,source_access:restricted?'restricted':undefined};
@@ -52,7 +67,22 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     throw Error('Unexpected action '+body.action);
   };
   const surface=window.ARISModels({$,request,session:()=>session});
-  $('models-purpose').value='chat';await surface.open();
+  $('models-purpose').value='chat';
+  surface.present();
+  offline=true;await surface.start();assert(!$('models-resume').hidden);
+  offline=false;run.state='running';runErrors=3;
+  $('models-resume').listeners.click();await settle();
+  await tick(1500);await tick(1500);await tick(3000);
+  assert(!$('models-resume').hidden && $('models-refresh').disabled);
+  assert.equal(timers.size,0,'no endless polling');
+  $('models-resume').listeners.click();await tick(0);
+  assert.equal(run.state,'completed');assert($('models-resume').hidden);assert.equal(timers.size,0);
+  assert.equal(calls.filter(c=>c.action==='ask').length,0);
+  run.state='running';await surface.open();deferredRun=true;
+  const late=tick(1500);await settle();await $('models-cancel').listeners.click();
+  deferredRun({...run,state:'running'});await late;deferredRun=null;
+  assert.equal(timers.size,0);assert($('models-cancel').hidden,'late status cannot resurrect cancellation');
+  run.state='completed';await surface.open();
   const copy=walk($('models-messages')).find(node=>node.textContent==='复制回答');
   copy.isConnected=true;await copy.listeners.click();
   assert.deepEqual(copied,['Kept answer']);assert.match(copy.textContent,/手动/);
@@ -185,6 +215,16 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   await surface.open();assert.match($('models-search-note').textContent,/Vega/,'workspace refresh preserves the selected purpose');$('models-question').value='Keep while filtering';
   $('models-history-purpose').value='lyra';$('models-search-form').listeners.submit({preventDefault(){}});await settle();assert.match($('models-search-note').textContent,/Lyra.*：0/);assert.equal($('models-conversation').value,summary.id);
   $('models-search-clear').listeners.click();await settle();assert(!('purpose' in calls.at(-1)));assert.equal($('models-history-purpose').value,'');assert.equal($('models-question').value,'Keep while filtering');
+  $('models-search').value='未';$('models-search').listeners.input({isComposing:true});
+  assert(![...timers.values()].some(item=>item.delay===300));
+  delaySearch=true;$('models-search').value='old';$('models-search').listeners.input({});
+  const lateSearch=tick(300);await settle();const finishOld=delaySearch;delaySearch=null;
+  assert(!$('models-search').disabled,'typing must not block on the network');
+  $('models-search').value='new';$('models-search').listeners.input({});await tick(300);
+  finishOld({items:[],before:null});await lateSearch;
+  assert.match($('models-search-note').textContent,/new/);
+  $('models-history-purpose').value='lyra';await $('models-history-purpose').listeners.change();
+  assert.match($('models-search-note').textContent,/Lyra.*：0/);
   delaySearch=true;$('models-history-purpose').value='chat';$('models-search-form').listeners.submit({preventDefault(){}});await settle();session.epoch++;surface.clear();delaySearch({items:[summary],before:null,before_id:null});delaySearch=null;await settle();assert.equal($('models-history-purpose').value,'');assert.equal($('models-conversation').children.length,1);assert.equal($('models-conversation').children[0].textContent,'新对话');
   // A close response arriving after sign-out cannot restore private history or success notices.
   const retainedRun=structuredClone(run),retainedSummary=structuredClone(summary);
@@ -249,4 +289,4 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   session.epoch++;session.session=null;surface.clear();delayedClose({...summary,ending:{reason:'owner_ended'}});await pending;
   assert.equal($('models-messages').children.length,0);assert(!$('models-end-dialog').open);assert.equal($('models-message').textContent,'');
 }
-console.log('Dialogue lifecycle: local cancellation, versioned ending, retained branching, optional question/token/cost limits, zero unlimited, confirmed model-switch branches, confirmed-failure draft retry, expiry draft preservation and stale-login cleanup passed');
+console.log('Dialogue lifecycle: bounded status recovery without resubmission, late reads, live search, local cancellation, versioned ending, retained branching, optional question/token/cost limits, zero unlimited, confirmed model-switch branches, confirmed-failure draft retry, expiry draft preservation and stale-login cleanup passed');
