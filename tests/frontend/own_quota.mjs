@@ -52,6 +52,20 @@ for(const layout of layouts){
   output=content($('own-quota-result'));
   assert.match(output,/node-b 已核实使用 2 GPU 小时/);
   assert.match(output,/预计剩余 165 – 166 GPU 小时/);
+  const compact=new Element();assert(panel.renderInto(compact,value));
+  const [brief,details]=compact.children;
+  assert.match(content(brief),/已核实使用 2 GPU 小时.*预计剩余 165 – 166 GPU 小时/);
+  assert.doesNotMatch(content(brief),/采样|版本|角色/);
+  assert.match(content(details),/查看计算依据/);assert(!details.open);
+  const exactBound={numerator:18,denominator:5};
+  const sample={...value,recorded_balance:{...value.recorded_balance,
+    remaining_upper_bound_gpu_seconds:exactBound,captured_remaining_lower_bound_gpu_seconds:exactBound}};
+  assert(panel.renderInto(compact,sample));
+  assert.match(content(compact.children[0]),/预计剩余 0.001 GPU 小时/);
+  sample.recorded_balance.remaining_upper_bound_gpu_seconds={numerator:1,denominator:10};
+  sample.recorded_balance.captured_remaining_lower_bound_gpu_seconds=null;
+  assert(panel.renderInto(compact,sample));
+  assert.match(content(compact.children[0]),/最多剩余 0.001 GPU 小时/);
   assert.doesNotMatch(output,/采样|版本|node-a/);
   $('calendar-node').value='denied';await $('calendar-node').listeners.change();
   assert($('own-quota-panel').hidden);

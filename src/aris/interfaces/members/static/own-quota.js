@@ -30,6 +30,14 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
     $('own-quota-node').replaceChildren(...nodes.map(value=>new Option(value,value)));
   }
   function valid(token,epoch){return token===version && epoch===session().epoch && Boolean(session().session);}
+  function boundHours(value,up){
+    const {numerator,denominator}=value;
+    if(Number.isSafeInteger(numerator) && Number.isSafeInteger(denominator) && denominator>0){
+      const scale=BigInt(denominator)*18n;
+      return Number((BigInt(numerator)*5n+(up?scale-1n:0n))/scale)/1000;
+    }
+    return (up?Math.ceil:Math.floor)(Number(numerator)/Number(denominator)/3.6)/1000;
+  }
   function render(value,target=$('own-quota-result')){
     target.replaceChildren();
     if(value.state==='not_selected'){target.append(text('p','尚未选择可用策略。','muted'));return;}
@@ -42,10 +50,9 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
     const exact=value.recorded_weighted_gpu_seconds;
     const balance=value.recorded_balance,remaining=balance?.remaining_upper_bound_gpu_seconds;
     const lower=balance?.captured_remaining_lower_bound_gpu_seconds;
-    const boundHours=(amount,round)=>round(Number(amount.numerator)/Number(amount.denominator)/3.6)/1000;
-    const range=lower&&remaining?'约 '+boundHours(lower,Math.floor).toLocaleString('zh-CN')+' – '+boundHours(remaining,Math.ceil).toLocaleString('zh-CN')+' GPU 小时':null;
+    const range=lower&&remaining?'约 '+boundHours(lower,false).toLocaleString('zh-CN')+' – '+boundHours(remaining,true).toLocaleString('zh-CN')+' GPU 小时':null;
     const unlimited=value.limit?.kind==='unlimited';
-    const rows=[['已记录用量',hours(exact===null?null:Number(exact.numerator)/Number(exact.denominator))],['当前周额度',unlimited?'不限额':hours(value.limit?.gpu_seconds)],[unlimited?'剩余额度':range?'剩余额度范围':balance?'剩余额度上限':'完整剩余额度',unlimited?'不限额':range??(remaining?hours(Number(remaining.numerator)/Number(remaining.denominator)):'尚未评估')]];
+    const rows=[['已记录用量',hours(exact===null?null:Number(exact.numerator)/Number(exact.denominator))],['当前周额度',unlimited?'不限额':hours(value.limit?.gpu_seconds)],[unlimited?'剩余额度':range?'剩余额度范围':balance?'剩余额度上限':'完整剩余额度',unlimited?'不限额':range??(remaining?boundHours(remaining,true)+' GPU 小时':'尚未评估')]];
     const coverage=value.period_coverage;
     if(coverage?.verified_short_gaps_included)rows.push(['核实短空档',hours(coverage.own_verified_retained_gap_microseconds===null?null:Number(coverage.own_verified_retained_gap_microseconds)/1000000)],['已核实会话占用',hours(coverage.own_verified_session_microseconds===null?null:Number(coverage.own_verified_session_microseconds)/1000000)]);
     for(const [label,result] of rows){const item=text('div','');item.append(text('dt',label),text('dd',result));metrics.append(item);}card.append(metrics);
@@ -56,8 +63,7 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
     if(unlimited)card.append(text('p','本节点没有周用量上限。预约仍需通过权限、维护、冲突和并发等检查；使用统计独立记录。','muted small'));
     else if(!balance)card.append(text('p','已记录部分不代表完整实际用量或可预约结论。','muted small'));target.append(card);
   }
-  function summary(value){
-    const target=$('own-quota-result');
+  function summary(value,target=$('own-quota-result')){
     target.replaceChildren();
     if(value.state==='not_selected'){target.append(text('span','暂无额度策略'));return;}
     const balance=value.recorded_balance;
@@ -77,12 +83,11 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
       target.append(bar);
     }
     if(unlimited)return;
-    const bound=(n,round)=>round(n/3.6)/1000;
     let remaining='剩余额度待核实';
     if(upper===0)remaining='本周额度已用完';
     else if(upper!==null){
-      const high=bound(upper,Math.ceil);
-      const low=lower===null?null:bound(lower,Math.floor);
+      const high=boundHours(balance.remaining_upper_bound_gpu_seconds,true);
+      const low=lower===null?null:boundHours(balance.captured_remaining_lower_bound_gpu_seconds,false);
       remaining=(low===null?'最多剩余 ':low===high?'预计剩余 ':'预计剩余 '+low+' – ')+high+' GPU 小时';
     }
     target.append(text('span',remaining,'quota-balance'));
@@ -150,7 +155,14 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
   $('calendar-node').addEventListener('change',load);
   function renderInto(target,value){
     if(!session().session || value.owner_id!==session().session.actor.user_id || !nodes.includes(value.node_id))return false;
-    render(value,target);return true;
+    if(value.state==='not_selected'){render(value,target);return true;}
+    const strip=text('div','','quota-brief'),detail=text('details','','quota-explanation');
+    summary(value,strip);
+    const explanation=text('div','');
+    detail.append(text('summary','查看计算依据'),explanation);
+    render(value,explanation);
+    target.replaceChildren(strip,detail);
+    return true;
   }
   return {clear,invalidate,configure,controls,show,leave,renderInto};
 };
