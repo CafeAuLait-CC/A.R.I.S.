@@ -110,9 +110,13 @@ class ModelRepository:
         *,
         search: str = "",
         purpose: ConversationPurpose | None = None,
+        updated_from: datetime | None = None,
+        updated_until: datetime | None = None,
     ) -> tuple[ModelConversationRow, ...]:
         row = ModelConversationRow
         query = select(row).where(row.owner_id == str(owner), *self._namespace(row))
+        if updated_from is not None and updated_until is not None:
+            query = query.where(row.updated_at >= updated_from, row.updated_at < updated_until)
         if purpose is not None:
             first = ModelRunRow
             details = (

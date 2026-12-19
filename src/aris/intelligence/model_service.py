@@ -649,6 +649,8 @@ class ModelWorkspaceService:
         before_id: UUID | None = None,
         search: str = "",
         purpose: ConversationPurpose | None = None,
+        updated_from: datetime | None = None,
+        updated_until: datetime | None = None,
     ) -> ModelConversationPage:
         if (before is None) != (before_id is None):
             raise DomainError("VALIDATION_ERROR", "Use both conversation cursor fields", 422)
@@ -656,11 +658,27 @@ class ModelWorkspaceService:
             raise DomainError("VALIDATION_ERROR", "Search titles with at most 80 characters", 422)
         if purpose is not None and (not isinstance(purpose, str) or purpose not in PURPOSE_ROLES):
             raise DomainError("VALIDATION_ERROR", "Choose a known dialogue purpose", 422)
+        if updated_from is not None or updated_until is not None:
+            if (
+                updated_from is None
+                or updated_until is None
+                or updated_from.utcoffset() is None
+                or updated_until.utcoffset() is None
+                or updated_from >= updated_until
+            ):
+                raise DomainError("VALIDATION_ERROR", "Choose a valid conversation period", 422)
+            updated_from, updated_until = utc(updated_from), utc(updated_until)
         with self.sessions() as db:
             transaction_budget(db, 100, 1500, 6000)
             repo = ModelRepository(db, self.namespace)
             rows = repo.conversations(
-                self.actor(db, actor), before, before_id, search=search.strip(), purpose=purpose
+                self.actor(db, actor),
+                before,
+                before_id,
+                search=search.strip(),
+                purpose=purpose,
+                updated_from=updated_from,
+                updated_until=updated_until,
             )
             items = tuple(self.conversation_view(row, repo) for row in rows[:20])
             return ModelConversationPage(

@@ -3,6 +3,7 @@
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta, timezone
 from uuid import uuid4
 
 import httpx
@@ -38,6 +39,31 @@ def complete(m, *, previous=None, prompt="First question", answer="Remembered an
     return m.service.read_run(m.member_actor, run.id), execution
 
 
+def test_conversation_updated_window_is_half_open_and_uses_absolute_time(models):
+    m = models
+    start = m.clock[0]
+    first, _ = complete(m, prompt="At boundary")
+    m.clock[0] += timedelta(hours=1)
+    second, _ = complete(m, prompt="After boundary")
+    offset = timezone(timedelta(hours=-7))
+    window = {
+        "updated_from": start.astimezone(offset),
+        "updated_until": m.clock[0].astimezone(offset),
+    }
+    page = m.service.conversations(m.member_actor, search="boundary", purpose="resources", **window)
+    assert [row.id for row in page.items] == [first.conversation_id]
+    assert not m.service.conversations(m.actor, **window).items
+    assert second.conversation_id != first.conversation_id
+    for invalid in (
+        {"updated_from": start},
+        {"updated_until": start},
+        {"updated_from": start, "updated_until": start},
+        {"updated_from": start.replace(tzinfo=None), "updated_until": m.clock[0]},
+    ):
+        with pytest.raises(DomainError, match="valid conversation period"):
+            m.service.conversations(m.member_actor, **invalid)
+
+
 def test_purpose_filter_uses_first_turn_preserves_literal_search_and_owner_pagination(models):
     m = models
     selected = []
@@ -70,12 +96,18 @@ def test_purpose_filter_uses_first_turn_preserves_literal_search_and_owner_pagin
     )
     m.service.claim(m.actor, run.id)
     m.service.finish_run(m.actor, run.id, expected_owner=m.admin, answer="Private")
-    first = m.service.conversations(m.member_actor, purpose="chat", search="_%")
+    window = {"updated_from": m.clock[0], "updated_until": m.clock[0] + timedelta(days=1)}
+    first = m.service.conversations(m.member_actor, purpose="chat", search="_%", **window)
     assert (
         len(first.items) == 20 and first.before and all(item.id in selected for item in first.items)
     )
     second = m.service.conversations(
-        m.member_actor, purpose="chat", search="_%", before=first.before, before_id=first.before_id
+        m.member_actor,
+        purpose="chat",
+        search="_%",
+        before=first.before,
+        before_id=first.before_id,
+        **window,
     )
     assert len(second.items) == 1 and second.before is None
     assert {item.id for item in (*first.items, *second.items)} == set(selected)

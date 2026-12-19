@@ -80,6 +80,8 @@ class ReadConversations(ModelContract):
     action: Literal["conversations"]
     before: AwareDatetime | None = None
     before_id: UUID | None = None
+    updated_from: AwareDatetime | None = None
+    updated_until: AwareDatetime | None = None
     search: str = Field(default="", max_length=80, repr=False)
     purpose: ConversationPurpose | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -264,6 +266,8 @@ class ModelPortal:
                 actor,
                 before=query.before,
                 before_id=query.before_id,
+                updated_from=query.updated_from,
+                updated_until=query.updated_until,
                 search=query.search,
                 purpose=query.purpose,
             )

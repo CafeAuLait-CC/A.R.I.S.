@@ -410,6 +410,16 @@ def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
     assert found.status_code == 200 and [item["id"] for item in found.json()["items"]] == [
         run["conversation_id"]
     ]
+    date_query = {
+        "action": "conversations",
+        "updated_from": "2000-01-01T00:00:00Z",
+        "updated_until": found.json()["items"][0]["updated_at"],
+    }
+    empty = client.post("/internal/members/general", headers=headers, json=date_query)
+    assert empty.status_code == 200 and not empty.json()["items"]
+    date_query.pop("updated_until")
+    invalid = client.post("/internal/members/general", headers=headers, json=date_query)
+    assert invalid.status_code == 422
     close = {
         "action": "close_conversation",
         "request": {"conversation_id": run["conversation_id"], "expected_version": 1},
