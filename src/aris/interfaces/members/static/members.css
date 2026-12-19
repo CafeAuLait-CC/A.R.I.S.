@@ -224,6 +224,11 @@ button.member-manage:hover:not(:disabled) { color: var(--aris-action-hover); bac
 #member-count { margin-right: auto; }
 .profile-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
 .profile-card form > button { margin-top: 12px; }
+.login-history { list-style:none; padding:0; margin:0; font-size:.875rem; font-variant-numeric:tabular-nums; }
+.login-history li { display:grid; grid-template-columns: minmax(6rem, .6fr) 1fr 1fr; gap:4px 16px; border-top:1px solid var(--aris-border); padding:12px 0; }
+@media (max-width:760px) {
+  .login-history li { grid-template-columns:minmax(0,1fr); }
+}
 .account-password { margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--aris-border); }
 #account-message:not(:empty) { margin: 8px 0; }
 .notice {

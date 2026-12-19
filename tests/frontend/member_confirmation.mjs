@@ -87,6 +87,10 @@ for(const layout of layouts){
     }
     await loading;assert.equal(p.$('browser-logins-list').children[0].children.length,2);
     assert(p.$('browser-logins-message').textContent.includes('最近 20 次其他登录'));
+    assert.match(p.$('browser-logins-message').textContent,/^UTC/);
+    const times=p.$('browser-logins-list').children[0].children[0].children;
+    assert.match(times[1].textContent,/01:00:00/);assert.match(times[2].dateTime,/^2099-/);
+    assert.equal(p.$('load-browser-logins').textContent,'刷新登录记录');
     const before=p.calls.length;
     p.$('logout-other-sessions').listeners.click[0]();
     assert(p.$('logout-others-dialog').open);assert.equal(p.calls.length,before,'confirmation opens without preparing a server request');

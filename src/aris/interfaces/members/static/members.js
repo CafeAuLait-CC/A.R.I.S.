@@ -72,6 +72,7 @@
     $('resume-review').disabled=state.busy;
     $('sign-out').disabled=state.busy || state.accountBusy;
     $('load-browser-logins').disabled=disabled || browserLoginsBusy;
+    $('load-browser-logins').textContent=browserLoginsBusy?'正在读取…':$('browser-logins-list').children.length?'刷新登录记录':'查看登录记录';
     $('logout-other-sessions').disabled=disabled || browserLoginsBusy;
     $('confirm-logout-others').disabled=disabled;
     $('cancel-logout-others').disabled=state.accountBusy;
@@ -320,7 +321,12 @@
       const old=state.view;
       if(old!==route.module || displayedUrl!==url.href)notice('');
       if(old==='reservations' && route.module!=='reservations'){calendar?.leave();ownQuota.leave();}
-      if(old==='profile' && route.module!=='profile')passwordEditor(false);
+      if(old==='profile' && route.module!=='profile'){
+        passwordEditor(false);
+        browserLoginsVersion++;browserLoginsBusy=false;
+        $('browser-logins-list').replaceChildren();$('browser-logins-message').textContent='';
+        controls();
+      }
       if(old==='general' && route.module!=='general')stopLivePreview();
       if(!isUsage)usage?.close();
       const view=isUsage?usage.present(tab):displayMember(route.module);
@@ -545,10 +551,16 @@
     try {
       const result=await request('/internal/members/session?view=logins',undefined,'GET');if(!current())return;
       if(!Array.isArray(result.sessions) || result.sessions.length<1 || result.sessions.length>21 || result.sessions[0].current!==true || typeof result.has_more!=='boolean' || result.sessions.some((item,index)=>item.current!==(index===0) || !Number.isFinite(Date.parse(item.issued_at)) || !Number.isFinite(Date.parse(item.expires_at))))throw new Error('暂时无法核实登录记录。');
-      const list=el('ul');
-      for(const item of result.sessions){const text=(item.current?'当前浏览器':'其他登录')+' · 登录于 '+new Date(item.issued_at).toLocaleString()+' · 到期时间 '+new Date(item.expires_at).toLocaleString();list.append(el('li',text));}
+      const zone=state.session.actor.timezone || 'UTC',clock=window.arisClockLabel(zone);
+      const list=el('ul',undefined,'login-history');
+      for(const item of result.sessions){
+        const row=el('li'),start=el('time','登录于 '+clock.format(item.issued_at)),end=el('time','到期于 '+clock.format(item.expires_at),'muted');
+        start.dateTime=item.issued_at;end.dateTime=item.expires_at;
+        row.append(el(item.current?'strong':'span',item.current?'当前浏览器':'其他登录'),start,end);
+        list.append(row);
+      }
       $('browser-logins-list').replaceChildren(list);
-      $('browser-logins-message').textContent=result.has_more?'仅列出当前浏览器和最近 20 次其他登录。退出其他登录会对所有其他有效登录生效。':result.sessions.length===1?'只有当前浏览器已登录。':'时间按浏览器所在时区显示。';
+      $('browser-logins-message').textContent=timezoneLabel(zone)+' · '+(result.has_more?'仅列出当前浏览器和最近 20 次其他登录。退出其他登录会对所有其他有效登录生效。':result.sessions.length===1?'只有当前浏览器已登录。':'共 '+result.sessions.length+' 个有效登录');
     }catch(error){if(current())$('browser-logins-message').textContent=error.message;}
     finally{if(current()){browserLoginsBusy=false;controls();}}
   }
