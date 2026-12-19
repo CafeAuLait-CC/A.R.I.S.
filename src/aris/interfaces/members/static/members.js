@@ -126,6 +126,7 @@
   function displayMember(name) {
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
+    if(name==='general' && state.view!==name)void refreshOverview();
     if(name==='shortcuts' && state.view!==name && $('workspace-detail').hidden && state.session?.workspace_overview_available){
       toggleWorkspace(true);
     }
@@ -136,7 +137,7 @@
   function prepareMember(name) {
     if(readyViews.has(name))return;
     if(loadingViews.has(name))return loadingViews.get(name);
-    const loadView={general:refreshOverview,reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>{void models?.start();},extensions:()=>extensions?.open()}[name];
+    const loadView={general:()=>{},reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>{void models?.start();},extensions:()=>extensions?.open()}[name];
     const epoch=state.epoch;
     const before=name==='policy'?loadingViews.get('members'):null;
     const pending=Promise.resolve(before).then(()=>{
@@ -1811,14 +1812,15 @@
     node.append(system);
     return node;
   }
-  function renderHardware(results,live=false) {
-    const signature=JSON.stringify([live,...results.map(result=>result.hardware)]);
+  function renderHardware(results,live=false,pending=[],keepExpanded=[]) {
+    const signature=JSON.stringify([live,pending,...results.map(result=>result.hardware)]);
     if(signature===renderedHardware)return;
     renderedHardware=signature;
     const holder=$('general-data');
     const expanded=new Set([...holder.querySelectorAll('.node-panel')].filter(
       node=>node.querySelector('details').open,
     ).map(node=>node.dataset.nodeId));
+    keepExpanded.forEach(id=>expanded.add(id));
     const active=document.activeElement;
     const focused=holder.contains(active)?active.closest('.node-panel'):null;
     const gpus=results.flatMap(result=>result.hardware.gpus);
@@ -1836,13 +1838,15 @@
     const sampled=results.map(({hardware})=>hardware.telemetry_status==='CURRENT' && hardware.observed_at).filter(Boolean).map(Date.parse);
     const latest=sampled.length?new Intl.DateTimeFormat('zh-CN',{timeZone,timeStyle:'medium'}).format(Math.max(...sampled)):null;
     $('overview-sample').textContent=(latest?(live?'实时采样于 ':'快照采样于 ')+latest:'暂无当前 GPU 采样')+' · '+timezoneLabel(timeZone);
-    const grid=el('div',undefined,results.length>1?'node-grid is-multi':'node-grid');
+    const grid=el('div',undefined,results.length+pending.length>1?'node-grid is-multi':'node-grid');
     const cards=results.map(({hardware})=>{
       const card=nodeCard(hardware,live);
       card.querySelector('details').open=expanded.has(hardware.node_id);
       return card;
     });
-    grid.append(...cards);
+    const byNode=new Map(cards.map(card=>[card.dataset.nodeId,card]));
+    for(const node of pending)byNode.set(node,el('p',node+' · 正在读取 GPU 状态…','muted small overview-pending'));
+    grid.append(...state.session.nodes.filter(id=>byNode.has(id)).map(id=>byNode.get(id)));
     holder.replaceChildren(grid);
     const replacement=cards.find(card=>card.dataset.nodeId===focused?.dataset.nodeId);
     if(replacement) {
@@ -1855,11 +1859,6 @@
       const gpu=item?.gpus.find(gpu=>gpu.index===openGpu.index);
       if(gpu && !$('gpu-detail').contains(active))drawGpu(item,gpu);
     }
-  }
-  function renderOverview(results) {
-    overviewSnapshot=results;
-    renderedHardware='';
-    renderHardware(results);
   }
   let retentionRead=0;
   function resetRetentionStatus() {
@@ -2143,11 +2142,33 @@
     stopLivePreview();previewStatus('');overviewBusy=true;
     $('refresh-general').disabled=$('general-node').disabled=$('overview-live-toggle').disabled=true;
     $('general-data').setAttribute('aria-busy','true');
+    const expanded=[...$('general-data').querySelectorAll('.node-panel')]
+      .filter(node=>node.querySelector('details').open).map(node=>node.dataset.nodeId);
+    const ready=new Map(),pending=new Set(nodes),restoreOpen=new Set(expanded);
+    const valid=()=>epoch===state.epoch && version===overviewVersion;
+    overviewMessage('正在读取 GPU 状态…');
+    overviewSnapshot=[];renderedHardware='';
+    for(const id of ['overview-stats','general-data','overview-sample'])$(id).replaceChildren();
     try {
-      const settled=await Promise.allSettled(nodes.map(readOverviewNode));
-      if(epoch!==state.epoch || version!==overviewVersion)return;
+      const settled=await Promise.allSettled(nodes.map(async node=>{
+        const result=await readOverviewNode(node);
+        if(valid()){
+          ready.set(node,result);pending.delete(node);
+          if(pending.size){
+            const partial=nodes.filter(id=>ready.has(id)).map(id=>ready.get(id));
+            renderHardware(partial,false,[...pending],expanded.filter(id=>id===node));
+            restoreOpen.delete(node);
+            overviewMessage('已读取 '+ready.size+' / '+nodes.length+' 个节点');
+          }
+        }
+        return result;
+      }));
+      if(!valid())return;
       const results=settled.filter(item=>item.status==='fulfilled').map(item=>item.value);
-      if(results.length)renderOverview(results);
+      if(results.length){
+        overviewSnapshot=results;
+        renderHardware(results,false,[],[...restoreOpen]);
+      }
       else {
         overviewSnapshot=[];renderedHardware='';
         for(const id of ['overview-stats','general-data','overview-sample'])$(id).replaceChildren();

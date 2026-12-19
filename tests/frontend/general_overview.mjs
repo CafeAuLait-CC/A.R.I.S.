@@ -47,6 +47,23 @@ for(const layout of layouts){
     checks++;
   }
   let release;
+  {
+    let releaseNode;
+    const delayed=await page(layout,{overviewOnly:true,overview:async query=>{
+      if(query.node_id==='node-a')await new Promise(resolve=>{releaseNode=resolve;});
+      return {body:hardware(query.node_id)};
+    }});
+    Object.assign(delayed.hooks.state.session,{nodes:['node-a','node-b'],live_preview_available:true});
+    delayed.$('general-node').value='';
+    const done=delayed.hooks.refreshOverview();await settle();
+    const cards=()=>delayed.$('general-data').querySelectorAll('.node-panel').map(item=>item.dataset.nodeId);
+    assert.deepEqual(cards(),['node-b'],'a fast node is usable before the other node responds');
+    assert(delayed.$('overview-live-toggle').disabled);
+    assert.match(contents(delayed.$('general-data')),/node-a · 正在读取/);
+    releaseNode();await done;
+    assert.deepEqual(cards(),['node-a','node-b']);
+    assert(!delayed.$('overview-live-toggle').disabled);
+  }
   const retentionReads=[];
   const p=await page(layout,{overviewOnly:true,overview:async(query,request)=>{
     assert.equal(request.headers.Accept,'application/vnd.aris.retention+json');

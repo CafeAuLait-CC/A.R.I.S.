@@ -20,6 +20,8 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const $=id=>elements.get(id),window={},document={getElementById:()=>null,createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text}),querySelectorAll:()=>[]};
   const Option=function(text,value){const node=new Element('option');node.textContent=text;node.value=value;return node;};
   vm.runInNewContext(layout.workbench,{window,document,Date,Intl,Option,setTimeout,clearTimeout,crypto:{randomUUID}});
+  const copied=[];
+  window.navigator={clipboard:{writeText:async text=>{copied.push(text);throw new Error('fixture refusal');}}};
   let usageLoads=0;window.ARISModelUsage=()=>({clear(){},configure(){},refresh:async()=>{usageLoads++;}});
   window.ARISChatGPT=()=>({clear(){},render(){},present(){},leave(){}});
   const session={epoch:1,session:{actor:{user_id:'owner',timezone:'UTC'}}},calls=[];
@@ -51,6 +53,15 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   };
   const surface=window.ARISModels({$,request,session:()=>session});
   $('models-purpose').value='chat';await surface.open();
+  const copy=walk($('models-messages')).find(node=>node.textContent==='复制回答');
+  copy.isConnected=true;await copy.listeners.click();
+  assert.deepEqual(copied,['Kept answer']);assert.match(copy.textContent,/手动/);
+  $('models-question').value='Unsaved follow up';
+  $('models-new-chat').listeners.click();
+  assert.equal($('models-question').value,'');
+  $('chat-recent').children[0].listeners.click();await settle();
+  assert.equal($('models-question').value,'Unsaved follow up');
+  $('models-question').value='';
   assert.equal(usageLoads,0);assert.equal($('chat-recent').children[0].textContent,summary.title);
   $('assistant-usage').listeners.click();await settle();assert.equal(usageLoads,1);
   assert($('assistant-chat-pane').hidden);$('assistant-chat').listeners.click();assert(!$('assistant-chat-pane').hidden);
@@ -116,7 +127,9 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-new-chat').listeners.click();beforeRetry=calls.length;retry.listeners.click();
   assert.equal(calls.length,beforeRetry);assert.equal($('models-question').value,'','A removed retry button cannot fill another conversation');
   await surface.open();const currentRetry=walk($('models-messages')).find(node=>node.textContent==='重新提问');
-  beforeRetry=calls.length;currentRetry.listeners.click();assert.equal(calls.length,beforeRetry);assert.equal($('models-question').value,'Retry this exact question');
+  beforeRetry=calls.length;currentRetry.listeners.click();
+  assert.equal($('models-question').value,'Keep another unsent question','restored drafts also block accidental retry');
+  $('models-question').value='';currentRetry.listeners.click();assert.equal(calls.length,beforeRetry);assert.equal($('models-question').value,'Retry this exact question');
   assert.match($('models-message').textContent,/新的费用/);unknownAsk=true;
   await $('models-question-form').listeners.submit({preventDefault(){}});
   const unknownRequest=calls.findLast(call=>call.action==='ask').request;beforeRetry=calls.length;currentRetry.listeners.click();
