@@ -553,14 +553,17 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 #general-panel .overview-controls { padding:0; }
 #general-panel .node-panel { box-shadow:none; }
 #calendar-create[hidden], #overview-reservations[hidden] { display:none; }
-.calendar-toolbar, .calendar-pager, .calendar-node-picker {display:flex; flex-direction:row; align-items:center; gap:8px;}
-.calendar-toolbar {flex-wrap:wrap; margin:1rem 0 .65rem;}
+.calendar-view-options, .calendar-pager, .calendar-node-picker {display:flex; flex-direction:row; align-items:center; gap:8px;}
+#calendar-body {container:calendar / inline-size;}
+.calendar-toolbar {display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:8px; margin:1rem 0 .65rem;}
+.calendar-view-options {justify-self:end;}
+#calendar-short-caption {display:none;}
 .calendar-node-picker {margin:0 auto 0 0; min-width:0; color:var(--aris-muted); font-size:.875rem; }
 #calendar-node {width:auto; min-width:88px; max-width:min(40vw,15rem); min-height:36px; padding:6px 25px 6px 10px;}
 .calendar-toolbar h2 {margin:0; font-size:1rem; text-align:center; font-variant-numeric:tabular-nums;}
-.calendar-pager {margin-inline-end:8px;}
+.calendar-pager {min-width:0;}
 .calendar-jump { position:relative; min-width:0; }
-#calendar-choose { display:flex; align-items:center; gap:5px; padding-inline:5px; font-size:inherit; font-weight:600; color:var(--aris-text); border-color:transparent; background:transparent; }
+#calendar-choose { display:flex; justify-content:center; white-space:nowrap; line-height:1.4; align-items:center; gap:5px; padding-inline:5px; font-size:inherit; font-weight:600; color:var(--aris-text); border-color:transparent; background:transparent; }
 #calendar-choose:is(:hover,:focus-visible) { color:#075f66; background:#edf7f7; }
 #calendar-choose > span:last-child { color:var(--aris-muted); transform:translateY(-.15em); }
 #calendar-jump-date { min-width:0; width:100%; font-size:.9rem; padding:5px; }
@@ -571,8 +574,8 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 .calendar-mode button.quiet[aria-pressed=true] {color:#075f66;background:#deeff1;border-color:#47858b;position:relative;}
 .calendar-mode button.quiet:focus-visible {position:relative;z-index:1;}
 .calendar-toolbar button.quiet {padding:6px 10px; min-height:36px; display:grid; place-items:center;}
-.calendar-pager button.quiet, #calendar-refresh {width:36px; background:transparent; font-size:1.35rem; line-height:1; border-color:transparent; padding:0;}
-.calendar-pager button.quiet:hover, #calendar-refresh:hover {background:var(--aris-selected);}
+.calendar-pager > button.quiet, #calendar-refresh {width:36px; background:transparent; font-size:1.35rem; line-height:1; border-color:transparent; padding:0;}
+.calendar-pager > button.quiet:hover, #calendar-refresh:hover {background:var(--aris-selected);}
 .calendar-meta {display:flex;align-items:center;justify-content:space-between;gap:.4rem 1rem;flex-wrap:wrap;margin:.5rem 0 .35rem;}
 .calendar-meta p {margin:0;}
 #calendar-legend:not([hidden]) {display:flex;align-items:center;gap:.4rem 1rem;flex-wrap:wrap;}
@@ -652,14 +655,24 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .calendar-selection .dialog-actions {margin:0;gap:.5rem;}
 .calendar-selection .quiet {min-height:2rem;padding:.32rem .6rem;font-size:.82rem;}
 .calendar-secondary {margin:1rem 0;}
+@container calendar (max-width:795px) {
+  .calendar-toolbar {display:flex; flex-wrap:wrap; gap:6px;}
+  .calendar-pager {order:1; flex:1 0 100%; justify-content:space-between;}
+  .calendar-toolbar h2 {font-size:.95rem;}
+}
+@container calendar (max-width:440px) {
+  .calendar-pager,.calendar-view-options {gap:4px;}
+  #calendar-caption {display:none;}
+  #calendar-short-caption {display:inline;}
+  #calendar-choose {padding-inline:0; font-size:.875rem;}
+  .calendar-toolbar button.quiet {padding-inline:6px;}
+  #calendar-node {min-width:0; padding-left:6px; max-width:6rem;}
+}
 @media (max-width:760px) {
-  .calendar-toolbar {gap:6px;}
-  .calendar-pager {order:1; flex:1 0 100%; justify-content:space-between; margin:0;}
   #reservations-panel .overview-heading {gap:6px; align-items:center;}
   #reservations-title {font-size:1.2rem;}
   #reservations-panel .overview-actions {gap:5px;}
   #reservations-panel .overview-heading button {padding:6px 9px; font-size:.85rem;}
-  .calendar-toolbar h2 {font-size:.95rem;}
   .calendar-days {--axis-width:3rem;}
 }
 

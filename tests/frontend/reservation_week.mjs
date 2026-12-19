@@ -64,6 +64,7 @@ for (const [monday, midnights, events, expected] of [
   };
   view.configure(identity); $('calendar-node').value = 'one'; await view.load();
   assert.equal($('calendar-caption').textContent,monday==='2026-10-26'?'2026 年 10 月 26 日 – 11 月 1 日':'2026 年 3 月 2 日 – 8 日');
+  assert.equal($('calendar-short-caption').textContent,monday==='2026-10-26'?'2026/10/26 – 11/01':'2026/03/02 – 03/08');
   const grid = $('calendar-days'), days = grid.querySelectorAll('.calendar-day');
   assert.equal(days.length, 7);
   const tracks = days[6].querySelectorAll('.calendar-track');
@@ -441,6 +442,7 @@ for (const [monday, midnights, events, expected] of [
   assert.equal(grid.querySelectorAll('.calendar-day').length,7);
   dateInput.value=sunday;await dateInput.listeners.change.at(-1)();
   assert(dateInput.hidden);assert.match($('calendar-caption').textContent,/周日/);
+  assert.equal($('calendar-short-caption').textContent,sunday.replaceAll('-','/')+' 周日');
   assert.equal(grid.children[0].style['--slot-count'],(Date.parse(bounds[7])-Date.parse(bounds[6]))/1800000);
   assert.deepEqual(queries,[monday]);
   await press('calendar-next');

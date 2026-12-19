@@ -333,7 +333,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     $('calendar-selection').textContent = '';
     $('calendar-legend').hidden = true;
     $('calendar-status').textContent = '';
-    $('calendar-caption').textContent = '';
+    $('calendar-caption').textContent = $('calendar-short-caption').textContent = '';
     $('calendar-node').replaceChildren();
   }
   function bookingWindow(node, from, until) {
@@ -766,6 +766,10 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const chosen=lastDay && monday<=lastDay && lastDay<=endDay?lastDay:atDay(monday,todayIndex());
     jump.value=single || monday!==window.arisCalendarRange(identity.actor.timezone,'week')[0]?chosen:'';
     $('calendar-caption').textContent=single?dateText(atDay(monday,dayIndex))+' '+weekdays[dayIndex]:dateText(monday)+' – '+ending;
+    const compact=iso=>iso.replaceAll('-','/');
+    const sameYear=monday.slice(0,4)===endDay.slice(0,4);
+    $('calendar-short-caption').textContent=single?compact(lastDay)+' '+weekdays[dayIndex]:
+      compact(monday)+' – '+compact(sameYear?endDay.slice(5):endDay);
     choose.setAttribute('aria-label',$('calendar-caption').textContent+'，选择日期查看当天预约');
     $('calendar-mode-week').setAttribute('aria-pressed',String(!single));
     $('calendar-mode-day').setAttribute('aria-pressed',String(single));

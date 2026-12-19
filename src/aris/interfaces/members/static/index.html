@@ -392,22 +392,24 @@
       </section>
       <div id="calendar-body"><div class="calendar-toolbar">
         <label class="calendar-node-picker">节点<select id="calendar-node"></select></label>
-        <div class="calendar-mode" role="group" aria-label="日历视图">
-          <button type="button" class="quiet" id="calendar-mode-week" aria-pressed="true" aria-controls="calendar-days">周</button>
-          <button type="button" class="quiet" id="calendar-mode-day" aria-pressed="false" aria-controls="calendar-days">日</button>
-        </div>
         <div class="calendar-pager">
           <button type="button" class="quiet" id="calendar-prev" aria-label="上一周" title="上一周">‹</button>
           <div class="calendar-jump">
-            <h2 aria-live="polite"><button id="calendar-choose" type="button" class="quiet" title="选择日期，查看当天预约"><span id="calendar-caption"></span><span aria-hidden="true">⌄</span></button></h2>
+            <h2 aria-live="polite"><button id="calendar-choose" type="button" class="quiet" title="选择日期，查看当天预约"><span id="calendar-caption"></span><span id="calendar-short-caption" aria-hidden="true"></span><span aria-hidden="true">⌄</span></button></h2>
             <input type="date" id="calendar-jump-date" aria-label="跳转到指定日期的预约" min="1970-01-05" max="9998-12-31" hidden>
           </div>
           <button type="button" class="quiet" id="calendar-next" aria-label="下一周" title="下一周">›</button>
         </div>
-        <button type="button" class="quiet" id="calendar-today">本周</button>
-        <button type="button" class="quiet" id="calendar-refresh" aria-label="刷新预约" title="刷新预约">
-          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 8a7.2 7.2 0 1 0-1.5 7M17 3v5h-5"/></svg>
-        </button>
+        <div class="calendar-view-options">
+          <div class="calendar-mode" role="group" aria-label="日历视图">
+            <button type="button" class="quiet" id="calendar-mode-week" aria-pressed="true" aria-controls="calendar-days">周</button>
+            <button type="button" class="quiet" id="calendar-mode-day" aria-pressed="false" aria-controls="calendar-days">日</button>
+          </div>
+          <button type="button" class="quiet" id="calendar-today">本周</button>
+          <button type="button" class="quiet" id="calendar-refresh" aria-label="刷新预约" title="刷新预约">
+            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 8a7.2 7.2 0 1 0-1.5 7M17 3v5h-5"/></svg>
+          </button>
+        </div>
       </div>
       <div class="calendar-meta">
         <p id="calendar-status" class="muted small" role="status"></p>
