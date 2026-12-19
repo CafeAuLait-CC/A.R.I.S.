@@ -108,5 +108,18 @@ for(const layout of layouts){
   const expired=panel.show();assert.equal($('own-quota-result').children.length,0);await expired;
   panel.clear();assert.equal($('own-quota-result').children.length,0);
   assert(!panel.renderInto(foreign,value),'a cleared scope cannot render a stale workflow quota');
+  panel.clear();panel.configure(['node-a']);
+  const live=Date.now();
+  value={...value,owner_id:'owner',node_id:'node-a',state:'unlimited',limit:{kind:'unlimited'},recorded_balance:null,
+    assessed_at:new Date(live).toISOString(),period:{start_at:new Date(live-60000).toISOString(),end_at:new Date(live+60000).toISOString()}};
+  deferred=null;
+  const beforeReads=calls;
+  assert.equal(await panel.snapshot('node-b'),null);assert.equal(calls,beforeReads);
+  const [read1,read2]=await Promise.all([panel.snapshot('node-a'),panel.snapshot('node-a')]);
+  assert.equal(calls,beforeReads+1);
+  assert.notEqual(read1.strip,read2.strip);assert.match(content(read1.strip),/不限额/);
+  value.owner_id='other';assert.equal(await panel.snapshot('node-a'),null);
+  value.owner_id='owner';value.period.end_at=new Date(live-10).toISOString();assert.equal(await panel.snapshot('node-a'),null);
+
 }
 console.log('Own quota: explicit unlimited ceiling, independent unknown usage and unchanged finite balance passed');

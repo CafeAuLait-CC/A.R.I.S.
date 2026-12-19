@@ -1,5 +1,5 @@
 "use strict";
-window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, openReservations, findSlots, readHardware, idleAlert, held = () => false }) => {
+window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, openReservations, findSlots, readHardware, readQuota, idleAlert, held = () => false }) => {
   const media = 'application/vnd.aris.models+json';
   const endpoint = '/internal/members/general';
   let version = 0, visible = false, busy = false, timer = null, run = null;
@@ -739,7 +739,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         codeTools(answer,item);
         actions.append(copyButton('复制回答',()=>item.answer));
       }
-      const reading=hardwareReading(actions,item);
+      const reading=liveReading(actions,item);
       appendSlotLinks(actions,item);
       if (item.source_access !== 'restricted' && !item.role_dialogue && item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
         const branchEpoch = session().epoch;
@@ -764,22 +764,29 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   sourceTitles['nova.quota.mine']='Nova · 本人额度';
   // On-demand reads are separate from the saved answer and its model context.
   let closeReading;
-  function hardwareReading(actions,item){
-    if(!readHardware || item.state!=='completed' || item.purpose==='chat' ||
+  function liveReading(actions,item){
+    if(item.state!=='completed' || item.purpose==='chat' ||
        item.source_access==='restricted' || sourceRestricted || !item.conversation_id)return;
-    const epoch=session().epoch;
-    const nodes=new Set((item.evidence || []).filter(source=>source.tool==='vega.hardware.general' &&
-      (!source.task || source.task.state==='available')).map(source=>source.facts?.node_id)
-      .filter(node=>node && session().session?.nodes?.includes(node)));
-    if(!nodes.size)return;
+    const epoch=session().epoch, targets=new Map();
+    const eligible=(node,quota)=>node && (quota?readQuota && session().session?.own_quota_nodes?.includes(node):
+      readHardware && session().session?.nodes?.includes(node));
+    for(const source of item.evidence || []){
+      if(source.task && source.task.state!=='available')continue;
+      const node=source.facts?.node_id;
+      const quota=['nova.quota.mine','lyra.usage.mine'].includes(source.tool);
+      if((quota || source.tool==='vega.hardware.general') && eligible(node,quota)){
+        targets.set((quota?'quota:':'gpu:')+node,{node,quota});
+      }
+    }
+    if(!targets.size)return;
     const panel=element('section',undefined,'chat-reading');
     panel.hidden=true;
     panel.setAttribute('aria-live','polite');
-    for(const node of nodes){
-      const button=element('button','查看 '+node+' 现况','quiet chat-copy');
-      button.type='button';button.title='重新读取 GPU 状态，不向模型发送消息';
+    for(const {node,quota} of targets.values()){
+      const button=element('button',quota?'核对 '+node+' 本周额度':'查看 '+node+' 现况','quiet chat-copy');
+      button.type='button';button.title=quota?'重新读取本人额度，不向模型发送消息':'重新读取 GPU 状态，不向模型发送消息';
       const allowed=()=>current(epoch) && visible && pane==='chat' && button.isConnected &&
-        !sourceRestricted && conversation?.id===item.conversation_id && session().session.nodes?.includes(node);
+        !sourceRestricted && conversation?.id===item.conversation_id && eligible(node,quota);
       button.addEventListener('click',async()=>{
         if(!allowed() || held() || button.disabled)return;
         closeReading?.();
@@ -797,6 +804,19 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         header.append(status,cancel);panel.replaceChildren(header);panel.hidden=false;
         panel.scrollIntoView?.({block:'nearest'});
         try{
+          if(quota){
+            const result=await readQuota(node);
+            if(!valid())return;
+            if(!result)throw Error();
+            status.textContent='本人本周额度'+(result.assessedAt?' · 核对于 '+sourceTime(result.assessedAt):'');
+            panel.append(result.strip);
+            if(session().session.usage_access?.nodes?.some(entry=>entry.node_id===node && entry.mine)){
+              const link=element('a','查看本周用量明细');
+              link.href='/internal/usage/ui#records?node='+encodeURIComponent(node)+'&period=week';
+              panel.append(link);
+            }
+            return;
+          }
           const {hardware}=await readHardware(node);
           if(!valid())return;
           if(hardware.node_id!==node)throw Error();

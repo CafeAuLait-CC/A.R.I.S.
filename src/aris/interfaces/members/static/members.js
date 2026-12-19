@@ -25,7 +25,7 @@
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
   const calendar=window.ARISReservationWeek?.({$,request,session:()=>state,openBooking:openCreateBooking,actions:reservationActions});
   const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,
-    readHardware:readOverviewNode,idleAlert,
+    readHardware:readOverviewNode,idleAlert,readQuota:node=>ownQuota.snapshot(node),
     findSlots:(node,windowHint)=>{
       if(state.view!=='models' || !calendar?.focusNode(node,{find:true,windowHint}))return;
       void navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
