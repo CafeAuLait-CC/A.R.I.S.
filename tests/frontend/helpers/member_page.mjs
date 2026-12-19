@@ -37,6 +37,7 @@ export async function page(layout,options={}) {
     if(path===layout.account+'/session')return control.signedOut?response({error:{message:'Please sign in to continue'}},401):response(session());
     if(path===layout.account+'/session?view=logins'){
       if(control.holdLogins)await new Promise(resolve=>control.releaseLogins=resolve);
+      if(control.onlyCurrent)return response({sessions:[{current:true,issued_at:'2026-11-19T01:00:00Z',expires_at:'2099-11-19T01:00:00Z'}],has_more:false});
       return response({sessions:[{current:true,issued_at:'2026-11-19T01:00:00Z',expires_at:'2099-11-19T01:00:00Z'},{current:false,issued_at:'2026-11-18T01:00:00Z',expires_at:'2099-11-18T01:00:00Z'}],has_more:Boolean(control.moreLogins)});
     }
     if(path===layout.account+'/logout' && JSON.parse(request.body).others===true){

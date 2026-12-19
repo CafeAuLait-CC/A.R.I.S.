@@ -6,6 +6,16 @@ const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 let checks=0;
 for(const layout of layouts){
   {
+    const {$,control}=await page(layout,{onlyCurrent:true});
+    await $('load-browser-logins').listeners.click[0]();
+    assert($('logout-other-sessions').hidden);
+    $('logout-other-sessions').listeners.click[0]();
+    assert(!$('logout-others-dialog').open);
+    control.onlyCurrent=false;
+    await $('load-browser-logins').listeners.click[0]();
+    assert(!$('logout-other-sessions').hidden && !$('logout-other-sessions').disabled);
+  }
+  {
     const {hooks,$,control}=await page(layout);
     assert($('account-password-form').hidden && $('profile-save').disabled);
     $('profile-name').value='  Operator  ';$('profile-form').listeners.input[0]();

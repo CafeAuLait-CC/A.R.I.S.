@@ -73,7 +73,9 @@
     $('sign-out').disabled=state.busy || state.accountBusy;
     $('load-browser-logins').disabled=disabled || browserLoginsBusy;
     $('load-browser-logins').textContent=browserLoginsBusy?'正在读取…':$('browser-logins-list').children.length?'刷新登录记录':'查看登录记录';
-    $('logout-other-sessions').disabled=disabled || browserLoginsBusy;
+    const knownSingle=$('browser-logins-list').children[0]?.children.length===1;
+    $('logout-other-sessions').hidden=knownSingle;
+    $('logout-other-sessions').disabled=disabled || browserLoginsBusy || knownSingle;
     $('confirm-logout-others').disabled=disabled;
     $('cancel-logout-others').disabled=state.accountBusy;
     $('bulk-controls').hidden=!state.selected.size;
@@ -551,6 +553,7 @@
     try {
       const result=await request('/internal/members/session?view=logins',undefined,'GET');if(!current())return;
       if(!Array.isArray(result.sessions) || result.sessions.length<1 || result.sessions.length>21 || result.sessions[0].current!==true || typeof result.has_more!=='boolean' || result.sessions.some((item,index)=>item.current!==(index===0) || !Number.isFinite(Date.parse(item.issued_at)) || !Number.isFinite(Date.parse(item.expires_at))))throw new Error('暂时无法核实登录记录。');
+      if(result.has_more && result.sessions.length===1)throw new Error('暂时无法核实登录记录。');
       const zone=state.session.actor.timezone || 'UTC',clock=window.arisClockLabel(zone);
       const list=el('ul',undefined,'login-history');
       for(const item of result.sessions){
