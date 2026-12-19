@@ -186,7 +186,10 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
   }
   function controls(){
     const blocked=busy || trialRunning || transferring || held() || !data || !permitted();
-    for(const item of document.querySelectorAll('#extensions-panel input,#extensions-panel select,#extensions-panel textarea,#extensions-panel button'))item.disabled=blocked;
+    for(const item of document.querySelectorAll('#extensions-panel input,#extensions-panel select,#extensions-panel textarea,#extensions-panel button')){
+      const searching=item===$('extensions-search') && !data && busy && permitted() && !held();
+      item.disabled=blocked && !searching;
+    }
     const advanced=$('extensions-mode').value==='json';
     $('extensions-builder').hidden=advanced;$('extensions-json-field').hidden=!advanced;
     for(const id of [...fields,'kind',...queries.map(id=>'query-'+id)])$('extensions-'+id).disabled=blocked || advanced;
@@ -326,14 +329,14 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     $('extensions-search').value='';$('extensions-catalog').hidden=true;$('extensions-resume').hidden=true;
     editor();$('extensions-current').textContent='';$('extensions-editor-title').textContent='添加扩展';$('extensions-enabled').checked=true;$('extensions-editor').hidden=true;$('extensions-history').hidden=true;message('');controls();
   }
-  function select(item=null){
+  function select(item=null,keepCatalog=false){
     cancelReplace();dirty=false;
     historyVersion++;historyNext=null;selected=item;
     resetCheck();
     resetTrial();
     resetTransfer();
-    $('extensions-catalog').hidden=true;
-    $('extensions-editor').hidden=false;$('extensions-editor-title').textContent=item?item.manifest.name:'添加扩展';
+    $('extensions-catalog').hidden=!keepCatalog;
+    $('extensions-editor').hidden=keepCatalog;$('extensions-editor-title').textContent=item?item.manifest.name:'添加扩展';
     $('extensions-current').textContent=item?item.manifest.plugin_id+' · '+item.manifest.version+' · '+labels[item.state]+' · 修订 '+item.revision:'新的快捷查询或待确认建议';
     editor(item?.manifest || null);
     $('extensions-enabled').checked=!item || item.state==='enabled';
@@ -393,6 +396,15 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
   }
   async function load({force=false,id=selected?.manifest.plugin_id}={}){
     if(!permitted() || busy || trialRunning || (!force && held()))return;
+    const first=!data && !dirty && !selected;
+    if(first){
+      $('extensions-installed').hidden=true;
+      $('extensions-editor').hidden=true;
+      $('extensions-catalog').hidden=false;
+      $('extensions-resume').hidden=true;
+      $('extensions-empty').hidden=true;
+      $('extensions-builtins').replaceChildren();
+    }
     const token=++generation,epoch=session().epoch;busy=true;message('正在读取扩展…');controls();
     try{
       const next=await call({intent:'read_workflow_management'});
@@ -400,8 +412,8 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
       if(!Array.isArray(next.workflows) || next.workflows.length>64 || !Array.isArray(next.builtins))throw Error('扩展列表暂时不可用。');
       data=next;busy=false;
       const current=next.workflows.find(item=>item.manifest.plugin_id===id);
-      select(current || null);
-      $('extensions-search').value='';
+      select(current || null,first && !current);
+      if(!first)$('extensions-search').value='';
       catalog();
       if(!current)browse(false);
       message('');

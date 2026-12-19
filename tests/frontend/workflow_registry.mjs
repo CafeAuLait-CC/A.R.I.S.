@@ -28,7 +28,17 @@ for(const layout of layouts){
   const calls=[],intents=[];let checkResult=null,checkDefer=null,trialResult=null,trialDefer=null;
   const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);if(args[1].intent==='read_workflow_validation')return checkDefer?new Promise(resolve=>{checkDefer=resolve;}):copy(checkResult);if(args[1].intent==='read_workflow_trial')return trialDefer?new Promise(resolve=>{trialDefer=resolve;}):copy(trialResult);return defer?new Promise(resolve=>{defer=resolve;}):copy(args[1].intent==='read_workflow_history'?historyResponse:response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
   surface.open();await settle();assert.equal(calls.length,0,'members do not load administrator configuration');
-  session.session.workflow_management_available=true;session.session.actor.role='admin';surface.open();await settle();
+  session.session.workflow_management_available=true;session.session.actor.role='admin';
+  defer=true;
+  const initial=surface.open();await settle();
+  assert(!$('extensions-catalog').hidden && $('extensions-installed').hidden);
+  assert(!$('extensions-search').disabled && $('extensions-new').disabled && $('extensions-import').disabled);
+  assert($('extensions-empty').hidden);
+  $('extensions-search').value='周报';$('extensions-search').listeners.input();
+  defer(copy(response));defer=null;await initial;
+  assert.equal($('extensions-search').value,'周报');
+  assert($('extensions-builtins').children.length>0 && $('extensions-builtins').children.length<layout.workflow_manifests.length);
+  $('extensions-search').value='';$('extensions-search').listeners.input();
   assert($('extensions-editor').hidden);
   assert(!$('extensions-catalog').hidden);
   const catalog=$('extensions-builtins'),search=$('extensions-search');

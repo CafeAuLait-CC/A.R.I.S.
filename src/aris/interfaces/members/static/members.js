@@ -191,7 +191,7 @@
   function prepareMember(name,device) {
     if(readyViews.has(name))return;
     if(loadingViews.has(name))return loadingViews.get(name);
-    const loadView={general:()=>{},reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>{void load('registered');},profile:()=>{},policy:()=>{},models:()=>{openingModels=models?.start({preferNew:Boolean(device) || state.view!==null,allowDraft:!device});},extensions:()=>extensions?.open()}[name];
+    const loadView={general:()=>{},reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>{void load('registered');},profile:()=>{},policy:()=>{},models:()=>{openingModels=models?.start({preferNew:Boolean(device) || state.view!==null,allowDraft:!device});},extensions:()=>{void extensions?.open();}}[name];
     const epoch=state.epoch;
     const pending=Promise.resolve().then(()=>{
       if(epoch===state.epoch)return loadView();
