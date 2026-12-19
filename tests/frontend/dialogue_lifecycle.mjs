@@ -349,7 +349,17 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert($('assistant-chat-pane').hidden);$('assistant-chat').listeners.click();assert(!$('assistant-chat-pane').hidden);
   let submitted=0;
   $('models-question-form').requestSubmit=()=>{submitted++;};
-  $('models-question').value='问';
+  const typeQuestion=value=>{$('models-question').value=value;$('models-question').listeners.input();};
+  typeQuestion('  ');assert($('models-send').disabled && $('chat-length').hidden);
+  typeQuestion('问'.repeat(8191)+'🌙');
+  assert(!$('models-send').disabled && !$('chat-length').hidden);
+  assert.equal($('chat-length').textContent,'8192 / 8192');
+  typeQuestion('问'.repeat(8192)+'🌙');
+  assert($('models-send').disabled);assert.match($('chat-length').textContent,/超出 1 /);
+  const priorAsks=askCount;
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert.equal(askCount,priorAsks);assert($('models-question').value.endsWith('🌙'));
+  typeQuestion('问');assert(!$('models-send').disabled && $('chat-length').hidden);
   const enter=extra=>$('models-question').listeners.keydown({key:'Enter',preventDefault(){},...extra});
   enter({isComposing:true});enter({shiftKey:true});enter({keyCode:229});assert.equal(submitted,0);
   enter({});assert.equal(submitted,1);$('models-question').value='';
@@ -498,7 +508,13 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   delaySearch=true;$('models-history-purpose').value='chat';$('models-search-form').listeners.submit({preventDefault(){}});await settle();session.epoch++;surface.clear();assert(resumeDraft.hidden);delaySearch({items:[summary],before:null,before_id:null});delaySearch=null;await settle();assert.equal($('models-history-purpose').value,'');assert.equal($('models-conversation').children.length,1);assert.equal($('models-conversation').children[0].textContent,'新对话');
   // A close response arriving after sign-out cannot restore private history or success notices.
   const retainedRun=structuredClone(run),retainedSummary=structuredClone(summary);
-  expireOnAsk=false;$('models-new-chat').listeners.click();$('models-purpose').value='resources';$('models-purpose').listeners.change();
+  expireOnAsk=false;
+  $('models-question').value='Must not use a cleared connection';$('models-connection').value='model';
+  const beforeReconnect=askCount;
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert.equal(askCount,beforeReconnect);
+  $('models-question').value='';await surface.open({preferNew:true});
+  $('models-new-chat').listeners.click();$('models-purpose').value='resources';$('models-purpose').listeners.change();
   $('models-max-turns').value='7';const beforeExplanation=calls.length;
   $('models-explanation').checked=true;$('models-explanation').listeners.change();assert.equal(calls.length,beforeExplanation);assert.equal($('models-max-turns').value,'1');assert($('models-max-turns').disabled);assert.match($('models-conversation-note').textContent,/Vega.*Nova/);
   $('models-explanation').checked=false;$('models-explanation').listeners.change();assert.equal($('models-max-turns').value,'7','unchecking restores the previous unsaved question limit');

@@ -250,9 +250,10 @@
         <p id="models-conversation-note" class="muted small">新对话可选择模型；对话内容仅本人可见。</p>
             <section id="models-model-change" hidden><p id="models-model-change-target" class="muted small"></p><label class="check"><input id="models-model-change-confirm" type="checkbox">我确认将本次问题和所选上下文发送给所选模型</label></section>
             <div class="chat-compose">
-              <textarea aria-label="你的问题" id="models-question" rows="2" maxlength="8192" required placeholder="发消息给 Aris"></textarea>
-              <div><button id="models-send" type="submit" title="Enter 发送，Shift + Enter 换行">发送 ↑</button><button id="models-cancel" type="button" class="quiet" hidden>停止回答</button></div>
+              <textarea aria-label="你的问题" id="models-question" rows="2" aria-describedby="chat-length" required placeholder="发消息给 Aris"></textarea>
+              <div><button id="models-send" disabled type="submit" title="Enter 发送，Shift + Enter 换行">发送 ↑</button><button id="models-cancel" type="button" class="quiet" hidden>停止回答</button></div>
             </div>
+            <p id="chat-length" class="muted small" hidden></p>
           </form>
         </div>
       </div>

@@ -162,7 +162,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if(question.value.trim() && question.value!==item.prompt){
         message('输入框已有草稿。请先发送或清空后再编辑这条问题。',true);
       }else{
-        question.value=item.prompt;
+        question.value=item.prompt;updateComposer();
         message('已放入输入框，发送时会作为新的追问。');
       }
       draftNotice=true;question.focus();
@@ -192,18 +192,33 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     nova:['管理预约和提醒','我接下来有哪些预约？','我有哪些预约提醒？','帮我查询本周的剩余额度。'],
     chat:['今天想聊些什么？'],
   };
-  function updateExamples(){
-    for(const example of examples)example.disabled=busy || Boolean(question.value.trim());
+  const promptLimit=8192;
+  function promptLength(value){
+    // The API counts Unicode code points. Native maxlength truncates UTF-16 on paste.
+    let count=0;
+    for(const _ of value)count++;
+    return count;
+  }
+  function updateComposer(){
+    const prompt=question.value.trim(),length=promptLength(prompt),excess=length-promptLimit;
+    const note=$('chat-length');
+    note.hidden=excess < -500;
+    note.textContent=note.hidden?'':excess>0?'超出 '+excess+' 个字符，请缩短后发送。':length+' / '+promptLimit;
+    note.classList.toggle('error',excess>0);
+    question.setAttribute('aria-invalid',String(excess>0));
+    $('models-send').disabled = !prompt || excess>0 || busy || active(run) || !canContinue ||
+      sourceRestricted || !connections.some(item=>item.enabled && item.id===$('models-connection').value) || !modelChangeConfirmed();
+    for(const example of examples)example.disabled=busy || Boolean(prompt);
   }
   for(const example of examples){
     example.addEventListener('click',()=>{
       if(busy || run || branchDraft || conversation || example.hidden || $('chat-examples').hidden || question.value.trim())return;
       question.value=example.textContent;
-      updateExamples();question.focus();
+      updateComposer();question.focus();
     });
   }
   $('chat-connect').addEventListener('click',()=>selectPane('settings'));
-  question.addEventListener('input',()=>{updateExamples();if(draftNotice)message('');});
+  question.addEventListener('input',()=>{updateComposer();if(draftNotice)message('');});
   question.addEventListener('keydown',event=>{
     if(event.key!=='Enter' || event.isComposing || event.keyCode===229 || event.shiftKey ||
        event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.defaultPrevented)return;
@@ -246,13 +261,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
   }
   function controls() {
-    updateExamples();
+    updateComposer();
     draftPicker.disabled=restoreButton.disabled=busy || active(run) || Boolean(branchDraft || pendingAsk);
     $('models-refresh').disabled=busy || saving || active(run);
     navigationControls();
     catalog.controls();
     dailyBudget.controls();
-    $('models-send').disabled = busy || active(run) || !canContinue || !$('models-connection').value || !connections.some(item => item.enabled) || !modelChangeConfirmed();
     $('chat-options').hidden=Boolean(conversation && !conversation.limits && !branchDraft && !$('models-explanation').checked);
     $('models-connection').disabled = busy || active(run) || Boolean(conversation) || Boolean(branchDraft && !branchDraft.changeModel) || Boolean(branchDraft?.changeModel && pendingAsk);
     $('models-model-change-confirm').disabled = busy || active(run) || Boolean(pendingAsk);
@@ -553,7 +567,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-purpose').value='vega';
     newChat();
     question.value='请查询 '+node+' 的 GPU '+gpuIndex+' 当前状态，说明利用率、显存占用和温度。';
-    updateExamples();
+    updateComposer();
     if(!$('models-connection').value)message('请先在「模型连接」中设置模型，再发送问题。');
   }
   restoreButton.addEventListener('click',()=>restoreDraft(0));
@@ -608,7 +622,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       message('输入框中已有未发送的问题，请先发送或清空，再重新提问。', true); return;
     }
     pendingAsk = null;
-    $('models-question').value = item.prompt; $('models-question').focus();
+    $('models-question').value = item.prompt; updateComposer();$('models-question').focus();
     message('问题已放回输入框。点击“发送”会重新调用模型，可能产生新的费用。');
   }
   function recoverQuestion(item, epoch) {
@@ -1341,7 +1355,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     event.preventDefault(); if (busy || active(run) || !canContinue || sourceRestricted) return;
     const epoch = session().epoch, prompt = $('models-question').value.trim(), id = $('models-connection').value;
     if (branchDraft?.changeModel && !modelChangeConfirmed()) { message('请选择模型，并确认将分支之前的问答文字发送给该模型。', true); return; }
-    if (!prompt || !id) return;
+    if (!prompt || !id || promptLength(prompt)>promptLimit || !connections.some(item=>item.enabled && item.id===id)) return;
     closeRename();
     const purpose = $('models-purpose').value;
     const explanation = !conversation && !branchDraft && purpose === 'resources' && $('models-explanation').checked;
