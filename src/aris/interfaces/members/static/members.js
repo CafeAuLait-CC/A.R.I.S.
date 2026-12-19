@@ -994,6 +994,7 @@
       intent.needsRefresh=false;intent.successApplied=true;notice(reportSuccess(intent.command));return;
     }
     if(intent.command.startsWith('policy.')) {
+      ownQuota.invalidate();
       await policyWorkspace.saved(intent);intent.needsRefresh=false;intent.successApplied=true;notice(policySuccess(intent));return;
     }
     if(intent.command.startsWith('reservation.')) {

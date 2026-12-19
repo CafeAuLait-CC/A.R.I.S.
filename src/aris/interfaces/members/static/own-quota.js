@@ -5,15 +5,26 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
   const hours=value=>value===null || value===undefined?'尚未评估':(Number(value)/3600).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时';
   const moment=value=>new Date(value).toLocaleString('zh-CN');
   function status(value,error=false){$('own-quota-status').textContent=value;$('own-quota-status').classList.toggle('error',error);}
-  let visible=false;
+  let visible=false, weekTimer=null;
+  function clearWeekTimer(){
+    if(weekTimer!==null)clearTimeout(weekTimer);
+    weekTimer=null;
+  }
   const picker=()=>$('calendar-body').hidden?$('own-quota-node'):$('calendar-node');
   function controls(){$('own-quota-refresh').disabled=busy || held();}
   function leave(){
-    visible=false;version++;busy=false;
+    clearWeekTimer();visible=false;version++;busy=false;
     $('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');
     status('');controls();
   }
-  function clear(){leave();nodes=[];$('own-quota-panel').hidden=true;$('own-quota-node').replaceChildren();}
+  const recent=new Map(), pending=new Map();
+  function invalidate(){
+    clearWeekTimer();version++;pending.clear();recent.clear();
+    busy=false;controls();status('');
+    $('own-quota-result').replaceChildren();
+    $('own-quota-result').setAttribute('aria-busy','false');
+  }
+  function clear(){visible=false;invalidate();nodes=[];$('own-quota-panel').hidden=true;$('own-quota-node').replaceChildren();}
   function configure(values){
     clear();nodes=[...new Set(values)];
     $('own-quota-node').replaceChildren(...nodes.map(value=>new Option(value,value)));
@@ -76,22 +87,55 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
     }
     target.append(text('span',remaining,'quota-balance'));
   }
+  // Only render a labelled preview while a fresh authorized read is running.
+  function previewable(value,owner,node){
+    const now=Date.now(),age=now-Date.parse(value?.assessed_at);
+    return value?.owner_id===owner && value?.node_id===node && age>=0 && age<60000 &&
+      Date.parse(value.period?.start_at)<=now && now<Date.parse(value.period?.end_at);
+  }
+  function read(node,epoch,owner){
+    const current=pending.get(node);
+    if(current && current.epoch===epoch && current.owner===owner)return current.promise;
+    const entry={epoch,owner};
+    entry.promise=request('/internal/members/general',{node_id:node},'POST',null,'application/vnd.aris.own-quota+json')
+      .finally(()=>{if(pending.get(node)===entry)pending.delete(node);});
+    pending.set(node,entry);
+    return entry.promise;
+  }
   async function load(){
     if(!visible)return;
-    const node=picker().value,token=++version,epoch=session().epoch;
+    clearWeekTimer();
+    const node=picker().value,token=++version,epoch=session().epoch,started=Date.now();
     const allowed=nodes.includes(node);
     $('own-quota-panel').hidden=!allowed && $('own-quota-picker').hidden;
     busy=allowed;controls();
     $('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy',String(busy));
     status(allowed?'正在读取额度…':'');
     if(!allowed)return;
+    const owner=session().session.actor.user_id, previous=recent.get(node);
+    if(previous?.epoch===epoch && previewable(previous.value,owner,node)){
+      summary(previous.value);status('上次结果 · 正在更新…');
+    }else recent.delete(node);
     try{
-      const value=await request('/internal/members/general',{node_id:node},'POST',null,'application/vnd.aris.own-quota+json');
+      const value=await read(node,epoch,owner);
       if(!valid(token,epoch))return;
-      if(value.node_id!==node || value.owner_id!==session().session.actor.user_id)throw new Error('额度范围不一致');
+      if(value.node_id!==node || value.owner_id!==owner || owner!==session().session.actor.user_id)throw new Error('额度范围不一致');
+      const end=Date.parse(value.period?.end_at);
+      if(started<end && Date.now()>=end){
+        recent.delete(node);return load();
+      }
+      if(end>Date.now() && end-Date.now()<=8*86400000){
+        weekTimer=setTimeout(()=>{
+          if(visible && valid(token,epoch))void load();
+        },end-Date.now()+100);
+      }
+      if(previewable(value,owner,node))recent.set(node,{epoch,value});
+      else recent.delete(node);
       summary(value);status('');
     }catch(error){
-      if(valid(token,epoch))status(error.status===403?'没有此节点的额度查看权限。':error.status===401?'请重新登录。':'暂时无法读取额度，请重试。',true);
+      if(!valid(token,epoch))return;
+      recent.delete(node);$('own-quota-result').replaceChildren();
+      status(error.status===403?'没有此节点的额度查看权限。':error.status===401?'请重新登录。':'暂时无法读取额度，请重试。',true);
     }finally{
       if(valid(token,epoch)){busy=false;$('own-quota-result').setAttribute('aria-busy','false');controls();}
     }
@@ -108,5 +152,5 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
     if(!session().session || value.owner_id!==session().session.actor.user_id || !nodes.includes(value.node_id))return false;
     render(value,target);return true;
   }
-  return {clear,configure,controls,show,leave,renderInto};
+  return {clear,invalidate,configure,controls,show,leave,renderInto};
 };
