@@ -1821,18 +1821,10 @@
       alternatives.append(button);alternatives.hidden=false;
     }
   }
-  function policyHint(result,values,current){
-    const rules=result.rules_snapshot || state.session.reservation_booking;
-    if(result.reason==='WINDOW_TOO_LONG'){
-      return '单次最多预约 '+reservationDuration(rules.max_duration_seconds)+'，请缩短时长。';
-    }
-    const now=Date.parse(result.generated_at) || Date.now();
-    const latest=now+rules.max_advance_seconds*1000;
-    if(result.reason==='TOO_FAR_AHEAD')return '目前最晚可选 '+describeBookingTime(new Date(latest))+' 开始。';
-    if(result.reason!=='NOTICE_TOO_SHORT')return '这个时段不符合当前预约规则。';
-    const start=defaultStart(now,rules,now+rules.min_notice_seconds*1000,Math.floor(latest/1000)*1000);
+  function offerLaterTime(start,values,current,rules,now){
     const duration=values.end-values.start;
-    if(start>values.start && start>now+rules.min_notice_seconds*1000 && duration<=rules.max_duration_seconds*1000){
+    if(start>values.start && start>now+rules.min_notice_seconds*1000 &&
+       start<=now+rules.max_advance_seconds*1000 && duration<=rules.max_duration_seconds*1000){
       const shift=el('button','改到 '+describeBookingTime(new Date(start))+' 并重新检查','quiet');
       shift.type='button';
       shift.addEventListener('click',()=>{
@@ -1844,9 +1836,36 @@
         $('booking-start').focus();
         return checkBooking();
       });
-      alternatives.setAttribute('aria-label','调整预约开始时间');
+      alternatives.setAttribute('aria-label','换卡或调整开始时间');
       alternatives.append(shift);alternatives.hidden=false;
     }
+  }
+  function overlapHint(result,values,current){
+    offerOtherDevices(values,current);
+    const {reservation_conflicts:bookings,maintenance_conflicts:maintenance}=result;
+    const message=result.reason==='MAINTENANCE_OVERLAP'?'这张 GPU 在所选时段有维护安排。':
+      bookings?.total && maintenance?.total?'所选时段同时有预约和维护安排。':'所选时段已有预约。';
+    // Overlaps only describe the original range. A later slot always needs its own check.
+    if([bookings,maintenance].some(group=>!group || group.truncated ||
+      !Array.isArray(group.windows) || group.windows.length!==group.total))return message;
+    const overlaps=[...bookings.windows,...maintenance.windows];
+    if(!overlaps.length)return message;
+    const until=Math.max(...overlaps.map(row=>Date.parse(row.end_at)));
+    const now=Date.parse(result.generated_at) || Date.now();
+    offerLaterTime(Math.ceil(until/1000)*1000,values,current,result.rules_snapshot || state.session.reservation_booking,now);
+    return message;
+  }
+  function policyHint(result,values,current){
+    const rules=result.rules_snapshot || state.session.reservation_booking;
+    if(result.reason==='WINDOW_TOO_LONG'){
+      return '单次最多预约 '+reservationDuration(rules.max_duration_seconds)+'，请缩短时长。';
+    }
+    const now=Date.parse(result.generated_at) || Date.now();
+    const latest=now+rules.max_advance_seconds*1000;
+    if(result.reason==='TOO_FAR_AHEAD')return '目前最晚可选 '+describeBookingTime(new Date(latest))+' 开始。';
+    if(result.reason!=='NOTICE_TOO_SHORT')return '这个时段不符合当前预约规则。';
+    const start=defaultStart(now,rules,now+rules.min_notice_seconds*1000,Math.floor(latest/1000)*1000);
+    offerLaterTime(start,values,current,rules,now);
     return rules.min_notice_seconds?'请至少提前 '+reservationDuration(rules.min_notice_seconds)+' 预约。':'开始时间已过，请选择稍后的时段。';
   }
   async function checkBooking(){
@@ -1858,10 +1877,17 @@
       const result=await request('/internal/members/general',{intent:'reservation_availability',gpu_uuid:values.parameters.gpu_uuid,start_at:values.parameters.start_at,end_at:values.parameters.end_at},'POST',null,'application/vnd.aris.workspace+json',bookingContext.read);
       if(current()){
         const {code,reason}=result.facts;
-        if(code==='CONFLICT' || code==='NOT_FOUND')offerOtherDevices(values,current);
-        $('booking-message').textContent=code==='POLICY_REJECTED'?policyHint(result.facts,values,current):code==='NOT_EVALUATED' && ['MAINTENANCE_NOT_COVERED','MAINTENANCE_UNCONFIGURED'].includes(reason)
-          ? '所选时段的维护安排尚未核对。请换个时段或联系管理员更新维护日历。'
-          : {AVAILABLE:'当前可预约；保存时会再次核对。',CONFLICT:'所选时段已有预约或维护安排。',STALE_DATA:'设备状态尚未确认，请稍后再试。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',NOT_FOUND:'所选设备已不可用。'}[code] || '暂时无法确认这个时段。';
+        const status=$('booking-message');
+        if(code==='NOT_FOUND')offerOtherDevices(values,current);
+        if(code==='CONFLICT' || (code==='POLICY_REJECTED' && reason==='MAINTENANCE_OVERLAP')){
+          status.textContent=overlapHint(result.facts,values,current);
+        }else if(code==='POLICY_REJECTED'){
+          status.textContent=policyHint(result.facts,values,current);
+        }else if(code==='NOT_EVALUATED' && ['MAINTENANCE_NOT_COVERED','MAINTENANCE_UNCONFIGURED'].includes(reason)){
+          status.textContent='所选时段的维护安排尚未核对。请换个时段或联系管理员更新维护日历。';
+        }else{
+          status.textContent={AVAILABLE:'当前可预约；保存时会再次核对。',STALE_DATA:'设备状态尚未确认，请稍后再试。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',NOT_FOUND:'所选设备已不可用。'}[code] || '暂时无法确认这个时段。';
+        }
       }
     } catch(error){if(current())$('booking-message').textContent='暂时无法检查时段，请稍后重试。';}
     finally {if(current()){bookingRead=null;bookingContext.read=null;bookingControls();}}

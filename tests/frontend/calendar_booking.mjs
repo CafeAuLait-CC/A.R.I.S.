@@ -10,7 +10,7 @@ try {
   const picked=Date.parse('2026-11-01T06:30:00Z');
   class Clock extends Date {static now(){return Date.parse('2026-11-01T00:00:00Z');}}
   for(const layout of layouts){
-    let missing=false,reason='MAINTENANCE_NOT_COVERED';
+    let conflicts={},missing=false,reason='MAINTENANCE_NOT_COVERED';
     let waitForLabels,waitForCheck,checks=0;
     let availability='NOT_EVALUATED',lastRead,signal;
     const files=[];
@@ -20,7 +20,7 @@ try {
       if(body.intent==='reservation_availability'){
         checks++;lastRead=body;signal=request.signal;
         if(waitForCheck)await waitForCheck;
-        return {body:{facts:{code:availability,reason}}};
+        return {body:{facts:{code:availability,reason,...conflicts}}};
       }
       if(waitForLabels)await waitForLabels;
       assert.equal(body.intent,'reservation_choices');
@@ -58,6 +58,31 @@ try {
     assert.equal(p.control.submitted,0);
     availability='NOT_EVALUATED';reason='MAINTENANCE_NOT_COVERED';
     p.$('booking-purpose').value='';
+    const conflict=end_at=>({total:1,truncated:false,windows:[{start_at:'2026-11-01T00:15:00Z',end_at}]});
+    conflicts={reservation_conflicts:conflict('2026-11-01T00:18:00Z'),maintenance_conflicts:conflict('2026-11-01T00:23:02.9Z')};
+    availability='CONFLICT';reason='RESERVATION_OVERLAP';
+    await p.$('check-booking').listeners.click[0]();
+    assert.match(p.$('booking-message').textContent,/同时有预约和维护/);
+    const shifts=p.$('booking-alternatives');
+    assert.equal(shifts.children.length,2);
+    const shifted=shifts.children[1];
+    assert.match(shifted.textContent,/20:23:03/);
+    availability='AVAILABLE';
+    await shifted.listeners.click[0]();
+    assert.equal(lastRead.gpu_uuid,'GPU-2');
+    assert.equal(lastRead.start_at,'2026-11-01T00:23:03Z');
+    assert.equal(lastRead.end_at,'2026-11-01T00:38:03Z');
+    assert.equal(p.control.submitted,0);
+    conflicts.maintenance_conflicts={...conflict('2026-11-01T00:55:00Z'),total:2,truncated:true};
+    conflicts.reservation_conflicts={total:0,truncated:false,windows:[]};
+    availability='POLICY_REJECTED';reason='MAINTENANCE_OVERLAP';
+    await p.$('check-booking').listeners.click[0]();
+    assert.match(p.$('booking-message').textContent,/维护/);
+    assert.equal(shifts.children.length,1);assert.match(shifts.children[0].textContent,/GPU 0/);
+    conflicts.maintenance_conflicts=conflict('2026-12-01T00:55:00Z');
+    await p.$('check-booking').listeners.click[0]();
+    assert.equal(shifts.children.length,1,'never offer beyond advance window');
+    conflicts={};availability='NOT_EVALUATED';reason='MAINTENANCE_NOT_COVERED';
     const selection={node:'node-a',earliest:picked,latest:picked+1799000,start:picked,end:picked+1800000,gpuIndex:2};
     await p.hooks.openCreateBooking(selection);
     assert(p.$('booking-dialog').open);
