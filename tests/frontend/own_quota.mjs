@@ -126,6 +126,26 @@ for(const layout of layouts){
   const [read1,read2]=await Promise.all([panel.snapshot('node-a'),panel.snapshot('node-a')]);
   assert.equal(calls,beforeReads+1);
   assert.notEqual(read1.strip,read2.strip);assert.match(content(read1.strip),/不限额/);
+  $('own-quota-node').value='node-a';
+  const afterAssistant=panel.show();
+  assert.match($('own-quota-status').textContent,/上次结果/);
+  assert.equal(calls,beforeReads+2,'a preview never replaces the live check');
+  await afterAssistant;
+  const remember=panel.livePreview();
+  panel.invalidate();
+  assert.equal(remember(value),false);
+  assert.equal(panel.livePreview()({...value,owner_id:'other'}),false);
+  const noPreview=panel.show();assert.equal($('own-quota-result').children.length,0);await noPreview;
+  panel.invalidate();
+  panel.livePreview()(value);
+  panel.livePreview()({...value,assessed_at:new Date(live-5000).toISOString(),limit:{kind:'limited',gpu_seconds:3600}});
+  const fromQuery=panel.show();
+  assert.match(content($('own-quota-result')),/不限额/);
+  await fromQuery;
+  deferred=new Promise(resolve=>{finish=resolve;});
+  const interrupted=panel.snapshot('node-a');panel.invalidate();finish(value);
+  assert.equal(await interrupted,null);
+  deferred=null;
   value.owner_id='other';assert.equal(await panel.snapshot('node-a'),null);
   value.owner_id='owner';value.period.end_at=new Date(live-10).toISOString();assert.equal(await panel.snapshot('node-a'),null);
 

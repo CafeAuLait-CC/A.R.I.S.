@@ -53,7 +53,9 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     status('');controls();
   }
   const recent=new Map(), pending=new Map();
+  let generation=0;
   function invalidate(){
+    generation++;
     detailsFor(null);
     resetAlert();clearWeekTimer();version++;pending.clear();recent.clear();
     busy=false;controls();status('');
@@ -162,14 +164,34 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     pending.set(node,entry);
     return entry.promise;
   }
+  // Only live reads may supply a brief preview. Stored answers and scheduled
+  // reports use renderInto alone, even if they happen to be from this minute.
+  function livePreview(){
+    const scope=generation,epoch=session().epoch,owner=session().session?.actor.user_id;
+    return value=>{
+      const node=value?.node_id;
+      if(scope!==generation || epoch!==session().epoch || !owner ||
+         session().session?.actor.user_id!==owner || value?.owner_id!==owner || !nodes.includes(node))return false;
+      const prior=recent.get(node);
+      if(value.state==='not_selected'){recent.delete(node);return true;}
+      if(previewable(value,owner,node)){
+        if(!prior || prior.epoch!==epoch || Date.parse(prior.value.assessed_at)<=Date.parse(value.assessed_at)){
+          recent.set(node,{epoch,value});
+        }
+      }
+      return true;
+    };
+  }
   async function snapshot(node){
     const epoch=session().epoch,owner=session().session?.actor.user_id;
     if(!owner || !nodes.includes(node))return null;
+    const remember=livePreview();
     const value=await read(node,epoch,owner);
     if(epoch!==session().epoch || session().session?.actor.user_id!==owner || !nodes.includes(node) ||
        value.node_id!==node || value.owner_id!==owner)return null;
     if(value.state!=='not_selected' && !(Date.parse(value.period?.start_at)<=Date.now() &&
        Date.now()<Date.parse(value.period?.end_at)))return null;
+    if(!remember(value))return null;
     const strip=text('div','','quota-brief');
     summary(value,strip);
     return {strip,assessedAt:value.assessed_at};
@@ -233,5 +255,5 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     target.replaceChildren(strip,detail);
     return true;
   }
-  return {clear,invalidate,configure,controls,show,leave,renderInto,snapshot};
+  return {clear,invalidate,livePreview,configure,controls,show,leave,renderInto,snapshot};
 };

@@ -1283,17 +1283,20 @@
     card.append(el('strong',gpuHours(facts.recorded_microseconds)+' GPU 小时','workspace-value'));
     card.append(el('p',(facts.period==='today'?'今天':'本周')+' · '+timezoneLabel(facts.timezone),'muted small'));
     const link=el('a','查看使用明细');link.href='/internal/usage/ui#records?'+new URLSearchParams({node:facts.node_id,period:facts.period});card.append(link);
-    if(state.view==='shortcuts' && calendar && state.session?.reservation_history_available && state.session.own_quota_nodes?.includes(facts.node_id)){
+    workspaceCalendarLink(card,facts.node_id,'查看本周额度');
+    return card;
+  }
+  function workspaceCalendarLink(card,node,label) {
+    if(state.view==='shortcuts' && calendar && state.session?.reservation_history_available && state.session.own_quota_nodes?.includes(node)){
       const epoch=state.epoch,version=workspaceVersion;
-      const quota=el('button','查看本周额度','quiet');
+      const quota=el('button',label,'quiet');
       quota.type='button';
       quota.addEventListener('click',()=>{
-        if(state.epoch!==epoch || state.view!=='shortcuts' || version!==workspaceVersion || !calendar.focusNode(facts.node_id))return;
+        if(state.epoch!==epoch || state.view!=='shortcuts' || version!==workspaceVersion || !calendar.focusNode(node))return;
         void navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
       });
       card.append(quota);
     }
-    return card;
   }
   function workspaceSavedReport(section) {
     const facts=section?.facts,weekly=facts?.assessment_scope==='saved_personal_week' || section?.tool==='lyra.reports.weekly.mine';
@@ -1312,10 +1315,11 @@
     else card.append(el('p','未核实的时段未计入用量。','muted small'));
     return card;
   }
-  function workspaceQuota(section) {
+  function workspaceQuota(section,remember) {
     const card=workspaceCard('我的当前周额度'),body=el('div');
     if(!section?.facts || !ownQuota.renderInto(body,section.facts))return workspaceUnavailable(card,section);
     card.append(body);
+    if(remember?.(section.facts))workspaceCalendarLink(card,section.facts.node_id,'查看 '+section.facts.node_id+' 预约日历');
     return card;
   }
   function workspaceReminders(section) {
@@ -2095,6 +2099,7 @@
       if(inputs.some(input=>input.required && !input.value)){$('workspace-status').textContent='请填写必填项并选择可用选项。';return;}
       const parameters=Object.fromEntries(inputs.filter(input=>input.value).map(input=>[input.dataset.workflowParameter,input.value]));
       const dateError=window.ARISWorkflowDateError(selected.manifest,parameters);if(dateError){$('workspace-status').textContent=dateError;return;}
+      const rememberQuota=ownQuota.livePreview();
       const data=await request('/internal/members/general',{intent:'read_workflow',request:{plugin_id:selected.manifest.plugin_id,version:selected.manifest.version,fingerprint:selected.fingerprint,parameters}},'POST',null,'application/vnd.aris.workspace+json');
       if(!current())return;
       const proposals=data.proposals || [],batch=data.state==='completed' && proposals.length>=2 && proposals.length<=4 && proposals.length===data.tasks.filter(task=>task.tool==='nova.reminders.create_preview').length;
@@ -2104,6 +2109,7 @@
         if(task.tool==='nova.reminders.create_preview')return workspaceReminder(section,proposals.find(p=>p.preview.parameters.id===task.fact?.facts?.parameters?.id),epoch,version,!batch);
         if(['nova.reminders.cancel_preview','nova.reminders.replace_preview'].includes(task.tool))return workspaceReminderChange(section,(data.reminder_change_proposals || []).find(proposal=>proposal.task_id===task.task_id),epoch,version);
         if(task.tool==='nova.reservations.create_preview')return workspaceBooking(section,(data.reservation_proposals || []).find(p=>reviewFingerprint(p.preview)===reviewFingerprint(task.fact?.facts)),epoch,version,parameters.timezone || 'UTC');
+        if(task.tool==='nova.quota.mine')return workspaceQuota(section,rememberQuota);
         if(task.tool==='vega.hardware.general')return workspaceHardware(section,current);
         if(task.tool==='nova.reservations.mine')return workspaceReservations(section,data.read_at);
         return renderers[task.tool](section);
