@@ -39,7 +39,7 @@ for (const [monday, midnights, events, expected] of [
   vm.runInNewContext(source, {window, AbortController, document:{createElement: tag => new GridElement(tag),addEventListener:(k,f)=>keyEvents.set(k,f),removeEventListener:k=>keyEvents.delete(k)}, Intl, Date:Clock, Option:GridElement});
   const dayMs = 86400000, day = Date.parse(monday + 'T00:00Z');
   const bounds = midnights.map((hour, i) => new Date(day + dayMs * i + hour * 3600000).toISOString());
-  const identity = {actor:{timezone:'America/Toronto'},nodes:['one'],reservation_history_available:true,
+  const identity = {actor:{user_id:'me',timezone:'America/Toronto'},nodes:['one'],reservation_history_available:true,
     reservation_booking:{create_nodes:['one'],min_notice_seconds:0,max_duration_seconds:7200,max_advance_seconds:14*86400}};
   const week = {monday,timezone:identity.actor.timezone,node_id:'one',gpu_indices:[0,2],day_boundaries:bounds,
     bookings:events.map(([start_at,end_at]) => ({start_at,end_at,gpu_index:2,mine:true,action:{id:'own',version:3,status:'confirmed'}})),includes_other_bookings:true};
@@ -48,8 +48,9 @@ for (const [monday, midnights, events, expected] of [
     managed.push({record,label,time,valid});
     const el = new GridElement(); el.append(new GridElement('button')); return el;
   };
+  let viewer=identity,epoch=1;
   const crossings=[];
-  const view = window.ARISReservationWeek({$,session:()=>({session:identity}),actions,openBooking:value=>opened.push(value),
+  const view = window.ARISReservationWeek({$,session:()=>({session:viewer,epoch}),actions,openBooking:value=>opened.push(value),
     request:async (_url,query,method,data,type,controller)=>{
       if(query.include_my_actions)return week;
       return new Promise(resolve=>crossings.push({query,controller,resolve}));
@@ -260,11 +261,19 @@ for (const [monday, midnights, events, expected] of [
     assert.match($('calendar-slot-note').textContent,/无法核对/);
     assert.equal(results.children[0].textContent,'重新核对');
     results.children[0].listeners.click[0]();
+    viewer=structuredClone(identity); // Same grants after a session refresh.
     crossings[1].resolve(continuation);await flush();
     assert.equal(results.children.length,1,'overlap in next week blocks GPU 0');
     assert.match(results.children[0].textContent,/GPU 2.*23:30.*00:30/);
     results.children[0].listeners.click[0]();
     const adjacent=opened.pop();
+    const before=opened.length;
+    viewer.actor.user_id='other';
+    results.children[0].listeners.click[0]();
+    viewer=identity;epoch++;
+    results.children[0].listeners.click[0]();
+    assert.equal(opened.length,before,'stale suggestions cannot open a booking after an account change');
+    epoch--;
     assert.equal(adjacent.end,boundary+1800000);
     assert.equal(adjacent.start,boundary-1800000);
     assert(adjacent.checkAvailability);

@@ -146,7 +146,14 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         (requested ? t>=hint.from : !after || formatTime.format(t)>=after)).sort((a,b)=>a-b);
     }
     const note=$('calendar-slot-note');
-    const identity=session().session, nextMonday=atDay(week.monday,7);
+    const {session:identity,epoch}=session(), nextMonday=atDay(week.monday,7);
+    // A successful same-account recheck replaces the session object. Access changes reset the epoch.
+    function validViewer(){
+      const current=session();
+      return epoch===current.epoch && current.session?.reservation_history_available &&
+        current.session.actor.user_id===identity.actor.user_id && current.session.actor.timezone===identity.actor.timezone &&
+        current.session.reservation_booking?.create_nodes.includes(node);
+    }
     let revision=0,anchor,following,reading;
     cancelContinuation=()=>{
       ++revision;
@@ -164,7 +171,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       }
       const current=reading;
       const valid=()=>stamp===generation && revision===token && finder.open && suggest===showSuggestions &&
-        reading===current && identity===session().session;
+        reading===current && validViewer();
       return current.pending.then(value=>{
         if(!valid())return;
         if(value.node_id!==node || value.monday!==nextMonday || value.timezone!==week.timezone ||
@@ -183,7 +190,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         const retry=element('button','重新核对');
         retry.type='button';retry.className='quiet';
         retry.addEventListener('click',()=>{
-          if(token===revision && stamp===generation && finder.open && suggest===showSuggestions && identity===session().session)
+          if(token===revision && stamp===generation && finder.open && suggest===showSuggestions && validViewer())
             return showSuggestions(direction,expired);
         });
         results.append(retry);
@@ -192,7 +199,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       });
     }
     const showSuggestions=(direction=0,expired=false)=>{
-      if(stamp!==generation || !finder.open || identity!==session().session)return;
+      if(stamp!==generation || !finder.open || !validViewer())return;
       clearSuggestion?.();clearSuggestion=null;
       const token=++revision;
       customClock.hidden=afterPicker.value!=='custom';
@@ -269,7 +276,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         button.type='button';button.className=gpu===preferredGpu?'':'quiet';button.title=seconds.format(start)+' – '+seconds.format(end);
         let hide;
         const highlight=()=>{
-          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions || identity!==session().session)return;
+          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions || !validViewer())return;
           clearSuggestion?.();
           hide=clearSuggestion=preview(gpu,start,end);
         };
@@ -279,7 +286,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         button.addEventListener('mouseleave',unhighlight);
         button.addEventListener('blur',unhighlight);
         button.addEventListener('click',()=>{
-          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions || identity!==session().session)return;
+          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions || !validViewer())return;
           const valid=bookingWindow(node,start,end);
           if(valid?.earliest!==start || week.truncated || !week.includes_other_bookings ||
              length>session().session.reservation_booking.max_duration_seconds*1000){suggest(0,true);return;}
