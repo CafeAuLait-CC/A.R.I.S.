@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 from pydantic import ValidationError
 
-from aris.core.access.sessions import LoginSessionService
+from aris.core.access.sessions import CurrentSession, LoginSessionService
 from aris.core.commands.budgets import transaction_budget
 from aris.core.contracts import DomainError
 from aris.modules.reminders.schemas import ReminderPage, ReminderQuery
@@ -18,13 +18,11 @@ class ReminderPortal:
         self.login, self.service = login, service
         self.delivery_state: Callable[[], str] = lambda: "not_started"
 
-    def available(self, token: str) -> bool:
-        session = self.login.current(token)
+    def available_for_session(self, session: CurrentSession) -> bool:
         try:
             with self.service.sessions() as db:
                 transaction_budget(db, 100, 1000, 3000)
-                self.service.actor(db, session.subject)
-            return True
+                return self.service.actor(db, session.subject) == session.principal.user_id
         except DomainError as error:
             if error.status == 403:
                 return False

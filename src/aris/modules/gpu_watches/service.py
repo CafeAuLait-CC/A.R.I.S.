@@ -117,14 +117,17 @@ class GpuWatchService:
                 raise DomainError(
                     "PERMISSION_DENIED", "GPU watch node is outside this interface", 403
                 )
-            self.access.require_in_transaction(
-                db,
-                AccessRequest(
-                    user_id=owner,
-                    permission="usage.read_general",
-                    scope=AccessScope(type="node", id=node),
-                ),
-            )
+            self._require_node(db, owner, node)
+
+    def _require_node(self, db: Session, owner: UUID, node: str) -> None:
+        self.access.require_in_transaction(
+            db,
+            AccessRequest(
+                user_id=owner,
+                permission="usage.read_general",
+                scope=AccessScope(type="node", id=node),
+            ),
+        )
 
     def actor(self, db: Session, subject: ExternalSubject) -> UUID:
         if (subject.provider, subject.namespace) != (
@@ -138,18 +141,19 @@ class GpuWatchService:
         self.owner(db, principal.user_id)
         return principal.user_id
 
-    def allowed_nodes(self, db: Session, owner: UUID) -> tuple[str, ...]:
-        self.owner(db, owner)
+    def actor_nodes(self, db: Session, subject: ExternalSubject) -> tuple[UUID, tuple[str, ...]]:
+        # Resolve current membership and the global grant once per authorization pass.
+        owner = self.actor(db, subject)
         result = []
         for node in self.nodes:
             try:
-                self.owner(db, owner, node)
+                self._require_node(db, owner, node)
             except DomainError as error:
                 if error.status != 403:
                     raise
             else:
                 result.append(node)
-        return tuple(result)
+        return owner, tuple(result)
 
     def describe(self, db: Session, row: GpuWatchRow) -> GpuWatchView:
         notice = GpuWatchNotice.model_validate_json(row.fired_gpu) if row.fired_gpu else None
@@ -181,15 +185,14 @@ class GpuWatchService:
     def page(self, subject: ExternalSubject, query: GpuWatchQuery) -> GpuWatchPage:
         with self.sessions() as db:
             transaction_budget(db, 100, 1000, 3000)
-            owner = self.actor(db, subject)
-            allowed = self.allowed_nodes(db, owner)
+            owner, allowed = self.actor_nodes(db, subject)
             if not allowed:
                 raise DomainError("PERMISSION_DENIED", "No permitted GPU watch nodes", 403)
             rows = GpuWatchRepository(db, self.namespace.namespace).page(owner, query)
             items = tuple(
                 self.describe(db, row) for row in rows[: query.limit] if row.node_id in allowed
             )
-            if self.actor(db, subject) != owner or self.allowed_nodes(db, owner) != allowed:
+            if self.actor_nodes(db, subject) != (owner, allowed):
                 raise DomainError("PERMISSION_DENIED", "GPU watch authorization changed", 403)
             return GpuWatchPage(
                 items=items,

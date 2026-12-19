@@ -275,6 +275,8 @@ def build_router(
         raw = cookie(request)
         view = await run_in_threadpool(surface.login.current, raw)
         identity = await run_in_threadpool(surface.members.identity, view.subject)
+        if raw is None or view.principal.user_id != identity.user_id:
+            raise authentication_required()
         actor = ActorContext(actor_id=identity.user_id, request_id=request.state.request_id)
         reads = asyncio.Semaphore(4)
 
@@ -303,7 +305,15 @@ def build_router(
                 # A failed policy read closes booking, not the account or policy repair UI.
                 return None, True
 
-        navigation, account, correction_nodes = await asyncio.gather(
+        # All navigation grants use this request's authenticated subject. Never
+        # share database sessions across workers or cache grants across requests.
+        (
+            navigation,
+            account,
+            correction_nodes,
+            reminders_available,
+            gpu_watch_nodes,
+        ) = await asyncio.gather(
             asyncio.gather(
                 booking_permissions(),
                 usage_permissions(),
@@ -320,6 +330,12 @@ def build_router(
             read(surface.report_corrections.available_nodes, actor)
             if surface.report_corrections
             else asyncio.sleep(0, result=()),
+            read(surface.reminders.available_for_session, view)
+            if surface.reminders
+            else asyncio.sleep(0, result=False),
+            read(surface.gpu_watches.nodes_for_session, view)
+            if surface.gpu_watches
+            else asyncio.sleep(0, result=()),
         )
         (
             booking_state,
@@ -329,23 +345,8 @@ def build_router(
             reservations,
             actions,
         ) = navigation
-        current = await run_in_threadpool(surface.login.current, raw)
-        if current.subject != view.subject or current.principal.user_id != identity.user_id:
-            raise authentication_required()
         usage_access, usage_unavailable = usage_state
         booking, booking_unavailable = booking_state
-        if raw is None:
-            raise authentication_required()
-        reminders_available = (
-            await run_in_threadpool(surface.reminders.available, raw)
-            if surface.reminders is not None
-            else False
-        )
-        gpu_watch_nodes = (
-            await run_in_threadpool(surface.gpu_watches.nodes, raw)
-            if surface.gpu_watches is not None
-            else ()
-        )
         current = await run_in_threadpool(surface.login.current, raw)
         if current.subject != view.subject or current.principal.user_id != identity.user_id:
             raise authentication_required()

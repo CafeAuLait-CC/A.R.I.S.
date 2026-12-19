@@ -186,7 +186,7 @@
     return JSON.stringify([
       actor.user_id,actor.role,actor.timezone,value.csrf_token,features.nodes,
       features.policy_workspace_available,features.retention_status_available,features.report_correction_nodes,features.node_reservation_access_available,features.maintenance_calendar_available,features.reservation_administration_available,
-      features.own_quota_nodes,features.reservation_history_available,features.reservation_booking,
+      features.own_quota_nodes,features.gpu_watch_nodes,features.retention_nodes,features.reservation_history_available,features.reservation_booking,
       features.reservation_booking_unavailable,
       features.reservation_actions,features.workspace_overview_available,features.live_preview_available,features.model_workspace_available,
       features.slack_roster_available,features.reminders_available,features.scheduled_queries_available,features.workflow_management_available,features.usage_unavailable,usageGrants,

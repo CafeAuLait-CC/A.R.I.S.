@@ -120,6 +120,63 @@ def count(s, model):
         return db.scalar(select(func.count()).select_from(model))
 
 
+def test_session_brackets_reminder_and_node_grants_with_current_login(watches, monkeypatch):
+    portal = watches.graph.portal
+    actual = portal.login.current
+    seen = []
+    owner_checks = []
+    owner = watches.service.owner
+    switched = False
+
+    def current(token, csrf=None):
+        view = actual(token, csrf)
+        seen.append("session")
+        if switched and len(seen) == 2:
+            changed = view.principal.model_copy(update={"user_id": watches.member})
+            return view.model_copy(update={"principal": changed})
+        return view
+
+    def check_owner(db, user, node=None):
+        owner_checks.append(user)
+        owner(db, user, node)
+
+    with TestClient(watches.app) as client:
+        login(client)
+        monkeypatch.setattr(portal.login, "current", current)
+        monkeypatch.setattr(watches.service, "owner", check_owner)
+        response = client.get("/internal/members/session")
+        assert response.status_code == 200
+        assert response.json()["reminders_available"]
+        assert response.json()["gpu_watch_nodes"] == ["node-a"]
+        assert len(seen) == 2
+        assert owner_checks == [watches.admin]
+        seen.clear()
+        switched = True
+        rejected = client.get("/internal/members/session")
+        assert rejected.status_code == 401
+        assert "gpu_watch_nodes" not in rejected.json()
+
+
+def test_watch_page_checks_each_node_and_rejects_changed_grants(watches, monkeypatch):
+    service = watches.service
+    monkeypatch.setattr(service, "nodes", ("node-a", "node-b"))
+    check = service.access.require_in_transaction
+    nodes = []
+
+    def authorize(db, request):
+        if request.permission == "usage.read_general":
+            nodes.append(request.scope.id)
+            if request.scope.id == "node-b" or len(nodes) > 2:
+                raise DomainError("PERMISSION_DENIED", "Node access changed", 403)
+        return check(db, request)
+
+    monkeypatch.setattr(service.access, "require_in_transaction", authorize)
+    with pytest.raises(DomainError) as error:
+        service.page(watches.subject, GpuWatchQuery())
+    assert error.value.status == 403
+    assert nodes == ["node-a", "node-b", "node-a", "node-b"]
+
+
 def test_watch_original_confirmation_owner_scope_idempotency_and_cancellation(watches):
     s = watches
     request = CreateGpuWatch(

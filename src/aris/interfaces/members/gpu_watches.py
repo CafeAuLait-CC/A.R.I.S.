@@ -2,7 +2,7 @@ from collections.abc import Callable
 
 from pydantic import ValidationError
 
-from aris.core.access.sessions import LoginSessionService
+from aris.core.access.sessions import CurrentSession, LoginSessionService
 from aris.core.commands.budgets import transaction_budget
 from aris.core.contracts import DomainError
 from aris.modules.gpu_watches.schemas import GpuWatchQuery
@@ -18,13 +18,12 @@ class GpuWatchPortal:
         self.login, self.service = login, service
         self.delivery_state: Callable[[], str] = lambda: "manual"
 
-    def nodes(self, token: str) -> tuple[str, ...]:
-        session = self.login.current(token)
+    def nodes_for_session(self, session: CurrentSession) -> tuple[str, ...]:
         try:
             with self.service.sessions() as db:
                 transaction_budget(db, 100, 1000, 3000)
-                owner = self.service.actor(db, session.subject)
-                return self.service.allowed_nodes(db, owner)
+                owner, nodes = self.service.actor_nodes(db, session.subject)
+                return nodes if owner == session.principal.user_id else ()
         except DomainError as error:
             if error.status == 403:
                 return ()
