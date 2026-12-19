@@ -106,6 +106,7 @@
     calendar?.clear();usage?.clear();
     if($('usage-module'))$('usage-module').hidden=true;
     $('workbench-loading').hidden=true;
+    $('workbench-loading-retry').onclick=null;
     workbench.pending(false);
     resetPersonalWorkspace();
     resetRetentionStatus();
@@ -279,7 +280,16 @@
     const destination=target.module==='usage'?usage.destination(target.hash):{
       view:target.module,ready:target.module==='profile' || readyViews.has(target.module),
     };
-    if(!destination.ready)showLoading(destination.view);
+    let loadingDelay;
+    const changing=displayedUrl!==url.href;
+    if(!destination.ready || !$('workbench-loading').hidden)showLoading(destination.view);
+    else if(changing){
+      // Keep a fast cached switch seamless, but don't leave the old page
+      // looking active through a slow permission check or an in-flight query.
+      loadingDelay=setTimeout(()=>{
+        if(version===routeVersion && pendingUrl===url.href)showLoading(destination.view);
+      },160);
+    }
     if(state.view==='general' && target.module!=='general')stopLivePreview();
     if(target.module!=='models')models?.leave();
     if(target.module!=='usage')usage?.close();
@@ -312,6 +322,7 @@
       $('login-panel').hidden=true;
       $('workbench-startup').hidden=true;
       $('workbench-loading').hidden=true;
+      $('workbench-loading-retry').onclick=null;
       if(initial){
         configureWorkspace(state.session.actor);
         $('workspace-feedback').append($('notice'));
@@ -339,13 +350,15 @@
       controls();
     } catch(error){
       if(version!==routeVersion)return;
+      if(changing && state.session && $('workbench-loading').hidden)showLoading(destination.view);
       if(!$('workbench-loading').hidden){
         $('workbench-loading-message').textContent=error.message;
         $('workbench-loading-retry').hidden=false;
-        $('workbench-loading-retry').onclick=()=>navigate(url,{push,focus});
+        $('workbench-loading-retry').onclick=()=>navigate(url,{push,focus,device});
       } else if(state.view===null)startupError(error);
       else workbench.error(error.message);
     } finally {
+      clearTimeout(loadingDelay);
       if(version===routeVersion){pendingUrl=null;workbench.pending(false);}
     }
   }

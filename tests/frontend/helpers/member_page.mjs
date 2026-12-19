@@ -30,6 +30,10 @@ export async function page(layout,options={}) {
       const value=await control.overview(JSON.parse(request.body),request);
       return response(value.body,value.status || 200);
     }
+    if(path===layout.account+'/session' && control.holdSession){
+      await new Promise(resolve=>control.releaseSession=resolve);
+      if(control.sessionFailure)return response({error:{message:'Retry'}},503);
+    }
     if(path===layout.account+'/session')return control.signedOut?response({error:{message:'Please sign in to continue'}},401):response(session());
     if(path===layout.account+'/session?view=logins'){
       if(control.holdLogins)await new Promise(resolve=>control.releaseLogins=resolve);

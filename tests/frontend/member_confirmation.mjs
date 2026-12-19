@@ -538,7 +538,8 @@ for(const layout of layouts){
       prepare:()=>waiting,present(){loaded=true;return 'records';},close(){},clear(){},
     };
     const phone={matches:false,addEventListener(event,handler){this[event]=handler;}};
-    const p=await page(layout,{usage,phone});
+    let now=Date.now();
+    const p=await page(layout,{usage,phone,Date:class extends Date{static now(){return now;}}});
     const shell=p.$('workbench-rail'), profile=p.$('profile-panel');
     assert.equal(profile.hidden,false);
     const menu=p.$('workbench-menu'),toggle=()=>menu.listeners.click[0]();
@@ -570,6 +571,31 @@ for(const layout of layouts){
     await p.hooks.navigate(new URL(path,p.location),{push:true});
     assert(p.$('workbench-loading').hidden,'returning to a loaded module avoids another loading view');
     assert.equal(p.calls.filter(call=>call.path===layout.account+'/session').length,1);
+    now+=61000;
+    p.control.holdSession=true;
+    const slow=p.hooks.navigate(profileUrl,{push:true});
+    assert(p.$('workbench-loading').hidden,'no flash on a fast recheck');
+    await p.tick();
+    assert.equal(p.$('workbench-loading').hidden,false);
+    assert(p.$('usage-module').hidden);
+    assert.equal(p.location.pathname,path,'the URL changes only on success');
+    const latest=p.hooks.navigate(new URL(path,p.location),{push:true});
+    p.control.releaseSession();await Promise.all([slow,latest]);
+    assert.equal(p.location.pathname,path);
+    assert.equal(p.$('usage-module').hidden,false);
+    assert(p.$('workbench-loading').hidden);
+    assert.equal(p.calls.filter(call=>call.path===layout.account+'/session').length,2,'concurrent switches share a check');
+    now+=61000;
+    p.control.sessionFailure=true;
+    const failed=p.hooks.navigate(profileUrl,{push:true});
+    p.control.releaseSession();await failed;
+    const retry=p.$('workbench-loading-retry');
+    assert.equal(retry.hidden,false);
+    p.control.holdSession=false;
+    await retry.onclick();
+    assert.equal(p.location.href,profileUrl.href);
+    assert.equal(retry.onclick,null);
+    assert(p.$('workbench-loading').hidden);
     checks++;
   }
 }
