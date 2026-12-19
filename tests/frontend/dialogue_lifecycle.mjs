@@ -49,7 +49,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   let summary={id:'conversation',title:'Saved dialogue',connection_id:'model',version:1,updated_at:new Date().toISOString()},canContinue=true;
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',answer_html:'<pre><code>fixture</code></pre>',state:'completed',purpose:'chat',created_at:summary.updated_at};
   const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
-  let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
+  let waitForAsk=null,delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
   let delayThread=null,missingThread=null,olderAvailable=false;
   let serverRun=null, restricted=false, offline=false, runErrors=0, deferredRun=null;
   const signals=[];
@@ -77,6 +77,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
       canContinue=false;summary={...summary,ending:{reason:'owner_ended',at:new Date().toISOString()}};return structuredClone(summary);
     }
     if(body.action==='ask'){
+      if(waitForAsk)await new Promise(resolve=>{waitForAsk=resolve;});
       if(unknownAsk)throw Object.assign(Error('Fixture connection interrupted'),{status:503});
       if(body.request.confirm_model_change && modelConnections.find(item=>item.id===body.request.connection_id)?.version!==body.request.expected_connection_version) throw Object.assign(Error('Selected connection changed'),{status:409,code:'MODEL_CONNECTION_CHANGED'});
       if(expireOnAsk){canContinue=false;summary={...summary,ending:{reason:'expired',at:new Date().toISOString()}};throw Object.assign(Error('ended'),{code:'MODEL_CONVERSATION_ENDED',status:409});}
@@ -200,6 +201,16 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-resume').listeners.click();await tick(0);
   assert.equal(run.state,'completed');assert($('models-resume').hidden);assert.equal(timers.size,0);
   assert.equal(calls.filter(c=>c.action==='ask').length,0);
+  const priorAnswer=run.answer;
+  run.answer='';run.state='pending';await surface.open();
+  const threadHas=text=>walk($('models-messages')).some(item=>item.textContent===text);
+  assert(threadHas('已收到，等待处理…') && $('models-message').hidden);
+  deferredRun=true;
+  const processing=tick(1500);await settle();
+  deferredRun({...run,state:'running'});await processing;
+  assert(threadHas('正在回答…') && !threadHas('已收到，等待处理…'));
+  assert($('models-message').hidden);
+  run.answer=priorAnswer;
   run.state='running';await surface.open();deferredRun=true;
   const viewport=$('chat-scroll'),latest=$('chat-latest');
   Object.assign(viewport,{scrollTop:30,scrollHeight:2000,clientHeight:600});
@@ -412,6 +423,8 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   modelConnections[1].version=4;await surface.open();assert(!$('models-model-change-confirm').checked);assert.equal($('models-question').value,'Selected model branch');
   $('models-model-change-confirm').checked=true;$('models-model-change-confirm').listeners.change();unknownAsk=true;
   await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert($('chat-sending').hidden && !$('chat-outgoing').textContent);
+  assert.equal($('models-question').value,'Selected model branch');
   const uncertainSwitch=calls.findLast(call=>call.action==='ask').request;assert.equal(uncertainSwitch.expected_connection_version,4);
   modelConnections[1].version=5;await surface.open();assert($('models-model-change-confirm').checked);assert($('models-connection').disabled);assert($('models-question').disabled);
   unknownAsk=false;await $('models-question-form').listeners.submit({preventDefault(){}});
@@ -429,7 +442,18 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const deadline=new Date(Math.floor(Date.now()/60000)*60000+48*3600000);
   $('models-accept-until').value=window.arisZonedClock('Asia/Tokyo').format(deadline).slice(0,16);
   $('models-connection').value='model';$('models-question').value='One final question';$('models-max-turns').value='1';
+  const sending=$('chat-sending'),outgoing=$('chat-outgoing');
+  waitForAsk=true;
+  const acceptance=$('models-question-form').listeners.submit({preventDefault(){}});
+  await settle();
+  assert(!sending.hidden && $('chat-start').hidden && $('models-message').hidden);
+  assert.equal(outgoing.textContent,'One final question');
+  assert.equal($('models-question').value,'');
+  const countBefore=calls.length;
   await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert.equal(calls.length,countBefore);
+  waitForAsk();waitForAsk=null;await acceptance;
+  assert(sending.hidden && !outgoing.textContent);
   const sent=calls.findLast(call=>call.action==='ask');assert.equal(sent.request.dialogue_limits.max_turns,1);
   assert.equal(sent.request.dialogue_limits.accept_until,deadline.toISOString());
   assert.match($('models-dialogue-note').textContent,/GMT\+9/);

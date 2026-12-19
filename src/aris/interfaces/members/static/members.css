@@ -884,6 +884,12 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .model-turn > h3 { color:var(--aris-action); margin-bottom:4px; }
 .model-turn button[data-model-fork], .model-turn button[data-model-switch] { margin:6px 6px 0 -4px; font-size:.8rem; padding:4px 6px; }
 .model-sources { font-size:.86rem; }
+.chat-progress { display:flex; align-items:center; gap:8px; color:var(--aris-muted); font-size:.9rem; }
+.chat-progress::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--aris-action); }
+@media (prefers-reduced-motion:no-preference) {
+  .chat-progress::before { animation:chat-pulse 1.4s ease-in-out infinite; }
+  @keyframes chat-pulse { 50% { opacity:.35; } }
+}
 .chat-jump {position:relative;height:0;flex:none;}
 #chat-latest {position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:1;padding:6px 13px;min-height:32px;border-radius:18px;box-shadow:0 2px 8px #102d401a;font-size:.82rem;background:var(--aris-surface);color:var(--aris-action);}
 #chat-latest:hover {background:var(--aris-selected);}

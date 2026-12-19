@@ -236,6 +236,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     event.preventDefault();$('models-question-form').requestSubmit();
   });
   const chatViewport=$('chat-scroll'),latest=$('chat-latest');
+  const sending=$('chat-sending'),outgoing=$('chat-outgoing');
+  sending.hidden=true;
+  const progress=value=>value.state==='pending'?'已收到，等待处理…':'正在回答…';
+  // A saved chat turn carries its own status. Only standalone questions need a banner.
+  const progressBanner=()=>active(run) && !run.conversation_id?progress(run):'';
+  function clearOutgoing(){
+    sending.hidden=true;outgoing.textContent='';
+  }
   const nearBottom=()=>chatViewport.scrollHeight-chatViewport.clientHeight-chatViewport.scrollTop<64;
   function latestVisibility(){
     latest.hidden=!visible || pane!=='chat' || !conversation || !chatViewport.clientHeight || nearBottom();
@@ -306,6 +314,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     ++pollVersion; clearTimeout(timer); timer=null; pollFailures=0; offerResume();
   }
   function clear() {
+    clearOutgoing();
     initialDraft=false;showHistory(true);drafts.clear();newDrafts.length=0;updateDraftPicker();selectPane('chat');
     $('chat-options').open=false;
     catalog.clear();
@@ -780,7 +789,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     conversationUsage.select(conversation?.id || null);
     $('chat-title').hidden=!conversation;
     if(!conversation)latest.hidden=true;
-    $('chat-start').hidden=Boolean(conversation || run || branchDraft);
+    $('chat-start').hidden=Boolean(conversation || run || branchDraft || !sending.hidden);
     const available=connections.some(item=>item.enabled && (item.owned || item.shared));
     const [greeting,...prompts]=starters[$('models-purpose').value] || starters.resources;
     $('chat-greeting').textContent=available?greeting:'先连接模型，开始对话';
@@ -833,7 +842,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if (item.source_access === 'restricted') answer.textContent='当前权限已变更，无法查看这条节点统计回答。请新建对话继续。';
       else if (item.answer_html !== undefined) answer.innerHTML = item.answer_html;
       else answer.textContent = item.answer;
-      if (!item.answer && item.source_access!=='restricted') answer.textContent = active(item) ? '正在思考…' : dailyErrors[item.error_code] || (item.state === 'cancelled' ? '已停止回答。' : '这次回答未完成。可继续提问。');
+      if (!item.answer && item.source_access!=='restricted') answer.textContent = active(item) ? progress(item) : dailyErrors[item.error_code] || (item.state === 'cancelled' ? '已停止回答。' : '这次回答未完成。可继续提问。');
+      if(active(item) && !item.answer && item.source_access!=='restricted')answer.classList.toggle('chat-progress',true);
       if (item.role_dialogue && !item.answer && !active(item)) answer.textContent = dailyErrors[item.error_code] || (item.state === 'cancelled' ? '本次说明已停止。' : explanationErrors[item.error_code] || '本次联合说明未完成。');
       if(item.source_access!=='restricted'){
         prompt.dataset.messageKey=item.id+'-q';
@@ -1370,7 +1380,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       else if (resume!==null && !preferNew && !run && !branchDraft && !composing && recent.length) await readHistory(recent[0].id, true);
       else renderThread();
       if(pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
-      if (current(epoch) && token === version) message(needsModel?'请为草稿重新选择模型。':active(run) ? '正在思考…' : '', needsModel, active(run));
+      if (current(epoch) && token === version) message(needsModel?'请为草稿重新选择模型。':progressBanner(), needsModel, active(run));
     } finally { if (current(epoch) && token === version) { initialDraft=false; busy = false; controls(); } }
   }
   function renderRun() {
@@ -1386,7 +1396,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (run.answer_html !== undefined) $('models-answer-text').innerHTML = run.answer_html;
     else $('models-answer-text').textContent = run.answer || '';
     if(!$('models-answer').hidden)codeTools($('models-answer-text'),run);
-    if (active(run)) message('正在思考…', false, true);
+    if (active(run)) message(progressBanner(), false, true);
     else if (run.state === 'completed') message('');
     else if (run.state === 'cancelled') message('已停止回答。');
     else message(errors[run.error_code] || '暂时无法完成这次回答，请检查连接后重试。', true);
@@ -1420,7 +1430,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     // A pending status read should not replace an identical thread and
     // collapse sources the user is currently reading.
     if(active(value) && JSON.stringify(value)===JSON.stringify(run)){
-      message('正在思考…',false,true);schedule();return;
+      message(progressBanner(),false,true);schedule();return;
     }
     const follow=nearBottom();
     run=value;renderRun();
@@ -1463,23 +1473,44 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     catch(error) { message(error.message,true); return; }
     const source = !branchDraft ? {} : {...(branchDraft.recover_run_id ? {recover_run_id:branchDraft.recover_run_id} : {parent_conversation_id:branchDraft.conversation_id,parent_turn:branchDraft.turn}),...(branchDraft.changeModel ? {confirm_model_change:true,expected_connection_version:branchDraft.confirmedTarget.version} : {})};
     if (!pendingAsk || pendingAsk.prompt !== prompt || pendingAsk.connection_id !== id || pendingAsk.purpose !== purpose || JSON.stringify(pendingAsk.role_dialogue || null) !== JSON.stringify(roleSettings) || JSON.stringify(pendingAsk.dialogue_limits || null) !== JSON.stringify(limits)) pendingAsk = { connection_id: id, client_request_id: crypto.randomUUID(), prompt, purpose, ...(explanation ? {role_dialogue:roleSettings} : {}), ...(conversation ? {conversation_id:conversation.id,expected_version:conversation.version} : {...(limits ? {dialogue_limits:limits} : {}),...source}) };
-    busy = true; controls(); message('正在思考…', false, true);
-    $('models-answer').hidden = true;
+    // Show the user's text immediately, without counting it as a saved turn.
+    const raw=question.value,home=$('chat-start'),wasHome=!home.hidden;
+    const previousAnswer=$('models-answer'),wasAnswer=!previousAnswer.hidden;
+    const returnFocus=[question,$('models-send')].includes(document.activeElement);
+    busy=true;question.value='';controls();message('');
+    home.hidden=previousAnswer.hidden=true;
+    outgoing.textContent=prompt;sending.hidden=false;scrollEnd();
     try {
       const value = await call({ action: 'ask', request: pendingAsk });
       if (!current(epoch)) return;
-      pendingAsk = null;
-      $('models-question').value = ''; resetLimits(); run = value; $('chat-options').open=false; renderRun(); scrollEnd(); schedule();
-      if (!active(run)) await refreshDialogue();
+      const follow=nearBottom();
+      clearOutgoing();pendingAsk=null;
+      resetLimits();run=value;$('chat-options').open=false;renderRun();
+      if(follow)scrollEnd();else latestVisibility();
+      schedule();
+      if(!active(run)){
+        try{await refreshDialogue();}
+        catch{if(current(epoch) && run?.state==='completed')message('回答已收到，对话详情暂时无法刷新。');}
+      }
     } catch (error) {
       if (current(epoch)) {
+        if(!sending.hidden){
+          clearOutgoing();home.hidden=!wasHome;previousAnswer.hidden=!wasAnswer;
+          question.value=raw;
+        }
         if (error.code === 'MODEL_CONVERSATION_ENDED') { pendingAsk = null; await refreshDialogue(); }
         if (error.code === 'MODEL_CONNECTION_CHANGED' && branchDraft?.changeModel) { pendingAsk = null; branchDraft.confirmedTarget = null; $('models-model-change-confirm').checked = false; }
         if (error.code === 'MODEL_CONVERSATION_CHANGED' && branchDraft?.recover_run_id) { pendingAsk = null; branchDraft.confirmedTarget = null; $('models-model-change-confirm').checked = false; message('原对话已变化，请回到原对话重新选择失败问题。未发送的问题仍保留。', true); return; }
         message(error.code === 'MODEL_CONVERSATION_ENDED' ? '该对话已结束；未发送的问题仍保留，请复制到新对话。' : error.code === 'MODEL_CONNECTION_CHANGED' ? '所选模型连接已更新，请刷新连接并重新核对后发送。问题已保留。' : error.message, true);
       }
     }
-    finally { if (current(epoch)) { busy = false; controls(); } }
+    finally {
+      if(current(epoch)){
+        busy=false;controls();
+        if(returnFocus && visible && pane==='chat' && !question.disabled && document.activeElement===document.body)
+          question.focus({preventScroll:true});
+      }
+    }
   });
   $('models-cancel').addEventListener('click', async () => {
     if (!active(run) || busy) return;
