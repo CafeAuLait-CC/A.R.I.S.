@@ -39,6 +39,8 @@ class CurrentPeriodCoverageRepository:
         self.db = db
 
     def check_snapshot_budget(self, ids: tuple[UUID, ...]) -> None:
+        if not ids:
+            return
         row = UsageWindowSnapshotRow
         size = self.db.scalar(
             select(func.coalesce(func.sum(func.length(row.canonical_snapshot)), 0)).where(

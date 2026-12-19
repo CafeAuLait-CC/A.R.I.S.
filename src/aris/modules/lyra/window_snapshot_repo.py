@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import BigInteger, LargeBinary, and_, case, cast, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -287,7 +288,12 @@ class UsageWindowRepository:
             )
 
     def get(self, id: UUID) -> StoredUsageWindow | None:
-        value = self.retained(id)
+        return self._detail(self.retained(id))
+
+    @staticmethod
+    def _detail(
+        value: StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance | None,
+    ) -> StoredUsageWindow | None:
         if isinstance(value, WindowSnapshotProvenance):
             raise DomainError(
                 "USAGE_DETAIL_EXPIRED",
@@ -312,8 +318,31 @@ class UsageWindowRepository:
             .mappings()
             .one_or_none()
         )
-        if row is None:
-            return None
+        return None if row is None else self._decode(id, row)
+
+    def current_days(self, ids: tuple[UUID, ...]) -> dict[UUID, StoredUsageWindow]:
+        """Fetch the budgeted completed days of one current week in one round trip."""
+        if not ids:
+            return {}
+        if len(ids) > 6 or len(set(ids)) != len(ids):
+            raise ValueError("Current week requires at most six distinct completed days")
+        requested = {str(id): id for id in ids}
+        rows = self.session.execute(
+            select(*UsageWindowSnapshotRow.__table__.c).where(
+                UsageWindowSnapshotRow.id.in_(tuple(requested))
+            )
+        ).mappings()
+        result = {}
+        for row in rows:
+            id = requested[row["id"]]
+            detail = self._detail(self._decode(id, row))
+            if detail is not None:
+                result[id] = detail
+        return result
+
+    def _decode(
+        self, id: UUID, row: RowMapping
+    ) -> StoredUsageWindow | DaySnapshotProvenance | WindowSnapshotProvenance:
         try:
             raw = row["canonical_snapshot"]
             if len(raw.encode()) > MAX_WINDOW_SNAPSHOT_BYTES:

@@ -214,13 +214,16 @@ class CurrentPeriodCoverageService:
         repository = CurrentPeriodCoverageRepository(db)
         repository.check_snapshot_budget(request.daily_snapshot_ids)
         days = DailyUsageRollupRepository(db).get(query.node_id, request.daily_snapshot_ids)
+        details = snapshots.current_days(
+            tuple(id for id, day in days.items() if not isinstance(day, DailyAggregateSuccessor))
+        )
         for (start, end), id in zip(periods, request.daily_snapshot_ids, strict=False):
             saved = days.get(id)
             if isinstance(saved, DailyAggregateSuccessor):
                 raise DomainError(
                     "CONFLICT", "Archived daily aggregates cannot be current-period detail", 409
                 )
-            snapshot = snapshots.get(id) if saved is not None else None
+            snapshot = details.get(id)
             if saved is None:
                 parts.append(_part(start, end, "saved_day", count))
                 continue

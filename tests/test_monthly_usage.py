@@ -22,6 +22,7 @@ from aris.interfaces.usage.service import UsageHistorySurface
 from aris.modules.lyra.saved_daily_summary import SavedDailySummaryReader
 from aris.modules.lyra.usage_history_service import UsageHistoryService
 from aris.modules.lyra.window_reader import UsageWindowReader
+from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.saved_day_reader import selected_saved_days
 from aris.modules.vega.models import AgentMessage
@@ -288,3 +289,39 @@ def test_month_rejects_other_node_and_node_view_without_administration(correctio
             mode="mine",
         )
     assert invalid.value.status == 422
+
+
+def test_current_week_batches_saved_snapshots_without_skipping_validation(corrections, monkeypatch):
+    ids = tuple(row.snapshot_id for row in corrections.original.report.days)
+    assert len(ids) == 7
+    with corrections.schedules.sessions() as db:
+        snapshots = UsageWindowRepository(db)
+        expected = {id: snapshots.get(id) for id in ids[:6]}
+        assert all(expected.values())
+        statements = []
+        connection = db.connection()
+
+        @event.listens_for(connection, "before_cursor_execute")
+        def capture(conn, cursor, sql, *args):
+            statements.append(sql)
+
+        assert snapshots.current_days(()) == {}
+        with pytest.raises(ValueError):
+            snapshots.current_days(ids)
+        with pytest.raises(ValueError):
+            snapshots.current_days((ids[0], ids[0]))
+        assert not statements
+        assert snapshots.current_days(tuple(reversed(ids[:6]))) == expected
+        assert len(statements) == 1
+        assert snapshots.current_days((uuid4(),)) == {}
+        decode = snapshots._decode
+
+        def corrupt_one(id, row):
+            if id == ids[2]:
+                row = dict(row, fingerprint="0" * 64)
+            return decode(id, row)
+
+        monkeypatch.setattr(snapshots, "_decode", corrupt_one)
+        with pytest.raises(DomainError) as invalid:
+            snapshots.current_days(ids[:6])
+        assert invalid.value.code == "DEPENDENCY_UNAVAILABLE"
