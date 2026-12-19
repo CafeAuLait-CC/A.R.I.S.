@@ -235,3 +235,6 @@
 .day-timeline #trend svg {display:block;height:12px;overflow:hidden;background:repeating-linear-gradient(to right,var(--aris-border) 0 1px,transparent 1px 25%),var(--aris-canvas);}
 .day-lane rect {fill:var(--aris-action);stroke:var(--aris-action);stroke-width:1px;}
 .day-timeline #trend-note:empty {display:none;}
+
+.usage-surface .usage-week-alternates{display:flex;align-items:baseline;gap:4px 16px;flex-wrap:wrap;margin-top:6px;color:var(--ink)}
+.usage-surface .usage-week-alternates a{padding:4px 0;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--blue);text-underline-offset:3px}

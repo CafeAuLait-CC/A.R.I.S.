@@ -70,7 +70,30 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
     el('monthly-read-at').textContent=`读取于 ${stamp.format(new Date(result.read_at))} · 日汇总保留当时的结果，已采用的报告修订计入本次读取。`;
     exportButtons.forEach(id=>el(id).disabled=false);
   }
-  async function load(){
+  function weekLinks({node_id:node,mode,month,day},nodes,lastSunday){
+    if(!['mine','node'].includes(mode) || !nodes.some(row=>row.node_id===node && row[mode]))return null;
+    const date=new Date((day || month+'-01')+'T00:00:00Z');
+    if(!(date.getUTCFullYear()>=1970 && date.getUTCFullYear()<=9998))return null;
+    date.setUTCDate(date.getUTCDate()-(date.getUTCDay()+6)%7);
+    const links=text('div','','usage-week-alternates');
+    const label=iso=>iso.slice(5).replace('-','/');
+    for(let i=0;i<6;i++){
+      const monday=date.toISOString().slice(0,10);
+      date.setUTCDate(date.getUTCDate()+6);
+      const sunday=date.toISOString().slice(0,10);
+      if(sunday>lastSunday || monday.slice(0,7)>month)break;
+      if(monday<'1970-01-01'){date.setUTCDate(date.getUTCDate()+1);continue;}
+      const link=text('a',day?'查看 '+label(day)+' 当天用量':label(monday)+' – '+label(sunday));
+      link.href='/internal/usage/ui#weekly?node='+encodeURIComponent(node)+'&scope='+mode+'&week='+monday+(day?'&day='+day:'');
+      links.append(link);
+      if(day)break;
+      date.setUTCDate(date.getUTCDate()+1);
+    }
+    if(!links.children.length)return null;
+    links.prepend(text('span',node+(mode==='mine'?' · 查询我的周报':' · 查询节点周报')));
+    return links;
+  }
+  async function load(day){
     if(isBusy())return false;
     const selected=selection();
     if(!/^\d{4}-\d\d$/.test(selected.month)){clear();message('请选择月份。',true);return false;}
@@ -80,7 +103,7 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
       if(version!==operation)return false;
       if(result.node_id!==query.node_id || result.mode!==query.mode || result.month!==query.month)throw new Error('查询结果与当前选择不同，请重新查询。');
       current=result;input=query;render(result);message('');return true;
-    }catch(error){if(version===operation){clear();message(error.message,true);}return false;}
+    }catch(error){if(version===operation){clear();message(error.message,true,error.monthBlocked?{...selected,day}:null);}return false;}
     finally{if(version===operation)lock(false);}
   }
   for(const [id,format] of [['monthly-csv','csv'],['monthly-report','html']])el(id).addEventListener('click',async()=>{
@@ -93,5 +116,5 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
     }catch(error){if(version===operation)message(error.message,true);}
     finally{if(version===operation){lock(false);exportButtons.forEach(id=>el(id).disabled=!current);}}
   });
-  return {load,fromLink,openLinkedDay,hasDay,revealDay,reset(){version++;clear();},setBusy(value){exportButtons.forEach(id=>el(id).disabled=value || !current);for(const button of dayButtons)button.disabled=value;},get hasResult(){return current!==null;},get active(){return active;},set active(value){active=value;}};
+  return {load,weekLinks,fromLink,openLinkedDay,hasDay,revealDay,reset(){version++;clear();},setBusy(value){exportButtons.forEach(id=>el(id).disabled=value || !current);for(const button of dayButtons)button.disabled=value;},get hasResult(){return current!==null;},get active(){return active;},set active(value){active=value;}};
 };

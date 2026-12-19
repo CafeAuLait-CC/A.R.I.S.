@@ -75,11 +75,17 @@
   const text = (tag, value, className) => {const node = document.createElement(tag); node.textContent = value; if(className) node.className = className; return node;};
   const hours = value => (value / 3600000000).toLocaleString("zh-CN", {maximumFractionDigits:3});
   const duration = value => {const seconds = value / 1000000; return seconds >= 3600 ? `${hours(value)} 小时` : seconds >= 60 ? `${(seconds/60).toLocaleString("zh-CN",{maximumFractionDigits:2})} 分钟` : `${seconds.toLocaleString("zh-CN",{maximumFractionDigits:3})} 秒`;};
-  function message(value, error = false) {
-    if(staging){pendingMessage=error?[value,error]:null;return;}
+  function message(value, error = false, alternate = null) {
+    if(staging){pendingMessage=error?[value,error,alternate]:null;return;}
     const view=views.get(activeTab);
-    if(view && (error || !value))view.message=error?[value,error]:null;
-    $('message').textContent = value; $('message').hidden = !value; $('message').classList.toggle('error', error);}
+    if(view && (error || !value))view.message=error?[value,error,alternate]:null;
+    $('message').replaceChildren();
+    $('message').textContent = value; $('message').hidden = !value; $('message').classList.toggle('error', error);
+    if(alternate && embedded && activeTab==='monthly' && session?.weekly_reports_available && session.daily_weekly_reports_available){
+      const links=monthly.weekLinks(alternate,session.nodes,detailRange('previous_week')[1]);
+      if(links)$('message').append(links);
+    }
+  }
   function lock(value) {busy = value; ['usage-format','trend-back','query','export','previous','next','node','mode','range','start','end','owner','tab-records','tab-saved','saved-more','saved-report','saved-csv','saved-summary-report','saved-summary-csv','open-combined-weekly','tab-weekly','weekly-more','weekly-report','weekly-csv','combined-week-date','combined-week-query','combined-week-html','combined-week-csv','tab-monthly','usage-month','tab-group','group-report','group-csv','tab-activity'].forEach(id => $(id).disabled = value);group.setBusy(value);activity.setBusy(value);monthly.setBusy(value);if(!value)$('node').disabled=group.active;
     else if(embedded && activity.active && activity.reading)$('node').disabled=false;
      if(!value && current){$('previous').disabled = current.offset === 0; $('next').disabled = !current.has_more;}
@@ -94,7 +100,9 @@
     if(pendingEpoch !== epoch) throw new Error('连接已结束。');
     if(!response.ok) {
       if(response.status===403 && path.startsWith('monthly/') && response.headers?.get('content-type')?.includes('text/html')){
-        throw new Error('每日汇总请求被网站拦截。可在“查看内容”切换到周报，查看已保存的每日用量。');
+        const error=new Error('网站暂时无法访问每日汇总。');
+        if(path==='monthly/query')error.monthBlocked=true;
+        throw error;
       }
       if(embedded && response.status===401)expired();let code; try{code = (await response.json()).error.code;}catch{code = 'UNAVAILABLE';} const errors = {USAGE_DETAIL_EXPIRED:'这份逐时段明细已过保留期。日汇总和周报仍可查看或下载。',NOT_FOUND:path==='snapshots/read'?(body?.source==='daily_summary'?'这份日汇总已不可用。已保存的周报汇总仍可查看或下载。':'这份逐时段明细已不可用。日汇总或周报汇总仍可从上方入口查看。'):'没有找到这份已保存的记录。',PERMISSION_DENIED:'没有相应的使用记录读取权限，或凭据已失效。', VALIDATION_ERROR:'请检查日期范围与查询条件。', USAGE_REPORT_TOO_LARGE:'查询范围过大，请缩短日期范围再试。', CONFLICT:'数据已更新，请重新查询。'}; throw new Error(errors[code] || '使用记录暂时不可用，请稍后重试。');}
     return response;
@@ -534,7 +542,7 @@
       else if(monthly.active){
         if(monthLink?.error){monthly.reset();message(monthLink.error,true);}
         else {
-          if(!cached || changeMonth)await monthly.load();
+          if(!cached || changeMonth)await monthly.load(monthLink?.day);
           if(monthLink?.day && operation===epoch && stillCurrent() && monthly.hasResult)await monthly.openLinkedDay(monthLink.day);
           if(operation===epoch && !stillCurrent())monthly.reset();
         }

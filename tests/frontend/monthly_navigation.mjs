@@ -34,7 +34,7 @@ for(const layout of layouts){
       try{await request('weekly/query',params);}catch{}
     },
   });
-  let pending=null;
+  let pending=null,blocked=null;
   const fetch=async(path,request)=>{
     if(path.endsWith('/weekly/query')){
       return new Promise(resolve=>weeklyReads.push({query:JSON.parse(request.body),signal:request.signal,resolve}));
@@ -52,6 +52,7 @@ for(const layout of layouts){
         log.fail=()=>resolve({ok:false,status:503,json:async()=>({error:{code:'UNAVAILABLE'}})});});
     }
     if(pending)await pending;
+    if(blocked)return {ok:false,status:403,headers:{get:()=>blocked},json:async()=>({error:{code:'PERMISSION_DENIED'}})};
     if(path.endsWith('/monthly/day'))return {ok:true,json:async()=>({node_id:query.node_id,mode:query.mode,month:query.month,timezone:query.timezone,day:query.expected_day,gpus:[]})};
     assert.match(path,/\/usage\/monthly\/query$/);
     return {ok:true,json:async()=>({...query,timezone:'America/Vancouver',read_at:'2026-12-15T00:00:00Z',saved_days:2,recorded_microseconds:0,retained_gap_microseconds:null,session_microseconds:null,fingerprint:'a'.repeat(64),days:[1,2].map(day=>({day:query.month.slice(0,8)+String(day).padStart(2,'0'),state:'saved',coverage:'complete',recorded_microseconds:0,retained_gap_microseconds:null,session_microseconds:null}))})};
@@ -263,6 +264,29 @@ for(const layout of layouts){
   assert.deepEqual(archiveReads,['node-a']);
   $('node').value='admin-node';$('node').listeners.change[0]();
   assert.deepEqual(archiveReads,['node-a','admin-node']);
+  surface.clear();
+  surface.configure(identity,()=>{},()=>{});
+  blocked='text/html; charset=UTF-8';
+  const fallback=()=>$('message').querySelectorAll('a').map(a=>a.href);
+  const url='monthly?node=node-b&month=2026-11';
+  await open(url);
+  assert.deepEqual(fallback(),['2026-10-26','2026-11-02','2026-11-09','2026-11-16'].map(monday=>'/internal/usage/ui#weekly?node=node-b&scope=mine&week='+monday));
+  await open(url+'&day=2026-11-01');
+  assert.deepEqual(fallback(),['/internal/usage/ui#weekly?node=node-b&scope=mine&week=2026-10-26&day=2026-11-01']);
+  await open(url+'&day=2026-11-24');
+  assert.deepEqual(fallback(),[]);
+  await open('monthly?node=node%3A%26%2F%E4%B8%AD&month=2026-10');
+  assert.equal(fallback().length,5);
+  assert.match(fallback()[0],/node=node%3A%26%2F%E4%B8%AD&scope=mine/);
+  $('node').value='admin-node';$('node').listeners.change[0]();await settle();
+  assert.equal(fallback().length,5);
+  assert(fallback().every(link=>link.includes('node=admin-node&scope=node&')));
+  blocked='application/json';await open(url);
+  assert.deepEqual(fallback(),[]);
+  assert.match($('message').textContent,/权限/);
+  surface.clear();identity.usage_access.daily_weekly_reports_available=false;
+  surface.configure(identity,()=>{},()=>{});blocked='text/html';await open(url);
+  assert.deepEqual(fallback(),[]);
   surface.clear();
 }
 console.log('Saved day links: exact personal node/month/day, calendar validation, cached day changes, missing days, superseded routing, cleared views and logout passed');
