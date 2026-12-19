@@ -1307,33 +1307,51 @@
   function localDateInput(value) {
     const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);
   }
+  function setBookingTime(key,instant) {
+    const field=$('booking-'+key);
+    field.value=localDateInput(instant);
+    // datetime-local may drop :00 and cannot encode the offset of a repeated hour.
+    bookingContext.initialTimes[key]={value:field.value,instant};
+  }
   function bookingTime(key) {
     const value=$('booking-'+key).value,initial=bookingContext?.initialTimes?.[key];
-    return new Date(initial?.value===value?initial.instant:value);
+    if(initial?.value===value)return new Date(initial.instant);
+    const date=new Date(value);
+    // A clock time skipped at a DST transition must not roll forward silently.
+    if(!Number.isFinite(date.getTime()) || localDateInput(date)!==(value.length===16?value+':00':value))return new Date(NaN);
+    return date;
   }
   const bookingLengths=[30,60,120,240];
+  function durationWindow(){
+    if(!bookingContext || (bookingContext.kind==='extend' && !bookingContext.row))return null;
+    const extending=bookingContext.kind==='extend';
+    const start=extending?new Date(bookingContext.row.start_at):bookingTime('start');
+    const base=extending?new Date(bookingContext.row.end_at):start;
+    const remaining=state.session.reservation_booking.max_duration_seconds-(base-start)/1000;
+    return {base,remaining,extending};
+  }
   function showDuration() {
-    const creating=bookingContext?.kind==='create';
-    $('booking-durations').hidden=!creating;
-    if(!creating){$('booking-duration').textContent='';return;}
-    const start=bookingTime('start'),seconds=(bookingTime('end')-start)/1000;
-    const maximum=state.session.reservation_booking.max_duration_seconds;
+    const range=durationWindow();
+    $('booking-durations').hidden=!range;
+    if(!range){$('booking-duration').textContent='';return;}
+    const {base,remaining,extending}=range,seconds=(bookingTime('end')-base)/1000;
     const duration=[Math.floor(seconds/3600)+' 小时',Math.floor(seconds%3600/60)+' 分钟',seconds%60+' 秒'].filter(part=>!part.startsWith('0 ')).join(' ');
-    $('booking-duration').textContent=seconds>0?'共 '+duration+(seconds>maximum?' · 超出单次时长上限':''):'请选择有效时段';
+    $('booking-duration').textContent=remaining<=0?'已达单次预约时长上限':seconds>0?(extending?'延长 ':'共 ')+duration+(seconds>remaining?' · 超出单次时长上限':''):'请选择有效时段';
+    $('booking-durations').setAttribute('aria-label',extending?'从原结束时间延长':'选择预约时长');
     for(const minutes of bookingLengths){
       const button=$('booking-duration-'+minutes);
-      button.hidden=minutes*60>maximum;
-      button.disabled=bookingBusy || !Number.isFinite(start.getTime()) || !bookingContext.labels.size;
+      button.textContent=(extending?'+ ':'')+(minutes<60?minutes+' 分钟':minutes/60+' 小时');
+      button.hidden=minutes*60>remaining;
+      button.disabled=bookingBusy || !Number.isFinite(base.getTime()) || (!extending && !bookingContext.labels.size);
       button.setAttribute('aria-pressed',String(minutes*60===seconds));
     }
   }
   for(const minutes of bookingLengths)$('booking-duration-'+minutes).addEventListener('click',()=>{
-    if(bookingBusy || bookingContext?.kind!=='create' || minutes*60>state.session.reservation_booking.max_duration_seconds)return;
-    const instant=bookingTime('start').getTime()+minutes*60000;
+    const range=durationWindow();
+    if(bookingBusy || !range || minutes*60>range.remaining)return;
+    const instant=range.base.getTime()+minutes*60000;
     if(!Number.isFinite(instant))return;
-    const value=localDateInput(instant);
-    bookingContext.initialTimes.end={value,instant};
-    $('booking-end').value=value;
+    setBookingTime('end',instant);
     bookingVersion++;$('booking-message').textContent='';showDuration();
   });
   function bookingControls() {
@@ -1350,7 +1368,7 @@
     bookingControls();
   }
   function prepareBookingDialog(kind) {
-    resetBookingDialog();bookingContext={kind,labels:new Map()};
+    resetBookingDialog();bookingContext={kind,labels:new Map(),initialTimes:{}};
     const extending=kind==='extend';
     $('booking-title').textContent=extending?'延长预约':'新建预约';
     for(const id of ['booking-target-field','booking-start-field','booking-purpose-field'])$(id).hidden=extending;
@@ -1367,10 +1385,7 @@
     const earliest=Math.ceil((now+rules.min_notice_seconds*1000)/1000)*1000,latest=Math.floor((now+rules.max_advance_seconds*1000)/1000)*1000;
     const start=new Date(Math.max(earliest,selection?.earliest ?? earliest,Math.min(selection?.start ?? preferred,latest,selection?.latest ?? latest)));
     const end=new Date(Math.min(start.getTime()+rules.max_duration_seconds*1000,selection?.end ?? start.getTime()+3600000));
-    $('booking-start').value=localDateInput(start);$('booking-end').value=localDateInput(end);
-    // datetime-local cannot encode which occurrence of a repeated DST hour was
-    // picked. Preserve the exact calendar instant while its field is unchanged.
-    bookingContext.initialTimes={start:{value:$('booking-start').value,instant:start.getTime()},end:{value:$('booking-end').value,instant:end.getTime()}};
+    setBookingTime('start',start.getTime());setBookingTime('end',end.getTime());
     let check=false;
     bookingBusy=true;bookingControls();$('booking-message').textContent='正在读取可预约设备…';
     try {
@@ -1391,9 +1406,11 @@
   function openExtendBooking(row,label) {
     if(!state.session?.reservation_booking?.extend_nodes.includes(label.node_id))return;
     prepareBookingDialog('extend');bookingContext.row=structuredClone(row);bookingContext.label=structuredClone(label);
-    $('booking-resource').textContent=label.node_id+' · GPU '+label.index;
-    $('booking-start').value=localDateInput(row.start_at);$('booking-end').value=localDateInput(new Date(new Date(row.end_at).getTime()+1800000));
-    $('booking-message').textContent='当前结束：'+new Date(row.end_at).toLocaleString('zh-CN')+'。';bookingControls();
+    const currentEnd=new Date(row.end_at),{remaining}=durationWindow();
+    $('booking-resource').textContent=label.node_id+' · GPU '+label.index+' · 原结束时间 '+currentEnd.toLocaleString('zh-CN');
+    setBookingTime('start',new Date(row.start_at).getTime());
+    setBookingTime('end',currentEnd.getTime()+Math.max(0,Math.min(remaining,1800))*1000);
+    bookingControls();
   }
   function bookingRange() {
     if(!bookingContext || bookingBusy)throw new Error('请等待设备读取完成。');
