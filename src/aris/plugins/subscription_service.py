@@ -28,9 +28,13 @@ from aris.plugins.subscription_repo import ReadSubscriptionRepository
 from aris.plugins.subscription_retention import retire_subscription_history
 from aris.plugins.subscription_schemas import (
     PERMISSION,
+    QUOTA_SILENT,
+    SILENT_RESULTS,
     UNCHANGED,
     WAKE_CHANNEL,
     CreateReadSubscription,
+    QuotaMilestone,
+    QuotaNotice,
     RescheduleReadSubscription,
     RunState,
     StopReadSubscription,
@@ -58,8 +62,14 @@ def digest(value: object) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
-def result_digest(content: NoticeContent, reason: str | None) -> str:
+def result_digest(
+    content: NoticeContent, reason: str | None, milestone: QuotaMilestone | None = None
+) -> str:
     values = content.model_dump(mode="json")
+    if milestone is not None:
+        return digest(
+            {"content": values, "milestone": milestone.model_dump(mode="json"), "reason": reason}
+        )
     # Bind an intentional no-send decision without rewriting existing delivery evidence.
     return digest({"content": values, "reason": reason} if reason == UNCHANGED else values)
 
@@ -194,15 +204,35 @@ class ReadSubscriptionService:
             ):
                 raise ValueError("Subscription execution differs")
             content = None
+            milestone = None
             if row.canonical_result is not None:
                 if len(row.canonical_result.encode()) > 16384:
                     raise ValueError("Oversized subscription result")
-                content = NoticeContent.model_validate_json(row.canonical_result)
+                saved: NoticeContent | QuotaNotice
+                if request.notify == "quota_milestones":
+                    saved = QuotaNotice.model_validate_json(row.canonical_result)
+                    content, milestone = saved.content, saved.milestone
+                    expected_reason = {"below": "QUOTA_BELOW", "unknown": "QUOTA_UNAVAILABLE"}.get(
+                        milestone.level
+                    )
+                    if (
+                        (milestone.week_start is None) != (milestone.level == "unknown")
+                        or (expected_reason is not None and row.reason != expected_reason)
+                        or (
+                            expected_reason is None
+                            and row.reason not in (None, "QUOTA_ALREADY_NOTIFIED")
+                        )
+                    ):
+                        raise ValueError("Invalid quota notification decision")
+                else:
+                    saved = content = NoticeContent.model_validate_json(row.canonical_result)
                 if (
-                    canonical(content.model_dump(mode="json")) != row.canonical_result
-                    or result_digest(content, row.reason) != row.result_fingerprint
+                    canonical(saved.model_dump(mode="json")) != row.canonical_result
+                    or result_digest(content, row.reason, milestone) != row.result_fingerprint
                 ):
                     raise ValueError("Subscription result fingerprint differs")
+            if row.reason in QUOTA_SILENT and (milestone is None or row.state != "ready"):
+                raise ValueError("Invalid silent quota result")
             if row.reason == UNCHANGED and (
                 request.notify != "on_change" or row.state != "ready" or row.ordinal == 0
             ):
@@ -214,6 +244,7 @@ class ReadSubscriptionService:
             ):
                 raise ValueError("Completed subscription execution has no notice")
             return SubscriptionResult(
+                milestone=milestone,
                 run_id=UUID(row.id),
                 scheduled_for=utc(row.scheduled_for),
                 read_at=utc(row.read_at) if row.read_at else None,
@@ -741,13 +772,19 @@ class ReadSubscriptionService:
             row is None
             or row.state not in ("active", "completed")
             or run.state != "ready"
-            or run.reason == UNCHANGED
+            or run.reason in SILENT_RESULTS
             or self.now() > utc(run.scheduled_for) + timedelta(days=1)
         ):
             raise DomainError(
                 "SUBSCRIPTION_UNAVAILABLE", "Scheduled result is stopped or expired", 409
             )
-        self.result(run, row)
+        marker = self.result(run, row).milestone
+        if marker is not None and (
+            marker.week_start is None
+            or marker.week_end is None
+            or not marker.week_start <= self.now() < marker.week_end
+        ):
+            raise DomainError("SUBSCRIPTION_UNAVAILABLE", "Quota week has ended", 409)
         self.sources.prepare(db, owner, self.definition(row))
 
     def event(

@@ -13,16 +13,27 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   const stable=value=>JSON.stringify(value,(_,item)=>item && typeof item==='object' && !Array.isArray(item)?Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b))):item);
   const displayParameters=row=>Object.entries(row.parameters || {}).filter(([name])=>name==='node_id' || name==='period').map(([name,value])=>name==='period'?({today:'今天',week:'本周'}[value] || value):value);
   const mode=plan=>plan.notify===undefined?'always':plan.notify;
-  const modeText=plan=>mode(plan)==='on_change'?'仅摘要变化时通知':'每次查询后通知';
+  const quotaReview='仅在计划查询时核对本人本周已核实用量。每周首次达到 80% 和 100% 分别通知，直接用满只发一次。试运行、不限额或依据不足时不发。重新安排会重新计次。';
+  const quotaEligible=()=>draft?.manifest?.plugin_id==='plugin.aris.own_quota' || (draft?.previous?.source?.plugin_id==='plugin.aris.own_quota' && draft.previous.source.revision===0);
+  const modeText=plan=>mode(plan)==='quota_milestones'?'额度达到 80% 和 100% 时通知':mode(plan)==='on_change'?'仅摘要变化时通知':'每次查询后通知';
   const upgradeLabel=row=>row.source.version===row.upgrade.source.version?'扩展已重新启用，查询内容不变。':'查询已更新到 '+row.upgrade.source.version+'，查询内容不变。';
   const upgradeReview=row=>[row.name+' · '+row.source.version+' → '+row.upgrade.name+' · '+row.upgrade.source.version,upgradeLabel(row),'按当前版本新建计划，只查询原来的内容。'];
   function validUpgrade(row){
     const current=row.upgrade?.source;
     return current && row.source?.revision>0 && current.plugin_id===row.source.plugin_id && Number.isSafeInteger(current.revision) && current.revision>row.source.revision && /^[a-f0-9]{64}$/.test(current.fingerprint) && typeof current.version==='string' && typeof row.upgrade.name==='string' && row.upgrade.name.length>0;
   }
-  const noticeReview=plan=>mode(plan)==='on_change'?'首次发送。之后仅摘要变化时通知，忽略查询时间。上次未读到结果或明确发送失败时，下次会发送新结果。':'每次查询后通知';
+  const noticeReview=plan=>mode(plan)==='quota_milestones'?quotaReview:mode(plan)==='on_change'?'首次发送。之后仅摘要变化时通知，忽略查询时间。上次未读到结果或明确发送失败时，下次会发送新结果。':'每次查询后通知';
+  const notifyHelp=$('scheduled-query-notify-note'),summaryHelp=notifyHelp.textContent;
   function notifyNote(){
-    $('scheduled-query-notify-note').hidden=$('scheduled-query-notify').value!=='on_change';
+    const choice=$('scheduled-query-notify').value;
+    notifyHelp.hidden=choice==='always';
+    notifyHelp.textContent=choice==='quota_milestones'?quotaReview:summaryHelp;
+  }
+  function notifyChoices(current){
+    const quota=$('scheduled-query-quota');
+    quota.hidden=quota.disabled=!quotaEligible();
+    $('scheduled-query-notify').value=current;
+    notifyNote();
   }
   const firstInput=$('scheduled-query-first'),untilInput=$('scheduled-query-until');
   const cadence=$('scheduled-query-repeat'),preview=$('scheduled-query-preview');
@@ -87,7 +98,8 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   function configure(value){clear();available=Boolean(value);$('scheduled-query-section').hidden=!available;controls();}
   const state=row=>({active:'已安排',paused:'已暂停',stopped:'已停止',completed:'已结束'}[row.state] || '状态暂不可用');
   const reason=code=>({PLUGIN_CHANGED:'查询定义已变化，请重新安排。',PERMISSION_DENIED:'读取权限已变化，请重新安排。',READ_ACCESS_CHANGED:'读取权限或查询定义已变化。',SUBSCRIPTION_NOT_SUPPORTED:'此查询暂不支持定时执行。',READ_DEPENDENCY_UNAVAILABLE:'暂时无法读取，已记录失败。',READ_INTERRUPTED:'执行中断，将有限重试。',OCCURRENCE_EXPIRED:'错过的执行已跳过。'}[code] || '本次查询暂不可用，请稍后查看。');
-  const outcome=row=>row.state==='ready' && row.reason==='SUMMARY_UNCHANGED' && !row.delivery_state?'摘要未变化，未发送':({pending:'等待读取',running:'正在读取',retry:'读取失败，等待重试',unavailable:'读取未完成',cancelled:'已取消本次读取',skipped:'已跳过'}[row.state] || ({queued:'等待发送',running:'正在发送',delivered:'已发送',failed:'发送失败',uncertain:'发送结果待确认，不会自动重发'}[row.delivery_state] || '结果已保存'));
+  const silence={SUMMARY_UNCHANGED:'摘要未变化，未发送',QUOTA_BELOW:'未达到 80%，未发送',QUOTA_ALREADY_NOTIFIED:'本周该档已安排通知，未重复发送',QUOTA_UNAVAILABLE:'没有可核实的正式额度，未发送'};
+  const outcome=row=>row.state==='ready' && silence[row.reason] && !row.delivery_state?silence[row.reason]:({pending:'等待读取',running:'正在读取',retry:'读取失败，等待重试',unavailable:'读取未完成',cancelled:'已取消本次读取',skipped:'已跳过'}[row.state] || ({queued:'等待发送',running:'正在发送',delivered:'已发送',failed:'发送失败',uncertain:'发送结果待确认，不会自动重发'}[row.delivery_state] || '结果已保存'));
   async function load(force=false){
     if(!available || $('scheduled-query-browser').hidden || (held() && !force))return;
     const token=++listVersion,epoch=session().epoch,current=()=>token===listVersion && epoch===session().epoch && available && !$('scheduled-query-browser').hidden;
@@ -187,7 +199,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     const selected=selection();if(!supported(selected?.manifest))return;
     if(selected.error){message(selected.error,true);$('scheduled-query-browser').hidden=false;return;}
     version++;draft=structuredClone(selected);$('scheduled-query-form').reset();$('scheduled-query-name').textContent=[draft.manifest.name,...draft.labels].join(' · ');$('scheduled-query-editor-title').textContent='安排定时查询';
-    $('scheduled-query-notify').value='always';notifyNote();
+    notifyChoices('always');
     $('scheduled-query-first').value=localDateInput(new Date(Math.ceil(Date.now()/60000)*60000+5*60000));$('scheduled-query-timezone').textContent='时间采用浏览器时区 '+zone()+'。通知仅发给本人，不调用模型。';
     $('scheduled-query-editor-status').textContent='';previewTime();dialog.showModal();controls();
   }
@@ -196,7 +208,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     version++;draft={previous:structuredClone(row)};$('scheduled-query-form').reset();
     $('scheduled-query-editor-title').textContent=row.upgrade?'按新版安排定时查询':row.state==='active'?'修改定时查询':'重新安排定时查询';
     $('scheduled-query-name').textContent=[row.upgrade?upgradeReview(row)[0]:row.name,...displayParameters(row)].join(' · ');
-    $('scheduled-query-notify').value=mode(row);notifyNote();
+    notifyChoices(mode(row));
     const next=row.next_due_at && Date.parse(row.next_due_at)>Date.now()+60000?new Date(row.next_due_at):new Date(Date.now()+5*60000);
     $('scheduled-query-first').value=localDateInput(next);$('scheduled-query-repeat').value=row.repeat.frequency;$('scheduled-query-until').value=row.repeat.until || '';
     $('scheduled-query-timezone').textContent='首次时间采用浏览器时区 '+zone()+'；重复安排和结束日期保持 '+row.repeat.timezone+'。原查询内容保持，已保存结果保留。';
@@ -207,6 +219,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     const first=previewTime(),frequency=cadence.value,until=untilInput.value;
     if(!first)return;
     const notify=$('scheduled-query-notify').value;
+    if(notify==='quota_milestones' && !quotaEligible())return;
     const captured=structuredClone(draft),epoch=session().epoch,token=++version,current=()=>epoch===session().epoch && token===version && dialog.open && available;
     busy=true;controls();$('scheduled-query-editor-status').textContent='正在核对安排…';
     try{

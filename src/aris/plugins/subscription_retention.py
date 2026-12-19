@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from aris.core.audit import AuditEntry
 from aris.plugins.subscription_models import ReadSubscriptionRow
 from aris.plugins.subscription_repo import ReadSubscriptionRepository
-from aris.plugins.subscription_schemas import UNCHANGED
+from aris.plugins.subscription_schemas import SILENT_RESULTS
 
 if TYPE_CHECKING:
     from aris.plugins.subscription_service import ReadSubscriptionService
@@ -32,7 +32,7 @@ def retire_subscription_history(
     for row in rows:
         if row.notice_event_id is not None:
             state = states.get(UUID(row.notice_event_id))
-            if row.reason == UNCHANGED and state is None:
+            if row.reason in SILENT_RESULTS and state is None:
                 # A saved no-send result deliberately has no delivery. Validate its binding
                 # before distinguishing it from a missing receipt for a real notification.
                 service.result(row, parent)

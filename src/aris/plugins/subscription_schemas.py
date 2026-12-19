@@ -18,8 +18,10 @@ SUBSCRIPTION_CAPABILITIES = frozenset(
     {"vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine", "nova.quota.mine"}
 )
 SubscriptionState = Literal["active", "stopped", "paused", "completed"]
-NotificationMode = Literal["always", "on_change"]
+NotificationMode = Literal["always", "on_change", "quota_milestones"]
 UNCHANGED = "SUMMARY_UNCHANGED"
+QUOTA_SILENT = frozenset({"QUOTA_BELOW", "QUOTA_UNAVAILABLE", "QUOTA_ALREADY_NOTIFIED"})
+SILENT_RESULTS = QUOTA_SILENT | {UNCHANGED}
 RunState = Literal["pending", "running", "retry", "ready", "unavailable", "cancelled", "skipped"]
 
 
@@ -46,6 +48,12 @@ class CreateReadSubscription(AccessContract):
 
     @model_validator(mode="after")
     def bounded_calendar(self) -> "CreateReadSubscription":
+        if self.notify == "quota_milestones" and (
+            self.source.plugin_id != "plugin.aris.own_quota"
+            or self.source.revision != 0
+            or set(self.parameters) != {"node_id"}
+        ):
+            raise ValueError("Quota notifications require the built-in personal quota query")
         if (
             any(not value or len(value) > 128 for value in self.parameters.values())
             or len(canonical(self.parameters).encode()) > 16384
@@ -123,7 +131,28 @@ class SubscriptionPreview(AccessContract):
     capabilities: tuple[str, ...] = Field(min_length=1, max_length=4)
 
 
+class QuotaMilestone(AccessContract):
+    week_start: AwareDatetime | None
+    week_end: AwareDatetime | None
+    level: Literal["unknown", "below", "80", "100"]
+
+    @model_validator(mode="after")
+    def matching_week(self) -> "QuotaMilestone":
+        if self.level == "unknown":
+            if self.week_start is not None or self.week_end is not None:
+                raise ValueError("Unavailable quota has no milestone period")
+        elif self.week_start is None or self.week_end is None or self.week_start >= self.week_end:
+            raise ValueError("Quota week required")
+        return self
+
+
+class QuotaNotice(AccessContract):
+    content: NoticeContent
+    milestone: QuotaMilestone
+
+
 class SubscriptionResult(AccessContract):
+    milestone: QuotaMilestone | None = Field(default=None, exclude=True)
     run_id: UUID
     scheduled_for: AwareDatetime
     read_at: AwareDatetime | None

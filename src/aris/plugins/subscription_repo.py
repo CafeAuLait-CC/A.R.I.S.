@@ -134,6 +134,26 @@ class ReadSubscriptionRepository:
             )
         )
 
+    def recent_quota_notices(self, owner: UUID, id: UUID) -> tuple[ReadSubscriptionRunRow, ...]:
+        # At most one scheduled read per local day. Include both edges of the week,
+        # an overlap for late reads and a time-zone transition, in either finish order.
+        row = ReadSubscriptionRunRow
+        return tuple(
+            self.db.scalars(
+                select(row)
+                .join(ReadSubscriptionRow)
+                .where(
+                    ReadSubscriptionRow.namespace == self.namespace,
+                    ReadSubscriptionRow.owner_id == str(owner),
+                    row.subscription_id == str(id),
+                    row.state == "ready",
+                    row.reason.is_(None),
+                )
+                .order_by(row.ordinal.desc())
+                .limit(12)
+            )
+        )
+
     def history(
         self, owner: UUID, query: SubscriptionResultsQuery
     ) -> tuple[ReadSubscriptionRunRow, ...]:

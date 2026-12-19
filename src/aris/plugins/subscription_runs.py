@@ -25,6 +25,8 @@ from aris.plugins.subscription_schemas import (
     UNCHANGED,
     WAKE_CHANNEL,
     CreateReadSubscription,
+    QuotaMilestone,
+    QuotaNotice,
     subscription_notice_id,
     subscription_run_id,
 )
@@ -33,7 +35,7 @@ from aris.plugins.subscription_service import (
     ReadSubscriptionTemplate,
     result_digest,
 )
-from aris.plugins.subscription_summary import same_summary, subscription_summary
+from aris.plugins.subscription_summary import quota_milestone, same_summary, subscription_summary
 
 
 @dataclass(frozen=True)
@@ -275,6 +277,37 @@ class ReadSubscriptionRuns:
         # An uncertain outcome must never be treated as evidence that delivery failed.
         return states.get(event) != "failed"
 
+    def quota_silence_reason(
+        self,
+        db: Session,
+        claim: ReadSubscriptionClaim,
+        parent: ReadSubscriptionRow,
+        marker: QuotaMilestone,
+    ) -> str | None:
+        if marker.level == "unknown":
+            return "QUOTA_UNAVAILABLE"
+        if marker.level == "below":
+            return "QUOTA_BELOW"
+        events = []
+        for row in self.repo(db).recent_quota_notices(claim.owner_id, claim.subscription_id):
+            previous = self.service.result(row, parent)
+            prior = previous.milestone
+            if (
+                prior
+                and prior.week_start == marker.week_start
+                and (prior.level == "100" or prior.level == marker.level)
+            ):
+                events.append(subscription_notice_id(previous.run_id))
+        if not events:
+            return None
+        states = self.service.notifications.delivery_states_in_transaction(
+            db, tuple(events), claim.owner_id
+        )
+        # Pending and ambiguous outcomes must never be mistaken for failed delivery.
+        if any(states.get(event) != "failed" for event in events):
+            return "QUOTA_ALREADY_NOTIFIED"
+        return None
+
     def finish(
         self,
         claim: ReadSubscriptionClaim,
@@ -282,6 +315,7 @@ class ReadSubscriptionRuns:
         code: str | None = None,
         *,
         pause: bool = False,
+        milestone: QuotaMilestone | None = None,
     ) -> str:
         try:
             with self.sessions.begin() as db:
@@ -320,15 +354,25 @@ class ReadSubscriptionRuns:
                         parent.updated_at = now
                         self.record(db, parent, run)
                         return "skipped"
-                    muted = self.unchanged(db, claim, parent, run, content)
-                    self.release(run, now, UNCHANGED if muted else None)
+                    saved: QuotaNotice | NoticeContent
+                    if claim.request.notify == "quota_milestones":
+                        if milestone is None:
+                            raise DomainError("TOOL_OUTPUT_INVALID", "Quota decision required", 503)
+                        reason = self.quota_silence_reason(db, claim, parent, milestone)
+                        saved = QuotaNotice(content=content, milestone=milestone)
+                    else:
+                        reason = (
+                            UNCHANGED if self.unchanged(db, claim, parent, run, content) else None
+                        )
+                        saved = content
+                    self.release(run, now, reason)
                     run.state, run.read_at = "ready", now
-                    run.canonical_result = canonical(content.model_dump(mode="json"))
-                    run.result_fingerprint = result_digest(content, run.reason)
+                    run.canonical_result = canonical(saved.model_dump(mode="json"))
+                    run.result_fingerprint = result_digest(content, run.reason, milestone)
                     # Ready occurrences each own a durable event, including silent results.
                     run.notice_event_id = str(subscription_notice_id(claim.run_id))
                     self.record(db, parent, run)
-                    if not muted:
+                    if reason is None:
                         self.service.notifications.enqueue(
                             db,
                             NotificationIntent(
@@ -371,9 +415,18 @@ class ReadSubscriptionRuns:
             content = subscription_summary(
                 claim.manifest.name, result, self.service.now(), claim.request.repeat.timezone
             )
+            milestone = None
+            if claim.request.notify == "quota_milestones":
+                milestone = quota_milestone(
+                    result, claim.owner_id, claim.request.parameters["node_id"]
+                )
+                if milestone.level in ("80", "100"):
+                    content = content.model_copy(
+                        update={"title": f"本周已核实使用达额度的 {milestone.level}%"}
+                    )
         except DomainError as error:
             return self.finish(claim, None, error.code, pause=error.status in (403, 404, 409, 422))
-        return self.finish(claim, content)
+        return self.finish(claim, content, milestone=milestone)
 
     def reconcile_calendar(self) -> str | None:
         """Reflect a Core refusal without bypassing or retrying its authorization decision."""

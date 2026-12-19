@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from fractions import Fraction
 from math import ceil, floor
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -18,6 +19,7 @@ from aris.modules.nova.own_policy_usage import OwnPolicyUsage
 from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.schemas import BLOCKING_STATUSES
 from aris.plugins.host import ReadWorkflowResult
+from aris.plugins.subscription_schemas import QuotaMilestone
 
 LABELS = {
     "vega.hardware.general": "GPU 状态",
@@ -168,3 +170,32 @@ def subscription_summary(
     if any(task.tool in {"lyra.usage.mine", "nova.quota.mine"} for task in result.tasks):
         context.append("已记录用量为已知部分，不能据此推断完整用量或可预约结论。")
     return NoticeContent(title=name, summary="\n".join(lines), context=tuple(context))
+
+
+def quota_milestone(result: ReadWorkflowResult, owner: UUID, node: str) -> QuotaMilestone:
+    # Compare exact, verified lower bounds. Never use rounded display hours or a booking.
+    if result.state != "completed" or len(result.tasks) != 1:
+        raise DomainError("TOOL_OUTPUT_INVALID", "Quota query did not complete", 503)
+    task = result.tasks[0]
+    if task.tool != "nova.quota.mine" or task.state != "available" or task.fact is None:
+        raise DomainError("TOOL_OUTPUT_INVALID", "Quota facts are missing", 503)
+    try:
+        quota = OwnPolicyUsage.model_validate(task.fact.facts)
+    except ValidationError:
+        raise DomainError("TOOL_OUTPUT_INVALID", "Quota facts are invalid", 503) from None
+    if quota.node_id != node or quota.owner_id != owner:
+        raise DomainError("PERMISSION_DENIED", "Quota scope changed", 403)
+    balance = quota.recorded_balance
+    if quota.mode != "enforced" or balance is None or quota.period is None:
+        return QuotaMilestone(week_start=None, week_end=None, level="unknown")
+    used = balance.minimum_used_gpu_seconds
+    ceiling = balance.limit_gpu_seconds * used.denominator
+    return QuotaMilestone(
+        week_start=quota.period.start_at,
+        week_end=quota.period.end_at,
+        level="100"
+        if used.numerator >= ceiling
+        else "80"
+        if used.numerator * 5 >= ceiling * 4
+        else "below",
+    )
