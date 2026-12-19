@@ -384,12 +384,15 @@
   <div id="maintenance-current" class="maintenance-current"></div>
   <form id="maintenance-form" hidden>
     <div class="profile-fields"><label for="maintenance-start">已核对范围开始<input id="maintenance-start" type="datetime-local" step="1" required></label><label for="maintenance-end">已核对范围结束<input id="maintenance-end" type="datetime-local" step="1" required></label></div>
-    <p id="maintenance-timezone" class="muted small"></p>
+    <div class="overview-actions">
+      <button id="maintenance-extend-week" type="button" class="quiet" hidden>结束时间延后 7 天</button>
+      <span id="maintenance-timezone" class="muted small"></span>
+    </div>
     <h3>维护时段</h3><p class="muted small">只填写上述范围内的维护时段。没有时段表示已核对范围内无维护。</p>
     <div id="maintenance-windows"></div><button id="add-maintenance-window" type="button" class="quiet">添加维护时段</button>
     <label class="check maintenance-ack"><input id="maintenance-reviewed" type="checkbox" required>我已核对这个范围的维护安排，应用到该节点所列的全部 GPU。</label>
     <p class="muted small">已有预约保持不变；新建及延长预约会核对新日历。保存不会操作 GPU 程序。</p>
-    <div class="dialog-actions"><button id="cancel-maintenance" class="quiet" type="button">取消</button><button id="save-maintenance" type="submit">Save Changes</button></div>
+    <div class="dialog-actions"><button id="cancel-maintenance" class="quiet" type="button">取消</button><button id="save-maintenance" type="submit">核对并保存</button></div>
   </form>
   <details id="maintenance-history" hidden><summary>最近 10 次保存</summary><div id="maintenance-history-content"></div></details>
 </dialog>

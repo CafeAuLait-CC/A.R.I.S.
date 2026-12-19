@@ -1312,7 +1312,12 @@
     const current=()=>epoch===state.epoch && version===bookingVersion && $('booking-dialog').open;
     try {
       const result=await request('/internal/members/general',{intent:'reservation_availability',gpu_uuid:values.parameters.gpu_uuid,start_at:values.parameters.start_at,end_at:values.parameters.end_at},'POST',null,'application/vnd.aris.workspace+json');
-      if(current())$('booking-message').textContent={AVAILABLE:'当前可预约；保存时会再次核对。',CONFLICT:'所选时段已有预约或维护安排。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',NOT_FOUND:'所选设备已不可用。'}[result.facts.code] || '暂时无法确认这个时段。';
+      if(current()){
+        const {code,reason}=result.facts;
+        $('booking-message').textContent=code==='NOT_EVALUATED' && ['MAINTENANCE_NOT_COVERED','MAINTENANCE_UNCONFIGURED'].includes(reason)
+          ? '所选时段的维护安排尚未核对。请换个时段或联系管理员更新维护日历。'
+          : {AVAILABLE:'当前可预约；保存时会再次核对。',CONFLICT:'所选时段已有预约或维护安排。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',NOT_FOUND:'所选设备已不可用。'}[code] || '暂时无法确认这个时段。';
+      }
     } catch(error){if(current())$('booking-message').textContent='暂时无法检查时段，请稍后重试。';}
     finally {if(current()){bookingBusy=false;bookingControls();}}
   });

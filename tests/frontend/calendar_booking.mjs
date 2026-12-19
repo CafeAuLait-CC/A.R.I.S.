@@ -10,8 +10,9 @@ try {
   const picked=Date.parse('2026-11-01T06:30:00Z');
   class Clock extends Date {static now(){return Date.parse('2026-11-01T00:00:00Z');}}
   for(const layout of layouts){
-    let missing=false;
+    let missing=false,reason='MAINTENANCE_NOT_COVERED';
     const p=await page(layout,{Date:Clock,overview:async(body)=>{
+      if(body.intent==='reservation_availability')return {body:{facts:{code:'NOT_EVALUATED',reason}}};
       assert.equal(body.intent,'reservation_choices');
       return {body:{facts:{labels:[0,...(missing?[]:[2])].map(index=>({node_id:'node-a',index,gpu_uuid:'GPU-'+index,model:'Fixture'}))}}};
     }});
@@ -24,6 +25,11 @@ try {
     p.$('booking-purpose').value='Calendar fixture';
     assert.equal(p.hooks.bookingValues().parameters.start_at,'2026-11-01T06:30:00Z');
     assert.equal(p.hooks.bookingValues().parameters.end_at,'2026-11-01T07:00:00Z');
+    for(const code of ['MAINTENANCE_NOT_COVERED','MAINTENANCE_UNCONFIGURED','RULES_UNCONFIGURED']){
+      reason=code;
+      await p.$('check-booking').listeners.click[0]();
+      assert.equal(p.$('booking-message').textContent.includes('维护日历'),code.startsWith('MAINTENANCE_'));
+    }
     p.$('booking-start').value='2026-11-01T03:00:00';p.$('booking-end').value='2026-11-01T03:30:00';
     assert.equal(p.hooks.bookingValues().parameters.start_at,'2026-11-01T08:00:00Z','edited fields use the new time');
     assert.equal(p.control.submitted,0,'opening and editing a draft sends no command');
