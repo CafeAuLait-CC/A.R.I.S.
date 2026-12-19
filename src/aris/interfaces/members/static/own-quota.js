@@ -1,5 +1,5 @@
 "use strict";
-window.ARISOwnQuota = ({ $, request, session, held }) => {
+window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   let nodes=[], version=0, busy=false;
   const text=(tag,value,css)=>{const node=document.createElement(tag);node.textContent=value;if(css)node.className=css;return node;};
   const hours=value=>value===null || value===undefined?'尚未评估':(Number(value)/3600).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时';
@@ -11,15 +11,38 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
     weekTimer=null;
   }
   const picker=()=>$('calendar-body').hidden?$('own-quota-node'):$('calendar-node');
-  function controls(){$('own-quota-refresh').disabled=busy || held();}
+  const alertButton=$('own-quota-alert');
+  let opening=false;
+  function resetAlert(){
+    opening=false;alertButton.hidden=true;alertButton.textContent='设置额度提醒';
+  }
+  function controls(){
+    $('own-quota-refresh').disabled=busy || held();
+    alertButton.disabled=busy || opening || held();
+  }
+  const permitsAlerts=()=>Boolean(openAlert && session().session?.workspace_overview_available && session().session.scheduled_queries_available);
+  alertButton.addEventListener('click',async()=>{
+    const node=picker().value,token=version,epoch=session().epoch;
+    const same=()=>visible && valid(token,epoch) && node===picker().value && !alertButton.hidden;
+    const current=()=>same() && nodes.includes(node) && permitsAlerts() && !held();
+    if(!current() || opening || busy)return;
+    opening=true;status('');alertButton.textContent='正在打开…';controls();
+    try{
+      if(!await openAlert(node,current) && current())status('暂时无法设置，请稍后重试。',true);
+    }catch(error){
+      if(current())status(error.status===403?'没有设置额度提醒的权限。':'暂时无法设置，请稍后重试。',true);
+    }finally{
+      if(same()){opening=false;alertButton.textContent='设置额度提醒';controls();}
+    }
+  });
   function leave(){
-    clearWeekTimer();visible=false;version++;busy=false;
+    resetAlert();clearWeekTimer();visible=false;version++;busy=false;
     $('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');
     status('');controls();
   }
   const recent=new Map(), pending=new Map();
   function invalidate(){
-    clearWeekTimer();version++;pending.clear();recent.clear();
+    resetAlert();clearWeekTimer();version++;pending.clear();recent.clear();
     busy=false;controls();status('');
     $('own-quota-result').replaceChildren();
     $('own-quota-result').setAttribute('aria-busy','false');
@@ -109,7 +132,7 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
   }
   async function load(){
     if(!visible)return;
-    clearWeekTimer();
+    resetAlert();clearWeekTimer();
     const node=picker().value,token=++version,epoch=session().epoch,started=Date.now();
     const allowed=nodes.includes(node);
     $('own-quota-panel').hidden=!allowed && $('own-quota-picker').hidden;
@@ -137,6 +160,7 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
       if(previewable(value,owner,node))recent.set(node,{epoch,value});
       else recent.delete(node);
       summary(value);status('');
+      alertButton.hidden=!(permitsAlerts() && value.mode==='enforced' && value.limit?.kind==='limited' && value.limit.gpu_seconds>0);
     }catch(error){
       if(!valid(token,epoch))return;
       recent.delete(node);$('own-quota-result').replaceChildren();

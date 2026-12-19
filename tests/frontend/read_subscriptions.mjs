@@ -32,6 +32,7 @@ for(const layout of layouts){
     assert(current());assert(supported(manifest));opened.push(source.plugin_id);return true;
   },request:async(path,payload)=>{
     calls.push(payload);if(delayed)return new Promise(resolve=>{delayed=resolve;});
+    if(payload.intent==='read_workflow_catalog')return {workflows:[{manifest:layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.own_quota'),fingerprint:original.fingerprint}]};
     if(payload.intent==='read_workflow_subscriptions')return page();
     if(payload.intent==='read_workflow_subscription_results'){
       if(historyError)throw Object.assign(Error('Forbidden'),{status:403});
@@ -205,6 +206,20 @@ for(const layout of layouts){
   resolvePage(page());await settle();
   assert.equal(first.value,firstValue);assert($('scheduled-query-dialog').open);
   assert(!$('scheduled-query-refresh').disabled);
+  $('scheduled-query-close').listeners.click();
+  const intentCount=intents.length;
+  assert(!await surface.openQuota('node-a',()=>false));
+  let eligible=true;
+  delayed=true;
+  const stale=surface.openQuota('node-a',()=>eligible);
+  eligible=false;delayed({workflows:[selected]});delayed=null;
+  assert(!await stale);assert(!$('scheduled-query-dialog').open);
+  assert(await surface.openQuota('node-b',()=>true));
+  assert.match($('scheduled-query-name').textContent,/节点：node-b/);
+  assert.equal(notify.value,'quota_milestones');assert.match(note.textContent,/80%.*100%/);
+  assert.equal(intents.length,intentCount);
+  $('scheduled-query-close').listeners.click();
+  $('workspace-schedule').listeners.click();assert.equal(notify.value,'always');
   $('scheduled-query-close').listeners.click();
   delayed=true;$('scheduled-query-refresh').listeners.click();await settle();
   surface.clear();state.epoch++;delayed(page());await settle();assert($('scheduled-query-section').hidden);assert.equal($('scheduled-query-list').children.length,0);

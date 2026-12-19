@@ -194,12 +194,24 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     }catch(error){if(current()){$('scheduled-query-results-status').textContent=error.status===401?'登录已过期，请重新登录。':error.status===403 || error.status===404?'当前账号无法查看这项计划的结果。':'暂时无法读取结果，请重试。';resultNext=null;}}
     finally{if(current()){resultsBusy=false;$('scheduled-query-results-list').setAttribute('aria-busy','false');controls();}}
   }
-  function open(){
-    if(held() || busy || !available)return;
-    const selected=selection();if(!supported(selected?.manifest))return;
+  async function openQuota(node,current){
+    if(!available || busy || held() || !current() || dialog.open)return false;
+    const token=version;
+    const catalog=await call({intent:'read_workflow_catalog'});
+    if(!available || token!==version || busy || held() || !current() || dialog.open)return false;
+    const matches=catalog.workflows.filter(item=>item.manifest.plugin_id==='plugin.aris.own_quota');
+    const record=matches[0];
+    if(matches.length!==1 || !supported(record.manifest) || record.manifest.parameters.length!==1 ||
+       record.manifest.parameters[0].name!=='node_id' || record.manifest.permissions.join()!=='nova.quota.mine')return false;
+    openDraft({...record,parameters:{node_id:node},labels:['节点：'+node]},'quota_milestones');
+    return dialog.open;
+  }
+  function openDraft(selected,notify){
+    if(held() || busy || !available || !supported(selected?.manifest))return;
     if(selected.error){message(selected.error,true);$('scheduled-query-browser').hidden=false;return;}
     version++;draft=structuredClone(selected);$('scheduled-query-form').reset();$('scheduled-query-name').textContent=[draft.manifest.name,...draft.labels].join(' · ');$('scheduled-query-editor-title').textContent='安排定时查询';
-    notifyChoices('always');
+    notifyChoices(notify);
+    if(notify==='quota_milestones')$('scheduled-query-editor-title').textContent='设置额度提醒';
     $('scheduled-query-first').value=localDateInput(new Date(Math.ceil(Date.now()/60000)*60000+5*60000));$('scheduled-query-timezone').textContent='时间采用浏览器时区 '+zone()+'。通知仅发给本人，不调用模型。';
     $('scheduled-query-editor-status').textContent='';previewTime();dialog.showModal();controls();
   }
@@ -242,7 +254,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     }catch(error){if(current())$('scheduled-query-editor-status').textContent=error.status===409?'计划或查询定义已更新，请关闭、刷新后重试；定义变化需重新选择快捷查询。':error.status===403?'当前账号没有这项查询或投递权限。':error.status===422?'请核对参数、首次时间和结束日期；工作日安排的首次日期须为周一至周五。':'暂时无法核对，请重试。';}
     finally{if(epoch===session().epoch && token===version){busy=false;controls();}}
   }
-  $('workspace-schedule').addEventListener('click',open);
+  $('workspace-schedule').addEventListener('click',()=>openDraft(selection(),'always'));
   $('scheduled-query-close').addEventListener('click',()=>dialog.close());
   $('scheduled-query-results-close').addEventListener('click',()=>resultsDialog.close());
   resultsDialog.addEventListener('close',clearResults);
@@ -260,5 +272,5 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   $('scheduled-query-filter').addEventListener('change',()=>{cursor=next=null;back=[];load();});
   $('scheduled-query-next').addEventListener('click',()=>{if(!loading && !busy && !held() && next){back.push(cursor);cursor=next;load();}});
   $('scheduled-query-previous').addEventListener('click',()=>{if(!loading && !busy && !held() && back.length){cursor=back.pop();load();}});
-  return {configure,clear,controls,present};
+  return {configure,clear,controls,present,openQuota};
 };

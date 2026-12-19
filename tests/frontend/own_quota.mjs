@@ -20,12 +20,14 @@ for(const layout of layouts){
   vm.runInNewContext(layout.workbench,{window,document,structuredClone,Date,setTimeout(fn){scheduled.add(fn);return fn;},clearTimeout(fn){scheduled.delete(fn);},Option:function(label,value){const node=new Element();node.textContent=label;node.value=value;return node;}});
   let value={node_id:'node-a',owner_id:'owner',state:'unlimited',mode:'enforced',source_version:2,quota_role:'fixture-role',assessed_at:'2026-11-29T06:00:00Z',period:{start_at:'2026-11-23T07:00:00Z',end_at:'2026-11-30T07:00:00Z'},limit:{kind:'unlimited'},recorded_weighted_gpu_seconds:null,recorded_balance:null};
   let calls=0, deferred=null;
-  const panel=window.ARISOwnQuota({$,request:async()=>{calls++;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner'}}}),held:()=>false});
+  let guard,alerts=0,canSchedule=true;
+  const panel=window.ARISOwnQuota({$,openAlert:async(node,current)=>{assert.equal(node,'node-a');alerts++;guard=current;return true;},request:async()=>{calls++;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner'},workspace_overview_available:true,scheduled_queries_available:canSchedule}}),held:()=>false});
   panel.configure(['node-a','node-b']);$('calendar-node').value='node-a';
   assert.equal(calls,0);
   await panel.show();assert.equal(calls,1);
   assert($('own-quota-picker').hidden);assert(!$('own-quota-panel').hidden);
   let output=content($('own-quota-result'));
+  const alert=$('own-quota-alert');assert(alert.hidden);
   assert.match(output,/不限额/);
   assert.match(output,/已记录用量 尚未评估/,'Unlimited quota does not fabricate zero actual usage');
   const detail=new Element();assert(panel.renderInto(detail,value));
@@ -36,6 +38,11 @@ for(const layout of layouts){
   output=content($('own-quota-result'));
   assert.match(output,/已记录用量 1 GPU 小时/);
   assert.match(output,/额度 168 GPU 小时/);
+  assert(!alert.hidden);
+  await Promise.all([alert.listeners.click(),alert.listeners.click()]);
+  assert.equal(alerts,1);assert(guard());
+  canSchedule=false;assert(!guard());await alert.listeners.click();assert.equal(alerts,1);canSchedule=true;
+  $('calendar-node').value='node-b';assert(!guard());$('calendar-node').value='node-a';
   assert.match(output,/剩余额度待核实/);
   assert.doesNotMatch(output,/不限额/,'Finite policies keep their own balance semantics');
   const shared=new Element();assert(panel.renderInto(shared,value));assert.match(content(shared),/完整剩余额度 尚未评估/);
