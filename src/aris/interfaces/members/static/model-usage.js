@@ -1,10 +1,10 @@
 "use strict";
 window.ARISModelUsage = ({$,call,session}) => {
   let version=0, busy=false, shown=null;
-  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone=()=>session().session?.actor?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let selectedZone;
   const current=epoch=>epoch===session().epoch && Boolean(session().session);
   const element=(tag,text,css)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(css)node.className=css;return node;};
-  const dateInput=date=>[date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0')].join('-');
   function status(text,error=false){$('models-usage-status').textContent=text;$('models-usage-status').classList.toggle('error',error);}
   function controls(){ $('models-usage-query').disabled=busy;$('models-usage-export').disabled=busy || !shown; }
   function forget(text=''){
@@ -12,33 +12,39 @@ window.ARISModelUsage = ({$,call,session}) => {
     $('models-usage-range').textContent='';$('models-usage-note').textContent='';status(text);controls();
   }
   function dates(){
-    const now=new Date(),start=new Date(now);start.setDate(start.getDate()-6);
-    $('models-usage-start').value=dateInput(start);$('models-usage-end').value=dateInput(now);
-    for(const id of ['models-usage-start','models-usage-end'])$(id).max=dateInput(now);
+    const activeZone=zone(),today=window.arisCalendarRange(activeZone,'week')[1];
+    if(selectedZone!==activeZone){
+      const start=new Date(today+'T12:00:00Z');
+      start.setUTCDate(start.getUTCDate()-6);
+      $('models-usage-start').value=start.toISOString().slice(0,10);$('models-usage-end').value=today;
+      selectedZone=activeZone;
+    }
+    for(const id of ['models-usage-start','models-usage-end'])$(id).max=today;
   }
   function configure(admin){
+    dates();
     $('models-usage-scope-label').hidden=!admin;
     if(!admin && $('models-usage-scope').value!=='own'){$('models-usage-scope').value='own';forget();}
   }
   function clear(){
     forget();$('models-usage-period').value='all';$('models-usage-scope').value='own';$('models-usage-dates').hidden=true;
     for(const id of ['models-usage-start','models-usage-end'])$(id).required=false;
-    dates();
+    selectedZone=null;dates();
   }
   function query(){
     const value={action:'usage',scope:$('models-usage-scope').value},kind=$('models-usage-period').value,now=new Date();
     if(kind==='all')return value;
-    let start=new Date(now.getFullYear(),now.getMonth(),now.getDate());
-    if(kind==='week')start.setDate(start.getDate()-(start.getDay()+6)%7);
+    const activeZone=zone(),[monday,today]=window.arisCalendarRange(activeZone,'week');
+    let from=kind==='week'?monday:today,to=today;
+    if(kind==='previous_week')[from,to]=window.arisCalendarRange(activeZone,'previous_week');
     if(kind==='custom'){
-      const from=$('models-usage-start').value,to=$('models-usage-end').value;
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from>to || to>dateInput(now))throw Error('请选择有效的起止日期，结束日期不能晚于今天。');
-      start=new Date(from+'T00:00:00');
-      const end=new Date(to+'T00:00:00');end.setDate(end.getDate()+1);
-      if(end<now)value.end_at=end.toISOString();
+      from=$('models-usage-start').value;to=$('models-usage-end').value;
+      if(to>today)throw Error('结束日期不能晚于今天。');
     }
-    if(!Number.isFinite(start.getTime()) || start>=now)throw Error('请选择今天或更早的日期。');
-    value.start_at=start.toISOString();return value;
+    const period=window.arisCalendarWindow(activeZone,from,to);
+    if(Date.parse(period.start_at)>=now.getTime())throw Error('请选择今天或更早的日期。');
+    if(Date.parse(period.end_at)<now.getTime())value.end_at=period.end_at;
+    value.start_at=period.start_at;return value;
   }
   function renderUsage(value) {
     const totals = value.totals, format = number => Number(number).toLocaleString('zh-CN');
@@ -73,8 +79,9 @@ window.ARISModelUsage = ({$,call,session}) => {
     try{
       const value=await call(input);if(!current(epoch) || token!==version)return;
       shown=value;renderUsage(value);status('');
-      const range=$('models-usage-period').value==='all'?'全部累计':new Date(value.start_at).toLocaleString('zh-CN')+' – '+new Date(value.end_at).toLocaleString('zh-CN');
-      $('models-usage-range').textContent=range+' · 时区 '+zone+($('models-usage-period').value==='all'?' · 截至 '+new Date(value.end_at).toLocaleString('zh-CN'):'');
+      const activeZone=zone(),clock=window.arisClockLabel(activeZone);
+      const prefix=$('models-usage-period').value==='all'?'全部累计 · 截至 ':clock.format(value.start_at)+' – ';
+      $('models-usage-range').textContent=prefix+clock.format(value.end_at)+' · '+activeZone;
     }catch(error){if(current(epoch) && token===version)status(error.message,true);}
     finally{if(current(epoch) && token===version){busy=false;controls();}}
   }
@@ -91,6 +98,7 @@ window.ARISModelUsage = ({$,call,session}) => {
   }
   $('models-usage-form').addEventListener('submit',event=>{event.preventDefault();refresh();});
   $('models-usage-period').addEventListener('change',()=>{
+    dates();
     const custom=$('models-usage-period').value==='custom';$('models-usage-dates').hidden=!custom;
     for(const id of ['models-usage-start','models-usage-end'])$(id).required=custom;
     if(custom)forget('选择日期后点击查询。');else refresh();

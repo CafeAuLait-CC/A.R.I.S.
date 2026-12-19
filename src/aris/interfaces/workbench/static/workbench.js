@@ -62,6 +62,30 @@
     }
     return [start.toISOString().slice(0, 10), end.toISOString().slice(0, 10)];
   };
+  // Inclusive calendar dates, exclusive end instant. Never add 24 hours to a local midnight.
+  window.arisCalendarWindow = function(zone,from,to){
+    const noon=day=>new Date(day+'T12:00:00Z');
+    const valid=day=>/^\d{4}-\d\d-\d\d$/.test(day) && noon(day).toJSON()?.slice(0,10)===day;
+    if(!valid(from) || !valid(to) || from>to || to>='9999-12-31')throw Error('请选择有效的起止日期。');
+    const clock=window.arisZonedClock(zone);
+    function boundary(day){
+      const matches=clock.candidates(day+'T00:00');
+      if(matches.length)return matches[0];
+      // Some time zones move forward at midnight. Find the first existing instant.
+      const mid=noon(day).getTime();
+      let low=mid-36*3600000,high=mid+24*3600000;
+      while(high-low>1000){
+        const t=Math.floor((low+high)/2000)*1000;
+        if(clock.format(t).slice(0,10)<day)low=t;else high=t;
+      }
+      return high;
+    }
+    const next=noon(to);
+    next.setUTCDate(next.getUTCDate()+1);
+    const start=boundary(from),end=boundary(next.toISOString().slice(0,10));
+    if(!(end>start))throw Error('所选日期在此时区不存在。');
+    return {start_at:new Date(start).toISOString(),end_at:new Date(end).toISOString()};
+  };
   // Resolve dates in the report's calendar, independent of browser time zone.
   window.arisReportLink = function(access,facts,scope='mine') {
     if(!access?.weekly_reports_available || !access.daily_weekly_reports_available ||
