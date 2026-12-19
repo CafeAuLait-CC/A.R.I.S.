@@ -23,7 +23,7 @@ export async function page(layout,options={}) {
   const elements=new Map([...layout.html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map(match=>[match[1],new Element()]));
   const calls=[],timers=new Map();let timerID=0;
   const control={submitted:0,confirmed:0,cancelled:0,phase:'awaiting_confirmation',...options};
-  const session=()=>({actor:{user_id:'operator',display_name:'Operator',email:'operator@example.test',role:'admin',timezone:'UTC',directory_revision:2},account:{username:null,password_ready:false},nodes:['node-a'],workspace_namespace:'TDEMO',csrf_token:'fixture-csrf',slack_roster_available:Boolean(control.slackAvailable)});
+  const session=()=>({actor:{user_id:'operator',display_name:'Operator',email:'operator@example.test',role:options.role || 'admin',timezone:'UTC',directory_revision:2},account:{username:null,password_ready:false},nodes:['node-a'],workspace_namespace:'TDEMO',csrf_token:'fixture-csrf',slack_roster_available:Boolean(control.slackAvailable),policy_workspace_available:Boolean(control.policyAvailable)});
   const response=(data,status=200)=>({ok:status>=200 && status<300,status,json:async()=>structuredClone(data)});
   const fetch=async(path,request={})=>{
     calls.push({path,...request});

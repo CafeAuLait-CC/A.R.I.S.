@@ -5,6 +5,12 @@ import {Element,page,settle} from './helpers/member_page.mjs';
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 let checks=0;
 for(const layout of layouts){
+  for(const role of ['member','admin'])for(const policyAvailable of [false,true]){
+    const {$}=await page(layout,{role,policyAvailable});
+    assert.equal($('workbench-admin').hidden,role!=='admin');
+    assert.equal($('policy-tab').hidden,!policyAvailable);
+    assert.equal($('workbench-management').hidden,role!=='admin' && !policyAvailable);
+  }
   {
     const {$,control}=await page(layout,{onlyCurrent:true});
     await $('load-browser-logins').listeners.click[0]();

@@ -143,14 +143,18 @@
       account.open = false;
       rail.hidden = top.hidden = !actor;
       $('workbench-admin').hidden = actor?.role !== 'admin';
+      this.policy(false);
       $('actor-name').textContent = actor?.display_name || '';
       $('actor-role').textContent = actor ? (actor.role === 'admin' ? 'Admin' : 'Member') : '';
       const names = (actor?.display_name || 'A').trim().split(/\s+/).slice(0, 2);
       $('actor-avatar').textContent = names.map(name => Array.from(name)[0]).join('').toUpperCase();
       $('workbench-timezone').textContent = actor?.timezone === 'America/Vancouver' ? '温哥华时间' : actor?.timezone || '';
-      if (!actor) {this.usage(null);this.policy(false);this.extensions(false);}
+      if (!actor) {this.usage(null);this.extensions(false);}
     },
-    policy(available) {$('workbench-policy').hidden=!available;},
+    policy(available) {
+      $('policy-tab').hidden = !available;
+      $('workbench-management').hidden = $('workbench-admin').hidden && !available;
+    },
     models(available) {$('models-nav').hidden=!available;},
     extensions(available) {$('extensions-nav').hidden=!available;},
     pending(loading) {

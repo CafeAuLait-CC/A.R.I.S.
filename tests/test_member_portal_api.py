@@ -191,7 +191,9 @@ def test_browser_cookie_restores_without_reentering_credential_and_logout_revoke
         heading = usage_page.text.split("</header>", 1)[0]
         assert 'id="workbench-nav"' in heading
         assert 'href="/internal/members/ui#profile"' in heading
-        assert 'id="workbench-admin" class="workbench-nav-group" hidden' in heading
+        assert 'id="workbench-management" class="workbench-nav-group" hidden' in heading
+        assert 'id="workbench-admin" hidden' in heading
+        assert 'hidden id="policy-tab" data-view="policy" data-group="管理"' in heading
         assert 'id="connect-panel"' not in heading
         assert (
             post(client, "/internal/usage/session", None).json()["credential_mode"]
