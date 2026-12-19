@@ -277,13 +277,12 @@
         </div>
       </section>
       <section id="scheduled-query-section" class="scheduled-queries" hidden aria-labelledby="scheduled-query-title">
-        <div class="scheduled-query-heading"><h2 id="scheduled-query-title">定时查询</h2><button id="scheduled-query-open" type="button" class="quiet">查看我的计划</button></div>
-        <p class="muted small">在查询模板中选择“定时查询”，按你的安排读取并私信本人。</p>
+        <div class="scheduled-query-heading"><h2 id="scheduled-query-title">定时查询</h2></div>
         <div id="scheduled-query-browser" hidden>
           <div class="dialog-actions"><label for="scheduled-query-filter">计划<select id="scheduled-query-filter"><option value="current">当前计划</option><option value="history">已停止与已结束</option></select></label><button id="scheduled-query-refresh" type="button" class="quiet">刷新</button></div>
           <p id="scheduled-query-status" class="muted small" role="status" aria-live="polite"></p>
           <div id="scheduled-query-list" aria-busy="false"></div>
-          <div class="dialog-actions"><button id="scheduled-query-previous" type="button" class="quiet">上一页</button><button id="scheduled-query-next" type="button" class="quiet">下一页</button></div>
+          <div class="dialog-actions" id="scheduled-query-pages" hidden><button id="scheduled-query-previous" type="button" class="quiet">上一页</button><button id="scheduled-query-next" type="button" class="quiet">下一页</button></div>
         </div>
       </section>
     </section>
@@ -498,7 +497,7 @@
   <div class="dialog-actions"><button id="scheduled-query-results-refresh" type="button" class="quiet">刷新结果</button></div>
   <p id="scheduled-query-results-status" class="muted small" role="status" aria-live="polite"></p>
   <div id="scheduled-query-results-list" aria-busy="false"></div>
-  <div class="dialog-actions"><button id="scheduled-query-results-previous" type="button" class="quiet">较新结果</button><button id="scheduled-query-results-next" type="button" class="quiet">较早结果</button></div>
+  <div class="dialog-actions" id="scheduled-query-results-pages" hidden><button id="scheduled-query-results-previous" type="button" class="quiet">较新结果</button><button id="scheduled-query-results-next" type="button" class="quiet">较早结果</button></div>
 </dialog>
 </body>
 </html>

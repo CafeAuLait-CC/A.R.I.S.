@@ -150,6 +150,13 @@ for(const layout of layouts){
     const quota={owner_id:'operator',node_id:'node-a',state:'not_selected'};
     assert.match(content(p.hooks.workspaceQuota({facts:quota})),/我的当前周额度.*尚未选择可用策略/);
     assert.doesNotMatch(content(p.hooks.workspaceQuota({facts:{...quota,owner_id:'other',state:'unlimited'}})),/不限额/);
+    const recent=(status,hour)=>({status,gpu_uuid:'a',start_at:'2026-12-01T'+hour+':00:00Z',end_at:'2026-12-01T'+hour+':30:00Z'});
+    const bookings=reservations=>p.hooks.workspaceReservations({facts:{labels:[{gpu_uuid:'a',node_id:'node-a',index:0}],page:{reservations,next_cursor:'more'}}},'2026-12-01T12:00:00Z');
+    const old=[recent('cancelled','16'),recent('active','11'),recent('completed','10')];
+    const upcoming=bookings([recent('confirmed','15'),...old,recent('confirmed','13')]);
+    assert.match(content(upcoming),/13:00.*15:00.*历史预约（3）.*已取消.*时段已过.*已结束.*查看全部预约/);
+    assert(!upcoming.querySelector('.workspace-history').open);
+    assert.match(content(bookings(old)),/近期记录中没有.*历史预约（3）.*仅显示最近/);
     const reminder=p.hooks.workspaceReminders({facts:{reminders:[{text:'<script>private reminder</script>',due_at:'2026-12-03T00:00:00Z',state:'scheduled'}],next_cursor:'more'}});
     assert.match(content(reminder),/等待提醒/);assert.match(content(reminder),/前 20 条/);assert(reminder.children.some(node=>node.textContent==='<script>private reminder</script>'),'reminder content is plain text');
     assert.match(content(p.hooks.workspaceReminders({facts:{reminders:[],next_cursor:null}})),/当前没有待办提醒/);

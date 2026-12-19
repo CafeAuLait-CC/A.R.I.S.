@@ -87,6 +87,7 @@ for(const layout of layouts){
   assert(resultText().includes('读取权限或查询定义已变化'));
   assert(resultText().includes('实际读取于'));
   assert.equal(intents.length,beforeIntents,'Reading saved results never opens a write confirmation');
+  assert(!$('scheduled-query-results-pages').hidden);
   assert(!$('scheduled-query-results-next').disabled,'Zero is a valid keyset cursor');
   $('scheduled-query-results-next').listeners.click();await settle();assert.equal(calls.at(-1).request.before_ordinal,0);
   assert($('scheduled-query-results-next').disabled);assert(!$('scheduled-query-results-previous').disabled);
@@ -105,7 +106,17 @@ for(const layout of layouts){
   delayed=true;resultsButton().listeners.click();await settle();const signedOutResult=delayed;
   surface.clear();state.epoch++;signedOutResult({subscription_id:row.id,results:[]});await settle();delayed=null;
   assert(!$('scheduled-query-results-dialog').open && !$('scheduled-query-results-list').children.length);
-  surface.configure(true);$('scheduled-query-open').listeners.click();await settle();
+  const beforeList=calls.length;
+  await surface.present();assert.equal(calls.length,beforeList);
+  surface.configure(true);await surface.present();
+  assert.equal(calls.length,beforeList+1);assert.equal(calls.at(-1).intent,'read_workflow_subscriptions');
+  assert(!$('scheduled-query-browser').hidden);assert($('scheduled-query-pages').hidden);
+  assert($('scheduled-query-results-pages').hidden);
+  delayed=true;const listRetry=surface.present();
+  assert.equal($('scheduled-query-list').children.length,0);
+  delayed({subscriptions:null});await listRetry;delayed=null;
+  assert.match($('scheduled-query-status').textContent,/暂时无法读取计划/);
+  await surface.present();
   const baseline=intents.length;
   const notify=$('scheduled-query-notify'),note=$('scheduled-query-notify-note');
   const submit=async()=>{ $('scheduled-query-form').listeners.submit({preventDefault(){}});await settle(); };

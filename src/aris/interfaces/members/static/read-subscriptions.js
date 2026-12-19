@@ -26,7 +26,9 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   $('scheduled-query-notify').addEventListener('change',notifyNote);
   function controls(){
     $('workspace-schedule').hidden=!available || !supported(selection()?.manifest);
-    for(const id of ['workspace-schedule','scheduled-query-open','scheduled-query-filter','scheduled-query-refresh','scheduled-query-first','scheduled-query-repeat','scheduled-query-until','scheduled-query-notify','scheduled-query-save'])$(id).disabled=busy || held();
+    for(const id of ['workspace-schedule','scheduled-query-filter','scheduled-query-refresh','scheduled-query-first','scheduled-query-repeat','scheduled-query-until','scheduled-query-notify','scheduled-query-save'])$(id).disabled=busy || held();
+    $('scheduled-query-pages').hidden=!back.length && !next;
+    $('scheduled-query-results-pages').hidden=!resultBack.length && resultNext===null;
     $('scheduled-query-previous').disabled=busy || held() || !back.length;
     $('scheduled-query-next').disabled=busy || held() || !next;
     for(const button of buttons)button.disabled=busy || held();
@@ -47,6 +49,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   async function load(force=false){
     if(!available || $('scheduled-query-browser').hidden || (held() && !force))return;
     const token=++version,epoch=session().epoch,current=()=>token===version && epoch===session().epoch && available && !$('scheduled-query-browser').hidden;
+    next=null;buttons=[];$('scheduled-query-list').replaceChildren();
     busy=true;controls();message('正在读取计划…');$('scheduled-query-list').setAttribute('aria-busy','true');
     try{
       const data=await call({intent:'read_workflow_subscriptions',request:{state:$('scheduled-query-filter').value,limit:20,...(cursor?{before:cursor}:{})}});
@@ -98,7 +101,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
         }
         return card;
       });
-      $('scheduled-query-list').replaceChildren(...rows);message(rows.length?'':'这里还没有定时查询。');
+      $('scheduled-query-list').replaceChildren(...rows);message(rows.length?'':$('scheduled-query-filter').value==='history'?'没有已停止或已结束的计划。':'暂无计划。选择支持的查询模板，点击“定时查询”即可定期收到私信。');
     }catch(error){if(current())message(error.status===401?'登录已过期，请重新登录。':'暂时无法读取计划，请重试。',true);}
     finally{if(current()){busy=false;$('scheduled-query-list').setAttribute('aria-busy','false');controls();}}
   }
@@ -193,10 +196,14 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   $('scheduled-query-results-previous').addEventListener('click',()=>{if(!resultsBusy && !held() && resultBack.length){resultCursor=resultBack.pop();loadResults();}});
   dialog.addEventListener('close',()=>{draft=null;version++;busy=false;controls();});
   $('scheduled-query-form').addEventListener('submit',save);
-  $('scheduled-query-open').addEventListener('click',()=>{$('scheduled-query-browser').hidden=false;load();});
+  function present(){
+    if(!available || busy || held())return;
+    $('scheduled-query-browser').hidden=false;
+    return load();
+  }
   $('scheduled-query-refresh').addEventListener('click',()=>load());
   $('scheduled-query-filter').addEventListener('change',()=>{cursor=next=null;back=[];load();});
   $('scheduled-query-next').addEventListener('click',()=>{if(!busy && !held() && next){back.push(cursor);cursor=next;load();}});
   $('scheduled-query-previous').addEventListener('click',()=>{if(!busy && !held() && back.length){cursor=back.pop();load();}});
-  return {configure,clear,controls};
+  return {configure,clear,controls,present};
 };

@@ -130,6 +130,7 @@
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
     if(name==='general' && state.view!==name)void refreshOverview();
+    if(name==='shortcuts' && state.view!==name)void subscriptions?.present();
     if(name==='shortcuts' && state.view!==name && $('workspace-detail').hidden && state.session?.workspace_overview_available){
       toggleWorkspace(true);
     }
@@ -1217,7 +1218,7 @@
     if(facts.next_cursor)card.append(el('p','仅显示前 20 条，完整列表可在“我的提醒”查看。','muted small'));
     return card;
   }
-  function workspaceReservations(section) {
+  function workspaceReservations(section,readAt) {
     const card=workspaceCard('我的最近预约（全部节点）');
     if(!section?.facts)return workspaceUnavailable(card,section);
     const facts=section.facts, rows=facts.page.reservations;
@@ -1226,15 +1227,27 @@
     const labels=new Map(facts.labels.map(label=>[label.gpu_uuid,label]));
     const statuses={pending:'待确认',confirmed:'已预约',active:'使用时段内',cancelled:'已取消',completed:'已结束',rejected:'未获批准',reclaiming:'回收处理中'};
     const list=el('ul',undefined,'workspace-reservations');
-    for(const row of rows) {
+    const history=el('ul',undefined,'workspace-reservations'),cutoff=Date.parse(readAt);
+    const past=row=>['confirmed','active'].includes(row.status) && Date.parse(row.end_at)<=cutoff;
+    const archived=row=>past(row) || ['cancelled','completed','rejected'].includes(row.status);
+    const current=rows.filter(row=>!archived(row)).sort((a,b)=>Date.parse(a.start_at)-Date.parse(b.start_at));
+    const previous=rows.filter(archived);
+    for(const row of [...current,...previous]) {
       const label=labels.get(row.gpu_uuid), item=el('li');
       item.append(el('strong',label?label.node_id+' · GPU '+label.index:'设备编号暂不可用'));
       const start=new Date(row.start_at), end=new Date(row.end_at);
       const options={timeZone:state.session.actor.timezone,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'};
-      item.append(el('span',start.toLocaleString('zh-CN',options)+' – '+end.toLocaleString('zh-CN',options)+' · '+(statuses[row.status] || '状态待确认'),'muted small'));
-      list.append(item);
+      item.append(el('span',start.toLocaleString('zh-CN',options)+' – '+end.toLocaleString('zh-CN',options)+' · '+(past(row)?'时段已过':statuses[row.status] || '状态待确认'),'muted small'));
+      (archived(row)?history:list).append(item);
     }
-    card.append(list,browse);
+    if(current.length)card.append(list);
+    else card.append(el('p','近期记录中没有进行中或即将开始的预约。','muted small'));
+    if(previous.length){
+      const details=el('details',undefined,'workspace-history');
+      details.append(el('summary','历史预约（'+previous.length+'）'),history);
+      card.append(details);
+    }
+    card.append(browse);
     if(facts.page.next_cursor)card.append(el('p','此处仅显示最近 '+rows.length+' 条。','muted small'));
     return card;
   }
@@ -1662,6 +1675,7 @@
         if(task.tool==='nova.reminders.create_preview')return workspaceReminder(section,proposals.find(p=>p.preview.parameters.id===task.fact?.facts?.parameters?.id),epoch,version,!batch);
         if(['nova.reminders.cancel_preview','nova.reminders.replace_preview'].includes(task.tool))return workspaceReminderChange(section,(data.reminder_change_proposals || []).find(proposal=>proposal.task_id===task.task_id),epoch,version);
         if(task.tool==='nova.reservations.create_preview')return workspaceBooking(section,(data.reservation_proposals || []).find(p=>reviewFingerprint(p.preview)===reviewFingerprint(task.fact?.facts)),epoch,version,parameters.timezone || 'UTC');
+        if(task.tool==='nova.reservations.mine')return workspaceReservations(section,data.read_at);
         return renderers[task.tool](section);
       });
       if(batch)cards.push(workspaceReminderBatch(proposals,epoch,version));
