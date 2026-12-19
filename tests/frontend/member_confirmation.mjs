@@ -718,6 +718,26 @@ for(const layout of layouts){
     assert.equal(p.control.confirmed,1);
     assert.equal(p.control.cancelled,0);
   }
+  for(const [command,confirm,back] of [
+    ['reminder.create_own','创建提醒','返回'],['reminder.replace_own','修改提醒','返回'],
+    ['reminder.cancel_own','取消提醒','保留提醒'],['gpu_watch.cancel_own','取消空闲提醒','保留提醒'],
+    ['plugin.stop_read_subscription','停止定时查询','继续定时查询'],
+    ['plugin.reschedule_read_subscription','修改定时查询','返回'],
+  ]){
+    const p=await page(layout);
+    p.$('reminder-text').value='Keep this draft';
+    p.hooks.begin(command,{},[],null,{title:confirm,lines:['A reminder']});
+    assert.equal(p.$('confirm-review').textContent,'确认'+confirm);
+    assert.equal(p.$('withdraw-review').textContent,back);
+    if(command==='reminder.replace_own')p.$('review-dialog').close();
+    else p.hooks.operate('withdraw');
+    assert(!p.$('review-dialog').open);
+    p.$('review-dialog').listeners.close[0]();
+    assert.equal(p.hooks.state.intent,null);
+    assert.equal(p.$('reminder-text').value,'Keep this draft');
+    assert(p.$('resume-review').hidden);
+    assert.equal(p.control.submitted,0);assert.equal(p.control.cancelled,0);
+  }
   for(const [action,label,back] of [
     ['create','新建预约','返回'],['extend','延长预约','返回'],
     ['cancel','取消预约','保留预约'],['release','释放预约','保留预约'],

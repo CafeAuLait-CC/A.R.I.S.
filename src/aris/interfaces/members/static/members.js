@@ -998,7 +998,27 @@
     'reservation.cancel':'取消预约', 'reservation.release':'释放预约',
     'plugin.create_reservation':'新建预约',
   };
+  const reminderLabels={
+    'reminder.create_own':'创建提醒','reminder.replace_own':'修改提醒','reminder.cancel_own':'取消提醒',
+    'gpu_watch.create_own':'开启空闲提醒','gpu_watch.cancel_own':'取消空闲提醒',
+    'plugin.create_reminder':'创建提醒','plugin.create_reminders':'批量创建提醒',
+    'plugin.replace_reminder':'修改提醒','plugin.cancel_reminder':'取消提醒',
+    'plugin.create_read_subscription':'创建定时查询','plugin.reschedule_read_subscription':'修改定时查询',
+    'plugin.stop_read_subscription':'停止定时查询',
+  };
+  function canReturnToDraft(intent){
+    if(!intent || intent.busy || !intent.awaitingUser || intent.commandId || intent.requestedSave || intent.pendingOperation)return false;
+    const localBooking=Boolean(bookingLabels[intent.command]);
+    return localBooking || Boolean(reminderLabels[intent.command]);
+  }
   function reviewButtons(command){
+    const reminder=reminderLabels[command];
+    if(reminder){
+      $('confirm-review').textContent='确认'+reminder;
+      $('withdraw-review').textContent=reminder.startsWith('取消')?'保留提醒':
+        command==='plugin.stop_read_subscription'?'继续定时查询':'返回';
+      return;
+    }
     const booking=bookingLabels[command];
     if(!booking)return;
     $('confirm-review').textContent='确认'+booking;
@@ -1293,7 +1313,7 @@
     if(kind==='withdraw' && !intent.commandId) {
       // The initial review is local. Return directly to the underlying form,
       // retaining the user's edits. Never drop a request with an uncertain result.
-      if(bookingLabels[intent.command] && intent.awaitingUser && !intent.requestedSave){
+      if(canReturnToDraft(intent)){
         $('review-dialog').close();
         return;
       }
@@ -1315,9 +1335,7 @@
   $('review-dialog').addEventListener('close',()=>{
     if($('review-dialog').open)return;
     const intent=state.intent;
-    const localBooking=intent && bookingLabels[intent.command] && intent.awaitingUser &&
-      !intent.busy && !intent.commandId && !intent.requestedSave && !intent.pendingOperation;
-    if(localBooking || (intent?.terminal && !intent.needsRefresh)){
+    if(canReturnToDraft(intent) || (intent?.terminal && !intent.needsRefresh)){
       clearTimeout(reviewTimer);reviewTimer=null;state.intent=null;$('review-content').replaceChildren();
     }
     controls();
