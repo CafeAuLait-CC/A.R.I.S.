@@ -9,6 +9,7 @@ class Element {
   replaceChildren(...nodes){this.children=nodes;}
   addEventListener(name,callback){this.listeners[name]=callback;}
   setAttribute(){}
+  removeAttribute(name){delete this[name];}
   focus(){}
   showModal(){this.open=true;}
   close(){this.open=false;}

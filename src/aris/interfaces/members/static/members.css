@@ -677,6 +677,11 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .assistant-nav button:hover:not(:disabled), .chat-link:hover:not(:disabled) { color:var(--aris-action); background:var(--aris-navigation); }
 #models-resume { align-self:flex-start; margin-bottom:6px; }
 #models-message { margin:0 0 6px; padding:5px 10px; font-size:.85rem; }
+.chatgpt-controls { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.chatgpt-controls button { padding:6px 10px; font-size:.9rem; min-height:34px; }
+#chatgpt-disconnect { margin-left:auto; color:var(--aris-muted); border:0; }
+#chatgpt-message:empty { display:none; }
+#chatgpt-login { margin-top:10px; }
 #assistant-usage-pane > .panel, #assistant-settings-pane > .panel { padding:20px; margin-block:12px; }
 .model-chat { display:grid; grid-template-columns:clamp(200px,18vw,267px) minmax(0,1fr); grid-template-rows:minmax(0,1fr); min-height:0; flex:1; border-block:1px solid var(--aris-border); }
 .chat-sidebar { display:flex; flex-direction:column; gap:12px; min-width:0; padding:14px 14px 14px 0; overflow-y:auto; scrollbar-width:thin; }

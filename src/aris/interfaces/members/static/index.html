@@ -254,12 +254,18 @@
         <button id="models-refresh" type="button" class="quiet">刷新连接</button>
       <details id="chatgpt-panel" class="panel" hidden><summary>个人 ChatGPT 连接</summary>
         <p id="chatgpt-account" class="muted small"></p>
-        <p class="muted small">首次授权请在运行 ARIS 的这台电脑上打开浏览器；远程电脑无法接收此主机的本地回调。此连接仅供本人使用，不会共享给工作区。</p>
+        <div class="chatgpt-controls">
+          <button id="chatgpt-catalog" type="button" class="quiet" hidden>读取可用模型</button>
+          <button id="chatgpt-reconnect" type="button" class="quiet" aria-expanded="false" aria-controls="chatgpt-login" hidden>重新授权</button>
+          <button id="chatgpt-disconnect" type="button" class="quiet" hidden>断开连接</button>
+        </div>
+        <div id="chatgpt-login">
+        <p class="muted small">授权请在运行 ARIS 的这台电脑上打开浏览器；远程电脑无法接收此主机的本地回调。此连接仅供本人使用，不会共享给工作区。</p>
         <label class="check"><input id="chatgpt-local" type="checkbox">我正在运行 ARIS 的电脑上操作</label>
-        <div class="dialog-actions"><button id="chatgpt-start" type="button" class="quiet" disabled>Continue with ChatGPT</button><button id="chatgpt-cancel" type="button" class="quiet" hidden>取消授权</button><button id="chatgpt-disconnect" type="button" class="quiet" hidden>断开连接</button></div>
+        <div class="dialog-actions"><button id="chatgpt-start" type="button" class="quiet" disabled>Continue with ChatGPT</button><button id="chatgpt-cancel" type="button" class="quiet" hidden>取消授权</button></div>
         <p><a id="chatgpt-link" target="_blank" rel="noopener noreferrer" hidden>继续打开授权页面</a></p>
+        </div>
         <p id="chatgpt-message" class="muted small" role="status" aria-live="polite"></p>
-        <button id="chatgpt-catalog" type="button" class="quiet" hidden>读取可用模型</button>
         <form id="chatgpt-model-form" class="model-settings-heading" hidden><label for="chatgpt-model">ChatGPT 模型<select id="chatgpt-model"></select></label><button id="chatgpt-select" type="submit">Save Changes</button></form>
       </details>
       <details id="models-settings" class="panel" hidden><summary>管理 API 模型连接</summary>
