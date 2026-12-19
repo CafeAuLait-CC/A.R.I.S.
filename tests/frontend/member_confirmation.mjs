@@ -6,6 +6,23 @@ const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 let checks=0;
 for(const layout of layouts){
   {
+    const {hooks,$,control}=await page(layout);
+    assert($('account-password-form').hidden && $('profile-save').disabled);
+    $('profile-name').value='  Operator  ';$('profile-form').listeners.input[0]();
+    $('profile-form').listeners.submit[0]({preventDefault(){}});
+    assert.equal(control.submitted,0);assert(!hooks.state.intent);
+    $('profile-name').value='';$('profile-form').listeners.input[0]();
+    assert($('profile-save').disabled && !$('profile-undo').hidden);
+    $('profile-name').value='Changed';$('profile-form').listeners.input[0]();
+    assert(!$('profile-save').disabled);
+    $('profile-undo').listeners.click[0]();
+    assert.equal($('profile-name').value,'Operator');assert($('profile-save').disabled);
+    $('account-edit').listeners.click[0]();assert(!$('account-password-form').hidden);
+    $('account-password').value='fixture';$('account-edit').listeners.click[0]();
+    assert($('account-password-form').hidden);assert.equal($('account-password').value,'');
+    assert.equal(control.submitted,0);checks++;
+  }
+  {
     const opened=[];
     const {hooks,$}=await page(layout,{watch:id=>opened.push(id)});
     hooks.state.session={...hooks.state.session,gpu_watch_nodes:['node-a']};

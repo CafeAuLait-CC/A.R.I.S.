@@ -61,6 +61,8 @@
     const pending=state.intent && (!state.intent.terminal || state.intent.needsRefresh);
     const disabled=state.busy || Boolean(pending) || state.accountBusy;
     document.querySelectorAll('#members-panel input,#members-panel button,#profile-form input,#profile-form button,#account-password-form input,#account-password-form button').forEach(node=>node.disabled=disabled || node.classList.contains('no-edit'));
+    $('account-edit').disabled=disabled;
+    profileControls(disabled);
     $('review-selected').disabled=state.busy || pending || !state.selected.size;
     $('next-page').hidden=!state.next;
     $('previous-members').hidden=!memberLists.get(state.source)?.previous?.length;
@@ -118,6 +120,7 @@
     $('resume-review').hidden=true;state.epoch++;state.session=null;state.view=null;state.csrf='';state.intent=null;state.rows.clear();state.edits.clear();state.selected.clear();state.page=[];state.next=null;state.busy=false;state.accountBusy=false;state.invitation=null;
     $('overview-reservations').hidden=true;
     state.source='registered';state.directoryStatus='';$('member-activation').value='';$('active-only').checked=true;
+    $('profile-login').textContent='';$('account-password-form').hidden=true;$('account-edit').setAttribute('aria-expanded','false');
     $('members-body').replaceChildren();$('review-content').replaceChildren();$('general-data').replaceChildren();$('profile-name').value='';$('profile-email').value='';
     ['login-password','invitation-code','invitation-password','invitation-confirm','current-password','account-password','account-confirm','account-username'].forEach(id=>$(id).value='');
     $('review-dialog').close();$('member-dialog').close();$('gpu-dialog').close();
@@ -317,6 +320,7 @@
       const old=state.view;
       if(old!==route.module || displayedUrl!==url.href)notice('');
       if(old==='reservations' && route.module!=='reservations'){calendar?.leave();ownQuota.leave();}
+      if(old==='profile' && route.module!=='profile')passwordEditor(false);
       if(old==='general' && route.module!=='general')stopLivePreview();
       if(!isUsage)usage?.close();
       const view=isUsage?usage.present(tab):displayMember(route.module);
@@ -498,16 +502,33 @@
     catch(error){notice(acknowledged?'Password saved. Sign in with your new password to continue.':error.message+(error.status?'':' The result is uncertain. Try signing in with your chosen password before requesting another code.'),true);}
     finally{state.authBusy=false;authControls();controls();}
   });
+  function passwordEditor(open){
+    const ready=state.session?.account?.password_ready;
+    $('account-password-form').hidden=!open;
+    $('account-edit').textContent=open?'取消':ready?'修改密码':'设置密码';
+    $('account-edit').setAttribute('aria-expanded',String(open));
+    $('account-username').value=state.session?.account?.username || '';
+    ['current-password','account-password','account-confirm'].forEach(id=>$(id).value='');
+    $('account-message').textContent='';
+  }
+  $('account-edit').addEventListener('click',()=>{
+    if(!state.session || $('account-edit').disabled)return;
+    const open=$('account-password-form').hidden;
+    passwordEditor(open);
+    if(open)$(state.session.account?.password_ready?'current-password':'account-username').focus();
+  });
   function accountFields() {
     const account=state.session?.account || {username:null,password_ready:false};
-    $('account-username').value=account.username || '';$('account-username').readOnly=account.password_ready;
+    $('profile-login').textContent=account.password_ready?'登录名 · '+account.username:'尚未设置登录密码';
+    $('account-username').readOnly=account.password_ready;
     $('current-password-field').hidden=!account.password_ready;$('current-password').required=account.password_ready;
     $('save-password').textContent=account.password_ready?'更新密码':'设置密码';
     $('account-note').textContent=account.password_ready?'登录名由管理员管理。密码长度为 6 到 128 个字符。':'请设置登录名和密码。密码长度为 6 到 128 个字符。';
-    ['current-password','account-password','account-confirm'].forEach(id=>$(id).value='');$('account-message').textContent='';
+    passwordEditor(false);
+    profileControls();
   }
   $('account-password-form').addEventListener('submit',async event=>{
-    event.preventDefault();if(state.accountBusy || state.busy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
+    event.preventDefault();if($('account-password-form').hidden || !state.session || state.accountBusy || state.busy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
     let payload;try{payload={username:username($('account-username').value),password:password($('account-password').value,$('account-confirm').value)};if(state.session.account?.password_ready)payload.current_password=$('current-password').value;}catch(error){$('account-message').textContent=error.message;return;}
     state.accountBusy=true;controls();$('account-message').textContent='正在保存…';['current-password','account-password','account-confirm'].forEach(id=>$(id).value='');
     let acknowledged=false;
@@ -937,7 +958,25 @@
     begin('identity.manage_members',{expected_revision:state.revision,reason:AUDIT_REASON,changes:values},selected);
   }
   $('review-selected').addEventListener('click',()=>{try{reviewMemberChanges(state.selected,changes(state.selected));}catch(error){notice(error.message,true);}});
-  $('profile-form').addEventListener('submit',event=>{event.preventDefault();begin('identity.edit_own_profile',{expected_revision:profileRevision,profile:{display_name:$('profile-name').value.trim(),timezone:state.session.actor.timezone,email:$('profile-email').value.trim() || null}},new Set());});
+  function profileControls(locked=state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))){
+    const actor=state.session?.actor,name=$('profile-name').value.trim(),email=$('profile-email').value.trim();
+    const changed=Boolean(actor && (name!==actor.display_name || email!==(actor.email || '')));
+    $('profile-save').disabled=locked || !changed || !name;
+    $('profile-undo').hidden=!changed;
+    $('profile-undo').disabled=locked;
+  }
+  $('profile-form').addEventListener('input',()=>profileControls());
+  $('profile-undo').addEventListener('click',()=>{
+    if(!state.session || $('profile-undo').disabled)return;
+    $('profile-name').value=state.session.actor.display_name;
+    $('profile-email').value=state.session.actor.email || '';
+    profileControls();$('profile-name').focus();
+  });
+  $('profile-form').addEventListener('submit',event=>{
+    event.preventDefault();profileControls();
+    if($('profile-save').disabled)return;
+    begin('identity.edit_own_profile',{expected_revision:profileRevision,profile:{display_name:$('profile-name').value.trim(),timezone:state.session.actor.timezone,email:$('profile-email').value.trim() || null}},new Set());
+  });
   function reviewView(phase,message,error=false,working=false) {
     $('review-dialog').classList.toggle('preparing',phase==='preparing');
     $('review-dialog').classList.toggle('saving',['saving','cancelling'].includes(phase));
