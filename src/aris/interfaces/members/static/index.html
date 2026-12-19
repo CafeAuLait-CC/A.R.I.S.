@@ -535,10 +535,13 @@
   <div class="dialog-header"><h2 id="gpu-watches-title">GPU 空闲提醒</h2><button id="close-gpu-watches" type="button" class="quiet">关闭</button></div>
   <p class="muted small">节点内任意一张 GPU 持续空闲至少 30 秒，Slack 就会私信你一次。提醒不会占用设备，到期后自动停止。</p>
   <form id="gpu-watch-form" autocomplete="off">
-    <div class="profile-fields"><label for="gpu-watch-node">节点<select id="gpu-watch-node" required></select></label><label for="gpu-watch-hours">等待期限<select id="gpu-watch-hours"><option value="1">1 小时</option><option value="4" selected>4 小时</option><option value="12">12 小时</option><option value="24">24 小时</option></select></label></div>
+    <div class="profile-fields"><label for="gpu-watch-node">节点<select id="gpu-watch-node" required></select></label><label for="gpu-watch-hours">等待期限<select id="gpu-watch-hours"><option value="1">1 小时</option><option value="4" selected>4 小时</option><option value="12">12 小时</option><option value="24">24 小时</option><option value="until">指定截止时间</option></select></label></div>
+    <label id="gpu-watch-until-field" hidden>截止时间<input type="datetime-local" id="gpu-watch-until" step="60" aria-describedby="gpu-watch-time"></label>
+    <p class="muted small" id="gpu-watch-time"></p>
+    <p class="muted small" id="gpu-watch-duplicate" role="status" hidden></p>
     <button id="save-gpu-watch" type="submit">开启空闲提醒</button>
   </form>
-  <div class="dialog-actions"><label for="gpu-watch-filter">列表<select id="gpu-watch-filter"><option value="all">全部记录</option><option value="waiting">正在等待</option><option value="history">历史记录</option></select></label><button id="refresh-gpu-watches" type="button" class="quiet">刷新</button></div>
+  <div class="dialog-actions"><label for="gpu-watch-filter">列表<select id="gpu-watch-filter"><option value="waiting">正在等待</option><option value="history">历史记录</option><option value="all">全部记录</option></select></label><button id="refresh-gpu-watches" type="button" class="quiet">刷新</button></div>
   <p id="gpu-watch-status" class="muted small" role="status" aria-live="polite"></p>
   <div id="gpu-watch-list" aria-busy="false"></div>
   <div class="dialog-actions" id="watch-paging" hidden><button id="previous-gpu-watches" type="button" class="quiet">上一页</button><button id="next-gpu-watches" type="button" class="quiet">下一页</button></div>

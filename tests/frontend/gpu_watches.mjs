@@ -17,7 +17,9 @@ const descendants=item=>item.children.flatMap(child=>child instanceof Element?[c
 for(const layout of layouts){
   const elements=new Map([...layout.html.matchAll(/\bid="([^"]+)"/g)].map(value=>[value[1],new Element()]));
   const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null};
-  vm.runInNewContext(layout.workbench,{window,document,Intl,crypto:{randomUUID:()=> '11111111-1111-4111-8111-111111111111'}});
+  const fixed=Date.parse('2026-07-12T08:00:00Z');
+  class Clock extends Date {static now(){return fixed;}}
+  vm.runInNewContext(layout.workbench,{window,document,Intl,Date:Clock,crypto:{randomUUID:()=> '11111111-1111-4111-8111-111111111111'}});
   const state={epoch:1,session:{gpu_watch_nodes:['node-a'],actor:{timezone:'UTC'}}};
   const calls=[],intents=[];let held=false,defer=null,response={page:{items:[],next_before_id:null},delivery_state:'running'};
   const surface=window.ARISPersonalGpuWatches({$,session:()=>state,held:()=>held,request:async(...args)=>{calls.push(args);return defer?new Promise(resolve=>{defer=resolve;}):response;},begin:(...args)=>intents.push(args)});
@@ -31,6 +33,10 @@ for(const layout of layouts){
   response={page:{items:[{id,node_id:'node-a',state:'waiting',expires_at:intents[0][1].expires_at,version:1}],next_before_id:null},delivery_state:'running'};
   held=true;await intents[0][4].onSaved();held=false;surface.controls();
   assert($('gpu-watch-list').children[0].children.some(child=>child.textContent==='等待 GPU 空闲'));
+  assert.equal($('gpu-watch-filter').value,'waiting');
+  assert($('save-gpu-watch').disabled);
+  assert.match($('gpu-watch-duplicate').textContent,/已在等待/);
+  $('gpu-watch-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,1);
   const cancel=descendants($('gpu-watch-list')).find(child=>child.tagName==='button');assert(cancel && !cancel.disabled);cancel.listeners.click();
   assert.equal(intents[1][0],'gpu_watch.cancel_own');assert.deepEqual(JSON.parse(JSON.stringify(intents[1][1])),{id,expected_version:1});assert.equal(calls.length,2,'cancellation is another local review');
   $('gpu-watch-node').value='other-node';$('gpu-watch-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,2,'unlisted nodes never prepare a change');
@@ -51,6 +57,23 @@ for(const layout of layouts){
   const before=intents.length;$('gpu-watch-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,before);
   defer(response);await settle();
   assert.equal($('gpu-watch-hours').value,'12');assert.equal($('gpu-watch-node').value,'node-a');assert(!$('save-gpu-watch').disabled);
+  const hours=$('gpu-watch-hours'),until=$('gpu-watch-until');
+  hours.value='until';hours.listeners.change();
+  assert(!until.disabled);assert(!$('gpu-watch-until-field').hidden);
+  assert.match($('gpu-watch-time').textContent,/24 小时/);
+  const local=until.value,at=Date.parse(local);
+  assert(at===fixed+4*3600000);
+  for(const invalid of ['','2000-01-01T10:00','2099-01-01T10:00']){
+    until.value=invalid;$('gpu-watch-form').listeners.submit({preventDefault(){}});
+    assert.equal(intents.length,before);
+  }
+  until.value=local;
+  const reads=calls.length;
+  $('gpu-watch-form').listeners.submit({preventDefault(){}});
+  assert.equal(calls.length,reads);assert.equal(intents.length,before+1);
+  assert.equal(Date.parse(intents.at(-1)[1].expires_at),at);
+  assert.match(intents.at(-1)[4].lines[1],/UTC/);
+  hours.value='4';hours.listeners.change();assert(until.disabled);
   defer=true;$('refresh-gpu-watches').listeners.click();await settle();surface.clear();state.epoch++;state.session.gpu_watch_nodes=[];defer(response);await settle();
   assert($('open-gpu-watches').hidden);assert.equal($('gpu-watch-list').children.length,0);assert.equal($('gpu-watch-node').children.length,0,'late replies never restore an old owner’s watch list');
 }

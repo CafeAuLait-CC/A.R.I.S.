@@ -677,6 +677,14 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .assistant-nav button:hover:not(:disabled), .chat-link:hover:not(:disabled) { color:var(--aris-action); background:var(--aris-navigation); }
 #models-resume { align-self:flex-start; margin-bottom:6px; }
 #models-message { margin:0 0 6px; padding:5px 10px; font-size:.85rem; }
+#gpu-watch-form [hidden], #gpu-watch-status:empty { display:none; }
+#gpu-watch-form { display:grid; gap:10px; }
+#gpu-watch-form :is(p,.profile-fields) { margin:0; }
+#save-gpu-watch { justify-self:start; }
+#gpu-watch-list .reminder-card { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 12px; align-items:center; padding:12px 0; border-top:1px solid var(--aris-border); }
+#gpu-watch-list .reminder-card :is(h3,p) { grid-column:1; margin:0; overflow-wrap:anywhere; }
+#gpu-watch-list .reminder-card h3 { font-size:1rem; }
+#gpu-watch-list .reminder-card button { grid-column:2; grid-row:1/4; }
 .chatgpt-controls { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
 .chatgpt-controls button { padding:6px 10px; font-size:.9rem; min-height:34px; }
 #chatgpt-disconnect { margin-left:auto; color:var(--aris-muted); border:0; }
