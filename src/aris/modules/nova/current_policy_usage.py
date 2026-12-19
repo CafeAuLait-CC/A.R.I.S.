@@ -123,9 +123,12 @@ class CurrentUsageNode(PolicyContract):
         )
 
 
-class CurrentPolicyUsageQuery(PolicyContract):
+class CurrentPolicyUsageScope(PolicyContract):
     name: PolicyName
     node_id: str = Field(min_length=1, max_length=128)
+
+
+class CurrentPolicyUsageQuery(CurrentPolicyUsageScope):
     expected_current: PublicationReference
 
 
@@ -426,12 +429,39 @@ class CurrentPolicyUsageService:
     def read(self, actor: ActorContext, query: CurrentPolicyUsageQuery) -> CurrentPolicyUsage:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
         query = CurrentPolicyUsageQuery.model_validate(query.model_dump(mode="json"))
-        method = next((node for node in self.nodes if node.node_id == query.node_id), None)
-        if method is None:
-            raise DomainError("NOT_FOUND", "Current usage is unavailable for this node", 404)
+        method = self._method(query)
         before = self.publications.history(actor, query.name, limit=1).current
         if before is None or before.reference != query.expected_current:
             raise DomainError("CONFLICT", "The current trial policy changed; refresh it first", 409)
+        return self._evaluate(actor, query, method, before)
+
+    def read_selected(
+        self, actor: ActorContext, scope: CurrentPolicyUsageScope
+    ) -> CurrentPolicyUsage | None:
+        """Resolve the server-selected policy without an extra initial history transaction."""
+        actor = ActorContext.model_validate(actor.model_dump(mode="json"))
+        scope = CurrentPolicyUsageScope.model_validate(scope.model_dump(mode="json"))
+        method = self._method(scope)
+        before = self.publications.history(actor, scope.name, limit=1).current
+        if before is None:
+            if self.publications.history(actor, scope.name, limit=1).current is not None:
+                raise DomainError("CONFLICT", "The selected policy changed", 409)
+            return None
+        return self._evaluate(actor, scope, method, before)
+
+    def _method(self, query: CurrentPolicyUsageScope) -> CurrentUsageNode:
+        method = next((node for node in self.nodes if node.node_id == query.node_id), None)
+        if method is None:
+            raise DomainError("NOT_FOUND", "Current usage is unavailable for this node", 404)
+        return method
+
+    def _evaluate(
+        self,
+        actor: ActorContext,
+        query: CurrentPolicyUsageScope,
+        method: CurrentUsageNode,
+        before: UsageSelection,
+    ) -> CurrentPolicyUsage:
         source = self.publications.catalog.exact(actor, before.source)
         compiled = compile_policy(source.source)
         role_context = None

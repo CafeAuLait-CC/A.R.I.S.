@@ -22,7 +22,7 @@ from aris.modules.lyra.current_period_schemas import CurrentPeriodCoverage
 from aris.modules.nova.current_policy_usage import (
     CurrentPeriodReader,
     CurrentPolicyCatalogReader,
-    CurrentPolicyUsageQuery,
+    CurrentPolicyUsageScope,
     CurrentPolicyUsageService,
     CurrentUsageNode,
     DayProgressReader,
@@ -382,10 +382,17 @@ class OwnPolicyUsageService:
             self.enforcement_runtime,
         )
         try:
-            current = provider.history(actor, self.name, limit=1).current
-            if current is None:
-                if provider.history(actor, self.name, limit=1).current is not None:
-                    raise DomainError("CONFLICT", "The selected policy changed", 409)
+            result = CurrentPolicyUsageService(
+                provider,
+                self.usage,
+                self.nodes,
+                day_progress=self.day_progress,
+                period_coverage=self.period_coverage,
+                roles=AccessService(self.sessions),
+                namespace=self.namespace,
+                clock=self.clock,
+            ).read_selected(actor, CurrentPolicyUsageScope(name=self.name, node_id=node_id))
+            if result is None:
                 draft = OwnPolicyUsage.model_construct(
                     owner_id=actor.actor_id,
                     node_id=node_id,
@@ -395,21 +402,6 @@ class OwnPolicyUsageService:
                     fingerprint="0" * 64,
                 )
             else:
-                result = CurrentPolicyUsageService(
-                    provider,
-                    self.usage,
-                    self.nodes,
-                    day_progress=self.day_progress,
-                    period_coverage=self.period_coverage,
-                    roles=AccessService(self.sessions),
-                    namespace=self.namespace,
-                    clock=self.clock,
-                ).read(
-                    actor,
-                    CurrentPolicyUsageQuery(
-                        name=self.name, node_id=node_id, expected_current=current.reference
-                    ),
-                )
                 # Explicitly omit publication signers, audit records, source text
                 # and approval history from the member response.
                 draft = OwnPolicyUsage.model_construct(

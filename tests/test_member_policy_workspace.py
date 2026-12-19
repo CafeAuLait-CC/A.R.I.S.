@@ -1199,7 +1199,9 @@ def own_quota_actor(p):
         )
 
 
-def test_member_own_policy_selected_only_and_revocation(publication):
+def test_member_own_policy_selected_only_and_revocation(publication, monkeypatch):
+    from aris.modules.nova.own_policy_usage import _OwnSelectedSource
+
     p = publication
     method = CurrentUsageNode(
         node_id="node-a",
@@ -1225,7 +1227,18 @@ def test_member_own_policy_selected_only_and_revocation(publication):
     source = p.service.catalog.exact(p.actor, p.query.source)
     member_usage_only(p, method.node_id)
     assert own.accessible_nodes(p.actor) == ("node-a",)
-    value = own.read(p.actor, "node-a")
+    history = _OwnSelectedSource.history
+    checks = []
+
+    def counted(self, *args, **kwargs):
+        checks.append(len(seen))
+        return history(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_OwnSelectedSource, "history", counted)
+        value = own.read(p.actor, "node-a")
+    assert checks == [0, 1]  # Check the selection once before and once after the usage read.
+
     assert value.owner_id == p.actor.actor_id and value.source_version == p.query.source.version
     assert value.recorded_weighted_gpu_seconds is not None and value.limit is not None
     assert value.remaining_gpu_seconds is None and not value.admission_authorized
@@ -1262,6 +1275,19 @@ def test_member_own_policy_selected_only_and_revocation(publication):
         own.read(p.actor, "node-b")
     assert denied.value.status == 403
     assert "owner_id" not in seen[0].model_dump() and seen[0].snapshot is None
+
+    # A changed selection between the two boundaries must still discard the result.
+    def unselected_after_read(self, *args, **kwargs):
+        page = history(self, *args, **kwargs)
+        checks.append(len(seen))
+        return page if len(checks) == 1 else page.model_copy(update={"current": None})
+
+    checks.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(_OwnSelectedSource, "history", unselected_after_read)
+        with pytest.raises(DomainError) as stale:
+            own.read(p.actor, "node-a")
+    assert stale.value.code == "CONFLICT" and len(checks) == 2
 
     def revoke_then_read(actor, query):
         result = read_usage(actor, query)
