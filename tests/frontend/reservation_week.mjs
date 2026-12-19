@@ -300,6 +300,44 @@ for (const [monday, midnights, events, expected] of [
   view.configure(identity);$('calendar-node').value='one';await view.load();
   assert($('calendar-create').hidden,'A view-only member is not offered a new booking entry');
   assert(!/新建预约暂不可用/.test($('calendar-status').textContent));
+  // Change scale without reloading the same week. Spring and autumn Sundays
+  // have different numbers of real half-hours, including the repeated hour.
+  const sunday=new Date(day+6*dayMs).toISOString().slice(0,10);
+  window.arisCalendarRange=()=>[monday,sunday];
+  now=Date.parse(bounds[0]);
+  const queries=[],starts=[];
+  const daily=window.ARISReservationWeek({$,session:()=>({session:identity}),request:async(_,q)=>{
+    queries.push(q.monday);
+    return week;
+  },openBooking:value=>starts.push(value)});
+  const press=id=>$(id).listeners.click.at(-1)();
+  identity.reservation_booking={create_nodes:['one'],min_notice_seconds:0,max_duration_seconds:7200,max_advance_seconds:14*86400};
+  daily.configure(identity);$('calendar-node').value='one';await daily.load();
+  await press('calendar-mode-day');
+  assert.equal(grid.querySelectorAll('.calendar-day').length,1);
+  assert.equal(grid.querySelectorAll('.calendar-track').length,2);
+  assert.equal(grid.children[0].style['--slot-count'],(Date.parse(bounds[7])-Date.parse(bounds[6]))/1800000);
+  assert.match($('calendar-caption').textContent,/周日/);
+  assert.equal($('calendar-slot-day').value,sunday);
+  assert.equal($('calendar-slot-day').disabled,true);
+  assert.equal(grid.querySelectorAll('.calendar-event').length,1);
+  await press('calendar-create');
+  assert.equal(starts.at(-1).earliest,Date.parse(bounds[6]));
+  assert.equal(starts.at(-1).latest,Date.parse(bounds[7])-1000);
+  await press('calendar-prev');
+  assert.match($('calendar-caption').textContent,/周六/);
+  assert.match($('calendar-status').textContent,/暂无预约/);
+  assert.equal(grid.querySelectorAll('.calendar-event').length,0);
+  await press('calendar-mode-week');
+  assert.equal(grid.querySelectorAll('.calendar-day').length,7);
+  assert.equal($('calendar-slot-day').disabled,false);
+  assert.deepEqual(queries,[monday]);
+  await press('calendar-mode-day');await press('calendar-next');
+  assert.deepEqual(queries,[monday,new Date(day+7*dayMs).toISOString().slice(0,10)]);
+  assert.equal(grid.children.length,0,'wrong week from the server stays hidden');
+  assert($('calendar-create').disabled);
+  daily.clear();
+  window.arisCalendarRange=()=>[monday];
   const beforeLate=opened.length;
   identity.reservation_booking={create_nodes:['one'],min_notice_seconds:0,max_duration_seconds:7200,max_advance_seconds:604800};
   view.configure(identity);$('calendar-node').value='one';

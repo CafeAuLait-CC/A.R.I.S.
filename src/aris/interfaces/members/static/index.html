@@ -359,6 +359,10 @@
       </section>
       <div id="calendar-body"><div class="calendar-toolbar">
         <label class="calendar-node-picker">节点<select id="calendar-node"></select></label>
+        <div class="calendar-mode" role="group" aria-label="日历视图">
+          <button type="button" class="quiet" id="calendar-mode-week" aria-pressed="true" aria-controls="calendar-days">周</button>
+          <button type="button" class="quiet" id="calendar-mode-day" aria-pressed="false" aria-controls="calendar-days">日</button>
+        </div>
         <div class="calendar-pager">
           <button type="button" class="quiet" id="calendar-prev" aria-label="上一周" title="上一周">‹</button>
           <h2 id="calendar-caption" aria-live="polite"></h2>
