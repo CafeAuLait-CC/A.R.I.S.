@@ -13,7 +13,22 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     if(value<3600000000)return (value/60000000).toLocaleString('zh-CN',{maximumFractionDigits:1})+' 分钟';
     return hours(value)+' GPU 小时';
   }
-  function plotWeek(days,interactive){
+  function deviceBreakdown(summary,day,rows){
+    if(!Array.isArray(rows) || !rows.length || rows.some(row=>!Number.isSafeInteger(row.microseconds) || row.microseconds<=0) ||
+       rows.reduce((total,row)=>total+row.microseconds,0)!==day.verified_usage_microseconds)return;
+    const list=node('div','','week-devices');
+    for(const row of rows){
+      const item=node('div','','week-device');
+      const label=Number.isInteger(row.index) && row.index>=0?'GPU '+row.index:'编号未知';
+      const bar=node('meter','');
+      bar.min=0;bar.max=day.verified_usage_microseconds;bar.value=row.microseconds;
+      bar.setAttribute('aria-label',label+' 占当日驻留的比例');
+      item.append(node('span',label),bar,node('span',shortAmount(row.microseconds)));
+      list.append(item);
+    }
+    summary.append(list);
+  }
+  function plotWeek(days,interactive,devices){
     const chart=node('div','','weekly-daily-bars'),axis=node('div','','week-scale');
     const peak=Math.max(0,...days.map(day=>day.available?day.verified_usage_microseconds:0));
     const [unit,label]=peak>0 && peak<60000000?[1000000,'秒']:peak>0 && peak<3600000000?[60000000,'分钟']:[3600000000,'小时'];
@@ -26,6 +41,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     axis.append(...[ceiling,ceiling/2,0].map(mark=>node('span',number(mark))));
     plot.append(axis);
     const controls=[];
+    let showPeak;
     for(const day of days){
       const column=node(interactive && day.available?'button':'div','','week-column');
       const date=new Date(day.day+'T12:00:00Z');
@@ -46,14 +62,17 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
         if(interactive){
           column.type='button';controls.push(column);
           column.setAttribute('aria-pressed','false');
-          column.addEventListener('click',()=>{
+          const selectDay=()=>{
             for(const other of controls)other.setAttribute('aria-pressed',String(other===column));
             summary.replaceChildren(node('strong',day.day.slice(5)+' '+weekday),
               node('span','进程驻留 '+shortAmount(value)),
               node('span','核实短空档 '+shortAmount(day.verified_retained_gap_microseconds)),
               node('span','会话占用 '+shortAmount(day.verified_session_microseconds)),
               node('span',coverage[day.coverage] || ''));
-          });
+            deviceBreakdown(summary,day,devices?.[day.day]);
+          };
+          column.addEventListener('click',selectDay);
+          if(!showPeak && value===peak && peak>0)showPeak=selectDay;
         }
       }else track.classList.add('week-no-data');
       const amount=!day.available?'—':value>0 && value/unit<.01?'<0.01':number(value/unit);
@@ -63,7 +82,8 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     const missing=days.some(day=>!day.available);
     chart.append(node('p','每日用量 · GPU '+label+(missing?'　斜纹表示没有日汇总':''),'week-unit'),plot);
     if(interactive && controls.length){
-      summary.textContent='选择日期，查看当天的驻留和会话占用';
+      if(showPeak && devices)showPeak();
+      else summary.textContent='选择日期，查看当天的驻留和会话占用';
       chart.append(summary);
     }
     return chart;
@@ -231,10 +251,10 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
       if(ticket!==version || button.disabled || chosen!==query)return;
       button.disabled=true;download.disabled=true;content.replaceChildren(node('p','正在读取日汇总…','muted'));
       try{
-        const data=await(await request('weekly/read',{...query,source:'daily_usage'})).json();
+        const data=await(await request('weekly/read',{...query,source:'daily_usage',include_gpus:true})).json();
         if(ticket!==version || chosen!==query)return;
         if(data.id!==query.id || data.node_id!==query.node_id || data.scope!==query.mode)throw Error('Daily usage differs from selected week');
-        const list=plotWeek(data.days,true);
+        const list=plotWeek(data.days,true,data.devices);
         const table=node('table',''),head=node('thead',''),headRow=node('tr',''),body=node('tbody','');for(const title of ['日期','进程驻留','核实短空档','会话占用'])headRow.append(node('th',title));head.append(headRow);table.append(head,body);
         const amount=value=>value===null?'未评估':hours(value);
         for(const day of data.days){

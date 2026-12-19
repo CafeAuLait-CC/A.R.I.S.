@@ -27,6 +27,9 @@ const request=async(path,q)=>{
   if(path==='weekly/query')return {json:async()=>({items:[{id,week,timezone,coverage:'partial',recorded_microseconds:3600000000}]})};
   if(q.source==='daily_sources')return {json:async()=>data};
   if(q.source==='daily_usage'){
+    assert.equal(q.include_gpus,true);
+    data.devices={'2026-12-07':[{index:1,microseconds:22000000},{index:null,microseconds:10000000}],
+      '2026-12-08':[{index:2,microseconds:1000000}]};
     data.days=Array.from({length:7},(_,i)=>({day:'2026-12-'+String(7+i).padStart(2,'0'),available:i!==2,
       verified_usage_microseconds:i===0?32000000:0,verified_retained_gap_microseconds:null,
       verified_session_microseconds:null,coverage:'partial'}));
@@ -62,12 +65,18 @@ assert.equal(bars.length,6,'no fake zero for a missing day');
 assert.equal(bars[0].height,'80');
 assert.equal(bars[1].height,'0');
 const dateButtons=graph.querySelectorAll('button');
+assert.equal(dateButtons[0]['aria-pressed'],'true');
+assert.equal(graph.querySelector('.week-device').children[0].textContent,'GPU 1');
+assert.equal(graph.querySelector('.week-device').children[2].textContent,'22 秒');
+assert.equal(graph.querySelectorAll('.week-device')[1].children[0].textContent,'编号未知');
+assert.equal(graph.querySelector('meter').max,32000000);
 dateButtons[0].listeners.click[0]();
 assert.equal(dateButtons[0]['aria-pressed'],'true');
 assert(graph.querySelector('.week-focus').children.some(child=>child.textContent==='进程驻留 32 秒'));
 dateButtons[1].listeners.click[0]();
 assert.equal(dateButtons[0]['aria-pressed'],'false');
 assert.equal(dateButtons[1]['aria-pressed'],'true');
+assert.equal(graph.querySelectorAll('.week-device').length,0);
 assert.equal(calls.filter(value=>value==='daily_usage').length,1);
 await current.reload();await settle();
 const late=resolveDaily;

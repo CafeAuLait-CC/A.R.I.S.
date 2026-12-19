@@ -125,6 +125,13 @@
 .week-plot button.week-column[aria-pressed=true] { box-shadow:inset 0 -2px var(--aris-action); }
 .week-focus { display:flex; flex-wrap:wrap; gap:4px 16px; margin-top:12px; color:var(--aris-muted); font-size:.82rem; }
 .week-focus strong { color:var(--aris-text); }
+.week-devices { flex-basis:100%; display:grid; gap:6px; margin-top:6px; }
+.week-device { display:grid; grid-template-columns:5em minmax(42px,1fr) minmax(7em,auto); align-items:center; gap:12px; font-variant-numeric:tabular-nums; color:var(--aris-text); }
+.week-device span:last-child { text-align:right; }
+.week-device meter { width:100%; height:10px; border:0; background:transparent; }
+.week-device meter::-webkit-meter-bar { background:var(--aris-border); border:0; }
+.week-device meter::-webkit-meter-optimum-value { background:var(--aris-action); }
+.week-device meter::-moz-meter-bar { background:var(--aris-action); }
 #weekly-trend { container-type:inline-size; min-width:0; }
 @container (max-width:410px) {
   .week-plot { font-size:11px; }
