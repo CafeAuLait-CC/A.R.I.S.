@@ -285,7 +285,9 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 .reservation-admin-purpose { white-space: pre-wrap; }
 .reservation-admin-warning { color: var(--aris-danger); font-size: .8125rem; }
 @media (max-width: 600px) { .reservation-admin-toolbar { grid-template-columns: minmax(0, 1fr); } }
-.maintenance-current { margin: 12px 0; padding: 10px 12px; background: var(--aris-canvas); border-radius: 7px; }
+.maintenance-current { margin: 10px 0 16px; overflow-wrap:anywhere; }
+.maintenance-current:empty { display:none; }
+.maintenance-existing { display:block; margin-top:4px; }
 .maintenance-current p + p { margin-top: 8px; }
 .maintenance-window { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 10px; margin-bottom: 10px; }
 .maintenance-ack { margin: 16px 0 10px; }

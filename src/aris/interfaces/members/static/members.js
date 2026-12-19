@@ -1022,9 +1022,14 @@
   function canReturnToDraft(intent){
     if(!intent || intent.busy || !intent.awaitingUser || intent.commandId || intent.requestedSave || intent.pendingOperation)return false;
     const localBooking=Boolean(bookingLabels[intent.command]);
-    return localBooking || Boolean(reminderLabels[intent.command] || identityLabels[intent.command]);
+    return localBooking || isMaintenance(intent.command) || Boolean(reminderLabels[intent.command] || identityLabels[intent.command]);
   }
   function reviewButtons(command){
+    if(isMaintenance(command)){
+      $('confirm-review').textContent='确认保存维护日历';
+      $('withdraw-review').textContent='返回修改';
+      return;
+    }
     if(identityLabels[command]){
       $('confirm-review').textContent='确认保存';
       $('withdraw-review').textContent='返回';
@@ -1407,10 +1412,12 @@
   $('review-dialog').addEventListener('close',()=>{
     if($('review-dialog').open)return;
     const intent=state.intent;
+    const returnToCalendar=canReturnToDraft(intent) && isMaintenance(intent.command) ? intent.policy?.returnToCalendar : null;
     if(canReturnToDraft(intent) || (intent?.terminal && !intent.needsRefresh)){
       clearTimeout(reviewTimer);reviewTimer=null;state.intent=null;$('review-content').replaceChildren();
     }
     controls();
+    returnToCalendar?.();
   });
 
   function overviewMessage(value,error=false) {

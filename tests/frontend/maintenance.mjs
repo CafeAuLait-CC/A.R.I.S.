@@ -64,6 +64,10 @@ for(const layout of layouts){
   assert.equal(Date.parse(parameters.windows[0].start_at),Date.parse(downtime.start_at));
   assert.equal(Date.parse(parameters.windows[0].end_at),Date.parse(downtime.end_at));
   assert(reviewCard.lines.some(line=>line.includes('原截止时间')));
+  reviewCard.returnToCalendar();assert($('maintenance-dialog').open);
+  assert(!review.checked);assert.equal(end.value,localDateInput(at(9)));
+  assert.equal(calls.length,previousCalls);
+  surface.clear();reviewCard.returnToCalendar();assert(!$('maintenance-dialog').open);
   surface.clear();surface.open();await settle();review.checked=true;end.value=localDateInput(at(3));
   $('maintenance-form').listeners.input({target:end});assert(renew.hidden);assert(!review.checked);
   renew.listeners.click();assert.equal(end.value,localDateInput(at(3)),'manual edits take priority');
@@ -79,6 +83,16 @@ for(const layout of layouts){
   review.checked=true;$('maintenance-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,2);
   delayed=true;surface.open();await settle();surface.clear();session.epoch++;delayed(response());await settle();
   assert($('maintenance-form').hidden);assert.equal($('maintenance-current').children.length,0,'late reads cannot restore a previous login');
+  delayed=null;
+  fixture=()=>{const d=live();d.devices.push({...d.devices[0],gpu_uuid:'GPU-b',index:1});return d;};
+  surface.open();await settle();
+  assert.equal($('maintenance-current').children.length,1);
+  assert.match($('maintenance-current').children[0].children[0].textContent,/GPU 0、1/);
+  fixture=()=>{const d=live();d.devices.push({...d.devices[0],gpu_uuid:'GPU-b',index:1,snapshot:{coverage:current,windows:[]}});return d;};
+  surface.clear();surface.open();await settle();
+  assert.equal($('maintenance-current').children.length,2);
+  assert.match($('maintenance-current').children[0].children.at(-1).textContent,/维护 ·/);
+  assert.equal(end.value,'');assert(renew.hidden);
   delayed=null;session.session.actor.timezone='America/New_York';
   const openRange=async until=>{
     fixture=()=>{const d=live();d.devices[0].snapshot={coverage:{start_at:at(-2),end_at:until},windows:[]};return d;};

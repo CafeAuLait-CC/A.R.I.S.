@@ -633,6 +633,15 @@ for(const layout of layouts){
     const p=await page(layout,{changeAdminOwner:true});p.hooks.begin('reservation.admin_cancel',{reservation_id:'fixture-reservation',expected_owner_id:'member-a',expected_version:3,reason:'Administrator test'},[],null,{title:'确认管理员预约操作',lines:['Member A'],scope:{type:'global',id:'*'}});
     p.hooks.operate('confirm');await settle();assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal,'a changed owner blocks confirmation');checks++;
   }
+  {
+    const p=await page(layout);let returns=0;
+    p.hooks.begin('maintenance.publish_calendar',{node_id:'node-a',windows:[],targets:[]},[],null,
+      {title:'确认维护日历',lines:['已有预约保持不变'],scope:{type:'node',id:'node-a'},returnToCalendar(){returns++;}});
+    assert.equal(p.$('withdraw-review').textContent,'返回修改');
+    assert.equal(p.$('confirm-review').textContent,'确认保存维护日历');
+    p.hooks.operate('withdraw');p.$('review-dialog').listeners.close[0]();
+    assert.equal(returns,1);assert.equal(p.control.submitted,0);assert(!p.hooks.state.intent);
+  }
   for(const changeMaintenance of [false,true]){
     let refreshed=0;
     const p=await page(layout,{changeMaintenance,scope:{type:'node',id:'node-a'}});
