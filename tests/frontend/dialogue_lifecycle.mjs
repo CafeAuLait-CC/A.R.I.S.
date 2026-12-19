@@ -53,15 +53,17 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   let waitForAsk=null,delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
   let delayThread=null,missingThread=null,olderAvailable=false;
   let serverRun=null, restricted=false, offline=false, runErrors=0, deferredRun=null;
+  let singles=[],resolveSingle;
   const signals=[];
   const request=async(path,body,_method,_key,_media,controller)=>{
     if(controller){
-      assert(['conversation','conversations'].includes(body.action));
+      assert(['conversation','conversations','run'].includes(body.action));
       signals.push(controller.signal);
     }
     calls.push(body);
     if(offline)throw Error('offline');
     if(body.action==='run'){
+      if(body.run_id==='single')return new Promise(resolve=>{resolveSingle=resolve;});
       assert.equal(body.run_id,run.id);
       if(deferredRun)return new Promise(resolve=>{deferredRun=resolve;});
       if(runErrors-->0)throw Object.assign(Error('offline'),{status:503});
@@ -69,7 +71,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     }
     if(body.action==='cancel'){run.state='cancelled';return structuredClone(run);}
     if(body.action==='conversations')return delaySearch?new Promise(resolve=>{delaySearch=resolve;}):{items:body.purpose==='lyra'?[]:[{...structuredClone(summary),id:body.search==='Old'||(!body.search && !body.purpose)?summary.id:'filtered-chat'}],before:body.purpose==='vega'&&!body.before?'2026-12-01T00:00:00Z':null,before_id:body.purpose==='vega'&&!body.before?'cursor-id':null};
-    if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:serverRun,can_manage_shared:false};
+    if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:singles,active_run:serverRun,can_manage_shared:false};
     if(body.action==='conversation' && body.conversation_id===missingThread)throw Object.assign(Error('Unavailable'),{status:404});
     if(body.action==='conversation' && delayThread)return new Promise(resolve=>{delayThread=resolve;});
     if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:olderAvailable?4:null,can_continue:canContinue,purpose:run.purpose,source_access:restricted?'restricted':undefined};
@@ -98,7 +100,36 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     surface.present();
     const old=summary.id;
     summary.id=run.conversation_id=id;
+    singles=[{id:'single',prompt_excerpt:'Earlier question'}];
     await surface.start();
+    assert.equal(calls.at(-1).conversation_id,id);
+    const single=$('models-history-list').children[0];
+    single.listeners.click();await settle();
+    const oldSignal=signals.at(-1),late=resolveSingle;
+    assert($('models-question').disabled && !$('models-new-chat').disabled);
+    $('models-new-chat').listeners.click();
+    assert(oldSignal.aborted);
+    $('models-question').value='Keep my new draft';
+    const legacy={...run,id:'single',conversation_id:null,prompt:'Earlier question'};
+    late(legacy);await settle();
+    assert.equal($('models-question').value,'Keep my new draft');
+    $('models-question').value='';
+    single.listeners.click();await settle();
+    const prior=signals.at(-1),stale=resolveSingle;
+    $('chat-recent').children.find(node=>node.tagName==='button').listeners.click();await settle();
+    stale(legacy);await settle();
+    assert(prior.aborted);
+    assert.equal($('models-conversation').value,id);
+    single.listeners.click();await settle();resolveSingle(legacy);await settle();
+    assert.equal($('models-question').value,legacy.prompt);
+    assert(!$('models-question').disabled);
+    assert.equal(window.history.state.arisThread.id,null);
+    single.listeners.click();await settle();
+    resolveSingle({...legacy,source_access:'restricted',answer:'Unavailable',answer_html:undefined});await settle();
+    assert.equal($('models-question').value,'');
+    assert($('models-question').disabled && $('models-send').disabled);
+    singles=[];
+    $('chat-recent').children.find(node=>node.tagName==='button').listeners.click();await settle();
     assert.equal(calls.at(-1).conversation_id,id);
     $('models-new-chat').listeners.click();
     assert.deepEqual(window.history.state,{key:42,arisThread:{owner:'owner',id:null}});

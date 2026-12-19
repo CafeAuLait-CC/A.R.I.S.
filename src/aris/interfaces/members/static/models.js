@@ -316,6 +316,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const blocked=Boolean((busy && !selecting) || active(run));
     $('models-new-chat').disabled=blocked;
     $('models-conversation').disabled=blocked;
+    for(const button of $('models-history-list').children){
+      button.disabled=blocked;
+      button.setAttribute('aria-busy',String(selecting?.legacy===button.dataset.run));
+    }
     for(const button of $('chat-recent').children){
       button.disabled=blocked;
       button.setAttribute('aria-busy',String(selecting?.id===button.dataset.thread));
@@ -349,7 +353,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     document.querySelectorAll('[data-model-recover]').forEach(node => node.disabled = busy || active(run) || held() || Boolean(pendingAsk));
     $('models-cancel').hidden = !active(run);
     $('models-cancel').disabled = busy;
-    document.querySelectorAll('#models-history-list button').forEach(node => node.disabled = busy || active(run));
+
     for (const id of ['models-save', 'models-new', 'models-edit']) $(id).disabled = saving;
     $('models-pricing-enabled').disabled = saving; pricingControls();
     for (const id of ['models-confirm-save', 'models-confirm-cancel', 'models-confirm-close']) $(id).disabled = saving;
@@ -502,7 +506,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       history.push(button);
     }
     $('chat-recent').replaceChildren(...history);
-    if(selecting)$('models-conversation').value=selecting.id;
+    if(selecting?.id)$('models-conversation').value=selecting.id;
     navigationControls();
     $('models-more-chats').hidden = !moreChats;
     updateFilterButtons();
@@ -1420,17 +1424,21 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(prompt>=0 && prompt!==hit)selectHit(prompt,true);
     if(focusHere)findInput.focus({preventScroll:true});
   }
-  async function chooseConversation(id, older = false) {
-    if ((busy && !selecting) || active(run) || (selecting && (older || selecting.id===id)))return;
+  async function chooseConversation(id, older = false, legacy = false) {
+    if ((busy && !selecting) || active(run) || (selecting && (older || (legacy?selecting.legacy:selecting.id)===id)))return;
     closeRename();
     if(!id){newChat();return;}
-    if(!older && conversation?.id===id){stopSelecting();return;}
+    if(!legacy && !older && conversation?.id===id){stopSelecting();return;}
     selecting?.controller.abort();
-    const epoch=session().epoch, choice=older?null:{id,controller:new AbortController()};
+    const epoch=session().epoch, choice=older?null:{...(legacy?{legacy:id}:{id}),controller:new AbortController()};
     selecting=choice;
     const valid=()=>current(epoch) && selecting===choice;
     busy=true;controls();message(older?'正在读取更早的消息…':'正在读取对话…',false,true);
     try{
+      if(legacy){
+        await loadSingleQuestion(id,valid,choice.controller);
+        return valid();
+      }
       await loadConversation(id,older,valid,choice?.controller);
       if(valid() && !active(run))message('');
       return valid();
@@ -1449,7 +1457,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-history').hidden = !recent.length;
     for (const item of recent) {
       const button = element('button', item.prompt_excerpt, 'quiet model-history-item');
-      button.type = 'button'; button.addEventListener('click', () => readHistory(item.id));
+      button.type = 'button'; button.dataset.run=item.id;
+      button.addEventListener('click', () => chooseConversation(item.id,false,true));
       $('models-history-list').append(button);
     }
   }
@@ -1495,7 +1504,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         }
       }
       else if (active(run)) {renderRun();schedule();}
-      else if (resume!==null && !preferNew && !run && !branchDraft && !composing && recent.length) await readHistory(recent[0].id, true);
+      else if (resume!==null && !preferNew && !run && !branchDraft && !composing && recent.length) await loadSingleQuestion(recent[0].id,()=>token===version);
       else renderThread();
       if(pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
       if (current(epoch) && token === version) message(needsModel?'请为草稿重新选择模型。':progressBanner(), needsModel, active(run));
@@ -1560,18 +1569,21 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     catch {if(fresh() && run.state==='completed')message('回答已收到，对话详情暂时无法刷新。');}
     if(fresh() && pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
   }
-  async function readHistory(id, opening = false) {
-    if (busy && !opening) return;
-    closeRename();
-    const epoch = session().epoch;
-    try {
-      const value = await call({ action: 'run', run_id: id });
-      if (!current(epoch)) return;
-      rememberPlace();rememberDraft();clearTimer(); conversation = null; branchDraft = null; turns = []; olderTurn = null; canContinue = true; run = value;
-      $('models-purpose').value = value.purpose;
-      renderConversationList(); renderThread(); $('models-question').value = value.prompt;
-      renderRun(); schedule();
-    } catch (error) { if (current(epoch)) message(error.message, true); }
+  async function loadSingleQuestion(id,valid,controller) {
+    const epoch=session().epoch;
+    let value;
+    try{value=await call({action:'run',run_id:id},controller);}
+    catch(error){
+      if(current(epoch) && valid())throw error;
+      return;
+    }
+    if(!current(epoch) || !valid())return;
+    rememberPlace();rememberDraft();rememberThread(null);clearTimer();
+    conversation=null;branchDraft=null;turns=[];olderTurn=null;pendingAsk=null;run=value;
+    sourceRestricted=value.source_access==='restricted';canContinue=!sourceRestricted;
+    $('models-purpose').value=value.purpose;
+    renderConversationList();renderThread();question.value=sourceRestricted?'':value.prompt;
+    renderRun();schedule();
   }
   $('models-question-form').addEventListener('submit', async event => {
     event.preventDefault(); if (busy || active(run) || !canContinue || sourceRestricted) return;
