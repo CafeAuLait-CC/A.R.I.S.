@@ -115,7 +115,11 @@ for (const [monday, midnights, events, expected] of [
   view.configure(identity);$('calendar-node').value='one';await view.load();
   const line=grid.querySelector('.calendar-now');
   assert(!line.hidden);assert.equal(times.size,1);
-  assert.equal(grid.querySelector('.calendar-clock-label').textContent,'00:00');
+  const jump=grid.querySelector('.calendar-clock-label');
+  assert.equal(jump.textContent,'00:00');
+  assert(grid.querySelector('.calendar-axis-head').contains(jump));
+  grid.clientHeight=200;grid.querySelector('.calendar-axis-body').offsetHeight=1000;grid.scrollTop=500;
+  jump.listeners.click[0]();assert.equal(grid.scrollTop,0);
   now=Date.parse(bounds[6])+3.25*1800000;
   keyEvents.get('visibilitychange')();
   assert(line.hidden);
@@ -145,7 +149,8 @@ for (const [monday, midnights, events, expected] of [
   await view.load();assert(!finder.hidden);
   finder.open=true;finder.listeners.toggle[0]();
   assert.equal(results.children.length,2);
-  assert.match(results.children[0].textContent,/GPU 0/);
+  assert.match(results.children[0].textContent,/GPU 0.* – /);
+  if(monday==='2026-10-26')assert.match(results.children[0].textContent,/GMT.*GMT/);
   assert.match(results.children[1].textContent,/GPU 2/);
   const before=opened.length,stale=results.children[0];
   results.children[1].listeners.click[0]();

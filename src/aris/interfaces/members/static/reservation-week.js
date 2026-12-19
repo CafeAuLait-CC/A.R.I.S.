@@ -31,6 +31,21 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     lengthPicker.value=String(lengths.includes(old)?old:lengths.includes(60)?60:lengths[0]);
     const choices=slots.flat();
     const time=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'shortOffset'});
+    const formatTime=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+    const localDay=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,month:'numeric',day:'numeric'});
+    const repeated=new Set();
+    for(const day of slots){
+      const seen=new Set();
+      for(const entry of day){
+        if(seen.has(entry.label))repeated.add(localDay.format(entry.instant)+' '+entry.label);
+        seen.add(entry.label);
+      }
+    }
+    const shortTime=instant=>localDay.format(instant)+' '+formatTime.format(instant);
+    const rangeText=(start,end)=>{
+      if(repeated.has(shortTime(start)) || repeated.has(shortTime(end)))return time.format(start)+' – '+time.format(end);
+      return shortTime(start)+' – '+(localDay.format(start)===localDay.format(end)?formatTime.format(end):shortTime(end));
+    };
     const note=$('calendar-slot-note');
     let revision=0;
     suggest=(expired=false)=>{
@@ -53,7 +68,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       if(!candidates.length){note.textContent='这一周内未找到符合时长的半小时起点。可以缩短时长或切换到下一周。';return;}
       candidates.sort((a,b)=>a.start-b.start || a.gpu-b.gpu);
       for(const {gpu,start,end} of candidates){
-        const button=element('button','GPU '+gpu+' · '+time.format(start));
+        const button=element('button','GPU '+gpu+' · '+rangeText(start,end));
         button.type='button';button.className='quiet';button.title=time.format(start)+' – '+time.format(end);
         button.addEventListener('click',()=>{
           if(stamp!==generation || token!==revision || !finder.open)return;
@@ -162,8 +177,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       preferredGpu = undefined;
     }
     if (preferredGpu !== undefined) text.push('已选 GPU ' + preferredGpu);
-    if (week.truncated) text.push('本周仅展示前 256 条');
-    else if (!week.bookings.length) text.push(week.includes_other_bookings ? '本周无预约' : '本周无本人预约');
+    if (week.truncated) text.push('仅展示前 256 条');
+    else if (!week.bookings.length) text.push(week.includes_other_bookings ? '暂无预约' : '暂无本人预约');
     if (session().session?.reservation_booking_unavailable) text.push('新建预约暂不可用：预约规则需要核对，请稍后刷新或联系管理员');
     status.textContent = text.join(' · ');
     if (!tracks.length) return;
@@ -181,7 +196,10 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     sheet.style.setProperty('--gpu-count', tracks.length);
     sheet.style.setProperty('--slot-count', reference.length);
     const axis = block('div','calendar-axis');
-    axis.append(block('div','calendar-axis-head','时间'));
+    const clockHead=block('div','calendar-axis-head','时间');
+    const labelNow=block('button','calendar-clock-label');
+    labelNow.type='button';labelNow.hidden=true;labelNow.title='定位到当前时间';
+    clockHead.append(labelNow);axis.append(clockHead);
     const ticks = block('div','calendar-axis-body');
     const position = (el, row, size) => {
       el.style.top = (row * 100 / reference.length) + '%';
@@ -193,7 +211,6 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       position(tick, i); ticks.append(tick);
     }
     ticks.append(block('span','calendar-tick last','24:00'));
-    const labelNow=block('span','calendar-clock-label');labelNow.hidden=true;ticks.append(labelNow);
     axis.append(ticks); sheet.append(axis);
     const weekdays = ['周一','周二','周三','周四','周五','周六','周日'];
     const markers=[];
@@ -396,15 +413,20 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         const row=slot.row+(now-slot.instant)/(slot.end-slot.instant);
         position(nowLine,row);
         nowLine.setAttribute('aria-hidden','true');
-        labelNow.textContent=clock.format(now);labelNow.setAttribute('aria-label','现在 '+labelNow.textContent);
-        position(labelNow,row);
+        labelNow.textContent=clock.format(now);labelNow.setAttribute('aria-label','定位到现在 '+labelNow.textContent);
         if(center && days.clientHeight && ticks.offsetHeight){
           days.scrollTop=Math.max(0,row*ticks.offsetHeight/reference.length-days.clientHeight*.32);
+        }
+        if(center && days.scrollWidth>days.clientWidth){
+          const column=sheet.children[index+1];
+          days.scrollLeft=Math.max(0,column.offsetLeft-axis.offsetWidth-
+            Math.max(0,(days.clientWidth-axis.offsetWidth-column.offsetWidth)/2));
         }
       }
       labelNow.hidden=!active;
       if(active && window.setTimeout)timer=window.setTimeout(()=>paintTime(),60000-now%60000);
     };
+    labelNow.addEventListener('click',()=>paintTime(true));
     const repaint=()=>paintTime();
     document.addEventListener('visibilitychange',repaint);
     stopClock=()=>{
@@ -413,13 +435,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       stopClock=null;
     };
     paintTime(true);
-    // Keep the active day within reach on narrow screens, without scrolling the whole page.
-    if(currentDay<0)days.scrollTop=0;
-    if (currentDay >= 0 && days.scrollWidth > days.clientWidth) {
-      const column = sheet.children[currentDay + 1];
-      days.scrollLeft = Math.max(0, column.offsetLeft - axis.offsetWidth - Math.max(0,
-        (days.clientWidth - axis.offsetWidth - column.offsetWidth) / 2));
-    }
+    if(currentDay<0){days.scrollTop=0;days.scrollLeft=0;}
   }
 
   async function load() {

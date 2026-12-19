@@ -495,7 +495,7 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 #overview-stats .overview-stat { border:0; border-radius:0; box-shadow:none; background:none; padding:0; min-width:7rem; }
 #general-panel .overview-controls { padding:0; }
 #general-panel .node-panel { box-shadow:none; }
-.calendar-toolbar {display:flex;align-items:end;flex-wrap:wrap;gap:1rem 2rem;margin-block:1.5rem .6rem;}
+.calendar-toolbar {display:flex;align-items:end;flex-wrap:wrap;gap:.75rem 1.25rem;margin-block:.75rem .4rem;}
 .calendar-toolbar h2 {margin:0 auto 0 0;font-size:1.15rem;font-variant-numeric:tabular-nums;}
 .calendar-meta {display:flex;align-items:center;justify-content:space-between;gap:.5rem 1.25rem;flex-wrap:wrap;margin:.9rem 0 .65rem;}
 .calendar-meta p {margin:0;}
@@ -538,7 +538,8 @@ button.calendar-day-label:hover {text-decoration:underline;}
 .calendar-lanes { position:relative; }
 .calendar-now { position:absolute; inset-inline:0; pointer-events:none; z-index:1; border-top:2px solid #c04631; }
 .calendar-now::before { content:""; position:absolute; top:-1px; left:0; width:7px; height:7px; background:#c04631; transform:translate(-40%,-50%); border-radius:50%; }
-.calendar-clock-label { position:absolute; inset-inline:2px; display:block; text-align:center; transform:translateY(-50%); padding:2px; background:#ad3927; color:white; border-radius:3px; font-size:.68rem; line-height:1.2; }
+button.calendar-clock-label { position:absolute; top:5px; left:3px; right:3px; min-height:26px; padding:2px; background:#fff2ed; color:#a33922; border:0; border-radius:3px; font-size:.72rem; line-height:1.2; }
+button.calendar-clock-label:hover:not(:disabled) { color:#922f19; background:#fbe4db; }
 .calendar-clock-label[hidden],.calendar-now[hidden] { display:none; }
 @media (pointer:coarse) { .calendar-days { --half-hour:1.9rem; } }
 .calendar-slot-hover {position:absolute;inset-inline:0;pointer-events:none;background:#e0f1f0;box-shadow:inset 0 0 0 1px #87b7bc;}
