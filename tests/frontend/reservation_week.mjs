@@ -142,7 +142,13 @@ for (const [monday, midnights, events, expected] of [
   lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'discarded week cannot open a stale draft');
   assert.equal(view.focusDevice('other',0),false);
   assert.equal(view.focusDevice('one',2),true);
-  await view.load();
+  const loading=view.load();
+  assert(!$('calendar-create').disabled);
+  $('calendar-create').listeners.click[0]();
+  const early=opened.pop();
+  assert.equal(early.node,'one');assert.equal(early.gpuIndex,2);
+  assert(!early.start && !early.checkAvailability);
+  await loading;
   assert.equal(grid.querySelectorAll('.calendar-track').filter(lane=>lane.dataset.selected).length,7);
   assert.match($('calendar-status').textContent,/已选 GPU 2/);
   $('calendar-create').listeners.click[0]();
@@ -221,4 +227,13 @@ for (const [monday, midnights, events, expected] of [
   view.configure(identity);$('calendar-node').value='one';await view.load();
   assert($('calendar-create').hidden,'A view-only member is not offered a new booking entry');
   assert(!/新建预约暂不可用/.test($('calendar-status').textContent));
+  const beforeLate=opened.length;
+  identity.reservation_booking={create_nodes:['one'],min_notice_seconds:0,max_duration_seconds:7200,max_advance_seconds:604800};
+  view.configure(identity);$('calendar-node').value='one';
+  $('calendar-next').listeners.click[0]();
+  assert($('calendar-create').disabled);
+  $('calendar-create').listeners.click[0]();assert.equal(opened.length,beforeLate);
+  $('calendar-today').listeners.click[0]();assert(!$('calendar-create').disabled);
+  view.leave();$('calendar-create').listeners.click[0]();
+  assert.equal(opened.length,beforeLate,'leaving while a read is pending invalidates early creation');
 }

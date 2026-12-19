@@ -495,8 +495,10 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     if (!identity?.reservation_history_available || !monday) return;
     const stamp = ++generation;
     const node = $('calendar-node').value;
-    visibleWeek = null;
-    $('calendar-create').disabled = true;
+    // Only a new booking for this week can start without the server's date boundaries.
+    const currentWeek=monday===window.arisCalendarRange(identity.actor.timezone,'week')[0];
+    visibleWeek = currentWeek && node ? {node,stamp} : null;
+    $('calendar-create').disabled = !visibleWeek || !identity.reservation_booking?.create_nodes.includes(node);
     $('calendar-create').textContent='新建预约';
     const days = $('calendar-days'), status = $('calendar-status');
     $('calendar-create-hint').hidden = true;
@@ -512,7 +514,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       if (stamp !== generation) return;
       if (week.monday !== monday || week.node_id !== node || week.day_boundaries.length !== 8) throw Error();
       const bounds = week.day_boundaries.map(Date.parse);
-      visibleWeek = {node, bounds};
+      visibleWeek = {node, bounds, stamp};
       $('calendar-create').disabled = !identity.reservation_booking?.create_nodes.includes(node);
       renderWeek(week, bounds, stamp);
     } catch {
@@ -528,11 +530,14 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   $('calendar-node').addEventListener('change',() => {preferredGpu = undefined; return load();});
   $('calendar-refresh').addEventListener('click',load);
   $('calendar-create').addEventListener('click', () => {
-    if (!visibleWeek) return;
+    const identity=session().session;
+    if (!visibleWeek || visibleWeek.stamp!==generation || !identity?.reservation_history_available) return;
     const {node, bounds} = visibleWeek;
-    const selection = bookingWindow(node, bounds[0], bounds[7]);
-    if (session().session?.reservation_booking?.create_nodes.includes(node)) openBooking(bookingTarget(selection || {node}));
-    else load();
+    if(node!==$('calendar-node').value || !identity.nodes.includes(node) ||
+       !identity.reservation_booking?.create_nodes.includes(node))return;
+    if(!bounds && monday!==window.arisCalendarRange(identity.actor.timezone,'week')[0])return;
+    const selection = bounds && bookingWindow(node, bounds[0], bounds[7]);
+    openBooking(bookingTarget(selection || {node}));
   });
   return {clear, configure, load, focusNode, focusDevice, leave};
 };
