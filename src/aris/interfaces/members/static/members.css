@@ -603,7 +603,9 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .quota-explanation .policy-sample-node { margin-top:10px; }
 #own-quota-result progress, .quota-brief progress { width:clamp(80px,10vw,150px); height:9px; accent-color:var(--aris-action); }
 #own-quota-refresh, #own-quota-alert { font-size:.81rem; padding:4px 8px; min-height:30px; }
-#own-quota-refresh { margin-left:auto; }
+#own-quota-details, #own-quota-details[hidden] + #own-quota-refresh { margin-left:auto; }
+#own-quota-details { font-size:.82rem; }
+.quota-balance small { display:block; font-size:.76rem; font-weight:400; line-height:1.4; }
 .quota-balance { color:var(--aris-action-hover); }
 @media (max-width:760px) {
   .calendar-quota { gap:6px 10px; }

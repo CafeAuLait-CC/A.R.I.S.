@@ -8,6 +8,7 @@ class Element {
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=nodes;}
   setAttribute(){}
+  removeAttribute(name){delete this[name];}
   addEventListener(name,fn){this.listeners[name]=fn;}
   scrollIntoView(){}
 }
@@ -21,11 +22,13 @@ for(const layout of layouts){
   let value={node_id:'node-a',owner_id:'owner',state:'unlimited',mode:'enforced',source_version:2,quota_role:'fixture-role',assessed_at:'2026-11-29T06:00:00Z',period:{start_at:'2026-11-23T07:00:00Z',end_at:'2026-11-30T07:00:00Z'},limit:{kind:'unlimited'},recorded_weighted_gpu_seconds:null,recorded_balance:null};
   let calls=0, deferred=null;
   let guard,alerts=0,canSchedule=true;
-  const panel=window.ARISOwnQuota({$,openAlert:async(node,current)=>{assert.equal(node,'node-a');alerts++;guard=current;return true;},request:async()=>{calls++;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner'},workspace_overview_available:true,scheduled_queries_available:canSchedule}}),held:()=>false});
+  const panel=window.ARISOwnQuota({$,openAlert:async(node,current)=>{assert.equal(node,'node-a');alerts++;guard=current;return true;},request:async()=>{calls++;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner'},usage_access:{nodes:[{node_id:'node-a',mine:true},{node_id:'node-b',mine:false,node:true}]},workspace_overview_available:true,scheduled_queries_available:canSchedule}}),held:()=>false});
   panel.configure(['node-a','node-b']);$('calendar-node').value='node-a';
   assert.equal(calls,0);
   await panel.show();assert.equal(calls,1);
   assert($('own-quota-picker').hidden);assert(!$('own-quota-panel').hidden);
+  const link=$('own-quota-details');
+  assert(!link.hidden && link.href.endsWith('#records?node=node-a&period=week'));
   let output=content($('own-quota-result'));
   const alert=$('own-quota-alert');assert(alert.hidden);
   assert.match(output,/不限额/);
@@ -51,6 +54,7 @@ for(const layout of layouts){
   deferred=new Promise(resolve=>{finish=resolve;});
   const stale=$('own-quota-refresh').listeners.click();deferred=null;
   value={...value,node_id:'node-b',recorded_balance:{
+    captured_uncertainty_gpu_microseconds:3600000000,
     minimum_used_gpu_seconds:{numerator:7200,denominator:1},
     remaining_upper_bound_gpu_seconds:{numerator:597600,denominator:1},
     captured_remaining_lower_bound_gpu_seconds:{numerator:594000,denominator:1}}};
@@ -59,6 +63,8 @@ for(const layout of layouts){
   output=content($('own-quota-result'));
   assert.match(output,/node-b 已核实使用 2 GPU 小时/);
   assert.match(output,/预计剩余 165 – 166 GPU 小时/);
+  assert.match(output,/部分时段待核实/);
+  assert(link.hidden && !link.href,'node-wide permission alone does not provide a personal link');
   const compact=new Element();assert(panel.renderInto(compact,value));
   const [brief,details]=compact.children;
   assert.match(content(brief),/已核实使用 2 GPU 小时.*预计剩余 165 – 166 GPU 小时/);
@@ -69,6 +75,7 @@ for(const layout of layouts){
     remaining_upper_bound_gpu_seconds:exactBound,captured_remaining_lower_bound_gpu_seconds:exactBound}};
   assert(panel.renderInto(compact,sample));
   assert.match(content(compact.children[0]),/预计剩余 0.001 GPU 小时/);
+  assert.doesNotMatch(content(compact.children[0]),/部分时段待核实/);
   sample.recorded_balance.remaining_upper_bound_gpu_seconds={numerator:1,denominator:10};
   sample.recorded_balance.captured_remaining_lower_bound_gpu_seconds=null;
   assert(panel.renderInto(compact,sample));

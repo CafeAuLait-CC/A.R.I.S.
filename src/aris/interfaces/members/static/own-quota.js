@@ -35,13 +35,24 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       if(same()){opening=false;alertButton.textContent='设置额度提醒';controls();}
     }
   });
+  const detailsLink=$('own-quota-details');
+  function detailsFor(node){
+    const granted=node && session().session?.usage_access?.nodes?.some(item=>item.node_id===node && item.mine);
+    detailsLink.hidden=!granted;
+    if(granted){
+      detailsLink.href='/internal/usage/ui#records?node='+encodeURIComponent(node)+'&period=week';
+      detailsLink.setAttribute('aria-label','查看 '+node+' 本人本周用量明细');
+    }else detailsLink.removeAttribute('href');
+  }
   function leave(){
+    detailsFor(null);
     resetAlert();clearWeekTimer();visible=false;version++;busy=false;
     $('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');
     status('');controls();
   }
   const recent=new Map(), pending=new Map();
   function invalidate(){
+    detailsFor(null);
     resetAlert();clearWeekTimer();version++;pending.clear();recent.clear();
     busy=false;controls();status('');
     $('own-quota-result').replaceChildren();
@@ -113,7 +124,13 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       const low=lower===null?null:boundHours(balance.captured_remaining_lower_bound_gpu_seconds,false);
       remaining=(low===null?'最多剩余 ':low===high?'预计剩余 ':'预计剩余 '+low+' – ')+high+' GPU 小时';
     }
-    target.append(text('span',remaining,'quota-balance'));
+    const estimate=text('span',remaining,'quota-balance');
+    if(upper>0 && (lower===null || upper>lower)){
+      const note=text('small',balance.captured_uncertainty_gpu_microseconds>0?'部分时段待核实':'按已核实用量估算','muted');
+      note.title='上限只扣除已核实的用量。尚未确认的时段可能使实际剩余更少。';
+      estimate.append(note);
+    }
+    target.append(estimate);
   }
   // Only render a labelled preview while a fresh authorized read is running.
   function previewable(value,owner,node){
@@ -135,6 +152,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     resetAlert();clearWeekTimer();
     const node=picker().value,token=++version,epoch=session().epoch,started=Date.now();
     const allowed=nodes.includes(node);
+    detailsFor(allowed?node:null);
     $('own-quota-panel').hidden=!allowed && $('own-quota-picker').hidden;
     busy=allowed;controls();
     $('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy',String(busy));

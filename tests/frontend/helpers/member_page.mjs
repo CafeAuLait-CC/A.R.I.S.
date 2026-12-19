@@ -6,6 +6,7 @@ export class Element {
   append(...values){this.children.push(...values);}
   replaceChildren(...values){this.children=values;}
   setAttribute(){}
+  removeAttribute(name){delete this[name];}
   addEventListener(name,fn){(this.listeners[name] ||= []).push(fn);}
   showModal(){this.open=true;}
   close(){this.open=false;}
