@@ -250,16 +250,15 @@
       </div>
     </section>
     <section id="profile-panel" aria-labelledby="profile-title" hidden>
-      <header class="workbench-page-heading"><h1 id="profile-title">个人资料</h1></header>
+      <header class="workbench-page-heading"><h1 id="profile-title">个人资料</h1><button id="open-reminders" class="quiet" type="button" aria-controls="reminders-dialog" hidden>我的提醒</button></header>
       <div class="panel profile-card" lang="zh-CN"><h2>基本信息</h2><form id="profile-form"><div class="profile-fields"><label for="profile-name">显示名称<input id="profile-name" maxlength="128" required></label><label for="profile-email">邮箱<input id="profile-email" type="email" maxlength="254" autocomplete="email"></label></div><button type="submit">保存资料</button></form>
       <section class="account-password" aria-labelledby="account-password-title"><h3 id="account-password-title">登录与密码</h3><p id="account-note" class="muted small"></p><form id="account-password-form"><div class="profile-fields"><label for="account-username">登录名<input id="account-username" autocomplete="username" required spellcheck="false"></label><label id="current-password-field" for="current-password" hidden>当前密码<input id="current-password" type="password" autocomplete="current-password"></label><label for="account-password">新密码<input id="account-password" type="password" autocomplete="new-password" required></label><label for="account-confirm">确认新密码<input id="account-confirm" type="password" autocomplete="new-password" required></label></div><p id="account-message" class="muted small" role="status" aria-live="polite"></p><button id="save-password" type="submit">设置密码</button></form></section>
-          <button id="open-reminders" class="quiet" type="button" aria-controls="reminders-dialog" hidden>我的提醒</button>
       <section class="account-password" aria-labelledby="browser-logins-title"><h3 id="browser-logins-title">登录设备</h3><p class="muted small">退出其他登录后，当前浏览器仍保持登录。</p><div class="dialog-actions"><button id="load-browser-logins" type="button" class="quiet">查看登录记录</button><button id="logout-other-sessions" type="button" class="quiet">退出其他登录</button></div><p id="browser-logins-message" role="status" aria-live="polite" class="muted small"></p><div id="browser-logins-list"></div></section>
       </div>
       <dialog id="logout-others-dialog" aria-labelledby="logout-others-title" lang="zh-CN"><h2 id="logout-others-title">确认退出其他登录？</h2><p>其他浏览器需要重新登录，当前浏览器和密码保持不变。</p><p id="logout-others-progress" role="status" aria-live="polite"></p><div class="dialog-actions"><button id="cancel-logout-others" type="button" class="quiet">取消</button><button id="confirm-logout-others" type="button">退出其他登录</button></div></dialog>
     </section>
       <section id="shortcuts-panel" hidden>
-      <header class="workbench-page-heading"><h1>快捷查询</h1></header>
+      <header class="workbench-page-heading"><h1>快捷查询</h1><button id="shortcuts-reminders" class="quiet" type="button" aria-controls="reminders-dialog" hidden>我的提醒</button></header>
       <section id="personal-workspace" class="panel personal-workspace" hidden>
         <button id="workspace-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="workspace-detail">
           <span>查询模板</span><span id="workspace-toggle-hint" class="muted small">展开查看</span>
@@ -358,12 +357,11 @@
 </dialog>
 <dialog id="reservation-dialog" aria-labelledby="reservation-title">
   <div class="dialog-header"><h2 id="reservation-title">我的预约记录</h2><button id="close-reservations" class="quiet" type="button">关闭</button></div>
-  <p class="muted small">仅显示本人的预约。展开记录可查看时段、用途与当前账号可执行的操作。</p>
   <div class="reservation-toolbar"><label for="reservation-filter">记录范围<select id="reservation-filter"><option value="all">全部记录</option><option value="upcoming">当前与未来</option></select></label><div class="dialog-actions"><button id="create-reservation" type="button" hidden>新建预约</button><button id="refresh-reservations" class="quiet" type="button">刷新记录</button></div></div>
   <p id="booking-availability-status" class="notice" role="status" hidden>预约规则暂时无法核对，新建和延长入口暂不可用。已有预约记录仍可查看。</p>
   <p id="reservation-message" class="muted small" role="status" aria-live="polite"></p>
   <div id="reservation-records" class="reservation-records" aria-busy="false"></div>
-  <footer class="reservation-pages"><button id="previous-reservations" class="quiet" type="button" disabled>上一页</button><button id="next-reservations" class="quiet" type="button" disabled>下一页</button></footer>
+  <footer id="reservation-pages" class="reservation-pages" hidden><button id="previous-reservations" class="quiet" type="button" disabled>上一页</button><button id="next-reservations" class="quiet" type="button" disabled>下一页</button></footer>
 </dialog>
 <dialog id="booking-dialog" aria-labelledby="booking-title">
   <div class="dialog-header"><h2 id="booking-title">新建预约</h2><button id="close-booking" class="quiet" type="button">关闭</button></div>
@@ -460,6 +458,11 @@
   <form id="reminder-form">
     <h3 id="reminder-editor-title">新建提醒</h3>
     <label for="reminder-due">提醒时间<input id="reminder-due" type="datetime-local" step="1" required></label>
+    <div class="reminder-presets" role="group" aria-label="快捷设置提醒时间">
+      <button class="quiet" type="button" id="reminder-in-10">10 分钟后</button>
+      <button class="quiet" type="button" id="reminder-in-60">1 小时后</button>
+      <button class="quiet" type="button" id="reminder-tomorrow">明早 9 点</button>
+    </div>
     <p id="reminder-timezone" class="muted small"></p>
     <label for="reminder-repeat">重复<select id="reminder-repeat"><option value="">不重复</option><option value="daily">每天</option><option value="weekdays">每周一至周五</option><option value="weekly">每周</option></select></label>
     <label id="reminder-until-label" for="reminder-until" hidden>结束日期（可选）<input id="reminder-until" type="date"><span class="muted small">未设置时持续提醒，直到你停止。</span></label>
@@ -469,7 +472,7 @@
   <div class="dialog-actions"><label for="reminder-filter">列表<select id="reminder-filter"><option value="upcoming">待提醒</option><option value="history">历史提醒</option></select></label><button id="refresh-reminders" type="button" class="quiet">刷新</button></div>
   <p id="reminder-status" class="muted small" role="status" aria-live="polite"></p>
   <div id="reminder-list" aria-busy="false"></div>
-  <div class="dialog-actions"><button id="previous-reminders" type="button" class="quiet">上一页</button><button id="next-reminders" type="button" class="quiet">下一页</button></div>
+  <div class="dialog-actions" id="reminder-pages" hidden><button id="previous-reminders" type="button" class="quiet">上一页</button><button id="next-reminders" type="button" class="quiet">下一页</button></div>
 </dialog>
 <dialog id="gpu-watches-dialog" aria-labelledby="gpu-watches-title" class="reservation-dialog">
   <div class="dialog-header"><h2 id="gpu-watches-title">GPU 空闲提醒</h2><button id="close-gpu-watches" type="button" class="quiet">关闭</button></div>

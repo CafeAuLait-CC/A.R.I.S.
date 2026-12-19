@@ -48,7 +48,20 @@ for(const layout of layouts){
   walk($('reminder-list'),'停止重复')[0].listeners.click();
   assert.equal(intents.at(-1)[0],'reminder.cancel_own');await intents.at(-1)[4].onSaved();
   assert($('cancel-reminder-edit').hidden,'stopping the currently edited reminder clears its stale draft');
+  assert($('reminder-pages').hidden);
+  $('close-reminders').listeners.click();
+  delayed=true;$('shortcuts-reminders').listeners.click();await settle();
+  assert(!$('reminder-text').disabled && $('save-reminder').disabled);
+  $('reminder-text').value='Draft';$('reminder-tomorrow').listeners.click();
+  const tomorrow=new Date();tomorrow.setDate(tomorrow.getDate()+1);tomorrow.setHours(9,0,0,0);
+  assert.equal($('reminder-due').value,localDateInput(tomorrow));
+  delayed({...response(),page:{...response().page,next_cursor:'more'}});delayed=null;await settle();
+  assert(!$('reminder-pages').hidden);
+  $('next-reminders').listeners.click();await settle();assert(!$('previous-reminders').disabled);
+  $('reminder-filter').listeners.change();await settle();assert.equal($('reminder-text').value,'Draft');
+  assert.equal($('reminder-due').value,localDateInput(tomorrow));assert($('reminder-pages').hidden);
   delayed=true;$('refresh-reminders').listeners.click();await settle();surface.clear();session.epoch++;delayed(response());await settle();
+  assert($('shortcuts-reminders').hidden);
   assert(!$('reminders-dialog').open);assert.equal($('reminder-list').children.length,0);assert.equal($('reminder-text').value,'');
 }
 console.log('Reminder editing: immediate local review, cancellation, exact old versions, retained calendar zone, saved reset and stale-login cleanup passed');

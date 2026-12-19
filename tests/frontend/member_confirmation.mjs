@@ -5,6 +5,22 @@ import {Element,page,settle} from './helpers/member_page.mjs';
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 let checks=0;
 for(const layout of layouts){
+  {
+    const requests=[];
+    const p=await page(layout,{overview:async query=>{
+      requests.push(query);
+      return {body:{facts:{labels:[],page:{reservations:[],next_cursor:!query.upcoming_only && !query.cursor?'more':null}}}};
+    }});
+    p.hooks.state.session.workspace_overview_available=true;
+    await p.$('overview-reservations').listeners.click[0]();
+    assert.equal(requests.at(-1).upcoming_only,true);assert(p.$('reservation-pages').hidden);
+    assert.match(p.$('reservation-message').textContent,/即将开始/);
+    p.$('reservation-filter').value='all';p.$('reservation-filter').listeners.change[0]();await settle();
+    assert.equal(requests.at(-1).upcoming_only,false);assert(!p.$('reservation-pages').hidden);
+    p.$('next-reservations').listeners.click[0]();await settle();assert.equal(requests.at(-1).cursor,'more');
+    assert(!p.$('reservation-pages').hidden && !p.$('previous-reservations').disabled);
+    assert.equal(p.control.submitted,0);checks+=3;
+  }
   for(const operation of ['create','stop','reschedule'])for(const action of ['cancel','save','scope',...(operation==='reschedule'?['changed']:[])]){
     const p=await page(layout,{changeSubscription:action==='changed',...(action==='scope'?{scope:{type:'node',id:'node-a'}}:{})});let saved=false;
     const fresh={id:'new-plan',source:{plugin_id:'plugin.aris.node_status',version:'1.0.0',fingerprint:'a'.repeat(64),revision:0},parameters:{node_id:'node-a'},first_at:'2099-02-02T09:00:00Z',repeat:{frequency:'weekly',timezone:'UTC',until:null}};

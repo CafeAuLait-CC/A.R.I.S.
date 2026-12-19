@@ -1386,7 +1386,7 @@
     return values;
   }
   $('create-reservation').addEventListener('click',()=>openCreateBooking());
-  $('overview-reservations').addEventListener('click',openReservationBrowser);
+  $('overview-reservations').addEventListener('click',()=>openReservationBrowser('upcoming'));
   $('close-booking').addEventListener('click',()=>$('booking-dialog').close());
   $('booking-dialog').addEventListener('close',()=>{if(!$('booking-dialog').open)resetBookingDialog();});
   $('booking-form').addEventListener('input',event=>{
@@ -1415,6 +1415,7 @@
     finally {if(current()){bookingBusy=false;bookingControls();}}
   });
   function reservationControls() {
+    $('reservation-pages').hidden=!reservationBack.length && !reservationNext;
     $('previous-reservations').disabled=reservationBusy || !reservationBack.length;
     $('next-reservations').disabled=reservationBusy || !reservationNext;
     $('refresh-reservations').disabled=reservationBusy;
@@ -1440,7 +1441,8 @@
     const fields=el('dl',undefined,'reservation-fields');
     for(const [name,value] of [['设备',label?.model || '设备型号暂不可用'],['开始',format(row.start_at)],['结束',format(row.end_at)],['时长',number.format((new Date(row.end_at)-new Date(row.start_at))/60000)+' 分钟'],['用途',row.purpose]])fields.append(el('dt',name),el('dd',value));
     record.append(summary,fields);
-    const actions=reservationActions(row,label,format(row.start_at)+' – '+format(row.end_at));
+    const version=reservationVersion;
+    const actions=reservationActions(row,label,format(row.start_at)+' – '+format(row.end_at),()=>version===reservationVersion && $('reservation-dialog').open);
     if(actions.children.length)record.append(actions);
     return record;
   }
@@ -1475,13 +1477,16 @@
       const records=facts.page.reservations.map(row=>reservationRecord(row,labels.get(row.gpu_uuid)));
       $('reservation-records').replaceChildren(...records);
       reservationNext=facts.page.next_cursor;
-      $('reservation-message').textContent=records.length?'第 '+(reservationBack.length+1)+' 页 · '+records.length+' 条记录 · '+timezoneLabel(state.session.actor.timezone):$('reservation-filter').value==='upcoming' && !reservationBack.length?'当前没有未结束的预约。':'没有更多预约记录。';
+      $('reservation-message').textContent=records.length?(reservationBack.length || reservationNext?'第 '+(reservationBack.length+1)+' 页 · ':'')+records.length+' 条记录 · '+timezoneLabel(state.session.actor.timezone):$('reservation-filter').value==='upcoming' && !reservationBack.length?'目前没有进行中或即将开始的预约。':'没有更多预约记录。';
     } catch(error) {
       if(current())$('reservation-message').textContent=error.status===401?'登录已过期，请重新登录。':error.status===403?'当前账号没有本人预约查看权限。':'暂时无法读取预约，请刷新重试。';
     } finally {if(current()){reservationBusy=false;reservationControls();}}
   }
-  function openReservationBrowser() {
-    resetReservationBrowser();$('reservation-dialog').showModal();loadReservationPage();
+  function openReservationBrowser(filter='all') {
+    resetReservationBrowser();
+    $('reservation-filter').value=filter==='upcoming'?'upcoming':'all';
+    $('reservation-dialog').showModal();
+    return loadReservationPage();
   }
   $('close-reservations').addEventListener('click',()=>$('reservation-dialog').close());
   $('reservation-dialog').addEventListener('close',()=>{if(!$('reservation-dialog').open)resetReservationBrowser();});
