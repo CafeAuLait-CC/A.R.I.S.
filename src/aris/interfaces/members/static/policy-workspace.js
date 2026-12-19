@@ -41,8 +41,7 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
     if(editing && !afterSave){message('请先保存或取消当前修改。');return;}
     const stamp=++generation,epoch=session().epoch;busy=true;message('正在读取当前规则…');controls();
     try{
-      const status=await read('status');if(!valid(stamp,epoch))return;
-      const current=await read('quota_settings',{name:status.names[0]});if(!valid(stamp,epoch))return;
+      const current=await read('quota_settings');if(!valid(stamp,epoch))return;
       data=current;historyLoaded=false;nextHistory=null;$('quota-policy-history-list').replaceChildren();$('quota-policy-history').open=false;$('quota-policy-history-more').hidden=true;message('');render();
     }catch(error){if(valid(stamp,epoch)){if(error.status===401 || error.status===403)clear();else{data=null;$('quota-policy-current').hidden=true;$('quota-policy-editor').hidden=true;}message(failure(error),true);}if(afterSave)throw error;}
     finally{if(valid(stamp,epoch)){busy=false;controls();}}

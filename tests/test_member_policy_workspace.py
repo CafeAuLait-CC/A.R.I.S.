@@ -239,6 +239,10 @@ def test_formal_portal_selection_uses_existing_routes_and_own_quota_prefers_acti
                 snapshot = read(client, paths, headers, "quota_settings", {"name": runtime.name})
                 assert snapshot.status_code == 200, snapshot.text
                 values = snapshot.json()
+                default = read(client, paths, headers, "quota_settings")
+                assert default.status_code == 200 and default.json() == values
+                invalid = read(client, paths, headers, "quota_settings", {"name": None})
+                assert invalid.status_code == 422
                 source = values["source"]["spec"]
                 changed_rules = {**source["reservation"], "max_duration_seconds": 7200}
                 prepared_settings = read(

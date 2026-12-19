@@ -307,7 +307,11 @@ class PortalPolicySurface:
             if self.quota_settings is None:
                 raise DomainError("NOT_FOUND", "Quota settings are not configured", 404)
             if action == "quota_settings":
-                settings_query = QuotaSettingsQuery.model_validate(data)
+                # The portal presents the first configured policy. A named
+                # read still requires the exact validated, allowed name.
+                settings_query = QuotaSettingsQuery.model_validate(
+                    data or {"name": self.config.names[0]}
+                )
                 self._name(settings_query.name)
                 return self.quota_settings.read(actor, settings_query.name)
             if action == "quota_settings_history":

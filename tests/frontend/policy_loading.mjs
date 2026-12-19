@@ -23,7 +23,6 @@ for(const layout of layouts){
   const calls=[],intents=[];
   const request=async(path,{action,query})=>{
     calls.push({action,query});
-    if(action==='status')return {names:['fixture']};
     if(action==='quota_settings')return structuredClone(snapshot);
     if(action==='prepare_quota_settings'){
       if(preparedError)throw preparedError;
@@ -36,7 +35,8 @@ for(const layout of layouts){
   };
   const workspace=window.ARISPortalPolicyWorkspace({$,request,begin:(command,parameters,ids,node,review)=>intents.push({command,parameters,review}),session:()=>({epoch,session:{}}),held:()=>held});
   await workspace.open();
-  assert.deepEqual(calls.map(row=>row.action),['status','quota_settings'],'Initial load does not read drafts, samples, approvals or trials');
+  assert.deepEqual(calls.map(row=>row.action),['quota_settings'],'Initial load does not read drafts, samples, approvals or trials');
+  assert.equal(Object.keys(calls[0].query).length,0);
   assert.equal($('quota-policy-current').hidden,false);
   assert.equal($('quota-policy-edit').hidden,false);
   assert.equal($('quota-policy-editor').hidden,true);
