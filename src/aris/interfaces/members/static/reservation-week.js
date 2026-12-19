@@ -49,13 +49,15 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   const paging=$('calendar-slot-paging'),earlier=$('calendar-earlier'),later=$('calendar-later');
   earlier.addEventListener('click',()=>suggest?.(-1));
   later.addEventListener('click',()=>suggest?.(1));
+  let cancelContinuation;
   function resetFinder(){
+    cancelContinuation?.();cancelContinuation=null;
     clearSuggestion?.();clearSuggestion=null;
     paging.hidden=true;
     suggest=null;finder.hidden=true;results.replaceChildren();
     $('calendar-slot-note').textContent='';
   }
-  finder.addEventListener('toggle',()=>{if(finder.open)suggest?.();else clearSuggestion?.();});
+  finder.addEventListener('toggle',()=>{if(finder.open)suggest?.();else {clearSuggestion?.();cancelContinuation?.();}});
   for(const picker of [lengthPicker,dayPicker,afterPicker,devicePicker])picker.addEventListener('change',()=>suggest?.());
   for(const input of [customClock,customMinutes])input.addEventListener('input',()=>suggest?.());
   function resetFilters(){
@@ -126,7 +128,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     // the first whole second after each occupied interval. These can be the
     // only starts that fit between two non-grid bookings.
     const clock=window.arisZonedClock(week.timezone);
-    function candidateStarts(range,length,after){
+    function candidateStarts(range,after){
       const starts=new Set(choices.map(slot=>slot.instant));
       starts.add(Math.ceil(range.earliest/300000)*300000);
       for(const booking of week.bookings)starts.add(Math.ceil(Date.parse(booking.end_at)/1000)*1000);
@@ -139,14 +141,58 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         }
       }
       const day=dates.indexOf(dayPicker.value);
-      return [...starts].filter(t=>Number.isFinite(t) && t>=range.earliest && t<=range.latest && t+length<=weekEnd &&
+      return [...starts].filter(t=>Number.isFinite(t) && t>=range.earliest && t<=range.latest && t<weekEnd &&
         (!dayPicker.value || (day>=0 && t>=bounds[day] && t<bounds[day+1])) &&
         (requested ? t>=hint.from : !after || formatTime.format(t)>=after)).sort((a,b)=>a-b);
     }
     const note=$('calendar-slot-note');
-    let revision=0,anchor;
+    const identity=session().session, nextMonday=atDay(week.monday,7);
+    let revision=0,anchor,following,reading;
+    cancelContinuation=()=>{
+      ++revision;
+      reading?.controller.abort();reading=null;following=null;
+    };
+    // Ask for the next week only when a matching start actually needs it.
+    // The response is useful only while this finder and its identity remain current.
+    function continueWeek(token,direction,expired){
+      note.textContent='正在核对跨周时段…';
+      if(!reading){
+        const controller=new AbortController();
+        const pending=request('/internal/members/general',{node_id:node,monday:nextMonday},'POST',null,
+          'application/vnd.aris.reservation-week+json',controller);
+        reading={controller,pending};
+      }
+      const current=reading;
+      const valid=()=>stamp===generation && revision===token && finder.open && suggest===showSuggestions &&
+        reading===current && identity===session().session;
+      return current.pending.then(value=>{
+        if(!valid())return;
+        if(value.node_id!==node || value.monday!==nextMonday || value.timezone!==week.timezone ||
+           value.includes_other_bookings!==true || value.truncated!==false ||
+           value.day_boundaries?.length!==8 || Date.parse(value.day_boundaries[0])!==weekEnd ||
+           !(Date.parse(value.day_boundaries[7])>weekEnd) || !Array.isArray(value.gpu_indices) ||
+           !Array.isArray(value.bookings) || value.bookings.some(b=>!Number.isInteger(b.gpu_index) ||
+             !(Date.parse(b.start_at)<Date.parse(b.end_at))))throw Error();
+        following=value;
+        reading=null;
+        showSuggestions(direction,expired);
+      }).catch(()=>{
+        if(!valid())return;
+        reading=null;
+        note.textContent='无法核对下周预约，暂不显示跨周时段。';
+        const retry=element('button','重新核对');
+        retry.type='button';retry.className='quiet';
+        retry.addEventListener('click',()=>{
+          if(token===revision && stamp===generation && finder.open && suggest===showSuggestions && identity===session().session)
+            return showSuggestions(direction,expired);
+        });
+        results.append(retry);
+      }).finally(()=>{
+        if(reading===current)reading=null;
+      });
+    }
     const showSuggestions=(direction=0,expired=false)=>{
-      if(stamp!==generation || !finder.open)return;
+      if(stamp!==generation || !finder.open || identity!==session().session)return;
       clearSuggestion?.();clearSuggestion=null;
       const token=++revision;
       customClock.hidden=afterPicker.value!=='custom';
@@ -176,18 +222,31 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const simultaneous=target.startsWith('count-')?Number(target.slice(6)):1;
       const choicesByGpu=new Map(),counts=new Map();
       if(range && week.includes_other_bookings && !week.truncated && length<=session().session.reservation_booking.max_duration_seconds*1000){
-        const filtered=candidateStarts(range,length,after);
+        const filtered=candidateStarts(range,after);
+        const bookings=following?week.bookings.concat(following.bookings):week.bookings;
+        const until=following && Date.parse(following.day_boundaries[7]);
         for(const gpu of indices){
           if(target.startsWith('gpu-') && target!=='gpu-'+gpu)continue;
-          const booked=week.bookings.filter(b=>b.gpu_index===gpu)
+          const booked=bookings.filter(b=>b.gpu_index===gpu)
             .map(b=>[Date.parse(b.start_at),Date.parse(b.end_at)]);
-          const free=filtered.filter(t=>!booked.some(([a,b])=>a<t+length && b>t));
+          const cross=following?.gpu_indices.includes(gpu);
+          const free=filtered.filter(t=>(t+length<=weekEnd || !following || (cross && t+length<=until)) &&
+            !booked.some(([a,b])=>a<t+length && b>t));
           choicesByGpu.set(gpu,free);
           for(const t of free)counts.set(t,(counts.get(t) || 0)+1);
         }
       }
-      const ordered=Array.from(counts.keys()).filter(t=>counts.get(t)>=simultaneous).sort((a,b)=>a-b);
+      const possible=Array.from(counts.keys()).filter(t=>counts.get(t)>=simultaneous).sort((a,b)=>a-b);
+      const ordered=following?possible:possible.filter(t=>t+length<=weekEnd);
+      const needsNext=possible.length>ordered.length;
+      if(needsNext && (!ordered.length || (direction>0 && anchor>=ordered.at(-1)))){
+        return continueWeek(token,direction,expired);
+      }
       if(!ordered.length){
+        if(following && range && range.earliest+length>Date.parse(following.day_boundaries[7])){
+          note.textContent='找空档最多核对到下周末。请缩短时长或通过新建预约核对。';
+          return;
+        }
         note.textContent=simultaneous>1?'没有 '+simultaneous+' 张 GPU 同时满足所选时长。请调整日期或时长。':'所选时间内没有合适的空档。请调整设备、日期或时长。';
         return;
       }
@@ -196,12 +255,12 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       else if(direction<0)anchor=ordered.findLast(t=>t<anchor) ?? ordered[0];
       else anchor=ordered[0];
       earlier.disabled=anchor===ordered[0];
-      later.disabled=anchor===ordered.at(-1);
-      paging.hidden=ordered.length<2;
+      later.disabled=!needsNext && anchor===ordered.at(-1);
+      paging.hidden=possible.length<2;
       const candidates=[];
       for(const [gpu,free] of choicesByGpu){
         // A concurrent match must cover the entire same interval on each listed card.
-        const start=free.find(t=>simultaneous>1?t===anchor:t>=anchor);
+        const start=free.find(t=>(following || t+length<=weekEnd) && (simultaneous>1?t===anchor:t>=anchor));
         if(start!==undefined)candidates.push({gpu,start,end:start+length});
       }
       candidates.sort((a,b)=>Number(b.gpu===preferredGpu)-Number(a.gpu===preferredGpu) || a.start-b.start || a.gpu-b.gpu);
@@ -210,7 +269,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         button.type='button';button.className=gpu===preferredGpu?'':'quiet';button.title=seconds.format(start)+' – '+seconds.format(end);
         let hide;
         const highlight=()=>{
-          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions)return;
+          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions || identity!==session().session)return;
           clearSuggestion?.();
           hide=clearSuggestion=preview(gpu,start,end);
         };
@@ -220,7 +279,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         button.addEventListener('mouseleave',unhighlight);
         button.addEventListener('blur',unhighlight);
         button.addEventListener('click',()=>{
-          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions)return;
+          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions || identity!==session().session)return;
           const valid=bookingWindow(node,start,end);
           if(valid?.earliest!==start || week.truncated || !week.includes_other_bookings ||
              length>session().session.reservation_booking.max_duration_seconds*1000){suggest(0,true);return;}

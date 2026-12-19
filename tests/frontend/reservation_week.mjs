@@ -48,7 +48,20 @@ for (const [monday, midnights, events, expected] of [
     managed.push({record,label,time,valid});
     const el = new GridElement(); el.append(new GridElement('button')); return el;
   };
-  const view = window.ARISReservationWeek({$, session:() => ({session:identity}), request:async (_url, query) => {assert.equal(query.include_my_actions,true);return week;},actions,openBooking:value=>opened.push(value)});
+  const crossings=[];
+  const view = window.ARISReservationWeek({$,session:()=>({session:identity}),actions,openBooking:value=>opened.push(value),
+    request:async (_url,query,method,data,type,controller)=>{
+      if(query.include_my_actions)return week;
+      return new Promise(resolve=>crossings.push({query,controller,resolve}));
+    }});
+  const flush=()=>new Promise(setImmediate);
+  const boundary=Date.parse(bounds[7]);
+  const continuation={
+    ...week,monday:bounds[7].slice(0,10),truncated:false,
+    day_boundaries:Array.from({length:8},(_,i)=>new Date(boundary+i*dayMs).toISOString()),
+    bookings:[{gpu_index:0,start_at:bounds[7],end_at:new Date(boundary+60000).toISOString()},
+      {gpu_index:2,start_at:new Date(boundary+1800000).toISOString(),end_at:new Date(boundary+3600000).toISOString()}],
+  };
   view.configure(identity); $('calendar-node').value = 'one'; await view.load();
   assert.equal($('calendar-caption').textContent,monday==='2026-10-26'?'2026 年 10 月 26 日 – 11 月 1 日':'2026 年 3 月 2 日 – 8 日');
   const grid = $('calendar-days'), days = grid.querySelectorAll('.calendar-day');
@@ -235,6 +248,45 @@ for (const [monday, midnights, events, expected] of [
     assert.match(results.children[0].textContent,monday==='2026-10-26'?/02:00 – 03:00/:/03:00 – 04:00/);
     after.value='23:30';after.listeners.change[0]();
     assert.equal(results.children.length,0,'do not invent time on the next week');
+    assert.equal(crossings.length,1,'a second read is needed only for a cross-week match');
+    assert.equal(crossings[0].query.monday,continuation.monday);
+    assert.equal(crossings[0].query.node_id,'one');
+    assert(!crossings[0].query.include_my_actions);
+    picker.value='90';picker.listeners.change[0]();
+    picker.value='60';picker.listeners.change[0]();
+    assert.equal(crossings.length,1);
+    crossings[0].resolve({...continuation,truncated:true});await flush();
+    assert.match($('calendar-slot-note').textContent,/无法核对/);
+    assert.equal(results.children[0].textContent,'重新核对');
+    results.children[0].listeners.click[0]();
+    crossings[1].resolve(continuation);await flush();
+    assert.equal(results.children.length,1,'overlap in next week blocks GPU 0');
+    assert.match(results.children[0].textContent,/GPU 2.*23:30.*00:30/);
+    results.children[0].listeners.click[0]();
+    const adjacent=opened.pop();
+    assert.equal(adjacent.end,boundary+1800000);
+    assert.equal(adjacent.start,boundary-1800000);
+    assert(adjacent.checkAvailability);
+    const together=$('calendar-slot-device');
+    together.value='count-2';together.listeners.change[0]();
+    assert.equal(results.children.length,0);
+    together.value='';together.listeners.change[0]();
+    after.value='23:00';after.listeners.change[0]();
+    assert.equal(results.children.length,2,'ending on the boundary is allowed');
+    $('calendar-later').listeners.click[0]();
+    assert.equal(results.children.length,1);
+    assert.equal(crossings.length,2);
+    // Forget the continuation when the finder is closed. Ignore a late reply after closing again.
+    finder.open=false;finder.listeners.toggle[0]();
+    after.value='23:30';
+    finder.open=true;finder.listeners.toggle[0]();
+    assert.equal(crossings.length,3);
+    finder.open=false;finder.listeners.toggle[0]();
+    assert(crossings[2].controller.signal.aborted);
+    crossings[2].resolve(continuation);await flush();
+    assert.equal(results.children.length,0);
+    after.value='';
+    finder.open=true;finder.listeners.toggle[0]();
     after.value='';day.value='';after.listeners.change[0]();
   }
   {
