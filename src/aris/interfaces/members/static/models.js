@@ -760,23 +760,37 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   sourceTitles['nova.quota.mine']='Nova · 本人额度';
   function appendSlotLinks(actions,item) {
     if(!findSlots || item.state!=='completed' || item.purpose==='chat' || item.source_access==='restricted')return;
-    const epoch=session().epoch, nodes=new Set();
+    const epoch=session().epoch, nodes=new Map();
     const allowed=node=>{
       const user=session().session;
       return user?.reservation_history_available && user.nodes?.includes(node) &&
         user.reservation_booking?.create_nodes?.includes(node);
     };
     for(const source of item.evidence || []){
-      if(source.tool!=='vega.hardware.general')continue;
-      const node=source.facts?.node_id;
-      if(!node || !allowed(node) || nodes.has(node))continue;
-      nodes.add(node);
-      const button=element('button','找 '+node+' 空档','quiet chat-copy');
+      if(source.task && source.task.state!=='available')continue;
+      if(source.tool==='vega.hardware.general'){
+        const node=source.facts?.node_id;
+        if(node && allowed(node) && !nodes.has(node))nodes.set(node,null);
+        continue;
+      }
+      const facts=source.facts;
+      const assessment=source.tool==='nova.reservations.availability'?facts:
+        source.tool==='nova.reservations.create_preview' && facts?.proposal?.operation==='create'?facts.proposal.assessment:null;
+      const node=assessment?.resource?.node_id, query=assessment?.query;
+      if(!node || !allowed(node) || !query?.gpu_uuid || query.gpu_uuid!==assessment.resource.gpu_uuid)continue;
+      if(assessment.code!=='CONFLICT' && !(assessment.code==='AVAILABLE' && source.tool==='nova.reservations.availability'))continue;
+      const from=Date.parse(query.start_at),minutes=(Date.parse(query.end_at)-from)/60000;
+      if(!Number.isInteger(minutes) || minutes<=0 || minutes*60>session().session.reservation_booking.max_duration_seconds)continue;
+      nodes.set(node,{from,minutes});
+    }
+    for(const [node,hint] of nodes){
+      const label=hint?'找 '+node+' · '+hint.minutes+' 分钟空档':'找 '+node+' 空档';
+      const button=element('button',label,'quiet chat-copy');
       button.type='button';
       button.addEventListener('click',()=>{
         if(!current(epoch) || !visible || held() || !button.isConnected || sourceRestricted ||
            !allowed(node) || conversation?.id!==item.conversation_id)return;
-        findSlots(node);
+        findSlots(node,hint);
       });
       actions.append(button);
     }
@@ -932,6 +946,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         list.append(element('li',(label ? label.node_id + ' · GPU ' + label.index : '本人的预约') + ' · ' + sourceTime(row.start_at) + ' – ' + sourceTime(row.end_at)));
       }
       node.append(list, element('p',facts.page.reservations.length ? '以上为当时读取的预约；后续变更请查看我的预约。' : '当时没有匹配的预约。','muted small'));
+    } else if (source.tool==='nova.reservations.availability') {
+      const when=facts.query;
+      if(when)node.append(element('p',(facts.resource?.node_id || '预约设备')+' · '+sourceTime(when.start_at)+' – '+sourceTime(when.end_at)));
+      const result={AVAILABLE:'当时可预约',CONFLICT:'当时有预约或维护冲突',STALE_DATA:'当时设备信息已过期',POLICY_REJECTED:'当时不符合预约规则'}[facts.code];
+      node.append(element('p',(result || '当时无法确认')+'。当前状态以重新核对为准。','muted small'));
     } else if (['nova.reservations.create_preview','nova.reservations.extend_preview'].includes(source.tool)) {
       const proposal=facts.proposal, query=proposal.assessment.query, label=facts.resource_label;
       node.append(element('p',(label ? label.node_id+' · GPU '+label.index : '预约设备')+' · '+sourceTime(proposal.reservation?.start_at || query.start_at)+' – '+sourceTime(query.end_at)));

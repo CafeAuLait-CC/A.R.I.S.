@@ -48,7 +48,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     throw Error('Unexpected action '+body.action);
   };
   const slots=[];
-  const surface=window.ARISModels({$,request,session:()=>session,findSlots:node=>slots.push(node),reviewReminder:value=>reviews.push(value),held:()=>blocked});
+  const surface=window.ARISModels({$,request,session:()=>session,findSlots:(node,hint)=>slots.push(hint?{node,...hint}:node),reviewReminder:value=>reviews.push(value),held:()=>blocked});
   await surface.open();
   Object.assign(session.session,{reservation_history_available:true,nodes:['node-a','node-b'],reservation_booking:{create_nodes:['node-a','node-c']}});
   const originalEvidence=run.evidence;
@@ -62,6 +62,22 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   session.session.reservation_history_available=true;assert.deepEqual(slots,[]);
   link.listeners.click();assert.deepEqual(slots,['node-a']);
   surface.leave();link.listeners.click();assert.equal(slots.length,1);
+  session.session.reservation_booking.max_duration_seconds=7200;
+  const query={gpu_uuid:'gpu-a',start_at:now,end_at:new Date(Date.parse(now)+600000).toISOString()};
+  const assessment={query,code:'CONFLICT',resource:{node_id:'node-a',gpu_uuid:'gpu-a'}};
+  const createPreview={tool:'nova.reservations.create_preview',read_at:now,facts:{proposal:{operation:'create',assessment,parameters:{purpose:'test'}}}};
+  const check={tool:'nova.reservations.availability',read_at:now,facts:assessment};
+  for(const evidence of [[...run.evidence,createPreview],[check]]){
+    run.evidence=evidence;await surface.open();surface.present();
+    const buttons=walk($('models-messages')).filter(el=>el.textContent.startsWith('找 node-a'));
+    assert.deepEqual(buttons.map(b=>b.textContent),['找 node-a · 10 分钟空档']);
+    buttons[0].isConnected=true;buttons[0].listeners.click();
+    assert.deepEqual({...slots.pop()},{node:'node-a',from:Date.parse(now),minutes:10});
+  }
+  run.evidence=[{...check,facts:{...assessment,resource:{...assessment.resource,gpu_uuid:'other'}}},
+    {...check,facts:{...assessment,code:'STALE_DATA'}},{...check,facts:{...assessment,resource:{...assessment.resource,node_id:'node-b'}}}];
+  await surface.open();surface.present();
+  assert(!walk($('models-messages')).some(el=>el.textContent.startsWith('找 node-')));
   run.evidence=originalEvidence;await surface.open();surface.present();
   const texts=walk($('models-messages')).map(node=>node.textContent);
   assert(texts.includes('Nova · 修改提醒预览'));
