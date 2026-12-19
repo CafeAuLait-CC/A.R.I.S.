@@ -386,7 +386,14 @@ for(const layout of layouts){
     assert(!savedLink({[period]:'2026-11-31',source:'saved_weekly_report'}));
     assert(!savedLink({day:'2026-11-22',source:'calendar_day'}));
     access.nodes[0].mine=false;assert(!savedLink(ref));
-    assert.match(card,/0 GPU 小时/);assert.match(card,/完整用量：未知/);assert.match(card,/会话占用 未知/);assert.match(card,/部分覆盖/);assert.match(card,/温哥华时间/);
+    assert.match(card,/0 GPU 小时/);assert.match(card,/完整用量未知/);assert.match(card,/会话占用 未知/);assert.match(card,/部分覆盖/);assert.match(card,/温哥华时间/);
+    const summary=overrides=>content(p.hooks.workspaceSavedReport({tool,facts:{...facts,report:{...facts.report,...overrides}}}));
+    const zero=summary({coverage:'complete',total_usage_microseconds:0,session_microseconds:0});
+    assert.equal(zero.match(/0 GPU 小时/g).length,1);
+    assert.match(zero,/会话占用与记录相同/);
+    if(period==='week')assert.match(zero,/2026-11-16 – 2026-11-22/);
+    const small=summary({recorded_microseconds:120000000,retained_gap_microseconds:1000000,session_microseconds:121000000});
+    assert.match(small,/0.033 GPU 小时/);assert.match(small,/核实短空档 < 0.001 GPU 小时/);assert.match(small,/会话占用 0.034 GPU 小时/);
     assert.match(content(p.hooks.workspaceSavedReport({tool,facts:{...facts,state:'not_saved',report:null}})),/不代表用量为零/);
     assert.match(content(p.hooks.workspaceSavedReport({tool,reason:'access_denied'})),/没有此项查看权限/);
     assert.equal(p.control.submitted,0);checks+=4;

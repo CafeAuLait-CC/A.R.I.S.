@@ -1300,7 +1300,11 @@
   const number=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1});
   const percent=value=>value===null?'—':number.format(value)+'%';
   const memory=(used,total,units)=>used===null || total===null?'—':number.format(used/units)+' / '+number.format(total/units)+' GB';
-  const gpuHours=value=>new Intl.NumberFormat('zh-CN',{maximumFractionDigits:1}).format(value/3600000000);
+  const gpuDigits=new Intl.NumberFormat('zh-CN',{maximumFractionDigits:3});
+  function gpuAmount(value){
+    if(!Number.isSafeInteger(value) || value<0)return '未知';
+    return (value>0 && value<3600000?'< 0.001':gpuDigits.format(value/3600000000))+' GPU 小时';
+  }
   const timezoneLabel=zone=>zone==='America/Vancouver'?'温哥华时间':zone;
   function resetPersonalWorkspace() {
     resetReservationBrowser();
@@ -1373,7 +1377,7 @@
     const card=workspaceCard('我的已记录用量');
     if(!section?.facts)return workspaceUnavailable(card,section);
     const facts=section.facts;
-    card.append(el('strong',gpuHours(facts.recorded_microseconds)+' GPU 小时','workspace-value'));
+    card.append(el('strong',gpuAmount(facts.recorded_microseconds),'workspace-value'));
     card.append(el('p',(facts.period==='today'?'今天':'本周')+' · '+timezoneLabel(facts.timezone),'muted small'));
     const link=el('a','查看使用明细');link.href='/internal/usage/ui#records?'+new URLSearchParams({node:facts.node_id,period:facts.period});card.append(link);
     workspaceCalendarLink(card,facts.node_id,'查看本周额度');
@@ -1409,17 +1413,40 @@
     const facts=section?.facts,weekly=facts?.assessment_scope==='saved_personal_week' || section?.tool==='lyra.reports.weekly.mine';
     const card=workspaceCard(weekly?'我的已保存周报':'我的已保存日报');
     if(!facts)return workspaceUnavailable(card,section);
-    const report=facts.report,amount=value=>Number.isSafeInteger(value) && value>=0?new Intl.NumberFormat('zh-CN',{maximumFractionDigits:3}).format(value/3600000000)+' GPU 小时':'未知';
-    card.append(el('p',facts.node_id+' · '+(weekly?facts.week+' 起始周':facts.day),'muted small'));
-    if(facts.state==='not_saved' || !report){card.append(el('p','该时段尚未保存本人汇总；不代表用量为零。','muted small'));return card;}
-    card.append(el('strong',amount(report.recorded_microseconds),'workspace-value'));
+    const report=facts.report,zone=timezoneLabel(facts.timezone || report?.timezone);
+    let range=weekly?facts.week:facts.day;
+    if(weekly){
+      const sunday=new Date(facts.week+'T12:00:00Z');
+      if(sunday.toJSON()?.slice(0,10)===facts.week && Number.isFinite(sunday.getTime())){
+        sunday.setUTCDate(sunday.getUTCDate()+6);
+        range+=' – '+sunday.toISOString().slice(0,10);
+      }
+    }
+    card.append(el('p',[facts.node_id,range,zone].filter(Boolean).join(' · '),'muted small'));
+    if(facts.state==='not_saved' || !report){card.append(el('p','该时段尚未保存本人汇总，不代表用量为零。','muted small'));return card;}
+    const recorded=report.recorded_microseconds,total=report.total_usage_microseconds;
+    const gap=report.retained_gap_microseconds,sessionTime=report.session_microseconds;
+    const metrics=el('div',undefined,'workspace-totals');
+    function metric(name,value){
+      const group=el('div');
+      group.append(el('span',name,'muted small'),el('strong',gpuAmount(value),'workspace-value'));
+      metrics.append(group);
+    }
+    metric('已记录用量',recorded);
+    if(total!=null && total!==recorded)metric('完整用量',total);
+    if(gap!=null || sessionTime!=null){
+      if(gap!==0)metric('核实短空档',gap);
+      if(gap!==0 || sessionTime!==recorded)metric('会话占用',sessionTime);
+    }
+    card.append(metrics);
     const coverage={complete:'完整覆盖',partial:'部分覆盖',unknown:'覆盖待确认'};
-    card.append(el('p','已记录用量 · '+(coverage[report.coverage] || '覆盖待确认')+' · '+timezoneLabel(facts.timezone || report.timezone),'muted small'));
-    card.append(el('p','完整用量：'+amount(report.total_usage_microseconds),'muted small'));
-    if(report.retained_gap_microseconds!==null && report.retained_gap_microseconds!==undefined)card.append(el('p','核实短空档 '+amount(report.retained_gap_microseconds)+' · 会话占用 '+amount(report.session_microseconds),'muted small'));
+    const note=[coverage[report.coverage] || '覆盖待确认'];
+    if(total==null)note.push('完整用量未知，仅显示已核实部分');
+    if(gap===0 && sessionTime===recorded && recorded!=null)note.push('无核实短空档，会话占用与记录相同');
+    card.append(el('p',note.join(' · '),'muted small'));
     const savedLink=window.arisReportLink(state.session?.usage_access,facts);
     if(savedLink)card.append(savedLink);
-    else card.append(el('p','未核实的时段未计入用量。','muted small'));
+
     return card;
   }
   function workspaceQuota(section,remember) {
