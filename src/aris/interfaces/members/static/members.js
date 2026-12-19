@@ -1525,13 +1525,18 @@
     if(!range.extending)bookingContext.followDuration=minutes*60000;
     bookingRangeEdited();
   });
+  const alternatives=$('booking-alternatives');
+  function clearAlternatives(){
+    alternatives.hidden=true;alternatives.replaceChildren();
+  }
   function bookingRangeEdited(){
+    clearAlternatives();
     if(!bookingContext)return;
     if(bookingRead==='devices'){
       // The list depends on the node only. Preserve its request, skip the initial slot check.
       bookingContext.edited=true;
     }else{
-      if(bookingRead==='availability'){bookingVersion++;bookingRead=null;}
+      if(bookingRead==='availability'){bookingVersion++;bookingRead=null;bookingContext.read?.abort();}
       $('booking-message').textContent='';
     }
     bookingControls();
@@ -1549,6 +1554,7 @@
     $('booking-form').setAttribute('aria-busy',String(Boolean(bookingRead)));
   }
   function resetBookingDialog() {
+    bookingContext?.read?.abort();clearAlternatives();
     bookingVersion++;bookingContext=null;bookingRead=null;
     if($('booking-dialog').open)$('booking-dialog').close();
     for(const key of ['start','end']){
@@ -1588,9 +1594,10 @@
     }
     setBookingTime('start',start.getTime());setBookingTime('end',end.getTime());
     let check=false;
+    bookingContext.read=new AbortController();
     bookingRead='devices';bookingControls();$('booking-message').textContent='正在读取可预约设备…';
     try {
-      const result=await request('/internal/members/general',{intent:'reservation_choices'},'POST',null,'application/vnd.aris.workspace+json');
+      const result=await request('/internal/members/general',{intent:'reservation_choices'},'POST',null,'application/vnd.aris.workspace+json',bookingContext.read);
       if(!current())return;
       const labels=result.facts.labels.filter(label=>rules.create_nodes.includes(label.node_id) && (!selection || label.node_id===selection.node));
       bookingContext.labels=new Map(labels.map(label=>[label.gpu_uuid,label]));
@@ -1601,7 +1608,7 @@
       $('booking-message').textContent=result.facts.truncated?'设备列表未完整载入，请按设备编号核对。':labels.length?'保存时会重新核对预约规则和时段冲突。':'当前没有可创建预约的设备。';
       if(selection?.gpuIndex!==undefined && !selected)$('booking-message').textContent='所选 GPU 现已不可预约，请重新选择设备。';
     } catch(error) {if(current())$('booking-message').textContent=error.status===403?'当前账号没有创建预约的权限。':'暂时无法读取设备，请关闭后重试。';}
-    finally {if(current()){bookingRead=null;bookingControls();}}
+    finally {if(current()){bookingRead=null;bookingContext.read=null;bookingControls();}}
     if(check && current() && !bookingContext.edited)await checkBooking();
   }
   function openExtendBooking(row,label) {
@@ -1660,20 +1667,43 @@
     } catch(error){$('booking-message').textContent=error.message;}
   });
   $('check-booking').addEventListener('click',checkBooking);
+  $('booking-target').addEventListener('change',()=>{
+    if(bookingContext?.kind!=='create' || bookingRead==='devices')return;
+    bookingRangeEdited();
+    return checkBooking();
+  });
+  function offerOtherDevices(values,current){
+    const target=$('booking-target');
+    for(const label of bookingContext.labels.values()){
+      if(label.node_id!==values.label.node_id || label.gpu_uuid===values.label.gpu_uuid)continue;
+      const button=el('button','改查 GPU '+label.index,'quiet');
+      button.type='button';
+      button.addEventListener('click',()=>{
+        if(!current() || bookingRead || !alternatives.contains(button) || target.value!==values.label.gpu_uuid)return;
+        target.value=label.gpu_uuid;
+        bookingRangeEdited();
+        target.focus();
+        return checkBooking();
+      });
+      alternatives.append(button);alternatives.hidden=false;
+    }
+  }
   async function checkBooking(){
     let values;try {values=bookingRange();}catch(error){$('booking-message').textContent=error.message;return;}
+    clearAlternatives();bookingContext.read=new AbortController();
     const epoch=state.epoch,version=++bookingVersion;bookingRead='availability';bookingControls();$('booking-message').textContent='正在检查时段…';
     const current=()=>epoch===state.epoch && version===bookingVersion && $('booking-dialog').open;
     try {
-      const result=await request('/internal/members/general',{intent:'reservation_availability',gpu_uuid:values.parameters.gpu_uuid,start_at:values.parameters.start_at,end_at:values.parameters.end_at},'POST',null,'application/vnd.aris.workspace+json');
+      const result=await request('/internal/members/general',{intent:'reservation_availability',gpu_uuid:values.parameters.gpu_uuid,start_at:values.parameters.start_at,end_at:values.parameters.end_at},'POST',null,'application/vnd.aris.workspace+json',bookingContext.read);
       if(current()){
         const {code,reason}=result.facts;
+        if(code==='CONFLICT' || code==='NOT_FOUND')offerOtherDevices(values,current);
         $('booking-message').textContent=code==='NOT_EVALUATED' && ['MAINTENANCE_NOT_COVERED','MAINTENANCE_UNCONFIGURED'].includes(reason)
           ? '所选时段的维护安排尚未核对。请换个时段或联系管理员更新维护日历。'
           : {AVAILABLE:'当前可预约；保存时会再次核对。',CONFLICT:'所选时段已有预约或维护安排。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',NOT_FOUND:'所选设备已不可用。'}[code] || '暂时无法确认这个时段。';
       }
     } catch(error){if(current())$('booking-message').textContent='暂时无法检查时段，请稍后重试。';}
-    finally {if(current()){bookingRead=null;bookingControls();}}
+    finally {if(current()){bookingRead=null;bookingContext.read=null;bookingControls();}}
   }
   function reservationControls() {
     $('reservation-pages').hidden=!reservationBack.length && !reservationNext;

@@ -12,12 +12,13 @@ try {
   for(const layout of layouts){
     let missing=false,reason='MAINTENANCE_NOT_COVERED';
     let waitForLabels,waitForCheck,checks=0;
+    let availability='NOT_EVALUATED',lastRead,signal;
     const files=[];
-    const p=await page(layout,{Date:Clock,calendarDownload:link=>files.push(link),overview:async(body)=>{
+    const p=await page(layout,{Date:Clock,calendarDownload:link=>files.push(link),overview:async(body,request)=>{
       if(body.intent==='reservation_availability'){
-        checks++;
+        checks++;lastRead=body;signal=request.signal;
         if(waitForCheck)await waitForCheck;
-        return {body:{facts:{code:'NOT_EVALUATED',reason}}};
+        return {body:{facts:{code:availability,reason}}};
       }
       if(waitForLabels)await waitForLabels;
       assert.equal(body.intent,'reservation_choices');
@@ -56,6 +57,25 @@ try {
       await p.$('check-booking').listeners.click[0]();
       assert.equal(p.$('booking-message').textContent.includes('维护日历'),code.startsWith('MAINTENANCE_'));
     }
+    availability='CONFLICT';
+    await p.$('check-booking').listeners.click[0]();
+    const other=p.$('booking-alternatives').children[0];
+    assert.equal(other.textContent,'改查 GPU 0');
+    availability='AVAILABLE';
+    await other.listeners.click[0]();
+    assert.equal(lastRead.gpu_uuid,'GPU-0');
+    assert.equal(lastRead.start_at,'2026-11-01T06:30:00Z');
+    assert.equal(lastRead.end_at,'2026-11-01T07:00:00Z');
+    assert.equal(p.hooks.bookingValues().parameters.purpose,'Calendar fixture');
+    assert(p.$('booking-alternatives').hidden);
+    assert.match(p.$('booking-message').textContent,/当前可预约/);
+    const checked=checks;other.listeners.click[0]();
+    assert.equal(checks,checked);
+    availability='NOT_EVALUATED';
+    p.$('booking-target').value='GPU-2';
+    await p.$('booking-target').listeners.change[0]();
+    assert.equal(lastRead.gpu_uuid,'GPU-2');
+    assert.equal(p.control.submitted,0);
     p.$('booking-start').value='2026-11-01T03:00:00';p.$('booking-end').value='2026-11-01T03:30:00';
     assert.equal(p.hooks.bookingValues().parameters.start_at,'2026-11-01T08:00:00Z','edited fields use the new time');
     p.$('booking-start').value='2026-11-01T01:20:00';
@@ -193,6 +213,7 @@ try {
     assert(!startInput.disabled && !end.disabled && !p.$('booking-target').disabled);
     assert(p.$('review-booking').disabled);
     p.$('booking-duration-30').listeners.click[0]();
+    assert(signal.aborted,'edited times stop the previous read');
     assert(!p.$('check-booking').disabled && !p.$('review-booking').disabled);
     waitForCheck=null;reason='MAINTENANCE_UNCONFIGURED';
     await p.$('check-booking').listeners.click[0]();
