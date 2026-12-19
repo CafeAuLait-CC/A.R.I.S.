@@ -22,6 +22,16 @@ try {
     assert(p.$('booking-dialog').open);
     assert.equal(p.$('booking-start').value,'2026-11-01T01:30:00');
     assert.equal(p.$('booking-target').value,'GPU-2');
+    assert.equal(p.$('booking-duration').textContent,'共 30 分钟');
+    assert(p.$('booking-duration-120').hidden);
+    await p.$('check-booking').listeners.click[0]();
+    assert.match(p.$('booking-message').textContent,/维护日历/);
+    assert.throws(()=>p.hooks.bookingValues(),/请填写预约用途/);
+    p.$('booking-duration-60').listeners.click[0]();
+    assert.equal(p.$('booking-message').textContent,'');
+    assert.equal(p.$('booking-duration').textContent,'共 1 小时');
+    assert.equal(p.$('booking-end').value,'2026-11-01T02:30:00');
+    p.$('booking-duration-30').listeners.click[0]();
     p.$('booking-purpose').value='Calendar fixture';
     assert.equal(p.hooks.bookingValues().parameters.start_at,'2026-11-01T06:30:00Z');
     assert.equal(p.hooks.bookingValues().parameters.end_at,'2026-11-01T07:00:00Z');
@@ -33,6 +43,11 @@ try {
     p.$('booking-start').value='2026-11-01T03:00:00';p.$('booking-end').value='2026-11-01T03:30:00';
     assert.equal(p.hooks.bookingValues().parameters.start_at,'2026-11-01T08:00:00Z','edited fields use the new time');
     assert.equal(p.control.submitted,0,'opening and editing a draft sends no command');
+    p.hooks.state.session.reservation_booking.max_duration_seconds=7200;
+    await p.hooks.openCreateBooking({...selection,end:picked+5400000});
+    p.$('booking-purpose').value='Calendar fixture';
+    assert.equal(p.hooks.bookingValues().parameters.end_at,'2026-11-01T08:00:00Z');
+    assert.equal(p.control.submitted,0);
     missing=true;await p.hooks.openCreateBooking(selection);
     assert.equal(p.$('booking-target').value,'','missing target cannot silently select a different GPU');
     assert.match(p.$('booking-message').textContent,/重新选择设备/);
@@ -49,6 +64,7 @@ try {
     p.hooks.reservationActions(row,device,'',()=>false).children[0].listeners.click[0]();
     assert.equal(p.hooks.state.intent,null);
     actions.children[1].listeners.click[0]();
+    assert(p.$('booking-durations').hidden);
     assert.equal(p.hooks.bookingValues().parameters.expected_version,2);
     actions.children[0].listeners.click[0]();
     assert.equal(p.hooks.state.intent.parameters.reservation_id,'owned');

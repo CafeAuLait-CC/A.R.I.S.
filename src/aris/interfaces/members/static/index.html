@@ -318,7 +318,7 @@
       </div>
       <div class="calendar-meta">
         <p id="calendar-status" class="muted small" role="status"></p>
-        <p id="calendar-create-hint" class="muted small" hidden>双击空白时段可新建预约</p>
+        <p id="calendar-create-hint" class="muted small" hidden>双击空档预约半小时，或在同一列拖选多个时段</p>
         <div id="calendar-legend" hidden><span class="calendar-key own-booking">我的预约</span><span class="calendar-key other-booking">其他预约</span></div>
       </div>
       <div id="calendar-days" class="calendar-days" role="region" tabindex="0" aria-label="一周预约时间表"></div>
@@ -374,9 +374,15 @@
       <label id="booking-start-field" for="booking-start">开始时间<input id="booking-start" type="datetime-local" step="1" required></label>
       <label for="booking-end">结束时间<input id="booking-end" type="datetime-local" step="1" required></label>
     </div>
+    <div class="booking-durations" id="booking-durations" role="group" aria-label="选择预约时长">
+      <span id="booking-duration" aria-live="polite"></span>
+      <button id="booking-duration-30" type="button" class="quiet">30 分钟</button>
+      <button id="booking-duration-60" type="button" class="quiet">1 小时</button>
+      <button id="booking-duration-120" type="button" class="quiet">2 小时</button>
+      <button id="booking-duration-240" type="button" class="quiet">4 小时</button>
+    </div>
     <label id="booking-purpose-field" for="booking-purpose">用途<textarea id="booking-purpose" maxlength="256" rows="2" required></textarea></label>
     <p id="booking-timezone" class="muted small"></p>
-    <p class="muted small">保存时会重新核对权限、时段冲突与当前预约规则。</p>
     <p id="booking-message" class="muted small" role="status" aria-live="polite"></p>
     <div class="dialog-actions"><button id="check-booking" class="quiet" type="button">检查时段</button><button id="review-booking" type="submit">核对预约</button></div>
   </form>

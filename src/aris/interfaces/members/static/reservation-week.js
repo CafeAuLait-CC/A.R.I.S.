@@ -12,7 +12,9 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     return node;
   };
 
+  let cancelRange;
   function clear() {
+    cancelRange?.();
     generation++;
     preferredGpu = undefined;
     visibleWeek = null;
@@ -165,12 +167,15 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         lane.append(hover);
         const bookings = week.bookings.filter(booking => booking.gpu_index === gpu)
           .map(booking => ({start:Date.parse(booking.start_at),end:Date.parse(booking.end_at)}));
+        const slotAt = e => {
+          const rect = lane.getBoundingClientRect();
+          if (!rect.height || e.clientX < rect.left || e.clientX >= rect.right) return null;
+          const row = Math.floor((e.clientY - rect.top) * reference.length / rect.height);
+          return slots[index].find(value => value.row === row);
+        };
         const emptySlot = e => {
           if (stamp !== generation || week.truncated || e.target !== lane) return null;
-          const rect = lane.getBoundingClientRect();
-          if (!rect.height) return null;
-          const row = Math.floor((e.clientY - rect.top) * reference.length / rect.height);
-          const slot = slots[index].find(value => value.row === row);
+          const slot = slotAt(e);
           if (!slot || bookings.some(booking => booking.start < slot.end && booking.end > slot.instant)) return null;
           const window = bookingWindow(node, slot.instant, slot.end);
           return window?.earliest === slot.instant ? {slot, selection:{...window,start:slot.instant,end:slot.end,gpuIndex:gpu}} : null;
@@ -183,7 +188,64 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
           if (empty) position(hover, empty.slot.row, 1);
           return empty;
         };
-        lane.addEventListener('mousemove',highlight);
+        // Capture only a primary mouse drag. A tap continues to scroll or
+        // select a short reservation, and a double click still picks one cell.
+        let drag, suppressClick = false;
+        const rangeAt = e => {
+          const last = slotAt(e);
+          if (!last || stamp !== generation || week.truncated || drag.first.row === last.row) return null;
+          const [first,final] = drag.first.row < last.row ? [drag.first,last] : [last,drag.first];
+          const size = final.row - first.row + 1;
+          const start = first.instant, end = final.end;
+          const limits = bookingWindow(node,start,first.end);
+          if (limits?.earliest !== start || end-start > session().session.reservation_booking.max_duration_seconds*1000 ||
+              slots[index].filter(slot=>slot.row>=first.row && slot.row<=final.row).length !== size ||
+              bookings.some(booking=>booking.start < end && booking.end > start)) return null;
+          return {row:first.row,size,selection:{...limits,start,end,gpuIndex:gpu}};
+        };
+        const resetDrag = () => {
+          if (!drag) return;
+          const id = drag.id;
+          drag = null;cancelRange = null;
+          document.removeEventListener('keydown',escapeDrag);
+          if (lane.hasPointerCapture(id)) lane.releasePointerCapture(id);
+          hover.hidden = true;hover.textContent = '';
+          lane.classList.toggle('calendar-dragging',false);lane.classList.toggle('calendar-can-create',false);
+          lane.title = '';
+        };
+        const escapeDrag = e => {if (e.key==='Escape') resetDrag();};
+        lane.addEventListener('pointerdown',e => {
+          suppressClick = false;
+          if (e.pointerType!=='mouse' || e.button!==0 || !e.isPrimary || !lane.setPointerCapture) return;
+          const empty = emptySlot(e);
+          if (!empty) return;
+          cancelRange?.();
+          lane.classList.add('calendar-can-create');
+          lane.setPointerCapture(e.pointerId);
+          drag = {first:empty.slot,id:e.pointerId};
+          cancelRange = resetDrag;
+          document.addEventListener('keydown',escapeDrag);
+        });
+        lane.addEventListener('pointermove',e => {
+          if (!drag || drag.id!==e.pointerId) return;
+          const range = rangeAt(e);
+          hover.hidden = !range;
+          if (!range) return;
+          lane.classList.add('calendar-dragging');
+          position(hover,range.row,range.size);
+          hover.textContent = clock.format(range.selection.start)+' – '+clock.format(range.selection.end);
+        });
+        lane.addEventListener('pointerup',e => {
+          if (!drag || drag.id!==e.pointerId) return;
+          const range = rangeAt(e);
+          suppressClick = drag.first.row!==slotAt(e)?.row;
+          resetDrag();
+          if (range) openBooking(range.selection);
+        });
+        for (const type of ['pointercancel','lostpointercapture']) lane.addEventListener(type,e=>{
+          if (drag?.id===e.pointerId) resetDrag();
+        });
+        lane.addEventListener('mousemove',e=>{if (!drag) highlight(e);});
         lane.addEventListener('mouseleave',() => {
           hover.hidden = true; lane.classList.toggle('calendar-can-create',false); lane.title = '';
         });
@@ -201,7 +263,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         // A five-minute booking is only a few pixels tall. A tap just outside
         // its painted block selects the closest booking in this GPU lane.
         lane.addEventListener('click', e => {
-          if (e.target !== lane) return;
+          if (e.target !== lane || suppressClick) return;
           let closest, distance = 12;
           for (const button of lane.querySelectorAll('.calendar-event')) {
             const rect = button.getBoundingClientRect();
@@ -255,6 +317,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   }
 
   async function load() {
+    cancelRange?.();
     const identity = session().session;
     if (!identity?.reservation_history_available || !monday) return;
     const stamp = ++generation;

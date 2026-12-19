@@ -6,7 +6,10 @@ import {Element} from './helpers/member_page.mjs';
 class GridElement extends Element {
   style = {setProperty(name, value) { this[name] = value; }};
   get lastElementChild() { return this.children.at(-1); }
-  getBoundingClientRect() { return {top:0,height:this.height}; }
+  getBoundingClientRect() { return {left:0,right:50,top:0,height:this.height}; }
+  setPointerCapture(id) { this.captured=id; }
+  hasPointerCapture(id) { return this.captured===id; }
+  releasePointerCapture() { this.captured=null; }
 }
 
 const source = fs.readFileSync(new URL('../../src/aris/interfaces/members/static/reservation-week.js', import.meta.url), 'utf8');
@@ -25,11 +28,12 @@ for (const [monday, midnights, events, expected] of [
   const window = {arisCalendarRange: () => [monday]};
   let now = Date.parse(monday + 'T00:00Z');
   class Clock extends Date {static now() {return now;}}
-  vm.runInNewContext(source, {window, document:{createElement: tag => new GridElement(tag)}, Intl, Date:Clock, Option:GridElement});
+  const keyEvents=new Map();
+  vm.runInNewContext(source, {window, document:{createElement: tag => new GridElement(tag),addEventListener:(k,f)=>keyEvents.set(k,f),removeEventListener:k=>keyEvents.delete(k)}, Intl, Date:Clock, Option:GridElement});
   const dayMs = 86400000, day = Date.parse(monday + 'T00:00Z');
   const bounds = midnights.map((hour, i) => new Date(day + dayMs * i + hour * 3600000).toISOString());
   const identity = {actor:{timezone:'America/Toronto'},nodes:['one'],reservation_history_available:true,
-    reservation_booking:{create_nodes:['one'],min_notice_seconds:0,max_advance_seconds:14*86400}};
+    reservation_booking:{create_nodes:['one'],min_notice_seconds:0,max_duration_seconds:7200,max_advance_seconds:14*86400}};
   const week = {monday,timezone:identity.actor.timezone,node_id:'one',gpu_indices:[0,2],day_boundaries:bounds,
     bookings:events.map(([start_at,end_at]) => ({start_at,end_at,gpu_index:2,mine:true,action:{id:'own',version:3,status:'confirmed'}})),includes_other_bookings:true};
   const opened = [], managed = [];
@@ -73,6 +77,26 @@ for (const [monday, midnights, events, expected] of [
   if(monday==='2026-03-02'){
     lane.listeners.dblclick[0](event(4));assert.equal(opened.length,1,'skipped wall-clock hour cannot be booked');
   }
+  const pointer=(track,type,row,extra={})=>track.listeners[type][0]({...event(row,track),clientX:20,button:0,isPrimary:true,pointerType:'mouse',pointerId:1,...extra});
+  const drag=(track,first,last,extra={})=>{
+    pointer(track,'pointerdown',first);
+    pointer(track,'pointermove',last,extra);
+    pointer(track,'pointerup',last,extra);
+    assert(!keyEvents.has('keydown'));assert(!track.hasPointerCapture(1));
+  };
+  drag(lane,11,8);
+  assert.equal(opened.length,2);assert.equal(opened.pop().end-opened[0].end, (monday==='2026-03-02'?6:8)*1800000);
+  drag(lane,8,10);assert.equal(opened.length,2);
+  const span=opened.pop();assert.equal(span.end-span.start,5400000);assert.equal(span.gpuIndex,0);
+  drag(lane,8,12);drag(lane,8,10,{clientX:51});drag(lane,8,8);
+  pointer(lane,'pointerdown',8,{pointerType:'touch'});assert(!lane.hasPointerCapture(1));
+  pointer(lane,'pointerdown',8);pointer(lane,'pointermove',10);assert.match(hover.textContent,/–/);
+  keyEvents.get('keydown')({key:'Escape'});pointer(lane,'pointerup',10);assert(hover.hidden);
+  pointer(lane,'pointerdown',8);pointer(lane,'pointercancel',10);pointer(lane,'pointerup',10);
+  pointer(lane,'pointerdown',8);week.truncated=true;pointer(lane,'pointerup',10);week.truncated=false;
+  if(monday==='2026-03-02')drag(lane,3,6);
+  else drag(booked,2,5);
+  assert.equal(opened.length,1,'reject occupied interior, clock gaps, over-limit, canceled, truncated or cross-GPU selections');
   identity.reservation_booking.create_nodes=[];
   lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'no create permission');
   identity.reservation_booking.create_nodes=['one'];week.truncated=true;
