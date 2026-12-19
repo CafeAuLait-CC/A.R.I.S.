@@ -22,7 +22,7 @@ for(const layout of layouts){
   let value={node_id:'node-a',owner_id:'owner',state:'unlimited',mode:'enforced',source_version:2,quota_role:'fixture-role',assessed_at:'2026-11-29T06:00:00Z',period:{start_at:'2026-11-23T07:00:00Z',end_at:'2026-11-30T07:00:00Z'},limit:{kind:'unlimited'},recorded_weighted_gpu_seconds:null,recorded_balance:null};
   let calls=0, deferred=null;
   let guard,alerts=0,canSchedule=true;
-  const panel=window.ARISOwnQuota({$,openAlert:async(node,current)=>{assert.equal(node,'node-a');alerts++;guard=current;return true;},request:async()=>{calls++;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner'},usage_access:{nodes:[{node_id:'node-a',mine:true},{node_id:'node-b',mine:false,node:true}]},workspace_overview_available:true,scheduled_queries_available:canSchedule}}),held:()=>false});
+  const panel=window.ARISOwnQuota({$,openAlert:async(node,current)=>{assert.equal(node,'node-a');alerts++;guard=current;return true;},request:async()=>{calls++;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner',timezone:'Asia/Tokyo'},usage_access:{nodes:[{node_id:'node-a',mine:true},{node_id:'node-b',mine:false,node:true}]},workspace_overview_available:true,scheduled_queries_available:canSchedule}}),held:()=>false});
   panel.configure(['node-a','node-b']);$('calendar-node').value='node-a';
   assert.equal(calls,0);
   await panel.show();assert.equal(calls,1);
@@ -35,6 +35,7 @@ for(const layout of layouts){
   assert.match(output,/已记录用量 尚未评估/,'Unlimited quota does not fabricate zero actual usage');
   const detail=new Element();assert(panel.renderInto(detail,value));
   assert.match(content(detail),/权限、维护、冲突和并发/);
+  assert.match(content(detail),/2026\/11\/23 16:00:00 \(GMT\+9\)/);
   assert.match(content(detail),/适用角色例外：fixture-role/);
   value={...value,state:'recorded_below_limit',limit:{kind:'limited',gpu_seconds:604800},recorded_weighted_gpu_seconds:{numerator:3600,denominator:1}};
   $('own-quota-refresh').listeners.click();await settle();
@@ -71,6 +72,13 @@ for(const layout of layouts){
   assert.match(content(brief),/已核实使用 2 \/ 168 GPU 小时.*预计剩余 165 – 166 GPU 小时/);
   assert.doesNotMatch(content(brief),/采样|版本|角色/);
   assert.match(content(details),/查看计算依据/);assert(!details.open);
+  const uncertain={...value,recorded_balance:{...value.recorded_balance,
+    minimum_used_gpu_seconds:{numerator:1,denominator:10},
+    remaining_upper_bound_gpu_seconds:{numerator:604799,denominator:1},
+    captured_remaining_lower_bound_gpu_seconds:{numerator:598455,denominator:1}}};
+  assert(panel.renderInto(compact,uncertain));
+  assert.match(content(compact.children[0]),/已核实使用 < 0.001 .*预计剩余 166.2 – 168 GPU 小时/);
+  assert.match(compact.children[0].children.at(-1).title,/166.237 – 168/);
   const exactBound={numerator:18,denominator:5};
   const sample={...value,recorded_balance:{...value.recorded_balance,
     remaining_upper_bound_gpu_seconds:exactBound,captured_remaining_lower_bound_gpu_seconds:exactBound}};

@@ -4,7 +4,8 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   const text=(tag,value,css)=>{const node=document.createElement(tag);node.textContent=value;if(css)node.className=css;return node;};
   const gpuHours=seconds=>(Number(seconds)/3600).toLocaleString('zh-CN',{maximumFractionDigits:3});
   const hours=value=>value==null?'尚未评估':gpuHours(value)+' GPU 小时';
-  const moment=value=>new Date(value).toLocaleString('zh-CN');
+  const compactHours=value=>value>0 && value<3.6?'< 0.001':gpuHours(value);
+  const moment=value=>window.arisClockLabel(session().session.actor.timezone || 'UTC').format(value);
   function status(value,error=false){$('own-quota-status').textContent=value;$('own-quota-status').classList.toggle('error',error);}
   let visible=false, weekTimer=null;
   function clearWeekTimer(){
@@ -112,8 +113,8 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     target.append(text('span',value.node_id+(value.mode==='enforced'?'':' · 试运行'),'muted'));
     const combined=!unlimited && used!==null && ceiling!=null;
     if(combined){
-      const usage=text('strong',label+' '+gpuHours(used)+' / '+hours(ceiling),'quota-fraction');
-      usage.setAttribute('aria-label',label+' '+hours(used)+'，本周额度 '+hours(ceiling));
+      const usage=text('strong',label+' '+compactHours(used)+' / '+hours(ceiling),'quota-fraction');
+      usage.setAttribute('aria-label',label+' '+compactHours(used)+' GPU 小时，本周额度 '+hours(ceiling));
       target.append(usage);
     }else{
       target.append(text('strong',label+' '+hours(used)),text('span',unlimited?'不限额':'额度 '+hours(ceiling)));
@@ -125,14 +126,20 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       target.append(bar);
     }
     if(unlimited)return;
-    let remaining='剩余额度待核实';
+    let remaining='剩余额度待核实',precise;
     if(upper===0)remaining='本周额度已用完';
     else if(upper!==null){
       const high=boundHours(balance.remaining_upper_bound_gpu_seconds,true);
       const low=lower===null?null:boundHours(balance.captured_remaining_lower_bound_gpu_seconds,false);
-      remaining=(low===null?'最多剩余 ':low===high?'预计剩余 ':'预计剩余 '+low+' – ')+high+' GPU 小时';
+      // Avoid false precision for wide uncertainty ranges. Keep the original
+      // outward-rounded values for inspection, and retain precision near zero.
+      const wide=low!==null && low>=1 && high-low>=.5;
+      const range=(a,b)=>(a===null?'最多剩余 ':a===b?'预计剩余 ':'预计剩余 '+a+' – ')+b+' GPU 小时';
+      precise=range(low,high);
+      remaining=wide?range(Math.floor(low*10)/10,Math.ceil(high*10)/10):precise;
     }
     const estimate=text('span',remaining,'quota-balance');
+    if(precise && precise!==remaining)estimate.title=precise;
     if(upper>0 && (lower===null || upper>lower)){
       const note=text('small',balance.captured_uncertainty_gpu_microseconds>0?'部分时段待核实':'按已核实用量估算','muted');
       note.title='上限只扣除已核实的用量。尚未确认的时段可能使实际剩余更少。';
