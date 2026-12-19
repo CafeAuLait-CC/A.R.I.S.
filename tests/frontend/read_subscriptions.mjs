@@ -46,6 +46,7 @@ for(const layout of layouts){
   surface.configure(true);assert.equal(calls.length,0,'Opening the page does not query schedules or run workflows');
   assert(!$('workspace-schedule').hidden);
   $('workspace-schedule').listeners.click();assert($('scheduled-query-dialog').open);
+  assert($('scheduled-query-name').textContent.includes('节点：node-a'));
   assert($('scheduled-query-timezone').textContent.includes(Intl.DateTimeFormat().resolvedOptions().timeZone));
   const first=$('scheduled-query-first'),until=$('scheduled-query-until'),preview=$('scheduled-query-preview');
   $('scheduled-query-monday').listeners.click();
@@ -178,6 +179,16 @@ for(const layout of layouts){
   assert(cardText().includes('已重新启用'));
   selected={...original,manifest:{...manifest,permissions:['nova.reminders.create_preview']}};surface.controls();assert($('workspace-schedule').hidden);
   selected=original;surface.controls();delayed=true;$('scheduled-query-refresh').listeners.click();await settle();
+  const resolvePage=delayed;delayed=null;
+  assert($('scheduled-query-refresh').disabled);
+  assert(!$('workspace-schedule').disabled);
+  $('workspace-schedule').listeners.click();assert($('scheduled-query-dialog').open);
+  const firstValue=first.value;
+  resolvePage(page());await settle();
+  assert.equal(first.value,firstValue);assert($('scheduled-query-dialog').open);
+  assert(!$('scheduled-query-refresh').disabled);
+  $('scheduled-query-close').listeners.click();
+  delayed=true;$('scheduled-query-refresh').listeners.click();await settle();
   surface.clear();state.epoch++;delayed(page());await settle();assert($('scheduled-query-section').hidden);assert.equal($('scheduled-query-list').children.length,0);
 }
 console.log('Scheduled queries: lazy own reads, exact confirmed calendar replacement, bounded saved results, keyset zero cursor, delivery uncertainty, hidden/revoked facts, close/session cleanup, plain unknowns and unsupported actions passed');
