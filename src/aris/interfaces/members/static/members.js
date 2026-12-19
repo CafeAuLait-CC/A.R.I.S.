@@ -22,26 +22,27 @@
   let workspaceFieldsVersion = 0, fieldSource=null, preferredQueryNode=null;
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingRead=null;
-  const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
+  const state = {session:null, view:null, csrf:"", epoch:0, directoryBusy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
+  const held=()=>state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh));
   const calendar=window.ARISReservationWeek?.({$,request,session:()=>state,openBooking:openCreateBooking,actions:reservationActions});
   const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,
     readHardware:readOverviewNode,idleAlert,readQuota:node=>ownQuota.snapshot(node),
     findSlots:(node,windowHint)=>{
       if(state.view!=='models' || !calendar?.focusNode(node,{find:true,windowHint}))return;
       void navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
-    },held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
-  const extensions=window.ARISWorkflowRegistry?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),renderQuery:task=>({'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'lyra.reports.daily.mine':workspaceSavedReport,'lyra.reports.weekly.mine':workspaceSavedReport,'nova.reservations.mine':workspaceReservations,'nova.quota.mine':workspaceQuota,'nova.reminders.mine':workspaceReminders}[task.tool]?.(task.fact || {tool:task.tool,reason:task.state})),onSaved:()=>{resetPersonalWorkspace();$('personal-workspace').hidden=!state.session?.workspace_overview_available;}});
-  const ownQuota=window.ARISOwnQuota({$,request,openAlert:(node,current)=>subscriptions?.openQuota(node,current),session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
-  const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
-  window.arisReportCorrections=window.ARISReportCorrections({request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
-  const nodeAccess=window.ARISNodeReservationAccess({$,request,begin,session:()=>state,selected:()=>[...state.selected].map(id=>({user_id:state.rows.get(id)?.user})),held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),notice});
+    },held});
+  const extensions=window.ARISWorkflowRegistry?.({$,request,begin,session:()=>state,held,renderQuery:task=>({'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'lyra.reports.daily.mine':workspaceSavedReport,'lyra.reports.weekly.mine':workspaceSavedReport,'nova.reservations.mine':workspaceReservations,'nova.quota.mine':workspaceQuota,'nova.reminders.mine':workspaceReminders}[task.tool]?.(task.fact || {tool:task.tool,reason:task.state})),onSaved:()=>{resetPersonalWorkspace();$('personal-workspace').hidden=!state.session?.workspace_overview_available;}});
+  const ownQuota=window.ARISOwnQuota({$,request,openAlert:(node,current)=>subscriptions?.openQuota(node,current),session:()=>state,held});
+  const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held});
+  window.arisReportCorrections=window.ARISReportCorrections({request,begin,session:()=>state,held});
+  const nodeAccess=window.ARISNodeReservationAccess({$,request,begin,session:()=>state,selected:()=>[...state.selected].map(id=>({user_id:state.rows.get(id)?.user})),held:()=>state.directoryBusy || held(),notice});
   const isNodeAccess=command=>command==='identity.manage_node_reservations';
-  const maintenance=window.ARISMaintenanceCalendar({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),localDateInput});
+  const maintenance=window.ARISMaintenanceCalendar({$,request,begin,session:()=>state,held,localDateInput});
   const isMaintenance=command=>command==='maintenance.publish_calendar';
-  const reservationAdmin=window.ARISReservationAdministration({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
-  const reminders=window.ARISPersonalReminders({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
-  const subscriptions=window.ARISReadSubscriptions?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),selection:scheduledWorkflowSelection,openUpdatedTemplate});
-  const gpuWatches=window.ARISPersonalGpuWatches?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
+  const reservationAdmin=window.ARISReservationAdministration({$,request,begin,session:()=>state,held});
+  const reminders=window.ARISPersonalReminders({$,request,begin,session:()=>state,held});
+  const subscriptions=window.ARISReadSubscriptions?.({$,request,begin,session:()=>state,held,selection:scheduledWorkflowSelection,openUpdatedTemplate});
+  const gpuWatches=window.ARISPersonalGpuWatches?.({$,request,begin,session:()=>state,held});
   const isAdminReservation=command=>['reservation.admin_cancel','reservation.admin_release'].includes(command);
   const adminReservationSuccess=intent=>intent.command==='reservation.admin_cancel'?'已取消这笔预约，原记录与历史保留。':'已释放剩余预约时段；不会停止 GPU 程序。';
   const maintenanceSuccess=intent=>'维护日历已保存。'+(Number.isInteger(intent.outcome?.result?.affected_reservations) && intent.outcome.result.affected_reservations>0?' 有 '+intent.outcome.result.affected_reservations+' 笔已有预约与维护时段相交，预约保持不变。':'');
@@ -56,21 +57,23 @@
   function el(tag, value, className) {const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(className)node.className=className;return node;}
   function notice(value, error=false) {$('notice').textContent=value;$('notice').hidden=!value;$('notice').classList.toggle('error',error);}
   function reviewNotice(value,error=false,working=false) {if($('review-status').textContent!==value)$('review-status').textContent=value;$('review-status').classList.toggle('error',error);$('review-status').classList.toggle('working',working);$('review-dialog').setAttribute('aria-busy',String(working));}
-  function lock(value) {state.busy=value;document.querySelectorAll('#workspace button,#workspace input,#workspace select').forEach(node=>node.disabled=value);controls();}
   function controls() {
-    const pending=state.intent && (!state.intent.terminal || state.intent.needsRefresh);
-    const disabled=state.busy || Boolean(pending) || state.accountBusy;
-    document.querySelectorAll('#members-panel input,#members-panel button,#profile-form input,#profile-form button,#account-password-form input,#account-password-form button').forEach(node=>node.disabled=disabled || node.classList.contains('no-edit'));
+    const disabled=held(),directoryLocked=disabled || state.directoryBusy;
+    $('member-results').setAttribute('aria-busy',String(state.directoryBusy));
+    document.querySelectorAll('#members-panel input,#members-panel button').forEach(node=>node.disabled=directoryLocked || node.classList.contains('no-edit'));
+    $('filter').disabled=disabled;
+    $('active-only').disabled=disabled;
+    document.querySelectorAll('#profile-form input,#profile-form button,#account-password-form input,#account-password-form button').forEach(node=>node.disabled=disabled || node.classList.contains('no-edit'));
     $('account-edit').disabled=disabled;
     profileControls(disabled);
-    $('review-selected').disabled=state.busy || pending || !state.selected.size;
+    $('review-selected').disabled=directoryLocked || !state.selected.size;
     $('next-page').hidden=!state.next;
     $('previous-members').hidden=!memberLists.get(state.source)?.previous?.length;
     $('member-activation').disabled=disabled;
     $('resume-review').hidden=!state.intent || !state.session || $('review-dialog').open;
     $('resume-review').textContent=state.intent?.awaitingUser?'继续核对':state.intent?.terminal && !state.intent.needsRefresh?'查看保存结果':'查看保存进度';
-    $('resume-review').disabled=state.busy;
-    $('sign-out').disabled=state.busy || state.accountBusy;
+    $('resume-review').disabled=state.directoryBusy && state.intent?.command==='identity.manage_members';
+    $('sign-out').disabled=state.accountBusy;
     $('load-browser-logins').disabled=disabled || browserLoginsBusy;
     $('load-browser-logins').textContent=browserLoginsBusy?'正在读取…':$('browser-logins-list').children.length?'刷新登录记录':'查看登录记录';
     const knownSingle=$('browser-logins-list').children[0]?.children.length===1;
@@ -84,13 +87,13 @@
     reminders.controls();gpuWatches?.controls();extensions?.controls();subscriptions?.controls();
     $('selection-count').textContent='已选 '+state.selected.size+' 人';
     const selected=[...state.selected].map(id=>state.rows.get(id));
-    $('bulk-member').disabled=disabled || !selected.some(row=>row?.user);
-    for(const id of ['bulk-admin','bulk-remove'])$(id).disabled=disabled || selected.some(row=>!row?.user);
+    $('bulk-member').disabled=directoryLocked || !selected.some(row=>row?.user);
+    for(const id of ['bulk-admin','bulk-remove'])$(id).disabled=directoryLocked || selected.some(row=>!row?.user);
     const visible=visibleMemberRows().filter(row=>state.rows.get(row.dataset.id).eligible);
     const count=visible.filter(row=>state.selected.has(row.dataset.id)).length;
     $('select-visible').checked=visible.length>0 && count===visible.length;
     $('select-visible').indeterminate=count>0 && count<visible.length;
-    $('select-visible').disabled=disabled || !visible.length;
+    $('select-visible').disabled=directoryLocked || !visible.length;
   }
   async function request(path, body, method='POST', key=null, accept=null) {
     const epoch=state.epoch, controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),12000);
@@ -120,7 +123,7 @@
     overviewSnapshot=[];renderedHardware='';openGpu=null;
     clearTimeout(reviewTimer);reviewTimer=null;
     clearTimeout(invitationTimer);invitationTimer=null;
-    $('resume-review').hidden=true;state.epoch++;state.session=null;state.view=null;state.csrf='';state.intent=null;state.rows.clear();state.edits.clear();state.selected.clear();state.page=[];state.next=null;state.busy=false;state.accountBusy=false;state.invitation=null;
+    $('resume-review').hidden=true;state.epoch++;state.session=null;state.view=null;state.csrf='';state.intent=null;state.rows.clear();state.edits.clear();state.selected.clear();state.page=[];state.next=null;state.directoryBusy=false;state.accountBusy=false;state.invitation=null;
     $('overview-reservations').hidden=true;
     state.source='registered';state.directoryStatus='';$('member-activation').value='';$('active-only').checked=true;
     $('profile-login').textContent='';$('account-password-form').hidden=true;$('account-edit').setAttribute('aria-expanded','false');
@@ -136,7 +139,7 @@
     $('general-data').setAttribute('aria-busy','false');
     $('refresh-general').disabled=false;
     $('general-message').hidden=true;$('gpu-detail').replaceChildren();
-    ['manage-id','manage-name','manage-email','manage-username','filter'].forEach(id=>$(id).value='');$('actor-name').textContent='';$('actor-role').textContent='';authMode('login');lock(false);
+    ['manage-id','manage-name','manage-email','manage-username','filter'].forEach(id=>$(id).value='');$('actor-name').textContent='';$('actor-role').textContent='';authMode('login');controls();
   }
   function displayMember(name) {
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
@@ -162,10 +165,9 @@
   function prepareMember(name,device) {
     if(readyViews.has(name))return;
     if(loadingViews.has(name))return loadingViews.get(name);
-    const loadView={general:()=>{},reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:()=>{},models:()=>{openingModels=models?.start({preferNew:Boolean(device) || state.view!==null,allowDraft:!device});},extensions:()=>extensions?.open()}[name];
+    const loadView={general:()=>{},reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>{void load('registered');},profile:()=>{},policy:()=>{},models:()=>{openingModels=models?.start({preferNew:Boolean(device) || state.view!==null,allowDraft:!device});},extensions:()=>extensions?.open()}[name];
     const epoch=state.epoch;
-    const before=name==='policy'?loadingViews.get('members'):null;
-    const pending=Promise.resolve(before).then(()=>{
+    const pending=Promise.resolve().then(()=>{
       if(epoch===state.epoch)return loadView();
     }).then(()=>{
       if(epoch===state.epoch)readyViews.add(name);
@@ -537,7 +539,7 @@
     profileControls();
   }
   $('account-password-form').addEventListener('submit',async event=>{
-    event.preventDefault();if($('account-password-form').hidden || !state.session || state.accountBusy || state.busy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
+    event.preventDefault();if($('account-password-form').hidden || !state.session || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
     let payload;try{payload={username:username($('account-username').value),password:password($('account-password').value,$('account-confirm').value)};if(state.session.account?.password_ready)payload.current_password=$('current-password').value;}catch(error){$('account-message').textContent=error.message;return;}
     state.accountBusy=true;controls();$('account-message').textContent='正在保存…';['current-password','account-password','account-confirm'].forEach(id=>$(id).value='');
     let acknowledged=false;
@@ -545,9 +547,9 @@
     catch(error){$('account-message').textContent=acknowledged?'密码已保存，请重新登录。':error.message+(error.status?'':' 暂时无法确认结果，请先尝试使用新密码登录。');}
     finally{state.accountBusy=false;controls();}
   });
-  $('sign-out').addEventListener('click',async()=>{if(state.busy)return;try{await request('/internal/members/logout',{});clear();authChanges?.postMessage('changed');notice('Signed out.');}catch(error){if(state.session)workbench.error(error.message);}});
+  $('sign-out').addEventListener('click',async()=>{if(state.accountBusy)return;try{await request('/internal/members/logout',{});clear();authChanges?.postMessage('changed');notice('Signed out.');}catch(error){if(state.session)workbench.error(error.message);}});
   async function loadBrowserLogins() {
-    if(!state.session || state.busy || state.accountBusy || browserLoginsBusy)return;
+    if(!state.session || state.accountBusy || browserLoginsBusy)return;
     const epoch=state.epoch,version=++browserLoginsVersion;
     const current=()=>epoch===state.epoch && version===browserLoginsVersion;
     browserLoginsBusy=true;controls();$('browser-logins-message').textContent='正在读取登录记录…';$('browser-logins-list').replaceChildren();
@@ -577,7 +579,7 @@
   $('logout-others-dialog').addEventListener('cancel',event=>{if(state.accountBusy)event.preventDefault();else logoutOthersEpoch=null;});
   $('logout-others-dialog').addEventListener('close',()=>{if(!$('logout-others-dialog').open)logoutOthersEpoch=null;});
   $('confirm-logout-others').addEventListener('click',async()=>{
-    if(!state.session || state.busy || state.accountBusy || logoutOthersEpoch!==state.epoch || !$('logout-others-dialog').open)return;
+    if(!state.session || state.accountBusy || logoutOthersEpoch!==state.epoch || !$('logout-others-dialog').open)return;
     const epoch=state.epoch;state.accountBusy=true;controls();$('browser-logins-message').textContent='正在退出其他登录…';$('logout-others-progress').textContent='正在退出其他登录…';$('logout-others-dialog').setAttribute('aria-busy','true');
     try {
       const result=await request('/internal/members/logout',{others:true});if(epoch!==state.epoch)return;
@@ -601,7 +603,7 @@
     cached.activeOnly=$('active-only').checked;cached.activation=$('member-activation').value;
   }
   async function load(source, next=false, refresh=false, previousPage=false) {
-    if(state.busy)return false;
+    if(state.directoryBusy)return false;
     const epoch=state.epoch;
     rememberMemberList();
     const cached=memberLists.get(source);
@@ -624,7 +626,7 @@
       return true;
     }
     state.directoryStatus='正在读取成员…';
-    lock(true);render();
+    state.directoryBusy=true;render();
     try {
       if(source==='slack' && !state.session.slack_roster_available) {
         state.directoryStatus='此门户尚未配置 Slack 名单。';
@@ -655,16 +657,16 @@
       memberLists.set(source,{status:'',cursor,previous:next || previousPage?previous:[]});
       rememberMemberList();
       render();
-      if(priorRevision!==state.revision && state.edits.size)notice('成员目录有更新。已保留暂存的变更，核对前请重新读取涉及的成员。');
+      if(state.view==='members' && priorRevision!==state.revision && state.edits.size)notice('成员目录有更新。已保留暂存的变更，核对前请重新读取涉及的成员。');
       return true;
     } catch(error) {
       if(epoch===state.epoch){
         state.directoryStatus=cached?'刷新失败，当前显示上次读取的名单。':'成员名单读取失败。可点击刷新名单重试。';
-        render();notice(error.message,true);
+        render();if(state.view==='members')notice(error.message,true);
       }
       return false;
     } finally {
-      if(epoch===state.epoch)lock(false);
+      if(epoch===state.epoch){state.directoryBusy=false;controls();}
     }
   }
   $('refresh-members').addEventListener('click',()=>{notice('');load(state.source,false,true);});
@@ -786,7 +788,7 @@
     controls();
   }
   function chooseMemberSource(source) {
-    if(state.busy)return;
+    if(state.directoryBusy)return;
     notice('');
     load(source).then(()=>{if(state.view==='members' && state.source===source)$('members-'+source).focus();});
   }
@@ -900,7 +902,7 @@
   });
   $('member-editor').addEventListener('submit',event=>{
     event.preventDefault();
-    if(!memberEditor || state.busy)return;
+    if(!memberEditor || state.directoryBusy)return;
     const stage=event.submitter?.value==='stage';
     try {
       const {id,edits,row}=readMemberEditor();
@@ -954,7 +956,7 @@
     return result;
   }
   function begin(command,parameters,selected,reservation=null,policy=null) {
-    if(state.busy || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
+    if(held() || (state.directoryBusy && (command==='identity.manage_members' || isNodeAccess(command))))return;
     clearTimeout(reviewTimer);reviewTimer=null;
     state.intent={command,parameters:structuredClone(parameters),selected:[...selected],users:new Set([...selected].map(id=>state.rows.get(id)?.user).filter(Boolean)),key:crypto.randomUUID(),confirmKey:crypto.randomUUID(),withdrawKey:crypto.randomUUID(),commandId:null,proof:null,busy:false,terminal:false,needsRefresh:false,successApplied:false,pollCount:0,confirmedAt:null,pendingOperation:null,uncertain:false,awaitingUser:true,requestedSave:false};
     state.intent.reviewParameters=structuredClone(parameters);
@@ -974,7 +976,7 @@
     begin('identity.manage_members',{expected_revision:state.revision,reason:AUDIT_REASON,changes:values},selected);
   }
   $('review-selected').addEventListener('click',()=>{try{reviewMemberChanges(state.selected,changes(state.selected));}catch(error){notice(error.message,true);}});
-  function profileControls(locked=state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))){
+  function profileControls(locked=state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))){
     const actor=state.session?.actor,name=$('profile-name').value.trim(),email=$('profile-email').value.trim();
     const changed=Boolean(actor && (name!==actor.display_name || email!==(actor.email || '')));
     $('profile-save').disabled=locked || !changed || !name;
@@ -2023,7 +2025,7 @@
     let saved=false;
     const current=()=>state.epoch===epoch && workspaceVersion===version && !$('workspace-detail').hidden;
     button.addEventListener('click',()=>{
-      if(!current() || saved || state.busy || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
+      if(!current() || saved || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
       if(Date.now()>=new Date(proposal.expires_at).getTime()){$('workspace-status').textContent='预约建议已过期，请重新生成。';button.disabled=true;return;}
       begin(proposal.command,{token:proposal.token},[],null,{
         title:'确认创建预约',scope:{type:'node',id:label.node_id},
@@ -2046,7 +2048,7 @@
     let saved=false;
     const current=()=>state.epoch===epoch && workspaceVersion===version && !$('workspace-detail').hidden;
     button.addEventListener('click',()=>{
-      if(!current() || saved || state.busy || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
+      if(!current() || saved || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
       if(Date.now()>=new Date(proposal.expires_at).getTime()){$('workspace-status').textContent='提醒建议已过期，请重新查询。';button.disabled=true;return;}
       begin(proposal.command,{token:proposal.token},[],null,{
         title:'确认创建提醒',scope:{type:'global',id:'*'},reminderRepeat:Boolean(preview.parameters.repeat),
@@ -2070,7 +2072,7 @@
     let saved=false;
     const current=()=>state.epoch===epoch && workspaceVersion===version && !$('workspace-detail').hidden;
     button.addEventListener('click',()=>{
-      if(!current() || saved || state.busy || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
+      if(!current() || saved || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
       if(Date.now()>=new Date(proposal.expires_at).getTime()){$('workspace-status').textContent='提醒建议已过期，请重新生成。';button.disabled=true;return;}
       begin(proposal.command,{token:proposal.token},[],null,{title:replacing?'确认修改提醒':previous.repeat?'确认停止重复提醒':'确认取消提醒',scope:{type:'global',id:'*'},lines,reminderRepeat:Boolean(previous.repeat),onSaved:()=>{reminders.refresh();saved=true;button.hidden=true;if(current())card.append(el('p',replacing?'提醒已更新。':previous.repeat?'重复提醒已停止。':'提醒已取消。','muted small'));}});
     });
@@ -2082,7 +2084,7 @@
     const current=()=>state.epoch===epoch && workspaceVersion===version && !$('workspace-detail').hidden;
     let saved=false;
     button.addEventListener('click',()=>{
-      if(!current() || saved || state.busy || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
+      if(!current() || saved || state.accountBusy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
       if(proposals.some(proposal=>Date.now()>=new Date(proposal.expires_at).getTime())){$('workspace-status').textContent='组合提醒建议已过期，请重新生成。';button.disabled=true;return;}
       begin('plugin.create_reminders',{tokens:proposals.map(proposal=>proposal.token)},[],null,{
         title:'确认 '+proposals.length+' 条提醒',scope:{type:'global',id:'*'},

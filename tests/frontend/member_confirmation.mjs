@@ -655,6 +655,19 @@ for(const layout of layouts){
       mappings:[{node_id:'node-a',os_username:'linux'+i}]
     }));
     const memberAccess=directoryMembers.map(({user_id},i)=>({user_id,login_username:'login'+i,password_ready:i===1}));
+    const waiting=await page(layout,{directoryMembers,memberAccess,holdDirectory:true});
+    const show=waiting.hooks.navigate(new URL('#members',waiting.location),{push:true});
+    await settle();
+    assert.equal(waiting.hooks.state.view,'members');
+    assert(waiting.hooks.state.directoryBusy && waiting.$('select-visible').disabled);
+    assert(!waiting.$('filter').disabled && !waiting.$('sign-out').disabled);
+    waiting.$('filter').value='linux1';waiting.$('filter').listeners.input[0]();
+    await waiting.hooks.navigate(new URL('#profile',waiting.location),{push:true});
+    assert(!waiting.$('account-edit').disabled);
+    waiting.control.releaseDirectory();await show;await settle();
+    assert.equal(waiting.hooks.state.view,'profile');
+    assert(!waiting.hooks.state.directoryBusy);
+    assert.equal(waiting.$('members-body').children.filter(row=>!row.hidden)[0].dataset.id,'UX1');
     const p=await page(layout,{directoryMembers,memberAccess});
     p.$('active-only').checked=true;await p.hooks.load('registered');
     const visible=()=>p.$('members-body').children.filter(row=>!row.hidden).map(row=>row.dataset.id).join(',');

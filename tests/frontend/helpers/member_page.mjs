@@ -50,6 +50,7 @@ export async function page(layout,options={}) {
     }
     if(path===layout.account+'/login')return response({error:{message:'Please sign in to continue'}},401);
     if(path===layout.account+'/invitation')return response({challenge_id:'fixture-challenge',expires_in:600,message:'Check Slack for your invitation code.'});
+    if(path===layout.account+'/directory' && control.holdDirectory)await new Promise(resolve=>control.releaseDirectory=resolve);
     if(path===layout.account+'/directory')return response({directory:{namespace:{namespace:'TDEMO'},revision:2,next_cursor:JSON.parse(request.body).after?null:'second-page',members:options.directoryMembers || []},access:options.memberAccess || []});
     if(path===layout.account+'/slack-members')return response({roster:{revision:2,next_cursor:'slack-page',members:[]},access:[]});
     if(path===layout.account+'/general' && control.workflowReminders){if(control.holdReminderList)await new Promise(resolve=>control.releaseReminders=resolve);return response({tasks:[{tool:'nova.reminders.mine',state:'available',fact:{facts:{reminders:control.workflowReminders,next_cursor:control.moreReminders?'next':null}}}]});}
