@@ -1221,10 +1221,29 @@
     if(!section?.facts)return workspaceUnavailable(card,section);
     const facts=section.facts, fresh=facts.status==='ONLINE' && facts.telemetry_status==='CURRENT';
     card.append(el('strong',facts.status==='ONLINE'?'在线':facts.status==='OFFLINE'?'离线':'状态待确认','workspace-value'));
-    card.append(el('p',fresh ? facts.gpus.filter(gpu=>gpu.state==='idle').length+' 张空闲 · '+facts.gpus.filter(gpu=>gpu.state==='busy').length+' 张使用中' : '暂无最新采样，无法判断 GPU 是否空闲。','muted small'));
-    if(liveQuery){
-      const watch=idleAlert(facts,()=>state.view==='shortcuts' && liveQuery());
+    if(!fresh || !facts.gpus.length){
+      card.append(el('p','暂无最新采样，无法判断 GPU 是否空闲。','muted small'));
+    }else if(liveQuery && state.view==='shortcuts' && state.session?.nodes?.includes(facts.node_id)){
+      const epoch=state.epoch;
+      const current=()=>epoch===state.epoch && liveQuery() && state.view==='shortcuts' && state.session?.nodes?.includes(facts.node_id);
+      const devices=el('div',undefined,'workspace-devices');
+      for(const gpu of facts.gpus){
+        const row=el('button',undefined,'workspace-device');
+        row.type='button';
+        row.setAttribute('aria-label',facts.node_id+' GPU '+gpu.index+' · '+gpuStates[gpu.state][0]+' · 查看详情');
+        row.append(el('span','GPU '+gpu.index),badge(gpuStates[gpu.state]),el('span','›','gpu-next'));
+        row.addEventListener('click',()=>{if(current())showGpu(facts,gpu);});
+        devices.append(row);
+      }
+      card.append(devices);
+      const watch=idleAlert(facts,current);
       if(watch)card.append(watch);
+    }else{
+      const counts=Object.entries(gpuStates).map(([key,[label]])=>{
+        const count=facts.gpus.filter(gpu=>gpu.state===key).length;
+        return count?count+' 张'+label:'';
+      });
+      card.append(el('p',counts.filter(Boolean).join(' · '),'muted small'));
     }
     return card;
   }
@@ -2004,12 +2023,13 @@
     const next=el('span',undefined,'gpu-next');
     next.append(overviewIcon('search'));
     row.append(identity,el('span',percent(gpu.utilization_percent)),memoryCell,next);
-    row.addEventListener('click',()=>{
-      openGpu={node:hardware.node_id,index:gpu.index};
-      drawGpu(hardware,gpu);
-      $('gpu-dialog').showModal();
-    });
+    row.addEventListener('click',()=>showGpu(hardware,gpu));
     return row;
+  }
+  function showGpu(hardware,gpu) {
+    openGpu={node:hardware.node_id,index:gpu.index};
+    drawGpu(hardware,gpu);
+    $('gpu-dialog').showModal();
   }
   function systemResources(hardware,live) {
     const content=el('div',undefined,'system-resources');

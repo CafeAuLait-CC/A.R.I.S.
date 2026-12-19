@@ -7,15 +7,22 @@ let checks=0;
 for(const layout of layouts){
   {
     const opened=[];
-    const {hooks}=await page(layout,{watch:id=>opened.push(id)});
-    hooks.state.session={gpu_watch_nodes:['node-a']};
+    const {hooks,$}=await page(layout,{watch:id=>opened.push(id)});
+    hooks.state.session={...hooks.state.session,gpu_watch_nodes:['node-a']};
     hooks.state.view='shortcuts';
     let live=true;
-    const busy={state:'busy'};
-    const facts={node_id:'node-a',status:'ONLINE',telemetry_status:'CURRENT',gpus:[busy,busy]};
-    const button=(changes={})=>hooks.workspaceHardware({facts:{...facts,...changes}},()=>live).querySelector('button');
+    const busy={index:1,state:'busy',name:'GPU Fixture',memory_used_mib:10,memory_total_mib:128,temperature_c:30,utilization_percent:75};
+    const facts={node_id:'node-a',status:'ONLINE',telemetry_status:'CURRENT',gpus:[{...busy,index:0},busy]};
+    const button=(changes={})=>hooks.workspaceHardware({facts:{...facts,...changes}},()=>live).querySelector('.quiet');
     assert(!hooks.workspaceHardware({facts}).querySelector('button'),'stored results are read only');
     for(const changes of [{node_id:'node-b'},{status:'OFFLINE'},{telemetry_status:'STALE'},{gpus:[]},{gpus:[busy,{state:'unknown'}]},{gpus:[busy,{state:'idle'}]}])assert(!button(changes));
+    const devices=hooks.workspaceHardware({facts},()=>live).querySelectorAll('.workspace-device');
+    assert.equal(devices.length,2);
+    assert(!hooks.workspaceHardware({facts:{...facts,telemetry_status:'STALE'}},()=>live).querySelector('button'));
+    devices[1].listeners.click[0]();
+    assert($('gpu-dialog').open);assert.equal($('gpu-title').textContent,'node-a · GPU 1');
+    $('gpu-dialog').close();
+    live=false;devices[0].listeners.click[0]();assert(!$('gpu-dialog').open);live=true;
     const watch=button();
     assert.equal(watch.textContent,'空闲时提醒我');
     watch.listeners.click[0]();
