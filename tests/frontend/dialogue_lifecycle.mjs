@@ -22,6 +22,7 @@ class Element {
   replaceChildren(...nodes){this.children=nodes;}
   addEventListener(name,callback){this.listeners[name]=callback;}
   setAttribute(){}
+  getBoundingClientRect(){return {top:0,bottom:0,height:0};}
   focus(){}
   scrollIntoView(){this.visited=true;}
   showModal(){this.open=true;}
@@ -105,6 +106,29 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     assert.equal(calls.at(-1).action,'connections','a blank chat stays blank on reload');
     $('chat-recent').children.find(node=>node.tagName==='button').listeners.click();await settle();
     assert.deepEqual(window.history.state,{key:42,arisThread:{owner:'owner',id}});
+    surface.leave();
+    window.history.state={route:'models'};
+    surface.present();surface.syncRoute();
+    assert.deepEqual(window.history.state,{route:'models',arisThread:{owner:'owner',id}});
+    const scroll=$('chat-scroll');
+    Object.assign(scroll,{clientHeight:400,scrollTop:550,scrollHeight:1800,getBoundingClientRect:()=>({top:100})});
+    const oldRect=Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect=()=>({top:470-scroll.scrollTop,bottom:1270-scroll.scrollTop,height:800});
+    $('models-new-chat').listeners.click();
+    assert.equal(window.history.state.arisThread.id,null);
+    scroll.scrollTop=0;
+    const previousReads=calls.length;
+    $('chat-recent').children.find(node=>node.tagName==='button').listeners.click();await settle();
+    assert.equal(calls.length-previousReads,1);
+    assert.equal(scroll.scrollTop,550,'return to the turn being read, not the last reply');
+    assert(!$('chat-latest').hidden);
+    scroll.scrollTop=1399;
+    $('models-new-chat').listeners.click();
+    scroll.scrollTop=0;
+    $('chat-recent').children.find(node=>node.tagName==='button').listeners.click();await settle();
+    assert.equal(scroll.scrollTop,1800,'follow the newest reply if already at bottom');
+    Element.prototype.getBoundingClientRect=oldRect;
+    scroll.clientHeight=0;
     summary.id=run.conversation_id=old;
     missingThread=id;
     surface.clear();surface.present();await surface.start();

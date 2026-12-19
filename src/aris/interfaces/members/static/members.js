@@ -380,6 +380,7 @@
       state.view=route.module;
       displayedUrl=url.href;
       if(push && window.location.href!==url.href)window.history.pushState(null,'',url);
+      if(route.module==='models')models?.syncRoute?.();
       if(focus && old!==route.module){
         const heading=isUsage?$('usage-title'):$(route.module+'-panel').querySelector('h1');
         window.scrollTo(0,0);if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}

@@ -245,6 +245,34 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     sending.hidden=true;outgoing.textContent='';
   }
   const nearBottom=()=>chatViewport.scrollHeight-chatViewport.clientHeight-chatViewport.scrollTop<64;
+  // Keep only the first visible turn and its offset in this login. Reopen
+  // from a fresh authorized page; a missing anchor never triggers a fetch.
+  const readingPlaces=new Map();
+  function rememberPlace(){
+    if(!conversation || !visible || pane!=='chat' || !chatViewport.clientHeight)return;
+    readingPlaces.delete(conversation.id);
+    if(nearBottom() || sourceRestricted)return;
+    const top=chatViewport.getBoundingClientRect().top;
+    for(const row of $('models-messages').children){
+      const rect=row.getBoundingClientRect();
+      if(rect.bottom<=top)continue;
+      if(rect.top>=top+chatViewport.clientHeight || !row.dataset.turn)return;
+      if(readingPlaces.size>=20)readingPlaces.delete(readingPlaces.keys().next().value);
+      readingPlaces.set(conversation.id,{id:row.dataset.turn,offset:rect.top-top});
+      return;
+    }
+  }
+  function restorePlace(id){
+    const place=readingPlaces.get(id);
+    readingPlaces.delete(id);
+    const row=place && !sourceRestricted && Array.from($('models-messages').children)
+      .find(item=>item.dataset.turn===place.id);
+    if(!row || !chatViewport.clientHeight){scrollEnd();return;}
+    const rect=row.getBoundingClientRect();
+    chatViewport.scrollTop+=rect.top-chatViewport.getBoundingClientRect().top-
+      Math.max(place.offset,Math.min(0,44-rect.height));
+    latestVisibility();
+  }
   function latestVisibility(){
     latest.hidden=!visible || pane!=='chat' || !conversation || !chatViewport.clientHeight || nearBottom();
   }
@@ -325,6 +353,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     ++pollVersion; clearTimeout(timer); timer=null; pollFailures=0; offerResume();
   }
   function clear() {
+    readingPlaces.clear();
     clearOutgoing();
     initialDraft=false;showHistory(true);drafts.clear();newDrafts.length=0;updateDraftPicker();selectPane('chat');
     $('chat-options').open=false;
@@ -615,7 +644,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function newChat() {
     stopSelecting();
     if (busy || active(run)) return;
-    rememberDraft();rememberThread(null);closeRename(); closeEnding(); resetLimits();
+    rememberPlace();rememberDraft();rememberThread(null);closeRename(); closeEnding(); resetLimits();
     clearTimer(); sourceRestricted=false; conversation = null; turns = []; olderTurn = null; canContinue = true; run = null; pendingAsk = null; branchDraft = null; renderModelChoices();
     $('models-question').value = ''; $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     renderConversationList(); renderThread(); message(''); controls(); $('chat-options').open=false;question.focus();
@@ -862,6 +891,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if(active(item) && !item.answer && item.source_access!=='restricted')answer.classList.toggle('chat-progress',true);
       if (item.role_dialogue && !item.answer && !active(item)) answer.textContent = dailyErrors[item.error_code] || (item.state === 'cancelled' ? '本次说明已停止。' : explanationErrors[item.error_code] || '本次联合说明未完成。');
       if(item.source_access!=='restricted'){
+        node.dataset.turn=item.id;
         prompt.dataset.messageKey=item.id+'-q';
         if(item.answer)answer.dataset.messageKey=item.id+'-a';
       }
@@ -1290,6 +1320,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (!current(epoch) || !valid()) return;
     const viewport=$('chat-scroll'),distance=viewport.scrollHeight-viewport.scrollTop;
     const keepDraft=older || conversation?.id===id;
+    if(!older)rememberPlace();
     if(!keepDraft)rememberDraft();
     conversation = value.conversation; branchDraft = null; sourceRestricted=value.source_access==='restricted'; canContinue = value.can_continue;
     $('models-purpose').value = value.purpose;
@@ -1303,7 +1334,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-answer').hidden = true; renderConversationList(); renderThread();
     if (run) renderRun(); controls(); schedule();
     if(older)viewport.scrollTop=viewport.scrollHeight-distance;
-    else scrollEnd();
+    else restorePlace(id);
     void conversationUsage.refreshVisible();
   }
   async function openHistoryResult(id){
@@ -1465,7 +1496,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     try {
       const value = await call({ action: 'run', run_id: id });
       if (!current(epoch)) return;
-      rememberDraft();clearTimer(); conversation = null; branchDraft = null; turns = []; olderTurn = null; canContinue = true; run = value;
+      rememberPlace();rememberDraft();clearTimer(); conversation = null; branchDraft = null; turns = []; olderTurn = null; canContinue = true; run = value;
       $('models-purpose').value = value.purpose;
       renderConversationList(); renderThread(); $('models-question').value = value.prompt;
       renderRun(); schedule();
@@ -1708,5 +1739,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       }
     }
   }
-  return { clear, open, start, controls, suggestDevice, present() { visible = true; latestVisibility(); if(active(run))schedule(); chatgpt.present(); }, leave() { closeReading?.();stopSelecting();visible = false; if(active(run))clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
+  function syncRoute(){
+    if(visible && !sourceRestricted && (conversation || !busy))rememberThread(conversation?.id ?? null);
+  }
+  return { clear, open, start, controls, suggestDevice, syncRoute, present() { visible = true; latestVisibility(); if(active(run))schedule(); chatgpt.present(); }, leave() { closeReading?.();stopSelecting();visible = false; if(active(run))clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
 };
