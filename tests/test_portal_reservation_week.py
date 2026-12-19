@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 
 from aris.core.access.models import Permission, Role, RolePermission
 from aris.interfaces.members.api import HARDWARE_MEDIA_TYPE, RESERVATION_WEEK_MEDIA_TYPE
-from aris.modules.nova.models import Reservation
+from aris.modules.nova.models import Reservation, ReservationEvent
 from aris.modules.vega.models import GpuDevice
 from tests.test_member_booking import BOOKING, prepare
 from tests.test_member_portal_api import MEMBER_TOKEN, NOW, issue, login, post, register
@@ -27,6 +27,7 @@ def test_calendar_masks_other_members_and_excludes_cancelled_or_outside_records(
     prepare(manager, member, admin)
     monday = date(2026, 11, 2)
     noon = datetime(2026, 11, 2, 12, tzinfo=UTC)
+    ids = {}
     with manager.sessions.begin() as db:
         for uuid, node, index, present in (
             ("GPU-empty-a", "node-a", 7, True),
@@ -61,9 +62,11 @@ def test_calendar_masks_other_members_and_excludes_cancelled_or_outside_records(
             ("GPU-replaced-a", [(6, admin, "completed")]),
         ):
             for offset, owner, status in bookings:
+                rid = str(uuid4())
+                ids[uuid, offset] = rid
                 db.add(
                     Reservation(
-                        id=str(uuid4()),
+                        id=rid,
                         owner_id=str(owner),
                         gpu_uuid=uuid,
                         start_at=noon + timedelta(hours=offset),
@@ -72,6 +75,18 @@ def test_calendar_masks_other_members_and_excludes_cancelled_or_outside_records(
                         purpose="Private research topic",
                         created_at=NOW,
                         updated_at=NOW,
+                    )
+                )
+                db.flush()
+                db.add(
+                    ReservationEvent(
+                        id=str(uuid4()),
+                        reservation_id=rid,
+                        version=1,
+                        event_type="reservation.created",
+                        actor=str(owner),
+                        occurred_at=NOW,
+                        payload={},
                     )
                 )
     with TestClient(app) as client:
@@ -100,6 +115,21 @@ def test_calendar_masks_other_members_and_excludes_cancelled_or_outside_records(
             set(row) == {"mine", "start_at", "end_at", "gpu_index"} for row in report["bookings"]
         )
         assert "Private research topic" not in node.text and str(admin) not in node.text
+        interactive = post(
+            client,
+            PATH,
+            {"monday": monday.isoformat(), "node_id": "node-a", "include_my_actions": True},
+            accept=RESERVATION_WEEK_MEDIA_TYPE,
+        )
+        own_row, *others = interactive.json()["bookings"]
+        assert own_row.pop("action") == {
+            "id": ids["GPU-bookable-a", 0],
+            "status": "confirmed",
+            "version": 1,
+        }
+        assert [own_row, *others] == report["bookings"]
+        assert ids["GPU-bookable-a", 4] not in interactive.text
+        assert "Private research topic" not in interactive.text
         own = calendar("node-b").json()
         assert own["gpu_indices"] == [0, 9]
         assert not own["includes_other_bookings"] and [row["mine"] for row in own["bookings"]] == [

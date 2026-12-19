@@ -23,7 +23,7 @@
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
   let bookingContext=null, bookingVersion=0, bookingBusy=false;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
-  const calendar=window.ARISReservationWeek?.({$,request,session:()=>state,openBooking:openCreateBooking});
+  const calendar=window.ARISReservationWeek?.({$,request,session:()=>state,openBooking:openCreateBooking,actions:reservationActions});
   const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const extensions=window.ARISWorkflowRegistry?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),renderQuery:task=>({'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'lyra.reports.daily.mine':workspaceSavedReport,'lyra.reports.weekly.mine':workspaceSavedReport,'nova.reservations.mine':workspaceReservations,'nova.quota.mine':workspaceQuota,'nova.reminders.mine':workspaceReminders}[task.tool]?.(task.fact || {tool:task.tool,reason:task.state})),onSaved:()=>{resetPersonalWorkspace();$('personal-workspace').hidden=!state.session?.workspace_overview_available;}});
   const ownQuota=window.ARISOwnQuota({$,request,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
@@ -827,7 +827,7 @@
     const reservationChange=command.startsWith('reservation.') || isWorkflowBooking(command);
     const policyChange=command.startsWith('policy.') || isReminder(command) || isReportChange(command) || isNodeAccess(command) || isMaintenance(command) || isWorkflow(command);
     $('review-dialog').lang=reservationChange || policyChange?'zh-CN':'en';
-    $('close-review').textContent=isSubscription(command)?'关闭':'Close';
+    $('close-review').textContent=reservationChange || policyChange?'关闭':'Close';
     $('review-title').textContent=isWorkflow(command)?'确认扩展变更':isReminder(command)?(isSubscription(command)?'确认定时查询':'确认提醒'):isAdminReservation(command)?'确认管理员预约操作':isMaintenance(command)?'确认维护日历':isNodeAccess(command)?'确认节点预约权限':reservationChange?'确认预约变更':isReportChange(command)?(command==='usage.seal_shared_day'?'确认保存共享来源':command==='usage.cancel_report_correction'?'确认停止准备':'确认报告修订'):policyChange?'确认策略变更':'Confirm changes';
     $('confirm-review').textContent=reservationChange || policyChange?'确认变更':'Confirm changes';
     $('withdraw-review').textContent=reservationChange || policyChange?'取消':'Cancel';
@@ -944,8 +944,7 @@
     if(intent.command.startsWith('reservation.')) {
       if(['reservation.create','reservation.extend'].includes(intent.command))resetBookingDialog();
       reservationCursor=null;reservationBack=[];
-      await loadReservationPage();await refreshPersonalWorkspace();
-      if(state.view==='reservations')await calendar?.load();
+      await Promise.all([loadReservationPage(),state.view==='shortcuts' && refreshPersonalWorkspace(),state.view==='reservations' && calendar?.load()]);
       intent.needsRefresh=false;intent.successApplied=true;
       notice(reservationSuccess(intent));return;
     }
@@ -1353,6 +1352,11 @@
     const fields=el('dl',undefined,'reservation-fields');
     for(const [name,value] of [['设备',label?.model || '设备型号暂不可用'],['开始',format(row.start_at)],['结束',format(row.end_at)],['时长',number.format((new Date(row.end_at)-new Date(row.start_at))/60000)+' 分钟'],['用途',row.purpose]])fields.append(el('dt',name),el('dd',value));
     record.append(summary,fields);
+    const actions=reservationActions(row,label,format(row.start_at)+' – '+format(row.end_at));
+    if(actions.children.length)record.append(actions);
+    return record;
+  }
+  function reservationActions(row,label,windowLabel,valid=()=>true) {
     const actions=el('div',undefined,'dialog-actions'),now=Date.now();
     const start=new Date(row.start_at).getTime(),end=new Date(row.end_at).getTime();
     if(Number.isSafeInteger(row.version) && row.version>0) {
@@ -1360,16 +1364,15 @@
         const allowed=action==='cancel'?row.status==='confirmed' && now<start:action==='release' && ['confirmed','active'].includes(row.status) && start<=now && now<end;
         if(!allowed)continue;
         const button=el('button',action==='cancel'?'取消预约':'释放预约','quiet');button.type='button';button.dataset.reservationAction=action;
-        button.addEventListener('click',()=>begin('reservation.'+action,{reservation_id:row.id,expected_version:row.version,reason:action==='cancel'?'Cancelled by owner from member portal.':'Released by owner from member portal.'},[],{label:label?label.node_id+' · GPU '+label.index:'本人的预约',window:format(row.start_at)+' – '+format(row.end_at)}));
+        button.addEventListener('click',()=>valid() && begin('reservation.'+action,{reservation_id:row.id,expected_version:row.version,reason:action==='cancel'?'Cancelled by owner from member portal.':'Released by owner from member portal.'},[],{label:label?label.node_id+' · GPU '+label.index:'本人的预约',window:windowLabel}));
         actions.append(button);
       }
     }
-    if(actions.childElementCount)record.append(actions);
     if(label && Number.isSafeInteger(row.version) && row.version>0 && ['confirmed','active'].includes(row.status) && now<end && state.session.reservation_booking?.extend_nodes.includes(label.node_id)) {
-      const button=el('button','延长预约','quiet');button.type='button';button.dataset.reservationAction='extend';button.addEventListener('click',()=>openExtendBooking(row,label));
-      if(!actions.childElementCount)record.append(actions);actions.append(button);
+      const button=el('button','延长预约','quiet');button.type='button';button.dataset.reservationAction='extend';button.addEventListener('click',()=>valid() && openExtendBooking(row,label));
+      actions.append(button);
     }
-    return record;
+    return actions;
   }
   async function loadReservationPage() {
     if(!state.session?.workspace_overview_available || !$('reservation-dialog').open || reservationBusy)return;

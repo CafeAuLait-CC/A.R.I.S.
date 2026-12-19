@@ -37,6 +37,22 @@ try {
     assert.equal(p.$('booking-target').value,'','missing target cannot silently select a different GPU');
     assert.match(p.$('booking-message').textContent,/重新选择设备/);
     assert.throws(()=>p.hooks.bookingValues(),/请选择可预约设备/);
+    p.hooks.state.session.reservation_actions=['cancel','release'];
+    p.hooks.state.session.reservation_booking.extend_nodes=['node-a'];
+    const row={id:'owned',version:2,status:'confirmed',start_at:picked,end_at:picked+1800000};
+    const device={node_id:'node-a',index:2};
+    const actions=p.hooks.reservationActions(row,device,'Local times');
+    assert.deepEqual(Array.from(actions.children,b=>b.dataset.reservationAction),['cancel','extend']);
+    const active={...row,start_at:Clock.now()-1000};
+    assert.equal(p.hooks.reservationActions(active,device,'').children[0].dataset.reservationAction,'release');
+    assert.equal(p.hooks.reservationActions({...active,end_at:Clock.now()},device,'').children.length,0);
+    p.hooks.reservationActions(row,device,'',()=>false).children[0].listeners.click[0]();
+    assert.equal(p.hooks.state.intent,null);
+    actions.children[1].listeners.click[0]();
+    assert.equal(p.hooks.bookingValues().parameters.expected_version,2);
+    actions.children[0].listeners.click[0]();
+    assert.equal(p.hooks.state.intent.parameters.reservation_id,'owned');
+    assert.equal(p.control.submitted,0,'no writes until the existing review is confirmed');
   }
 } finally {
   if(priorZone===undefined)delete process.env.TZ;else process.env.TZ=priorZone;

@@ -472,7 +472,7 @@ def build_router(
             data_week = await bounded_input(request, ReservationWeekQuery)
             week = await run_in_threadpool(surface.reservation_week, raw, data_week)
             return JSONResponse(
-                week.model_dump(mode="json"),
+                week.model_dump(mode="json", exclude_none=True),
                 headers={**PAGE_HEADERS, "Vary": "Accept"},
                 media_type=RESERVATION_WEEK_MEDIA_TYPE,
             )

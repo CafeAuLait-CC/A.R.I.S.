@@ -1,5 +1,5 @@
 "use strict";
-window.ARISReservationWeek = ({$, request, session, openBooking}) => {
+window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   let monday = '', generation = 0, visibleWeek;
   const atDay = (day, offset) => {
     const value = new Date(day + 'T12:00:00Z');
@@ -79,7 +79,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     const selectionText = $('calendar-selection');
     const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:zone, hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
     const fullTime = new Intl.DateTimeFormat('zh-CN', {timeZone:zone, month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZoneName:'shortOffset'});
-    const today = new Intl.DateTimeFormat('en-CA',{timeZone:zone, year:'numeric', month:'2-digit', day:'2-digit'}).format(new Date());
+    const currentDay = bounds.findIndex((start, i) => start <= Date.now() && Date.now() < bounds[i + 1]);
     const text = [week.includes_other_bookings ? '节点预约' : '仅本人预约', zone];
     if (week.truncated) text.push('本周仅展示前 256 条');
     else if (!week.bookings.length) text.push(week.includes_other_bookings ? '本周无预约' : '本周无本人预约');
@@ -127,7 +127,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
           if (selection && stamp === generation) openBooking(selection);
         });
       }
-      if (date === today) title.setAttribute('aria-current','date');
+      if (index === currentDay) title.setAttribute('aria-current','date');
       title.append(label); head.append(title);
       const headers = block('div','calendar-gpu-headings'), lanes = block('div','calendar-lanes');
       const occupiedRows = new Set(slots[index].map(slot => slot.row));
@@ -204,9 +204,18 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
           if (length >= 2) event.append(element('small', end >= until ? '24:00' : clock.format(end)));
           position(event, part.top, part.bottom - part.top);
           event.addEventListener('click', () => {
+            if (stamp !== generation) return;
             selected?.setAttribute('aria-pressed','false');
             selected = event; event.setAttribute('aria-pressed','true');
             selectionText.textContent = detail;
+            if (booking.mine && booking.action && actions) {
+              const row = {...booking.action, start_at:booking.start_at, end_at:booking.end_at};
+              const label = {node_id:node, index:booking.gpu_index};
+              const valid = () => stamp === generation && selected === event;
+              const buttons = actions(row, label, fullTime.format(start) + ' — ' + fullTime.format(end), valid);
+              if (buttons.children.length) selectionText.append(buttons);
+            }
+            selectionText.scrollIntoView?.({block:'nearest',inline:'nearest'});
           });
           lane.append(event);
         }
@@ -214,6 +223,12 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
       head.append(headers); col.append(head, lanes); sheet.append(col);
     });
     days.replaceChildren(sheet);
+    // Keep the active day within reach on narrow screens, without scrolling the whole page.
+    if (currentDay >= 0 && days.scrollWidth > days.clientWidth) {
+      const column = sheet.children[currentDay + 1];
+      days.scrollLeft = Math.max(0, column.offsetLeft - axis.offsetWidth - Math.max(0,
+        (days.clientWidth - axis.offsetWidth - column.offsetWidth) / 2));
+    }
   }
 
   async function load() {
@@ -232,7 +247,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking}) => {
     if (!node) { status.textContent = '暂无可查看的节点。'; return; }
     status.textContent = '正在读取预约…';
     try {
-      const week = await request('/internal/members/general', {node_id:node, monday}, 'POST', null,
+      const week = await request('/internal/members/general', {node_id:node, monday, include_my_actions:true}, 'POST', null,
         'application/vnd.aris.reservation-week+json');
       if (stamp !== generation) return;
       if (week.monday !== monday || week.node_id !== node || week.day_boundaries.length !== 8) throw Error();

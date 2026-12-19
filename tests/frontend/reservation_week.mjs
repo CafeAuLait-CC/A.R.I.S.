@@ -31,9 +31,13 @@ for (const [monday, midnights, events, expected] of [
   const identity = {actor:{timezone:'America/Toronto'},nodes:['one'],reservation_history_available:true,
     reservation_booking:{create_nodes:['one'],min_notice_seconds:0,max_advance_seconds:14*86400}};
   const week = {monday,timezone:identity.actor.timezone,node_id:'one',gpu_indices:[0,2],day_boundaries:bounds,
-    bookings:events.map(([start_at,end_at]) => ({start_at,end_at,gpu_index:2,mine:true})),includes_other_bookings:true};
-  const opened = [];
-  const view = window.ARISReservationWeek({$, session:() => ({session:identity}), request:async () => week,openBooking:value=>opened.push(value)});
+    bookings:events.map(([start_at,end_at]) => ({start_at,end_at,gpu_index:2,mine:true,action:{id:'own',version:3,status:'confirmed'}})),includes_other_bookings:true};
+  const opened = [], managed = [];
+  const actions = (record, label, time, valid) => {
+    managed.push({record,label,time,valid});
+    const el = new GridElement(); el.append(new GridElement('button')); return el;
+  };
+  const view = window.ARISReservationWeek({$, session:() => ({session:identity}), request:async (_url, query) => {assert.equal(query.include_my_actions,true);return week;},actions,openBooking:value=>opened.push(value)});
   view.configure(identity); $('calendar-node').value = 'one'; await view.load();
   const grid = $('calendar-days'), days = grid.querySelectorAll('.calendar-day');
   assert.equal(days.length, 7);
@@ -46,6 +50,11 @@ for (const [monday, midnights, events, expected] of [
   assert.deepEqual(buttons.map(el => [fraction(el.style.top),fraction(el.style.height)]), expected);
   buttons[0].listeners.click[0]();
   assert.match($('calendar-selection').textContent, /GPU 2.*我的预约/);
+  assert.equal(managed[0].record.id,'own');
+  assert.equal(managed[0].record.version,3);
+  assert.equal(managed[0].label.index,2);
+  assert(managed[0].valid());
+  assert.equal($('calendar-selection').querySelectorAll('button').length,1);
   const lane=tracks[0];lane.height=count*10;
   const event=(row,target=lane)=>({target,clientY:row*10+5,preventDefault(){}});
   const hover=lane.querySelector('.calendar-slot-hover');
@@ -71,6 +80,14 @@ for (const [monday, midnights, events, expected] of [
   week.truncated=false;now=Date.parse(bounds[7]);
   lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'past cell is inactive');
   now=Date.parse(bounds[0]);view.clear();
+  assert(!managed[0].valid());
+  buttons[0].listeners.click[0]();
+  assert.equal(managed.length,1,'detached buttons cannot reopen a previous selection');
+  week.bookings[0].mine=false;
+  view.configure(identity);$('calendar-node').value='one';await view.load();
+  grid.querySelector('.calendar-event').listeners.click[0]();
+  assert.equal(managed.length,1,'other bookings never offer actions');
+  view.clear();
   lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'discarded week cannot open a stale draft');
   identity.reservation_booking=null;identity.reservation_booking_unavailable=true;
   view.configure(identity);$('calendar-node').value='one';await view.load();

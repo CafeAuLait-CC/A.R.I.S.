@@ -4,8 +4,9 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, text, true
+from sqlalchemy import and_, case, func, or_, select, text, true
 from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql.selectable import ScalarSelect
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
@@ -30,6 +31,17 @@ class ReservationNoticeRecord:
     origin_actor: str
     origin_payload: dict[str, Any]
     origin_at: datetime
+
+
+@dataclass(frozen=True)
+class CalendarRow:
+    gpu: str
+    start: datetime
+    end: datetime
+    mine: bool
+    own_id: str | None
+    own_status: str | None
+    own_version: int | None
 
 
 class ReservationRepository:
@@ -66,6 +78,15 @@ class ReservationRepository:
         ).one_or_none()
         return ReservationNoticeRecord(*row) if row is not None else None
 
+    @staticmethod
+    def _reservation_version() -> ScalarSelect[int]:
+        return (
+            select(func.max(ReservationEvent.version))
+            .where(ReservationEvent.reservation_id == Reservation.id)
+            .correlate(Reservation)
+            .scalar_subquery()
+        )
+
     def calendar_bookings(
         self,
         gpu_ids: tuple[str, ...],
@@ -75,9 +96,18 @@ class ReservationRepository:
         *,
         include_others: bool,
         limit: int,
-    ) -> tuple[tuple[str, datetime, datetime, bool], ...]:
+    ) -> tuple[CalendarRow, ...]:
         mine = Reservation.owner_id == str(owner)
-        query = select(Reservation.gpu_uuid, Reservation.start_at, Reservation.end_at, mine).where(
+        actionable = and_(mine, Reservation.status.in_(("confirmed", "active")))
+        query = select(
+            Reservation.gpu_uuid,
+            Reservation.start_at,
+            Reservation.end_at,
+            mine,
+            case((actionable, Reservation.id)),
+            case((actionable, Reservation.status)),
+            case((actionable, self._reservation_version())),
+        ).where(
             Reservation.gpu_uuid.in_(gpu_ids),
             Reservation.status.in_((*BLOCKING_STATUSES, "completed")),
             Reservation.start_at < end,
@@ -86,8 +116,8 @@ class ReservationRepository:
         if not include_others:
             query = query.where(mine)
         return tuple(
-            (gpu, utc(begin), utc(finish), own)
-            for gpu, begin, finish, own in self.session.execute(
+            CalendarRow(gpu, utc(begin), utc(finish), own, own_id, status, version)
+            for gpu, begin, finish, own, own_id, status, version in self.session.execute(
                 query.order_by(Reservation.start_at, Reservation.gpu_uuid, Reservation.id).limit(
                     limit
                 )
@@ -258,12 +288,7 @@ class ReservationRepository:
         reservation_id: str | None = None,
         as_of: datetime | None = None,
     ) -> tuple[ReservationView, ...]:
-        version = (
-            select(func.max(ReservationEvent.version))
-            .where(ReservationEvent.reservation_id == Reservation.id)
-            .correlate(Reservation)
-            .scalar_subquery()
-        )
+        version = self._reservation_version()
         statement = select(
             Reservation.id,
             Reservation.gpu_uuid,

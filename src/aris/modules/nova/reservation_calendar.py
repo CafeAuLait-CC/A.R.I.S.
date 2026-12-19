@@ -1,9 +1,10 @@
 """Week view of reservations on the caller's devices, with private details omitted."""
 
 from datetime import date, timedelta
+from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, Field, field_validator
+from pydantic import AwareDatetime, Field, StrictBool, field_validator
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import Contract, DomainError
@@ -17,6 +18,7 @@ from aris.modules.vega.target_service import VegaTargetService
 class ReservationWeekQuery(Contract):
     node_id: str = Field(min_length=1, max_length=128)
     monday: date
+    include_my_actions: StrictBool = False
 
     @field_validator("monday")
     @classmethod
@@ -26,9 +28,16 @@ class ReservationWeekQuery(Contract):
         return value
 
 
+class CalendarAction(Contract):
+    id: UUID
+    status: Literal["active", "confirmed"]
+    version: int = Field(gt=0)
+
+
 class CalendarBooking(ReservationWindow):
     gpu_index: int
     mine: bool
+    action: CalendarAction | None = None
 
 
 class ReservationWeek(Contract):
@@ -63,7 +72,7 @@ def read_reservation_week(
     )
     visible = rows[:limit]
     # Keep a removed GPU's last-known index only for weeks with a visible booking on it.
-    indices = {devices[row[0]] for row in visible}
+    indices = {devices[row.gpu] for row in visible}
     if include_inventory:
         inventory = targets.node_inventory_in_transaction(
             db, NodeGpuInventoryQuery(node_id=query.node_id)
@@ -80,8 +89,18 @@ def read_reservation_week(
         gpu_indices=tuple(sorted(indices)),
         includes_other_bookings=include_others,
         bookings=tuple(
-            CalendarBooking(gpu_index=devices[gpu], start_at=start, end_at=end, mine=mine)
-            for gpu, start, end, mine in visible
+            CalendarBooking(
+                gpu_index=devices[row.gpu],
+                start_at=row.start,
+                end_at=row.end,
+                mine=row.mine,
+                action=CalendarAction.model_validate(
+                    {"id": row.own_id, "version": row.own_version, "status": row.own_status}
+                )
+                if query.include_my_actions and row.mine and row.own_id and row.own_version
+                else None,
+            )
+            for row in visible
         ),
         truncated=len(rows) > limit,
     )
