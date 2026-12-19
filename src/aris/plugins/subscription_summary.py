@@ -86,6 +86,28 @@ def same_summary(previous: NoticeContent, current: NoticeContent) -> bool:
     return stable(previous) == stable(current)
 
 
+def _pending_page(task: ReadTaskResult) -> ReminderPage:
+    if task.tool != "nova.reminders.mine" or task.state != "available" or task.fact is None:
+        raise DomainError("TOOL_OUTPUT_INVALID", "Pending reminder result unavailable", 503)
+    try:
+        page = ReminderPage.model_validate(task.fact.facts)
+    except ValidationError:
+        raise DomainError("TOOL_OUTPUT_INVALID", "Invalid pending reminders", 503) from None
+    if (
+        len(page.reminders) > 20
+        or (page.next_cursor is not None and len(page.reminders) != 20)
+        or any(row.state != "scheduled" for row in page.reminders)
+    ):
+        raise DomainError("TOOL_OUTPUT_INVALID", "Invalid pending reminders", 503)
+    return page
+
+
+def has_pending_reminders(result: ReadWorkflowResult) -> bool:
+    if result.state != "completed" or len(result.tasks) != 1:
+        raise DomainError("TOOL_OUTPUT_INVALID", "Reminder query did not complete", 503)
+    return bool(_pending_page(result.tasks[0]).reminders)
+
+
 def _line(task: ReadTaskResult, read_at: datetime, timezone: str) -> str:
     label = LABELS.get(task.tool, "快捷查询")
     if task.state != "available" or task.fact is None:
@@ -144,14 +166,8 @@ def _line(task: ReadTaskResult, read_at: datetime, timezone: str) -> str:
                     items.append(f"{resource} {start}–{end}")
                 return f"本人预约：本页未结束 {len(upcoming)} 笔；" + "；".join(items)
             case "nova.reminders.mine":
-                reminders = ReminderPage.model_validate(facts)
+                reminders = _pending_page(task)
                 rows = reminders.reminders
-                if (
-                    len(rows) > 20
-                    or (reminders.next_cursor is not None and len(rows) != 20)
-                    or any(row.state != "scheduled" for row in rows)
-                ):
-                    raise DomainError("TOOL_OUTPUT_INVALID", "Invalid pending reminders", 503)
                 if not rows:
                     return "本人待办提醒：暂无待办"
                 count = ("至少 " if reminders.next_cursor is not None else "") + str(len(rows))

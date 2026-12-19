@@ -679,3 +679,54 @@ def test_scheduled_pending_digest_is_owner_only_and_does_not_copy_reminder_text(
     assert not t.service.read(actor(t, True), SubscriptionQuery(state="history")).subscriptions
     assert t.dispatcher.run_once().state == "delivered"
     assert len(t.transport.sent) == 1 and t.transport.sent[0].target.external_id == "UADMIN"
+
+
+@pytest.mark.parametrize("has_own", [False, True])
+def test_pending_only_requires_own_items_and_keeps_private_history(subscriptions, has_own):
+    t = subscriptions
+    template = next(
+        m for m in t.service.sources.registry.builtins if m.plugin_id == "plugin.aris.own_reminders"
+    )
+    other = preview(t).request
+    with pytest.raises(DomainError):
+        t.service.preview(actor(t), other.model_copy(update={"notify": "if_pending"}))
+    create_reminder(t.s, t.s.member, body="other private reminder")
+    if has_own:
+        create_reminder(t.s, body="own private reminder")
+    base = preview(t, manifest=template, finite=True).request
+    value = t.service.preview(
+        actor(t),
+        SubscriptionDraft(
+            id=base.id,
+            workflow=base.workflow,
+            first_at=base.first_at,
+            repeat=base.repeat,
+            notify="if_pending",
+        ),
+    )
+    with TestClient(t.app) as client:
+        login(client)
+        saved = perform(
+            client,
+            t.graph,
+            value.command,
+            value.request.model_dump(mode="json"),
+            "pending-only-" + uuid4().hex,
+        )
+        assert saved["outcome"]["state"] == "succeeded"
+    due(t, value.request)
+    assert t.runs.run_once() == "ready"
+    history = t.service.read(actor(t), SubscriptionQuery(state="history"))
+    plan = history.subscriptions[0]
+    assert plan.notify == "if_pending"
+    assert plan.last_result.state == "ready"
+    assert "private reminder" not in history.model_dump_json()
+    assert count(t, NotificationOutbox) == int(has_own)
+    if has_own:
+        assert plan.last_result.reason is None
+        assert t.dispatcher.run_once().state == "delivered"
+        assert t.transport.sent[0].target.external_id == "UADMIN"
+    else:
+        assert plan.last_result.reason == "NO_PENDING_REMINDERS"
+        assert "暂无待办" in plan.last_result.content.summary
+        assert plan.last_result.delivery_state is None

@@ -27,6 +27,7 @@ from aris.plugins.subscription_models import ReadSubscriptionRow, ReadSubscripti
 from aris.plugins.subscription_repo import ReadSubscriptionRepository
 from aris.plugins.subscription_retention import retire_subscription_history
 from aris.plugins.subscription_schemas import (
+    EMPTY_DIGEST,
     PERMISSION,
     QUOTA_SILENT,
     SILENT_RESULTS,
@@ -71,7 +72,9 @@ def result_digest(
             {"content": values, "milestone": milestone.model_dump(mode="json"), "reason": reason}
         )
     # Bind an intentional no-send decision without rewriting existing delivery evidence.
-    return digest({"content": values, "reason": reason} if reason == UNCHANGED else values)
+    return digest(
+        {"content": values, "reason": reason} if reason in (UNCHANGED, EMPTY_DIGEST) else values
+    )
 
 
 def unavailable() -> DomainError:
@@ -233,6 +236,10 @@ class ReadSubscriptionService:
                     raise ValueError("Subscription result fingerprint differs")
             if row.reason in QUOTA_SILENT and (milestone is None or row.state != "ready"):
                 raise ValueError("Invalid silent quota result")
+            if row.reason == EMPTY_DIGEST and (
+                request.notify != "if_pending" or row.state != "ready"
+            ):
+                raise ValueError("Invalid empty reminder result")
             if row.reason == UNCHANGED and (
                 request.notify != "on_change" or row.state != "ready" or row.ordinal == 0
             ):

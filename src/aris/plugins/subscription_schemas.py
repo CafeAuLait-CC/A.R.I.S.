@@ -18,10 +18,11 @@ SUBSCRIPTION_CAPABILITIES = frozenset(
     {"vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine", "nova.quota.mine"}
 )
 SubscriptionState = Literal["active", "stopped", "paused", "completed"]
-NotificationMode = Literal["always", "on_change", "quota_milestones"]
+NotificationMode = Literal["always", "on_change", "quota_milestones", "if_pending"]
+EMPTY_DIGEST = "NO_PENDING_REMINDERS"
 UNCHANGED = "SUMMARY_UNCHANGED"
 QUOTA_SILENT = frozenset({"QUOTA_BELOW", "QUOTA_UNAVAILABLE", "QUOTA_ALREADY_NOTIFIED"})
-SILENT_RESULTS = QUOTA_SILENT | {UNCHANGED}
+SILENT_RESULTS = QUOTA_SILENT | {UNCHANGED, EMPTY_DIGEST}
 RunState = Literal["pending", "running", "retry", "ready", "unavailable", "cancelled", "skipped"]
 
 
@@ -48,6 +49,12 @@ class CreateReadSubscription(AccessContract):
 
     @model_validator(mode="after")
     def bounded_calendar(self) -> "CreateReadSubscription":
+        if self.notify == "if_pending" and (
+            self.source.plugin_id != "plugin.aris.own_reminders"
+            or self.source.revision != 0
+            or self.parameters
+        ):
+            raise ValueError("Pending notifications require the built-in personal reminder query")
         if self.notify == "quota_milestones" and (
             self.source.plugin_id != "plugin.aris.own_quota"
             or self.source.revision != 0

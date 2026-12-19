@@ -22,6 +22,7 @@ from aris.plugins.subscription_models import ReadSubscriptionRow, ReadSubscripti
 from aris.plugins.subscription_repo import ReadSubscriptionRepository
 from aris.plugins.subscription_retention import retire_subscription_history
 from aris.plugins.subscription_schemas import (
+    EMPTY_DIGEST,
     UNCHANGED,
     WAKE_CHANNEL,
     CreateReadSubscription,
@@ -35,7 +36,12 @@ from aris.plugins.subscription_service import (
     ReadSubscriptionTemplate,
     result_digest,
 )
-from aris.plugins.subscription_summary import quota_milestone, same_summary, subscription_summary
+from aris.plugins.subscription_summary import (
+    has_pending_reminders,
+    quota_milestone,
+    same_summary,
+    subscription_summary,
+)
 
 
 @dataclass(frozen=True)
@@ -316,6 +322,7 @@ class ReadSubscriptionRuns:
         *,
         pause: bool = False,
         milestone: QuotaMilestone | None = None,
+        pending: bool | None = None,
     ) -> str:
         try:
             with self.sessions.begin() as db:
@@ -355,7 +362,12 @@ class ReadSubscriptionRuns:
                         self.record(db, parent, run)
                         return "skipped"
                     saved: QuotaNotice | NoticeContent
-                    if claim.request.notify == "quota_milestones":
+                    if claim.request.notify == "if_pending":
+                        if pending is None:
+                            raise DomainError("TOOL_OUTPUT_INVALID", "Pending status required", 503)
+                        reason = None if pending else EMPTY_DIGEST
+                        saved = content
+                    elif claim.request.notify == "quota_milestones":
                         if milestone is None:
                             raise DomainError("TOOL_OUTPUT_INVALID", "Quota decision required", 503)
                         reason = self.quota_silence_reason(db, claim, parent, milestone)
@@ -415,8 +427,11 @@ class ReadSubscriptionRuns:
             content = subscription_summary(
                 claim.manifest.name, result, self.service.now(), claim.request.repeat.timezone
             )
+            pending = None
             milestone = None
-            if claim.request.notify == "quota_milestones":
+            if claim.request.notify == "if_pending":
+                pending = has_pending_reminders(result)
+            elif claim.request.notify == "quota_milestones":
                 milestone = quota_milestone(
                     result, claim.owner_id, claim.request.parameters["node_id"]
                 )
@@ -426,7 +441,7 @@ class ReadSubscriptionRuns:
                     )
         except DomainError as error:
             return self.finish(claim, None, error.code, pause=error.status in (403, 404, 409, 422))
-        return self.finish(claim, content, milestone=milestone)
+        return self.finish(claim, content, milestone=milestone, pending=pending)
 
     def reconcile_calendar(self) -> str | None:
         """Reflect a Core refusal without bypassing or retrying its authorization decision."""
