@@ -162,10 +162,12 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     target.append(estimate);
   }
   // Only render a labelled preview while a fresh authorized read is running.
+  function currentWeek(value,now){
+    return Date.parse(value.period?.start_at)<=now && now<Date.parse(value.period?.end_at);
+  }
   function previewable(value,owner,node){
     const now=Date.now(),age=now-Date.parse(value?.assessed_at);
-    return value?.owner_id===owner && value?.node_id===node && age>=0 && age<60000 &&
-      Date.parse(value.period?.start_at)<=now && now<Date.parse(value.period?.end_at);
+    return value?.owner_id===owner && value?.node_id===node && age>=0 && age<60000 && currentWeek(value,now);
   }
   function read(node,epoch,owner){
     const current=pending.get(node);
@@ -201,8 +203,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const value=await read(node,epoch,owner);
     if(epoch!==session().epoch || session().session?.actor.user_id!==owner || !nodes.includes(node) ||
        value.node_id!==node || value.owner_id!==owner)return null;
-    if(value.state!=='not_selected' && !(Date.parse(value.period?.start_at)<=Date.now() &&
-       Date.now()<Date.parse(value.period?.end_at)))return null;
+    if(value.state!=='not_selected' && !currentWeek(value,Date.now()))return null;
     if(!remember(value))return null;
     const strip=text('div','','quota-brief');
     summary(value,strip);
@@ -218,7 +219,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     promise.catch(()=>{}); // Navigation may be superseded before show().
     return {node,epoch,owner,generation,started,promise};
   }
-  async function load(entry=null){
+  async function load(entry=null,retryWeek=true){
     if(!visible)return;
     resetAlert();clearWeekTimer();
     const node=picker().value,token=++version,epoch=session().epoch;
@@ -233,7 +234,6 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const now=Date.now();
     const reuse=entry?.node===node && entry.epoch===epoch && entry.owner===owner &&
       entry.generation===generation && now>=entry.started && now-entry.started<12000;
-    const started=reuse?entry.started:now;
     if(previous?.epoch===epoch && previewable(previous.value,owner,node)){
       summary(previous.value);refreshLabel(previous.value);status('上次结果 · 正在更新…');
     }else recent.delete(node);
@@ -242,13 +242,20 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       if(!valid(token,epoch))return;
       if(value.node_id!==node || value.owner_id!==owner || owner!==session().session.actor.user_id)throw new Error('额度范围不一致');
       const end=Date.parse(value.period?.end_at);
-      if(started<end && Date.now()>=end){
-        recent.delete(node);return load();
+      // On a return visit the shared request can predate the navigation.
+      // Validate the response period itself, even if navigation began this week.
+      const received=Date.now();
+      if(value.state!=='not_selected' && !currentWeek(value,received)){
+        recent.delete(node);
+        if(retryWeek && end<=received)return load(null,false);
+        refreshLabel();$('own-quota-result').replaceChildren();
+        status('暂时无法核实本周额度，请稍后刷新。',true);
+        return;
       }
-      if(end>Date.now() && end-Date.now()<=8*86400000){
+      if(end>received && end-received<=8*86400000){
         weekTimer=setTimeout(()=>{
           if(visible && valid(token,epoch))void load();
-        },end-Date.now()+100);
+        },end-received+100);
       }
       if(previewable(value,owner,node))recent.set(node,{epoch,value});
       else recent.delete(node);

@@ -18,7 +18,9 @@ for(const layout of layouts){
   const elements=new Map(),$=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   const document={createElement:()=>new Element(),getElementById:$,querySelectorAll:()=>[],addEventListener(){}};
   const window={},scheduled=new Set();
-  vm.runInNewContext(layout.workbench,{window,document,structuredClone,Date,setTimeout(fn){scheduled.add(fn);return fn;},clearTimeout(fn){scheduled.delete(fn);},Option:function(label,value){const node=new Element();node.textContent=label;node.value=value;return node;}});
+  let clock=Date.parse('2026-11-29T06:02:00Z');
+  class Clock extends Date {static now(){return clock;}}
+  vm.runInNewContext(layout.workbench,{window,document,structuredClone,Date:Clock,setTimeout(fn){scheduled.add(fn);return fn;},clearTimeout(fn){scheduled.delete(fn);},Option:function(label,value){const node=new Element();node.textContent=label;node.value=value;return node;}});
   let value={node_id:'node-a',owner_id:'owner',state:'unlimited',mode:'enforced',source_version:2,quota_role:'fixture-role',assessed_at:'2026-11-29T06:00:00Z',period:{start_at:'2026-11-23T07:00:00Z',end_at:'2026-11-30T07:00:00Z'},limit:{kind:'unlimited'},recorded_weighted_gpu_seconds:null,recorded_balance:null};
   let calls=0, deferred=null;
   let guard,alerts=0,canSchedule=true;
@@ -115,7 +117,7 @@ for(const layout of layouts){
   $('calendar-node').value='node-b';await $('calendar-node').listeners.change();assert.equal(before,calls);
   $('calendar-body').hidden=true;$('own-quota-node').value='node-b';
   await panel.show();assert(!$('own-quota-picker').hidden);assert.match(content($('own-quota-result')),/node-b/);
-  const now=Date.now();
+  const now=clock=Date.now();
   value={...value,assessed_at:new Date(now-1000).toISOString(),period:{start_at:new Date(now-5000).toISOString(),end_at:new Date(now+60000).toISOString()}};
   await panel.show();assert.equal(scheduled.size,1);panel.leave();assert.equal(scheduled.size,0);
   deferred=new Promise(resolve=>{finish=resolve;});
@@ -132,11 +134,29 @@ for(const layout of layouts){
   const fresh=panel.show();assert.equal($('own-quota-result').children.length,0);await fresh;
   value={...value,period:{...value.period,end_at:new Date(now-1).toISOString()}};
   await panel.show();
-  const expired=panel.show();assert.equal($('own-quota-result').children.length,0);await expired;
+  const attempts=calls,expired=panel.show();assert.equal($('own-quota-result').children.length,0);await expired;
+  assert.equal(calls,attempts+2,'one bounded retry for a previous week');
+  assert.equal($('own-quota-result').children.length,0);
+  assert.match($('own-quota-status').textContent,/无法核实本周/);
+  const lastWeek={...value,period:{...value.period,end_at:new Date(now+100).toISOString()}};
+  deferred=new Promise(resolve=>{finish=resolve;});
+  const crossing=calls,prior=panel.show();
+  panel.leave();clock=now+100;
+  const next=panel.show(panel.beginNavigation());
+  assert.equal(calls,crossing+1,'navigation joins the earlier pending request');
+  value={...value,state:'unlimited',limit:{kind:'unlimited'},recorded_balance:null,
+    assessed_at:new Date(clock).toISOString(),period:{start_at:lastWeek.period.end_at,end_at:new Date(clock+60000).toISOString()}};
+  deferred=null;finish(lastWeek);await Promise.all([prior,next]);
+  assert.equal(calls,crossing+2,'only a new-week value can render');
+  assert.match(content($('own-quota-result')),/不限额/);
+  value={...value,period:{...value.period,start_at:new Date(clock+5000).toISOString()}};
+  await panel.show();
+  assert.equal(calls,crossing+3,'no repeated requests for a future period');
+  assert.equal($('own-quota-result').children.length,0);
   panel.clear();assert.equal($('own-quota-result').children.length,0);
   assert(!panel.renderInto(foreign,value),'a cleared scope cannot render a stale workflow quota');
   panel.clear();panel.configure(['node-a']);
-  const live=Date.now();
+  const live=clock=Date.now();
   value={...value,owner_id:'owner',node_id:'node-a',state:'unlimited',limit:{kind:'unlimited'},recorded_balance:null,
     assessed_at:new Date(live).toISOString(),period:{start_at:new Date(live-60000).toISOString(),end_at:new Date(live+60000).toISOString()}};
   deferred=null;
