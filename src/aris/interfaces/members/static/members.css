@@ -903,6 +903,10 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 #chat-scroll { min-height:0; flex:1; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable both-edges; padding:14px clamp(10px,3vw,42px); }
 #chat-scroll > * { max-width:760px; margin-inline:auto; }
 #chat-start { display:grid; align-content:center; justify-items:center; min-height:100%; text-align:center; padding-block:1rem; }
+#chat-branch-origin { max-width:34rem; overflow-wrap:anywhere; }
+#chat-branch-origin p { margin:0 auto 8px; }
+#chat-branch-source { font-weight:600; }
+#chat-branch-return { margin-top:8px; font-size:.875rem; }
 #chat-start h2 { margin-bottom:6px; font-size:1.45rem; }
 #chat-connect { margin-top:12px; }
 @media (min-height:660px) {

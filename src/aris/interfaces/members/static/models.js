@@ -217,6 +217,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     question.setAttribute('aria-invalid',String(excess>0));
     $('models-send').disabled = !prompt || excess>0 || busy || active(run) || !canContinue ||
       sourceRestricted || !connections.some(item=>item.enabled && item.id===$('models-connection').value) || !modelChangeConfirmed();
+    if(branchDraft){
+      const back=$('chat-branch-return');
+      back.disabled=busy || Boolean(pendingAsk) || active(run);
+      back.textContent=prompt?'放弃未发送的问题，返回原对话':'返回原对话';
+    }
     for(const example of examples)example.disabled=busy || Boolean(prompt);
   }
   for(const example of examples){
@@ -689,6 +694,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     message(compatible?'已恢复新对话草稿，尚未发送。':'已恢复文字，原模型连接有变化，请重新选择模型。',!compatible);
     draftNotice=true;
   }
+  $('chat-branch-return').addEventListener('click',async()=>{
+    if(!branchDraft || !visible || busy || held() || pendingAsk || active(run) || sourceRestricted)return;
+    const id=branchDraft.conversation_id;
+    // Keep the draft and chosen model in place until the parent can be read.
+    await chooseConversation(id);
+  });
   function forkFrom(item, changeModel = false) {
     if(item.source_access==='restricted')return;
     if (busy || active(run) || held()) return;
@@ -702,7 +713,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     renderModelChoices(); $('models-connection').value = changeModel ? '' : item.connection_id;
     $('models-purpose').value = item.purpose;
     renderThread(); controls(); $('models-question').focus();
-    message(changeModel ? '请选择模型并核对上下文，再填写新问题。点击“新对话”可取消。' : '已选定分支位置。填写新问题并发送后才会保存；点击“新对话”可取消。');
+    message('');
   }
   function retryQuestion(item, epoch) {
     if (!current(epoch) || busy || active(run) || held() || !canContinue || !conversation || conversation.id !== item.conversation_id || conversation.version !== item.turn_index || run?.id !== item.id) return;
@@ -731,7 +742,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     renderModelChoices(); $('models-connection').value = ''; $('models-purpose').value = item.purpose;
     $('models-question').value = item.prompt;
     renderThread(); controls(); $('models-question').focus();
-    message('请选择模型并确认发送上下文。点击“发送”才会重新调用，可能产生新的费用；原失败记录保留。点击“新对话”可取消。');
+    message('请选择模型并确认发送上下文。点击“发送”才会重新调用，可能产生新的费用；原失败记录保留。');
   }
   const findBar=$('chat-find'),findInput=$('chat-find-input'),findToggle=$('chat-find-toggle');
   let searchThread=null, hits=[], hit=-1, findVersion=0;
@@ -870,12 +881,18 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     conversationUsage.select(conversation?.id || null);
     $('chat-title').hidden=!conversation;
     if(!conversation)latest.hidden=true;
-    $('chat-start').hidden=Boolean(conversation || run || branchDraft || !sending.hidden);
+    $('chat-start').hidden=Boolean(conversation || run || !sending.hidden);
     const available=connections.some(item=>item.enabled && (item.owned || item.shared));
     const [greeting,...prompts]=starters[$('models-purpose').value] || starters.resources;
-    $('chat-greeting').textContent=available?greeting:'先连接模型，开始对话';
-    $('chat-connect').hidden=available;
-    $('chat-examples').hidden=!available || !prompts.length;
+    const branching=Boolean(branchDraft && !sourceRestricted);
+    $('chat-branch-origin').hidden=!branching;
+    $('chat-branch-source').textContent=branching?branchDraft.title+' · 第 '+branchDraft.turn+' 轮':'';
+    $('chat-branch-info').textContent=!branching?'':branchDraft.recover_run_id?
+      '选择模型后重新提问，原失败记录和用量会保留。':
+      (branchDraft.changeModel?'先选择模型并核对上下文。':'沿用原模型和对话用途。')+'发送后创建分支，原对话保持不变。';
+    $('chat-greeting').textContent=branching?(branchDraft.recover_run_id?'换模型重新提问':'从这里继续'):(available?greeting:'先连接模型，开始对话');
+    $('chat-connect').hidden=available || branching;
+    $('chat-examples').hidden=branching || !available || !prompts.length;
     examples.forEach((button,i)=>{button.hidden=!prompts[i];button.textContent=prompts[i] || '';});
     $('models-thread').hidden = !conversation;
     $('models-deadline-zone').textContent=chatZone()==='America/Vancouver'?'温哥华时间':chatZone();
@@ -905,11 +922,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const explanationRoles=explanationSequences[$('models-purpose').value] || ['vega','nova'];
     const focused = {vega:'GPU 状态（Vega）· 仅查询硬件状态，不查询用量或预约。',lyra:'本人用量（Lyra）· 仅查询本人已记录用量。',nova:'预约与提醒（Nova）· 查询本人记录并准备操作建议，保存仍需你确认。'}[$('models-purpose').value];
     const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。',token_limit:'已达到本对话的累计 Token 阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',usage_unverified:'此前调用未返回完整 Token 用量，无法按所选阈值继续本对话。已知用量与历史保留，可以新建对话。',cost_limit:'已达到本对话的已记录费用阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',cost_unverified:'此前调用的费用未知，无法按所选费用阈值继续本对话。已知用量与历史保留，可以新建对话。'}[conversation?.ending?.reason];
-    $('models-conversation-note').textContent = (sourceRestricted ? '此对话含节点统计，当前权限不足；请新建对话继续。' : endText) || (branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，'+(branchDraft.changeModel ? '保持原用途，使用你选择的模型。' : '保留原模型和用途。') : !canContinue ? '此对话无法继续，请开始新对话。' : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
+    $('models-conversation-note').textContent = (sourceRestricted ? '此对话含节点统计，当前权限不足；请新建对话继续。' : endText) || (!canContinue ? '此对话无法继续，请开始新对话。' : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
     if (explanation && !sourceRestricted) $('models-conversation-note').textContent = explanationRoles.map(role=>roleLabels[role]+' '+roleDescriptions[role]).join('，再由 ')+'。'+
       (conversation?'本次只回答一个问题，已完成步骤保留。':'仅回答一个问题，分'+(explanationRoles.length===3?'三':'两')+'步说明，不更改预约。')+
       '合计最多 6 次模型调用、8 次工具读取，限时 3 分钟。';
-    $('models-conversation-note').hidden=!(sourceRestricted || endText || branchDraft || !canContinue || explanation || (!conversation && focused));
+    $('models-conversation-note').hidden=branching || !(sourceRestricted || endText || !canContinue || explanation || (!conversation && focused));
     const limits = conversation?.limits;
     $('models-dialogue-note').hidden = !limits;
     $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(Number(limits.max_cost_usd || 0) ? ' · 已记录费用阈值 '+limits.max_cost_usd+' USD' : '')+(limits.accept_until ? ' · 提问截止 '+window.arisClockLabel(chatZone()).format(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
