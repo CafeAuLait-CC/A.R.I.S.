@@ -410,6 +410,14 @@ def test_model_answer_survives_refresh_and_duplicate_http_submission(model_app):
     assert found.status_code == 200 and [item["id"] for item in found.json()["items"]] == [
         run["conversation_id"]
     ]
+    search = {"action": "conversations", "search": "Question", "include_prompts": True}
+    by_question = client.post("/internal/members/general", headers=headers, json=search)
+    assert by_question.status_code == 200 and by_question.json() == found.json()
+    assert "Question" not in by_question.text
+    invalid_scope = client.post(
+        "/internal/members/general", headers=headers, json={**search, "include_prompts": "false"}
+    )
+    assert invalid_scope.status_code == 422
     date_query = {
         "action": "conversations",
         "updated_from": "2000-01-01T00:00:00Z",

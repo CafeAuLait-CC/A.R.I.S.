@@ -83,6 +83,7 @@ class ReadConversations(ModelContract):
     updated_from: AwareDatetime | None = None
     updated_until: AwareDatetime | None = None
     search: str = Field(default="", max_length=80, repr=False)
+    include_prompts: bool = Field(default=False, strict=True)
     purpose: ConversationPurpose | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -269,6 +270,7 @@ class ModelPortal:
                 updated_from=query.updated_from,
                 updated_until=query.updated_until,
                 search=query.search,
+                include_prompts=query.include_prompts,
                 purpose=query.purpose,
             )
         elif isinstance(query, RenameConversation):

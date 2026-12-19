@@ -109,6 +109,7 @@ class ModelRepository:
         before_id: UUID | None = None,
         *,
         search: str = "",
+        include_prompts: bool = False,
         purpose: ConversationPurpose | None = None,
         updated_from: datetime | None = None,
         updated_until: datetime | None = None,
@@ -134,7 +135,25 @@ class ModelRepository:
                 ),
             ).where(func.coalesce(details["purpose"].as_string(), "resources") == purpose)
         if search:
-            query = query.where(func.lower(row.title).contains(search.lower(), autoescape=True))
+            term = search.lower()
+            matches = func.lower(row.title).contains(term, autoescape=True)
+            if include_prompts:
+                turn = ModelRunRow
+                # Only correlate the thread, even when the purpose filter joins turn one.
+                asked = (
+                    select(1)
+                    .select_from(turn)
+                    .where(
+                        turn.conversation_id == row.id,
+                        turn.owner_id == str(owner),
+                        *self._namespace(turn),
+                        func.lower(turn.prompt).contains(term, autoescape=True),
+                    )
+                    .correlate(row)
+                    .exists()
+                )
+                matches = or_(matches, asked)
+            query = query.where(matches)
         if before is not None and before_id is not None:
             query = query.where(
                 or_(

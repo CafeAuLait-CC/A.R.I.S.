@@ -648,14 +648,17 @@ class ModelWorkspaceService:
         before: datetime | None = None,
         before_id: UUID | None = None,
         search: str = "",
+        include_prompts: bool = False,
         purpose: ConversationPurpose | None = None,
         updated_from: datetime | None = None,
         updated_until: datetime | None = None,
     ) -> ModelConversationPage:
         if (before is None) != (before_id is None):
             raise DomainError("VALIDATION_ERROR", "Use both conversation cursor fields", 422)
-        if not isinstance(search, str) or len(search) > 80:
-            raise DomainError("VALIDATION_ERROR", "Search titles with at most 80 characters", 422)
+        if not isinstance(include_prompts, bool):
+            raise DomainError("VALIDATION_ERROR", "Choose a conversation search scope", 422)
+        if not isinstance(search, str) or len(search) > 80 or "\x00" in search:
+            raise DomainError("VALIDATION_ERROR", "Search with at most 80 characters", 422)
         if purpose is not None and (not isinstance(purpose, str) or purpose not in PURPOSE_ROLES):
             raise DomainError("VALIDATION_ERROR", "Choose a known dialogue purpose", 422)
         if updated_from is not None or updated_until is not None:
@@ -676,6 +679,7 @@ class ModelWorkspaceService:
                 before,
                 before_id,
                 search=search.strip(),
+                include_prompts=include_prompts,
                 purpose=purpose,
                 updated_from=updated_from,
                 updated_until=updated_until,

@@ -178,6 +178,27 @@ def test_purpose_filter_uses_first_turn_preserves_literal_search_and_owner_pagin
     assert invalid.value.status == 422
 
 
+def test_search_followups_is_optional_literal_and_does_not_search_answers(models):
+    m = models
+    first, _ = complete(m, prompt="Before")
+    second, _ = complete(m, previous=first, prompt="FIND_%/路径")
+    complete(m, previous=second, prompt="again find_%/路径")
+    complete(m, prompt="Another", answer="find_%/路径")
+    complete(m, prompt="findABC/路径")
+    term = "find_%/路径"
+    assert not m.service.conversations(m.member_actor, search=term).items
+    for actor, purpose, expected in (
+        (m.member_actor, "resources", [first.conversation_id]),
+        (m.member_actor, "chat", []),
+        (m.actor, "resources", []),
+    ):
+        page = m.service.conversations(actor, search=term, include_prompts=True, purpose=purpose)
+        assert [row.id for row in page.items] == expected
+        assert "路径" not in page.model_dump_json()
+    with pytest.raises(DomainError):
+        m.service.conversations(m.member_actor, search="\x00", include_prompts=True)
+
+
 def test_title_changes_and_literal_search_keep_ownership_turns_parent_history_and_cost(models):
     m = models
     first, _ = complete(m, prompt="GPU_100% notes")
@@ -209,6 +230,8 @@ def test_title_changes_and_literal_search_keep_ownership_turns_parent_history_an
         first.conversation_id
     ]
     assert not m.service.conversations(m.member_actor, search="%").items
+    by_question = m.service.conversations(m.member_actor, search="%", include_prompts=True)
+    assert [item.id for item in by_question.items] == [first.conversation_id]
     with pytest.raises(DomainError) as denied:
         m.service.rename_conversation(m.actor, rename)
     assert denied.value.status == 404
