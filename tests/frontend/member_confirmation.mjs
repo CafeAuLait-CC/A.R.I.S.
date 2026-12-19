@@ -532,9 +532,9 @@ for(const layout of layouts){
   {
     let release;
     const waiting=new Promise(resolve=>{release=resolve;});
-    let loaded=false;
+    let loaded=false,remember;
     const usage={
-      configure(){},destination:()=>({view:'records',ready:loaded}),
+      configure(_session,_go,_expire,replace){remember=replace;},destination:()=>({view:'records',ready:loaded}),
       prepare:()=>waiting,present(){loaded=true;return 'records';},close(){},clear(){},
     };
     const phone={matches:false,addEventListener(event,handler){this[event]=handler;}};
@@ -560,7 +560,11 @@ for(const layout of layouts){
     assert(p.$('workbench-loading').hidden);
     assert.equal(p.$('usage-module').hidden,false);
     assert.equal(p.location.pathname,path);
+    remember('weekly?node=node-a&scope=mine&week=2026-12-07');
+    assert.equal(p.location.hash,'#weekly?node=node-a&scope=mine&week=2026-12-07');
     await p.hooks.navigate(profileUrl,{push:true});
+    remember('weekly');
+    assert.equal(p.location.href,profileUrl.href);
     assert.equal(p.$('workbench-rail'),shell);assert(shell.classList.contains('compact-nav'));
     assert.equal(profile.hidden,false);
     await p.hooks.navigate(new URL(path,p.location),{push:true});

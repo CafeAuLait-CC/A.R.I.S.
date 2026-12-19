@@ -224,7 +224,15 @@
     reminders.configure(session.reminders_available);
     subscriptions?.configure(session.scheduled_queries_available);
     gpuWatches?.configure(session.gpu_watch_nodes || []);
-    usage?.configure(session,tab=>navigate(usageUrl(tab),{push:true}),expireSession);
+    const usageEpoch=state.epoch;
+    usage?.configure(session,tab=>navigate(usageUrl(tab),{push:true}),expireSession,tab=>{
+      if(!state.session || state.epoch!==usageEpoch)return;
+      if(state.view!=='usage' || pendingUrl || displayedUrl!==window.location.href)return;
+      const next=usageUrl(tab);
+      if(next.href===displayedUrl)return;
+      window.history.replaceState(null,'',next);
+      displayedUrl=next.href;
+    });
     $('overview-live-toggle').hidden=!session.live_preview_available;
     $('overview-reservations').hidden=!session.reservation_history_available;
     $('general-node').replaceChildren(new Option('全部授权节点',''),...session.nodes.map(node=>new Option(node,node)));

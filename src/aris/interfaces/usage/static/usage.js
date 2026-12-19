@@ -22,9 +22,17 @@
     weeklyPending(false);
     message('');
   }
-  async function autoWeekly(){
+  let replacePeriod=null;
+  function syncWeek(){
+    if(!replacePeriod || beforeReview)return;
+    const week=shiftReportPeriod(0),node=$('node').value,scope=$('mode').value;
+    const allowed=['mine','node'].includes(scope) && session.nodes.some(n=>n.node_id===node && n[scope]);
+    replacePeriod(week && allowed?'weekly?'+new URLSearchParams({node,scope,week:week.start}):'weekly');
+  }
+  async function autoWeekly(updateAddress=true){
     if(!embedded || !weekly.active || busy || staging || !session)return;
     cancelWeekly();
+    if(updateAddress)syncWeek();
     const controller=new AbortController();
     weeklyRequest=controller;
     needsWeekly=false;
@@ -268,11 +276,23 @@
       message(...(views.get(tab)?.message || ['']));
     }
     if(tab==='monthly')monthly.revealDay();
-    if(tab==='weekly' && needsWeekly && !weeklyRequest)void autoWeekly();
+    if(tab==='weekly' && needsWeekly && !weeklyRequest)void autoWeekly(false);
     if(embedded && session && tab==='records' && needsDetails && !detailRequest){
       void load(0,false,true);
     }
     return view;
+  }
+  function weekFromLink(params){
+    if(!embedded || !params.has('scope'))return null;
+    const node=params.get('node'),mode=params.get('scope'),start=params.get('week');
+    const date=new Date(start+'T00:00:00Z');
+    if(['node','scope','week'].some(key=>params.getAll(key).length!==1) ||
+       params.has('report') || params.has('check') ||
+       !['mine','node'].includes(mode) || !session.nodes.some(n=>n.node_id===node && n[mode]) ||
+       !/^\d{4}-\d\d-\d\d$/.test(start) || date.getUTCDay()!==1 || date.toISOString().slice(0,10)!==start ||
+       date.getUTCFullYear()<1970 || date.getUTCFullYear()>9998)return {error:true};
+    date.setUTCDate(date.getUTCDate()+6);
+    return {node,mode,start,end:date.toISOString().slice(0,10),range:start===detailRange('previous_week')[0]?'previous_week':'custom'};
   }
   function destination(hash) {
     if(!session)return {target:'records',view:'records',ready:true};
@@ -289,8 +309,9 @@
     const monthLink=target==='monthly'?monthly.fromLink(params,session.nodes):null;
     const matchesMonth=values=>!monthLink || (!monthLink.error && values.node===monthLink.node && values['usage-month']===monthLink.month && values.mode==='mine');
     const matchesDay=()=>!monthLink?.day || monthly.hasDay(monthLink.day);
+    const weekLink=target==='weekly'?weekFromLink(params):null;
     let review=null;
-    if(target==='weekly' && correctionNodes.includes(requestedNode) && session.daily_weekly_reports_available
+    if(target==='weekly' && !weekLink && correctionNodes.includes(requestedNode) && session.daily_weekly_reports_available
       && session.nodes.some(node=>node.node_id===requestedNode && node.node)){
       const week=params.get('week') || '',id=params.get('report') || '';
       const monday=new Date(week+'T00:00:00Z');
@@ -304,16 +325,16 @@
     }
     const cached=views.get(target);
     return {
-      target,archiveNode,allowed,review,personalLink,detail,monthLink,matchesMonth,matchesDay,
+      target,archiveNode,allowed,review,personalLink,detail,weekLink,monthLink,matchesMonth,matchesDay,
       view:target==='activity'?'activity':'records',
-      ready:!personalLink && !review && !(beforeReview && target==='weekly') && Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node) && matchesMonth(cached.form.values) && matchesDay() && (target!=='monthly' || monthly.hasResult),
+      ready:!weekLink && !personalLink && !review && !(beforeReview && target==='weekly') && Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node) && matchesMonth(cached.form.values) && matchesDay() && (target!=='monthly' || monthly.hasResult),
     };
   }
   async function prepare(hash, stillCurrent=()=>true) {
     cancelDetails();cancelWeekly();
     while(busy || staging)await new Promise(resolve=>waiting.push(resolve));
     if(!session || !stillCurrent())return 'records';
-    const {target,archiveNode,allowed,review,personalLink,detail,monthLink,matchesMonth,matchesDay}=destination(hash);
+    const {target,archiveNode,allowed,review,personalLink,detail,weekLink,monthLink,matchesMonth,matchesDay}=destination(hash);
     // A report link opens a temporary administrative scope. Never carry its
     // node totals, owner list, or custom dates into ordinary personal browsing.
     if(beforeReview && !review){
@@ -325,13 +346,22 @@
       beforeReview=null;
     }
     const cached=views.get(target);
-    if(!personalLink && !review && activeTab===target && (!archiveNode || archiveNode===filter('node')) && matchesMonth((preparedForm || form()).values) && matchesDay() && (target!=='monthly' || monthly.hasResult))return target;
+    if(!weekLink && !personalLink && !review && activeTab===target && (!archiveNode || archiveNode===filter('node')) && matchesMonth((preparedForm || form()).values) && matchesDay() && (target!=='monthly' || monthly.hasResult))return target;
     if(activeTab)views.get(activeTab).form=preparedForm || form();
     saved.active=target==='saved';weekly.active=target==='weekly';group.active=target==='group';activity.active=target==='activity';monthly.active=target==='monthly';
     activeTab=target;
     const base=cached?.form || preparedForm || form();
     if(review && !beforeReview)beforeReview=base;
     const values={...base.values};
+    if(weekLink){
+      weekly.reset();
+      $('query').disabled=false;
+      needsWeekly=!weekLink.error;
+      if(needsWeekly)Object.assign(values,weekLink);
+      preparedForm={...base,values,owner:''};
+      views.set(target,{form:preparedForm,message:needsWeekly?null:['周报链接不可用，请重新选择节点和日期。',true]});
+      return target;
+    }
     if(personalLink){
       $('query').disabled=false;
       clearDrill();current=null;selection=null;
@@ -476,6 +506,7 @@
     $('node').replaceChildren(...session.nodes.map(node=>new Option(node.node_id,node.node_id)));
     $('identity').textContent=session.actor.display_name;
     $('timezone').textContent='时区 '+session.actor.timezone;
+    $('mode').value=session.nodes[0]?.mine?'mine':'node';
     $('range').value='week';
     modes();dates();
   }
@@ -585,7 +616,8 @@
     $('usage-format').addEventListener('change',()=>chooseTab($('usage-format').value));
     $('disconnect').hidden=true;$('identity').hidden=true;
     window.arisUsage={
-      configure(identity,go,onExpired){
+      configure(identity,go,onExpired,replace){
+        replacePeriod=replace;
         navigate=go;expired=onExpired;csrf=identity.csrf_token;
         correctionNodes=identity.report_correction_nodes || [];
         configure(identity.usage_access,identity.actor);

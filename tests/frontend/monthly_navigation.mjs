@@ -70,6 +70,24 @@ for(const layout of layouts){
   assert.equal(surface.destination(route+'&check=publish').review?.check,undefined);
   assert.equal(surface.destination(route.replace('node-a','node-b')+'&check=shared').review,null);
   const open=async hash=>surface.present(await surface.prepare(hash));
+  const links=[];
+  surface.configure(identity,()=>{},()=>{},value=>links.push(value));
+  const mine='weekly?node=node-b&scope=mine&week=2026-12-07';
+  await open(mine);await settle();
+  assert.equal($('mode').value,'mine');assert.equal($('node').value,'node-b');
+  assert.equal($('start').value,'2026-12-07');assert.equal($('end').value,'2026-12-13');
+  assert.equal(links.length,0);
+  await $('report-period-back').listeners.click[0]();
+  assert.equal(links.at(-1),'weekly?node=node-b&scope=mine&week=2026-11-30');
+  $('node').value='node-a';$('node').listeners.change[0]();await settle();
+  assert.equal(links.at(-1),'weekly?node=node-a&scope=mine&week=2026-11-30');
+  await open('weekly?node=node-a&scope=node&week=2026-11-16');await settle();
+  assert.equal($('mode').value,'node');assert.equal($('range').value,'previous_week');
+  for(const bad of [mine+'&node=node-a',mine+'&scope=node',mine.replace('mine','node'),mine.replace('12-07','12-08'),route+'&scope=mine',mine.replace('node-b','admin-node')]){
+    const target=surface.destination(bad);assert(target.weekLink.error && !target.review);
+  }
+  surface.clear();surface.configure(identity,()=>{},()=>{},value=>links.push(value));
+  assert.equal($('mode').value,'mine','new login defaults to personal usage even after a node view');
   await open(route+'&check=shared');
   assert.equal($('mode').value,'node');assert.equal($('start').value,'2026-11-23');
   surface.close();
