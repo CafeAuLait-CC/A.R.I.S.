@@ -850,6 +850,7 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .chat-sidebar .chat-day:first-child { margin-top:2px; }
 .chat-link { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; text-align:left; gap:7px; line-height:1.5; min-width:0; }
 .chat-link[aria-current=true] { box-shadow:inset 3px 0 var(--aris-action); }
+.chat-link:focus-visible { outline:2px solid var(--aris-action); outline-offset:-2px; }
 .chat-link[aria-busy=true] { box-shadow:inset 3px 0 var(--aris-action); background:var(--aris-navigation); }
 .chat-link > span { text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 .chat-link.has-draft small { color:var(--aris-action); font-weight:600; }

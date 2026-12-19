@@ -634,16 +634,32 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-search-clear').listeners.click();await settle();assert(!('purpose' in calls.at(-1)));assert(!('updated_from' in calls.at(-1)));assert.equal(period.value,'');session.session.actor.timezone='UTC';assert.equal($('models-history-purpose').value,'');assert.equal($('models-question').value,'Keep while filtering');
   assert($('models-search-clear').hidden);assert.equal(filterToggle.dataset.active,'false');
   assert(!scope.checked && $('chat-search-scope').hidden);assert(!('include_prompts' in calls.at(-1)));
+  function moveHistory(target,key='ArrowDown',options={}){
+    let moved=false;
+    (target===$('models-search')?target:$('chat-recent')).listeners.keydown({target,key,...options,preventDefault(){moved=true;}});
+    return moved;
+  }
+  assert(!moveHistory($('models-search'),'ArrowDown',{isComposing:true}));
+  assert(!moveHistory($('models-search'),'ArrowDown',{altKey:true}));
   $('models-search').value='未';$('models-search').listeners.input({isComposing:true});
   assert(![...timers.values()].some(item=>item.delay===300));
   delaySearch=true;$('models-search').value='old';$('models-search').listeners.input({});
+  assert(!moveHistory($('models-search')));
   const lateSearch=tick(300);await settle();const finishOld=delaySearch;delaySearch=null;
+  assert(!moveHistory($('models-search')));
   assert(!$('models-search').disabled,'typing must not block on the network');
   const superseded=signals.at(-1);assert(!superseded.aborted);
   $('models-search').value='new';$('models-search').listeners.input({});
   assert(superseded.aborted);await tick(300);
   finishOld({items:[],before:null});await lateSearch;
   assert.match($('models-search-note').textContent,/new/);
+  const matched=$('chat-recent').children.find(node=>node.dataset.thread==='filtered-chat');
+  const beforeMove=calls.length;
+  assert(moveHistory($('models-search')));
+  assert.equal(matched.focusCount,1,'skip pinned current conversation');
+  assert(moveHistory(matched,'ArrowUp'));
+  assert(moveHistory(matched,'Escape'));
+  assert.equal(calls.length,beforeMove);
   $('models-history-purpose').value='lyra';await $('models-history-purpose').listeners.change();
   assert.match($('models-search-note').textContent,/Lyra.*：0/);
   delaySearch=true;$('models-history-purpose').value='chat';$('models-search-form').listeners.submit({preventDefault(){}});await settle();session.epoch++;surface.clear();assert(resumeDraft.hidden);delaySearch({items:[summary],before:null,before_id:null});delaySearch=null;await settle();assert.equal($('models-history-purpose').value,'');assert.equal($('models-conversation').children.length,1);assert.equal($('models-conversation').children[0].textContent,'新对话');

@@ -10,7 +10,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   const dateFilter=$('models-history-period'),dayFilter=$('models-history-day');
   let periodQuery=null;
   let searchQuery = '', purposeQuery = '', conversationCursor = null, renameDraft = null;
-  let searchVersion=0, searchDelay=null, searchRead=null, selecting=null;
+  let historyReady=true, searchVersion=0, searchDelay=null, searchRead=null, selecting=null;
   let explanationTurns = null;
   let sourceRestricted = false;
   const explanationSequences={'vega,nova':['vega','nova'],'lyra,nova':['lyra','nova'],'vega,lyra':['vega','lyra'],'vega,lyra,nova':['vega','lyra','nova']};
@@ -365,7 +365,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     selecting=null;version++; visible = false; busy = saving = false; run = null; connections = [];
     editId = null; proposed = null; pendingAsk = null; branchDraft = null; recent = []; clearTimer(); chatgpt.clear();
     sourceRestricted=false; conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
-    ++searchVersion; clearTimeout(searchDelay); searchDelay=null;
+    historyReady=true;++searchVersion; clearTimeout(searchDelay); searchDelay=null;
     searchPanel(false);filterPanel(false);
     periodQuery=null;dateFilter.value=dayFilter.value='';
     searchPrompts.checked=searchedPrompts=false;
@@ -600,13 +600,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   $('chat-filter-toggle').addEventListener('click',()=>filterPanel($('models-history-purpose').hidden));
   function queueSearch(event){
     updateFilterButtons();
-    clearTimeout(searchDelay);++searchVersion;searchRead?.abort();
+    historyReady=false;clearTimeout(searchDelay);++searchVersion;searchRead?.abort();
     if(event.isComposing || !visible)return;
     searchDelay=setTimeout(findConversations,300);
   }
   async function findConversations() {
     updateFilterButtons();
     clearTimeout(searchDelay);
+    historyReady=false;
     const token=++searchVersion, epoch=session().epoch;
     if(!current(epoch))return;
     const query=$('models-search').value.trim(), purpose=$('models-history-purpose').value;
@@ -624,7 +625,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       try{period=historyPeriod();}catch(error){note.textContent=error.message+' 仍显示上次结果。';return;}
       const value=await call({action:'conversations',search:query,...(query && include?{include_prompts:true}:{}),...(purpose?{purpose}:{}),...period?.range},controller);
       if(!fresh())return;
-      searchedPrompts=Boolean(query && include);
+      historyReady=true;searchedPrompts=Boolean(query && include);
       searchQuery=query;purposeQuery=purpose;periodQuery=period;conversations=value.items;moreChats=Boolean(value.before);
       conversationCursor=moreChats?{before:value.before,before_id:value.before_id}:null;
       renderConversationList();
@@ -1352,7 +1353,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const item=term && conversations.find(row=>row.id===id);
     if(selecting || id!==conversation?.id)await chooseConversation(id);
     if(token!==searchVersion || !visible || pane!=='chat' || conversation?.id!==id || sourceRestricted || selecting || busy)return;
-    const desktop=!window.matchMedia?.('(pointer: coarse), (max-width: 760px)').matches;
+    const desktop=!window.matchMedia?.('(pointer: coarse), (max-width: 900px)').matches;
     const focusHere=desktop && (document.activeElement===origin || document.activeElement===document.body);
     if(!item || item.title.toLowerCase().includes(term.toLowerCase())){
       if(focusHere && canContinue && !active(run) && !question.disabled)question.focus({preventScroll:true});
@@ -1613,6 +1614,22 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if (current(epoch)) { closeEnding(); message(error.status === 409 ? '对话已有变化，请刷新后再结束。' : error.message,true); }
     } finally { if (current(epoch)) { busy = false; controls(); } }
   });
+  function navigateHistory(event){
+    if(event.isComposing || event.keyCode===229 || event.defaultPrevented ||
+       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+       window.matchMedia?.('(max-width: 900px)').matches)return;
+    const input=$('models-search'),fromInput=event.target===input;
+    if(!fromInput && event.key==='Escape'){event.preventDefault();input.focus();return;}
+    if(!historyReady || !['ArrowDown','ArrowUp'].includes(event.key))return;
+    const threads=new Set(conversations.map(item=>item.id));
+    const results=[...$('chat-recent').children].filter(row=>!row.disabled && threads.has(row.dataset.thread));
+    if(!results.length)return;
+    const index=results.indexOf(event.target);
+    const target=event.key==='ArrowDown'?results[index+1]:fromInput?results.at(-1):results[index-1] || input;
+    if(target){event.preventDefault();target.focus();}
+  }
+  $('models-search').addEventListener('keydown',navigateHistory);
+  $('chat-recent').addEventListener('keydown',navigateHistory);
   $('models-search').addEventListener('input',queueSearch);
   searchPrompts.addEventListener('change',()=>{
     updateFilterButtons();
