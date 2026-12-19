@@ -413,6 +413,20 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-question').value = ''; $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     renderConversationList(); renderThread(); message(''); controls(); $('chat-options').open=false;question.focus();
   }
+  function suggestDevice({node,gpuIndex}){
+    if(!visible || !session().session?.nodes?.includes(node) || !Number.isInteger(gpuIndex) || gpuIndex<0)return;
+    selectPane('chat');
+    if(busy || active(run) || pendingAsk || held() || resumeMode)return;
+    if(branchDraft || renameDraft || endingDraft || question.value.trim()){
+      message('已保留当前编辑内容。请先完成或清空草稿，再从 GPU 详情提问。');
+      draftNotice=true;
+      return;
+    }
+    $('models-purpose').value='vega';
+    newChat();
+    question.value='请查询 '+node+' 的 GPU '+gpuIndex+' 当前状态，说明利用率、显存占用和温度。';
+    if(!$('models-connection').value)message('请先在「模型连接」中设置模型，再发送问题。');
+  }
   restoreButton.addEventListener('click',()=>{
     if(!newDraft || busy || active(run) || branchDraft || pendingAsk || held())return;
     const saved=newDraft;
@@ -886,7 +900,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
   }
   async function refreshUsage() { if(pane==='usage')await usage.refresh(); }
-  async function open() {
+  async function open({preferNew=false}={}) {
     const epoch = session().epoch, token = ++version;
     clearTimer();busy = true; controls();
     message('正在读取模型连接…', false, true);
@@ -899,10 +913,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       renderConnections(value);
       const needsModel=composing && !value.active_run && (!original || !sameConnection(original));
       if(needsModel)requireModelChoice();
-      const selected = value.active_run?.conversation_id || conversation?.id || (!branchDraft && !composing ? conversations[0]?.id : null);
+      const selected = value.active_run?.conversation_id || conversation?.id || (!preferNew && !branchDraft && !composing ? conversations[0]?.id : null);
       if (selected) await loadConversation(selected);
       else if (active(run)) {renderRun();schedule();}
-      else if (!run && !branchDraft && !composing && recent.length) await readHistory(recent[0].id, true);
+      else if (!preferNew && !run && !branchDraft && !composing && recent.length) await readHistory(recent[0].id, true);
       else renderThread();
       if(pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
       if (current(epoch) && token === version) message(needsModel?'请为草稿重新选择模型。':active(run) ? '正在思考…' : '', needsModel, active(run));
@@ -1144,9 +1158,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } catch (error) { if (current(epoch)) { $('models-confirm').close(); message(error.name === 'AbortError' ? '保存结果尚未确认，请刷新连接后查看。' : error.message, true); } }
     finally { delete body.credential; if (current(epoch)) { saving = false; controls(); } }
   });
-  async function start(){
+  async function start(options){
     const epoch=session().epoch;
-    try { await open(); }
+    try { await open(options); }
     catch(error){
       if(current(epoch)){
         message('暂时无法打开对话，请重试。',true);
@@ -1154,5 +1168,5 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       }
     }
   }
-  return { clear, open, start, controls, present() { visible = true; latestVisibility(); if(active(run))schedule(); chatgpt.present(); }, leave() { visible = false; if(active(run))clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
+  return { clear, open, start, controls, suggestDevice, present() { visible = true; latestVisibility(); if(active(run))schedule(); chatgpt.present(); }, leave() { visible = false; if(active(run))clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
 };

@@ -142,10 +142,11 @@
     if(name==='reservations' && state.view!==name){calendar?.load();ownQuota.show();}
     return name;
   }
-  function prepareMember(name) {
+  let openingModels;
+  function prepareMember(name,device) {
     if(readyViews.has(name))return;
     if(loadingViews.has(name))return loadingViews.get(name);
-    const loadView={general:()=>{},reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>{void models?.start();},extensions:()=>extensions?.open()}[name];
+    const loadView={general:()=>{},reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>{openingModels=models?.start({preferNew:Boolean(device)});},extensions:()=>extensions?.open()}[name];
     const epoch=state.epoch;
     const before=name==='policy'?loadingViews.get('members'):null;
     const pending=Promise.resolve(before).then(()=>{
@@ -256,7 +257,7 @@
     $('workbench-startup').hidden=true;
     $('workbench-loading').hidden=false;
   }
-  async function navigate(url,{push=false,focus=false}={}) {
+  async function navigate(url,{push=false,focus=false,device=null}={}) {
     if(!state.session || pendingUrl===url.href)return;
     if(!pendingUrl && $('workbench-loading').hidden && url.href===displayedUrl && Date.now()-checkedAt<sessionMaxAge)return;
     const version=++routeVersion;
@@ -284,7 +285,7 @@
       }
       const route=routeFor(url);
       const isUsage=route.module==='usage';
-      const tab=isUsage?await usage.prepare(route.hash,()=>version===routeVersion):await prepareMember(route.module);
+      const tab=isUsage?await usage.prepare(route.hash,()=>version===routeVersion):await prepareMember(route.module,device);
       if(version!==routeVersion || !state.session)return;
       const initial=state.view===null;
       const old=state.view;
@@ -309,6 +310,15 @@
       if(focus && old!==route.module){
         const heading=isUsage?$('usage-title'):$(route.module+'-panel').querySelector('h1');
         window.scrollTo(0,0);if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
+      }
+      if(device && route.module==='models'){
+        const epoch=state.epoch;
+        void Promise.resolve(openingModels).then(()=>{
+          if(epoch===state.epoch && version===routeVersion && state.view==='models' &&
+              state.session?.model_workspace_available && state.session.nodes.includes(device.node)){
+            models?.suggestDevice(device);
+          }
+        });
       }
       if(isUsage && tab==='weekly' && destination.review){
         window.arisReportCorrections.reveal(destination.review.node,destination.review.id,destination.review.check);
@@ -1893,6 +1903,19 @@
         void navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
       });
       actions.append(show);
+    }
+    if(models && state.session?.model_workspace_available && state.session.nodes.includes(node)){
+      const ask=el('button','询问 Aris','quiet');
+      ask.type='button';
+      ask.title='在助手中准备这张 GPU 的状态问题，发送前可以编辑';
+      ask.addEventListener('click',()=>{
+        if(!current() || !state.session.model_workspace_available)return;
+        $('gpu-dialog').close();
+        void navigate(new URL('/internal/members/ui#models',window.location.origin),{
+          push:true,device:{node,gpuIndex},
+        });
+      });
+      actions.append(ask);
     }
     if(actions.children.length)detail.append(actions);
     if(archiveNodes.includes(hardware.node_id)) {
