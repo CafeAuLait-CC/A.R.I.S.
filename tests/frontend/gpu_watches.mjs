@@ -36,6 +36,15 @@ for(const layout of layouts){
   $('gpu-watch-node').value='other-node';$('gpu-watch-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,2,'unlisted nodes never prepare a change');
   response={page:{items:[{id,node_id:'node-a',state:'notified',expires_at:intents[0][1].expires_at,version:2,delivery_state:'uncertain',fired_gpu:{index:0,model:'Fixture GPU',observed_at:new Date().toISOString()}}],next_before_id:null},delivery_state:'running'};
   await surface.refresh();assert(descendants($('gpu-watch-list')).some(child=>child.textContent==='已发现空闲，发送结果待核实'));assert(!descendants($('gpu-watch-list')).some(child=>child.tagName==='button'),'completed watches do not offer a stale cancellation');
+  assert($('watch-paging').hidden);
+  const beforeOpen=calls.length;
+  surface.open('not-authorized');assert.equal(calls.length,beforeOpen);
+  state.session.gpu_watch_nodes=['node-a','node-b'];surface.configure(state.session.gpu_watch_nodes);
+  $('general-node').value='node-b';$('open-gpu-watches').listeners.click();await settle();
+  assert.equal($('gpu-watch-node').value,'node-b');
+  $('gpu-watches-dialog').close();surface.open('node-a');await settle();
+  assert.equal($('gpu-watch-node').value,'node-a');
+  assert.equal(intents.length,2,'prefill does not submit');
   defer=true;$('refresh-gpu-watches').listeners.click();await settle();surface.clear();state.epoch++;state.session.gpu_watch_nodes=[];defer(response);await settle();
   assert($('open-gpu-watches').hidden);assert.equal($('gpu-watch-list').children.length,0);assert.equal($('gpu-watch-node').children.length,0,'late replies never restore an old owner’s watch list');
 }

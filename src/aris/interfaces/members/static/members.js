@@ -58,6 +58,8 @@
     document.querySelectorAll('#members-panel input,#members-panel button,#profile-form input,#profile-form button,#account-password-form input,#account-password-form button').forEach(node=>node.disabled=disabled || node.classList.contains('no-edit'));
     $('review-selected').disabled=state.busy || pending || !state.selected.size;
     $('next-page').hidden=!state.next;
+    $('previous-members').hidden=!memberLists.get(state.source)?.previous?.length;
+    $('member-activation').disabled=disabled;
     $('resume-review').hidden=!state.intent || !state.session || $('review-dialog').open;
     $('resume-review').textContent=state.intent?.awaitingUser?'继续核对':state.intent?.terminal && !state.intent.needsRefresh?'查看保存结果':'查看保存进度';
     $('resume-review').disabled=state.busy;
@@ -109,7 +111,7 @@
     clearTimeout(invitationTimer);invitationTimer=null;
     $('resume-review').hidden=true;state.epoch++;state.session=null;state.view=null;state.csrf='';state.intent=null;state.rows.clear();state.edits.clear();state.selected.clear();state.page=[];state.next=null;state.busy=false;state.accountBusy=false;state.invitation=null;
     $('overview-reservations').hidden=true;
-    state.source='registered';state.directoryStatus='';
+    state.source='registered';state.directoryStatus='';$('member-activation').value='';$('active-only').checked=true;
     $('members-body').replaceChildren();$('review-content').replaceChildren();$('general-data').replaceChildren();$('profile-name').value='';$('profile-email').value='';
     ['login-password','invitation-code','invitation-password','invitation-confirm','current-password','account-password','account-confirm','account-username'].forEach(id=>$(id).value='');
     $('review-dialog').close();$('member-dialog').close();$('gpu-dialog').close();
@@ -490,20 +492,25 @@
     cached.next=state.next;
     cached.revision=state.revision;
     cached.filter=$('filter').value;
-    cached.activeOnly=$('active-only').checked;
+    cached.activeOnly=$('active-only').checked;cached.activation=$('member-activation').value;
   }
-  async function load(source, next=false, refresh=false) {
+  async function load(source, next=false, refresh=false, previousPage=false) {
     if(state.busy)return false;
     const epoch=state.epoch;
     rememberMemberList();
     const cached=memberLists.get(source);
+    const previous=[...(cached?.previous || [])];
+    if(previousPage && !previous.length)return false;
+    const cursor=next?state.next:previousPage?previous.pop():null;
+    if(next)previous.push(cached?.cursor ?? null);
     if(source!==state.source) {
       state.page=[];state.next=null;
       $('filter').value=cached?.filter || '';
       $('active-only').checked=cached?.activeOnly ?? true;
+      $('member-activation').value=cached?.activation || '';
     }
     state.source=source;
-    if(cached && !next && !refresh) {
+    if(cached && !next && !refresh && !previousPage) {
       state.page=[...cached.page];state.next=cached.next;state.revision=cached.revision;
       for(const row of cached.rows)state.rows.set(row.id,row);
       state.directoryStatus=cached.status;
@@ -521,11 +528,11 @@
         return true;
       }
       const data=source==='slack'
-        ? await request('/internal/members/slack-members',{cursor:next?state.next:null})
-        : await request('/internal/members/directory',{after:next?state.next:null,limit:20});
+        ? await request('/internal/members/slack-members',{cursor})
+        : await request('/internal/members/directory',{after:cursor,limit:20});
       if(epoch!==state.epoch)return false;
       const page=source==='slack'?data.roster:data.directory;
-      const previous=state.revision;
+      const priorRevision=state.revision;
       state.revision=page.revision;
       state.next=page.next_cursor;
       const access=new Map(data.access.map(item=>[item.user_id,item]));
@@ -535,14 +542,14 @@
         state.rows.set(row.id,row);
         return row.id;
       });
-      if(source==='registered' && !next) {
+      if(source==='registered' && cursor===null) {
         for(const row of state.rows.values())if(row.manual)state.page.push(row.id);
       }
       state.directoryStatus='';
-      memberLists.set(source,{status:''});
+      memberLists.set(source,{status:'',cursor,previous:next || previousPage?previous:[]});
       rememberMemberList();
       render();
-      if(previous!==state.revision && state.edits.size)notice('成员目录有更新。已保留暂存的变更，核对前请重新读取涉及的成员。');
+      if(priorRevision!==state.revision && state.edits.size)notice('成员目录有更新。已保留暂存的变更，核对前请重新读取涉及的成员。');
       return true;
     } catch(error) {
       if(epoch===state.epoch){
@@ -575,6 +582,9 @@
   }
   function render() {
     const slack=state.source==='slack';
+    $('member-active-label').textContent=slack?'仅显示启用的 Slack 账号':'隐藏已停用成员';
+    $('member-activation-label').hidden=slack;
+    $('filter').placeholder=slack?'姓名、邮箱或 Slack ID':'姓名、邮箱、登录名、Linux 用户名或 Slack ID';
     for(const source of ['registered','slack']) {
       const tab=$('members-'+source);
       tab.setAttribute('aria-selected',String(source===state.source));
@@ -587,7 +597,7 @@
     const mappingHeading=state.session.nodes.length<=2?'映射 · '+state.session.nodes.join(' / '):'Linux 映射';
     const columns=slack
       ? ['显示名 / 邮箱','Slack Member ID','Slack 状态','A.R.I.S. 账户','操作']
-      : ['显示名 / 邮箱','Slack Member ID','登录用户名','角色','A.R.I.S. 账户',mappingHeading,'操作'];
+      : ['显示名 / 邮箱','Slack ID','登录用户名','角色','登录状态',mappingHeading,'操作'];
     for(const value of columns) {
       const cell=el('th',value);cell.scope='col';heading.append(cell);
     }
@@ -598,7 +608,9 @@
       const name=draft(row,'display_name',row.profile.display_name);
       const email=draft(row,'email',row.profile.email || '');
       tr.dataset.id=id;tr.dataset.search=[name,row.name,id,email].join(' ').toLowerCase();
-      tr.dataset.inactive=String(slack?row.slackDeleted!==false:row.status==='suspended');
+      const enabled=draft(row,'active',row.status==='active');
+      tr.dataset.inactive=String(slack?row.slackDeleted!==false:row.user && !enabled);
+      tr.dataset.activation=!row.user?'unregistered':!enabled?'suspended':row.password_ready?'ready':'pending';
       const check=el('input');
       check.type='checkbox';check.checked=state.selected.has(id);
       check.setAttribute('aria-label','选择 '+name);
@@ -621,7 +633,7 @@
         status.append(badge(value));tr.append(status);
       } else {
         const role=el('td'),value=draft(row,'role',row.role);
-        role.append(el('span',value==='admin'?'Admin':'Member','member-role '+(value==='admin'?'admin':'')));
+        role.append(el('span',value==='admin'?'管理员':'成员','member-role '+(value==='admin'?'admin':'')));
         tr.append(el('td',draft(row,'login_username',row.login_username || '—'),'member-mono'),role);
       }
       const account=el('td');account.append(badge(memberAccount(row)));
@@ -633,6 +645,8 @@
           const existing=mappingsFor(row,node);
           return draft(row,'node:'+node,existing.map(link=>link.os_username).join(', ')) || '—';
         });
+        const login=draft(row,'login_username',row.login_username || '');
+        tr.dataset.search+=' '+[login,...values].join(' ').toLowerCase();
         links.textContent=values.join(' / ') || '—';
         links.title=state.session.nodes.map((node,index)=>node+' · '+values[index]).join('\n');
         tr.append(links);
@@ -650,12 +664,18 @@
   }
   function filterMembers() {
     const query=$('filter').value.trim().toLowerCase();
+    const activation=state.source==='registered'?$('member-activation').value:'';
+    const onlyActive=$('active-only').checked;
     for(const row of document.querySelectorAll('#members-body tr')) {
-      row.hidden=($('active-only').checked && row.dataset.inactive==='true') || (Boolean(query) && !row.dataset.search.includes(query));
+      row.hidden=(onlyActive && row.dataset.inactive==='true') ||
+        (Boolean(activation) && row.dataset.activation!==activation) ||
+        (Boolean(query) && !row.dataset.search.includes(query));
     }
     const count=visibleMemberRows().length;
-    $('member-count').textContent=state.directoryStatus?'':count+' 个结果';
-    $('members-empty').textContent=state.directoryStatus || '没有符合条件的成员。可调整搜索词或活跃筛选。';
+    const page=(memberLists.get(state.source)?.previous?.length || 0)+1;
+    const paged=page>1 || state.next;
+    $('member-count').textContent=state.directoryStatus?'':(paged?'第 '+page+' 页 · 本页匹配 ':'')+count+' 人';
+    $('members-empty').textContent=state.directoryStatus || (paged?'本页没有匹配项。可翻页或调整筛选。':'没有匹配的成员。请调整搜索词或筛选条件。');
     $('members-empty').hidden=!state.directoryStatus && count>0;
     controls();
   }
@@ -675,7 +695,14 @@
     });
   }
   $('filter').addEventListener('input',filterMembers);
-  $('active-only').addEventListener('change',filterMembers);
+  $('active-only').addEventListener('change',()=>{
+    if($('active-only').checked && $('member-activation').value==='suspended')$('member-activation').value='';
+    filterMembers();
+  });
+  $('member-activation').addEventListener('change',()=>{
+    if($('member-activation').value==='suspended')$('active-only').checked=false;
+    filterMembers();
+  });
   $('select-visible').addEventListener('change',()=>{
     const checked=$('select-visible').checked;
     for(const row of visibleMemberRows()) {
@@ -698,6 +725,7 @@
       render();
     });
   }
+  $('previous-members').addEventListener('click',()=>load(state.source,false,false,true));
   $('next-page').addEventListener('click',()=>load(state.source,true));
 
   function editorError(value) {
@@ -1827,7 +1855,16 @@
     const idle=hardware.gpus.filter(gpu=>gpu.state==='idle').length;
     const status=hardware.status==='ONLINE' && hardware.telemetry_status==='CURRENT' && idle
       ? [idle+' 张空闲','available'] : nodeStates[hardware.status] || ['状态未知','offline'];
-    heading.append(identity,badge(status));
+    const allBusy=hardware.status==='ONLINE' && hardware.telemetry_status==='CURRENT' &&
+      hardware.gpus.length && hardware.gpus.every(gpu=>gpu.state==='busy');
+    heading.append(identity);
+    if(allBusy && gpuWatches && state.session?.gpu_watch_nodes?.includes(hardware.node_id)){
+      const watch=el('button','空闲时提醒我','quiet node-watch');
+      watch.type='button';
+      watch.setAttribute('aria-label',hardware.node_id+' 有 GPU 空闲时提醒我');
+      watch.addEventListener('click',()=>gpuWatches.open(hardware.node_id));
+      heading.append(watch);
+    }else heading.append(badge(status));
     node.append(heading);
     if(hardware.gpus.length) {
       const columns=el('div',undefined,'gpu-columns');
@@ -1886,7 +1923,8 @@
     holder.replaceChildren(grid);
     const replacement=cards.find(card=>card.dataset.nodeId===focused?.dataset.nodeId);
     if(replacement) {
-      const target=active.matches('summary')?replacement.querySelector('summary')
+      const target=active.matches('.node-watch')?replacement.querySelector('.node-watch')
+        :active.matches('summary')?replacement.querySelector('summary')
         : [...replacement.querySelectorAll('.gpu-row')].find(row=>row.dataset.gpuIndex===active.dataset.gpuIndex);
       target?.focus({preventScroll:true});
     }

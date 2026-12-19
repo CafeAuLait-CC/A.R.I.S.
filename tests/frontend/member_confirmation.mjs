@@ -386,6 +386,30 @@ for(const layout of layouts){
     assert(p.$('review-status').textContent.includes('Changes were not saved.'));checks++;
   }
   {
+    const directoryMembers=['active','active','suspended'].map((status,i)=>({
+      user_id:'member-'+i,external_id:'UX'+i,status,profile:{display_name:'Fixture '+i,timezone:'UTC'},
+      mappings:[{node_id:'node-a',os_username:'linux'+i}]
+    }));
+    const memberAccess=directoryMembers.map(({user_id},i)=>({user_id,login_username:'login'+i,password_ready:i===1}));
+    const p=await page(layout,{directoryMembers,memberAccess});
+    p.$('active-only').checked=true;await p.hooks.load('registered');
+    const visible=()=>p.$('members-body').children.filter(row=>!row.hidden).map(row=>row.dataset.id).join(',');
+    assert.equal(visible(),'UX0,UX1');
+    for(const [query,key] of [['LINUX0','UX0'],['login1','UX1'],['','UX0,UX1']]){
+      p.$('filter').value=query;p.$('filter').listeners.input[0]();assert.equal(visible(),key);
+    }
+    for(const [status,key] of [['ready','UX1'],['pending','UX0'],['suspended','UX2']]){
+      p.$('member-activation').value=status;p.$('member-activation').listeners.change[0]();assert.equal(visible(),key);
+    }
+    assert(!p.$('active-only').checked);assert.equal(p.control.submitted,0);
+    await p.hooks.load('registered',true);
+    assert(!p.$('previous-members').hidden);
+    await p.$('previous-members').listeners.click[0]();
+    assert.equal(JSON.parse(p.calls.at(-1).body).after,null);
+    assert(p.$('previous-members').hidden);
+
+  }
+  {
     const p=await page(layout,{slackAvailable:true});
     const count=source=>p.calls.filter(call=>call.path===layout.account+'/'+source).length;
     await p.hooks.load('registered');
