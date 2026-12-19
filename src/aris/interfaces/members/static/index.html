@@ -328,6 +328,14 @@
         <p id="calendar-create-hint" class="muted small" hidden>双击空档预约半小时，或在同一列拖选多个时段</p>
         <div id="calendar-legend" hidden><span class="calendar-key own-booking">我的预约</span><span class="calendar-key other-booking">其他预约</span></div>
       </div>
+      <details id="calendar-finder" hidden>
+        <summary>找空档</summary>
+        <div class="slot-options">
+          <label for="calendar-length">时长</label><select id="calendar-length" aria-label="查找空档的时长"></select>
+          <div id="calendar-suggestions" aria-live="polite"></div>
+        </div>
+        <p class="muted small" id="calendar-slot-note"></p>
+      </details>
       <div id="calendar-days" class="calendar-days" role="region" tabindex="0" aria-label="一周预约时间表"></div>
       <div id="calendar-selection" class="calendar-selection" aria-live="polite"></div></div>
       <div class="overview-actions calendar-secondary">

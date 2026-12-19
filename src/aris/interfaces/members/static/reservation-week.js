@@ -12,10 +12,66 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     return node;
   };
 
-  let cancelRange, stopClock;
+  let cancelRange, stopClock, suggest;
+  const finder=$('calendar-finder'),lengthPicker=$('calendar-length'),results=$('calendar-suggestions');
+  function resetFinder(){
+    suggest=null;finder.hidden=true;results.replaceChildren();
+    $('calendar-slot-note').textContent='';
+  }
+  finder.addEventListener('toggle',()=>{if(finder.open)suggest?.();});
+  lengthPicker.addEventListener('change',()=>suggest?.());
+  function configureFinder(week,bounds,slots,stamp){
+    const node=week.node_id,rules=session().session?.reservation_booking;
+    if(!week.includes_other_bookings || week.truncated || !week.gpu_indices.length ||
+       !bookingWindow(node,bounds[0],bounds[7]))return;
+    const lengths=[30,60,120,240].filter(minutes=>minutes*60<=rules.max_duration_seconds);
+    if(!lengths.length)return;
+    const old=Number(lengthPicker.value);
+    lengthPicker.replaceChildren(...lengths.map(minutes=>new Option(minutes<60?'30 分钟':minutes/60+' 小时',String(minutes))));
+    lengthPicker.value=String(lengths.includes(old)?old:lengths.includes(60)?60:lengths[0]);
+    const choices=slots.flat();
+    const time=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'shortOffset'});
+    const note=$('calendar-slot-note');
+    let revision=0;
+    suggest=(expired=false)=>{
+      if(stamp!==generation || !finder.open)return;
+      const duration=Number(lengthPicker.value),token=++revision;
+      results.replaceChildren();
+      if(!lengths.includes(duration))return;
+      const range=bookingWindow(node,bounds[0],bounds[7]);
+      const length=duration*60000;
+      const candidates=[];
+      if(range && week.includes_other_bookings && !week.truncated){
+        for(const gpu of week.gpu_indices){
+          const booked=week.bookings.filter(b=>b.gpu_index===gpu)
+            .map(b=>[Date.parse(b.start_at),Date.parse(b.end_at)]);
+          const first=choices.find(({instant:t})=>t>=range.earliest && t<=range.latest && t+length<=bounds[7] &&
+            !booked.some(([a,b])=>a<t+length && b>t));
+          if(first)candidates.push({gpu,start:first.instant,end:first.instant+length});
+        }
+      }
+      if(!candidates.length){note.textContent='这一周内未找到符合时长的半小时起点。可以缩短时长或切换到下一周。';return;}
+      candidates.sort((a,b)=>a.start-b.start || a.gpu-b.gpu);
+      for(const {gpu,start,end} of candidates){
+        const button=element('button','GPU '+gpu+' · '+time.format(start));
+        button.type='button';button.className='quiet';button.title=time.format(start)+' – '+time.format(end);
+        button.addEventListener('click',()=>{
+          if(stamp!==generation || token!==revision || !finder.open)return;
+          const valid=bookingWindow(node,start,end);
+          if(valid?.earliest!==start || week.truncated || !week.includes_other_bookings ||
+             length>session().session.reservation_booking.max_duration_seconds*1000){suggest(true);return;}
+          openBooking({...valid,start,end,gpuIndex:gpu,checkAvailability:true});
+        });
+        results.append(button);
+      }
+      note.textContent=(expired?'原时段已过，请重新选择。':'')+'按半小时起点列出每张 GPU 最早的空档。选择后核对维护和预约冲突。';
+    };
+    finder.hidden=false;
+    if(finder.open)suggest();
+  }
   function leave() {
     cancelRange?.();
-    stopClock?.();
+    stopClock?.();resetFinder();finder.open=false;
     generation++;
   }
   function clear() {
@@ -118,6 +174,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     };
     const sheet = block('div','calendar-sheet');
     const {reference, days: slots} = weekScale(bounds, clock);
+    configureFinder(week,bounds,slots,stamp);
     $('calendar-create-hint').textContent=window.matchMedia?.('(pointer: coarse)').matches
       ? '轻点空档选择半小时，在表单中调整时长' : '双击空档预约半小时，或在同一列拖选多个时段';
     $('calendar-create-hint').hidden = !bookingWindow(node, bounds[0], bounds[7]) || week.truncated;
@@ -366,7 +423,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   }
 
   async function load() {
-    cancelRange?.();stopClock?.();
+    cancelRange?.();stopClock?.();resetFinder();
     const identity = session().session;
     if (!identity?.reservation_history_available || !monday) return;
     const stamp = ++generation;

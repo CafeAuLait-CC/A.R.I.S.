@@ -48,7 +48,11 @@ try {
     p.$('booking-purpose').value='Calendar fixture';
     assert.equal(p.hooks.bookingValues().parameters.end_at,'2026-11-01T08:00:00Z');
     assert.equal(p.control.submitted,0);
-    missing=true;await p.hooks.openCreateBooking(selection);
+    reason='MAINTENANCE_NOT_COVERED';
+    await p.hooks.openCreateBooking({...selection,checkAvailability:true});
+    assert.match(p.$('booking-message').textContent,/维护日历/);
+    assert.equal(p.control.submitted,0);
+    missing=true;await p.hooks.openCreateBooking({...selection,checkAvailability:true});
     assert.equal(p.$('booking-target').value,'','missing target cannot silently select a different GPU');
     assert.match(p.$('booking-message').textContent,/重新选择设备/);
     assert.throws(()=>p.hooks.bookingValues(),/请选择可预约设备/);
