@@ -1379,6 +1379,20 @@
     workspaceCalendarLink(card,facts.node_id,'查看本周额度');
     return card;
   }
+  function workspaceSlotLink(card,node,current){
+    const epoch=state.epoch;
+    const available=()=>calendar && current?.() && epoch===state.epoch && state.view==='shortcuts' &&
+      state.session?.reservation_history_available && state.session.nodes.includes(node) &&
+      state.session.reservation_booking?.create_nodes.includes(node);
+    if(!available())return;
+    const link=el('button','找 '+node+' 预约空档','quiet workspace-slots');
+    link.type='button';
+    link.addEventListener('click',()=>{
+      if(!available() || held() || !calendar.focusNode(node,{find:true}))return;
+      return navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
+    });
+    card.append(link);
+  }
   function workspaceCalendarLink(card,node,label) {
     if(state.view==='shortcuts' && calendar && state.session?.reservation_history_available && state.session.own_quota_nodes?.includes(node)){
       const epoch=state.epoch,version=workspaceVersion;
@@ -2253,8 +2267,16 @@
         if(task.tool==='nova.reservations.create_preview')return workspaceBooking(section,(data.reservation_proposals || []).find(p=>reviewFingerprint(p.preview)===reviewFingerprint(task.fact?.facts)),epoch,version,parameters.timezone || 'UTC');
         if(task.tool==='nova.reminders.mine')return workspaceReminders(section,current);
         if(task.tool==='nova.quota.mine')return workspaceQuota(section,rememberQuota);
-        if(task.tool==='vega.hardware.general')return workspaceHardware(section,current);
-        if(task.tool==='nova.reservations.mine')return workspaceReservations(section,data.read_at);
+        if(task.tool==='vega.hardware.general'){
+          const hardware=workspaceHardware(section,current);
+          if(section.facts && selected.manifest.plugin_id==='plugin.aris.node_status')workspaceSlotLink(hardware,parameters.node_id,current);
+          return hardware;
+        }
+        if(task.tool==='nova.reservations.mine'){
+          const bookings=workspaceReservations(section,data.read_at);
+          if(section.facts && selected.manifest.plugin_id==='plugin.aris.personal_overview')workspaceSlotLink(bookings,parameters.node_id,current);
+          return bookings;
+        }
         return renderers[task.tool](section);
       });
       if(batch)cards.push(workspaceReminderBatch(proposals,epoch,version));

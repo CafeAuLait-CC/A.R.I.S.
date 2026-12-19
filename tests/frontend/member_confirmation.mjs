@@ -170,6 +170,33 @@ for(const layout of layouts){
     checks++;
   }
   {
+    const focused=[];
+    const manifest=layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.personal_overview');
+    const p=await page(layout,{findSlots:(node,settings)=>{focused.push([node,settings.find]);return false;},
+      overview:async()=>({body:{state:'completed',read_at:new Date().toISOString(),tasks:[
+        {tool:'nova.reservations.mine',fact:{facts:{page:{reservations:[]},labels:[]}}},
+      ]}})});
+    const identity=p.hooks.state.session;
+    Object.assign(identity,{workspace_overview_available:true,reservation_history_available:true,
+      reservation_booking:{create_nodes:['node-a']}});
+    p.hooks.state.view='shortcuts';
+    p.$('workspace-detail').hidden=false;
+    p.hooks.setWorkflowCatalog([{manifest,fingerprint:'f'.repeat(64)}]);
+    p.$('workspace-workflow').value=manifest.plugin_id;
+    await p.hooks.workflowFields();
+    p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]').find(f=>f.dataset.workflowParameter==='node_id').value='node-a';
+    await p.hooks.refreshPersonalWorkspace();
+    const find=p.$('workspace-facts').querySelector('.workspace-slots');
+    assert.equal(find.textContent,'找 node-a 预约空档');
+    find.listeners.click[0]();
+    identity.reservation_booking.create_nodes=[];find.listeners.click[0]();
+    await p.hooks.refreshPersonalWorkspace();
+    assert(!p.$('workspace-facts').querySelector('.workspace-slots'));
+    identity.reservation_booking.create_nodes=['node-a'];find.listeners.click[0]();
+    assert.deepEqual(focused,[['node-a',true]]);
+    assert.equal(p.control.submitted,0);checks++;
+  }
+  {
     const workflows=['node_status','personal_overview','own_reminders','quick_reminder','own_quota']
       .map((name,i)=>({manifest:layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.'+name),fingerprint:String(i).repeat(64)}));
     const reads=[];let hold=false,finish,signal;
