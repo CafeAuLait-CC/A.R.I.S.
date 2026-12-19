@@ -195,6 +195,7 @@ for(const layout of layouts){
     await pending.listeners.click[0]();
     assert.equal(p.$('workspace-workflow').value,'plugin.aris.own_reminders');
     assert.equal(reads.at(-1),'plugin.aris.own_reminders');
+    assert.equal(p.$('workspace-refresh').textContent,'刷新结果');
     p.hooks.state.view='shortcuts';
     const create=p.$('workspace-facts').querySelector('button');
     assert.equal(create.textContent,'新建提醒');

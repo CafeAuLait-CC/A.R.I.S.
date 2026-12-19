@@ -695,7 +695,19 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .scheduled-query-record { display:grid; gap:7px; padding:16px 0; border-top:1px solid var(--aris-border); }
 .scheduled-query-record button { justify-self:start; }
 .scheduled-query-summary { white-space:pre-wrap; overflow-wrap:anywhere; }
-#scheduled-query-browser { margin-top:14px; }
+#scheduled-query-title { margin:0; }
+.schedule-tools,.shortcut-heading { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.shortcut-heading { justify-content:space-between; }
+.schedule-tools select { width:auto; max-width:100%; }
+#scheduled-query-status:not(:empty) { margin:10px 0; }
+#workspace-status { margin:0; align-self:center; flex:1 1 13rem; overflow-wrap:anywhere; }
+#scheduled-query-list:not(:empty) { margin-top:10px; }
+#workspace-refresh { margin-inline-start:auto; }
+@media (max-width:760px) {
+  #workspace-refresh { margin-inline-start:0; }
+  #workspace-status { order:1; flex-basis:100%; }
+  .workspace-filters > :is(label,.workflow-parameters) { flex:1 1 100%; }
+}
 #scheduled-query-dialog { width:min(580px,calc(100vw - 32px)); }
 #scheduled-query-results-dialog { width:min(680px,calc(100vw - 32px)); }
 #scheduled-query-results-list h3 { font-size:1rem; }

@@ -1999,7 +1999,7 @@
     $('workspace-parameters').replaceChildren();subscriptions?.controls();
     reflectQuery(selected);
     $('workspace-description').textContent=commonQueries.has(selected?.manifest.plugin_id)?'':selected?.manifest.description || '';
-    $('workspace-refresh').textContent=selected?.manifest.permissions.includes('nova.reservations.create_preview')?'生成预约建议':selected?.manifest.permissions.some(name=>name.startsWith('nova.reminders.') && name.endsWith('_preview'))?'生成提醒建议':'查询';
+    $('workspace-refresh').textContent=selected?.manifest.permissions.includes('nova.reservations.create_preview')?'生成预约建议':selected?.manifest.permissions.some(name=>name.startsWith('nova.reminders.') && name.endsWith('_preview'))?'生成提醒建议':commonQueries.has(selected?.manifest.plugin_id)?'刷新结果':'查询';
     const devices=[],reminderChoices=[];
     for(const parameter of selected?.manifest.parameters || []) {
       const device=parameter.input_type==='reservation-device',reminderChoice=parameter.input_type==='own-reminder';
@@ -2165,7 +2165,7 @@
     $('workspace-detail').hidden=false;
     $('workspace-facts').replaceChildren();$('workspace-facts').setAttribute('aria-busy','false');$('workspace-refresh').disabled=false;
     $('workspace-parameters').replaceChildren();
-    $('workspace-status').textContent='已打开 '+item.manifest.name+' · '+item.manifest.version+'。请核对新版参数后点击“定时查询”。旧计划保持不变。';
+    $('workspace-status').textContent='已打开 '+item.manifest.name+' · '+item.manifest.version+'。请核对新版参数后点击“设为定时查询”。旧计划保持不变。';
     await workflowFields();
     if(current() && workspaceVersion===version+1 && workspaceFieldsVersion===fields+1){
       const more=$('workspace-access').querySelector('select');

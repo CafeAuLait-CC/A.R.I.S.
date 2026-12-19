@@ -170,7 +170,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,selection,openUpdate
         }
         return card;
       });
-      $('scheduled-query-list').replaceChildren(...rows);message(rows.length?'':$('scheduled-query-filter').value==='history'?'没有已停止或已结束的计划。':'暂无计划。选择支持的查询模板，点击“定时查询”即可定期收到私信。');
+      $('scheduled-query-list').replaceChildren(...rows);message(rows.length?'':$('scheduled-query-filter').value==='history'?'没有已停止或已结束的计划。':'还没有定时查询。选择上方的查询，再点“设为定时查询”即可。');
     }catch(error){if(current())message(error.status===401?'登录已过期，请重新登录。':'暂时无法读取计划，请重试。',true);}
     finally{if(current()){loading=false;$('scheduled-query-list').setAttribute('aria-busy','false');controls();}}
   }
