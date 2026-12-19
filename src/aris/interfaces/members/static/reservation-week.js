@@ -425,7 +425,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     return parts;
   }
 
-  function renderWeek(week, bounds, stamp) {
+  function renderWeek(week, bounds, stamp, viewport) {
     const zone = week.timezone, node = week.node_id, tracks = week.gpu_indices;
     const days = $('calendar-days'), status = $('calendar-status'), legend = $('calendar-legend');
     const selectionText = $('calendar-selection');
@@ -744,10 +744,22 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     };
     paintTime(true);
     if(currentDay<0){days.scrollTop=0;days.scrollLeft=0;}
+    if(viewport && viewport.bounds.length===bounds.length && viewport.bounds.every((t,i)=>t===bounds[i])){
+      days.scrollTop=viewport.top;
+      // Two- and three-card grids can have different column widths.
+      const column=sheet.children[1]?.offsetWidth;
+      if(viewport.width && column)days.scrollLeft=viewport.left*column/viewport.width;
+    }
   }
 
-  async function load(reuse=false) {
-    const previous=reuse===true && visibleWeek?.stamp===generation ? visibleWeek : null;
+  async function load(reuse=false,center=false) {
+    const displayed=visibleWeek?.stamp===generation ? visibleWeek : null;
+    const grid=$('calendar-days');
+    const viewport=!center && displayed?.bounds && grid.clientHeight ? {
+      bounds:displayed.bounds,top:grid.scrollTop,left:grid.scrollLeft,
+      width:grid.scrollWidth>grid.clientWidth ? grid.querySelector('.calendar-day')?.offsetWidth : 0,
+    } : null;
+    const previous=reuse===true ? displayed : null;
     cancelRange?.();stopClock?.();resetFinder();
     const identity = session().session;
     if (!identity?.reservation_history_available || !monday){cancelWeek();return;}
@@ -797,7 +809,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const bounds = single ? all.slice(dayIndex,dayIndex+2) : all;
       visibleWeek = {node, bounds, stamp, week, identity};
       $('calendar-create').disabled = !identity.reservation_booking?.create_nodes.includes(node);
-      renderWeek(week, bounds, stamp);
+      renderWeek(week, bounds, stamp, viewport);
     } catch {
       if (stamp === generation) status.textContent = '暂时无法读取预约，请刷新重试。';
     } finally {
@@ -833,7 +845,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   $('calendar-today').addEventListener('click', () => {
     monday = window.arisCalendarRange(session().session.actor.timezone,'week')[0];
     lastDay=null;if(dayIndex!==null)dayIndex=todayIndex();
-    return load();
+    return load(false,true);
   });
   $('calendar-node').addEventListener('change',() => {preferredGpu = undefined; devicePicker.value=''; return load();});
   $('calendar-refresh').addEventListener('click',load);

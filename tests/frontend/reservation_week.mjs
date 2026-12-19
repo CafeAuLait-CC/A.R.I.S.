@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {Element} from './helpers/member_page.mjs';
 
 class GridElement extends Element {
+  offsetWidth=180;
   style = {setProperty(name, value) { this[name] = value; }};
   append(...items){super.append(...items);for(const item of items)if(item instanceof GridElement)item.parent=this;}
   remove(){if(this.parent)this.parent.children=this.parent.children.filter(item=>item!==this);}
@@ -458,6 +459,18 @@ for (const [monday, midnights, events, expected] of [
   assert.deepEqual(queries,[monday,new Date(day+7*dayMs).toISOString().slice(0,10)]);
   assert.equal(grid.children.length,0,'wrong week from the server stays hidden');
   assert($('calendar-create').disabled);
+  await press('calendar-today');
+  await press('calendar-mode-week');
+  grid.clientHeight=300;grid.scrollTop=317;grid.scrollLeft=180;
+  grid.children[0].children[1].offsetWidth=120;
+  grid.scrollWidth=900;grid.clientWidth=360;
+  const updating=press('calendar-refresh');
+  grid.scrollTop=0;grid.scrollLeft=0; // Empty scroll container during the fetch.
+  await updating;
+  assert.equal(grid.scrollTop,317,'refresh preserves the visible time');
+  assert.equal(grid.scrollLeft,270,'a wider grid keeps the same weekday in view');
+  const returning=press('calendar-today');grid.scrollTop=0;await returning;
+  assert.equal(grid.scrollTop,0,'explicit today still recentres');
   const fresh=daily.load(),firstController=controllers.at(-1);
   const refresh=daily.load(),replacement=controllers.at(-1);
   assert(firstController.signal.aborted && !replacement.signal.aborted);
