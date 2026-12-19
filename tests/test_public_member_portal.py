@@ -6,9 +6,10 @@ from starlette.websockets import WebSocketDisconnect
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from aris.apps.api.main import create_app
-from aris.interfaces.members.public import PUBLIC_GET_PATHS, PublicPortalBoundary
+from aris.interfaces.members.public import PUBLIC_GET_PATHS, PUBLIC_POST_PATHS, PublicPortalBoundary
 from aris.interfaces.members.workspace import WORKSPACE_MEDIA_TYPE
 from aris.interfaces.slack.config import SlackSettings
+from aris.interfaces.usage.api import build_router
 from aris.interfaces.web_paths import PUBLIC_PATHS
 from tests.test_member_portal_api import portal as portal
 from tests.test_member_portal_api import window
@@ -323,3 +324,28 @@ def test_public_workspace_uses_cookie_csrf_and_current_member_authority(public_p
             ).status_code
             == 401
         )
+
+
+def test_public_usage_actions_match_the_embedded_reader(public_portal):
+    _, components = public_portal
+    usage = components.portal.usage
+    routes = build_router(usage, PUBLIC_PATHS, embedded=True)
+    actions = {r.path for r in routes.routes if "POST" in getattr(r, "methods", set())}
+    if usage.activity is None:
+        actions.add("/usage/activity/query")
+    assert actions == {p for p in PUBLIC_POST_PATHS if p.startswith("/usage/")}
+
+
+def test_public_month_actions_require_session_csrf_and_exact_post_path(public_portal):
+    app, _ = public_portal
+    with TestClient(app, base_url=ORIGIN) as client:
+        login(client)
+        for suffix in ("query", "day", "csv", "html"):
+            path = "/usage/monthly/" + suffix
+            assert client.get(path).status_code == 404
+            assert client.post(path, headers={"Origin": ORIGIN}, json={}).status_code == 403
+            invalid = post(client, path, {})
+            assert invalid.status_code == 422
+            assert invalid.headers["cache-control"] == "no-store"
+            assert post(client, path + "/", {}).status_code == 404
+        assert post(client, "/usage/monthly/other", {}).status_code == 404
