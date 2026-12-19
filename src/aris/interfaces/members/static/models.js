@@ -670,7 +670,40 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   const findBar=$('chat-find'),findInput=$('chat-find-input'),findToggle=$('chat-find-toggle');
   let searchThread=null, hits=[], hit=-1, findVersion=0;
-  const findOlder=$('chat-find-older');
+  const findOlder=$('chat-find-older'),jump=$('chat-jump');
+  function questionIndex(){
+    jump.replaceChildren();
+    jump.hidden=true;
+    if(!conversation || sourceRestricted || searchThread!==conversation.id)return;
+    const options=[];
+    for(const item of turns){
+      if(!item.prompt || item.source_access==='restricted')continue;
+      const text=Array.from(item.prompt.trim().replace(/\s+/gu,' '));
+      const title=text.slice(0,40).join('')+(text.length>40?'…':'');
+      options.push(new Option(item.turn_index+' · '+title,item.id+'-q'));
+    }
+    if(options.length<2)return;
+    const placeholder=new Option('跳转到提问','');
+    placeholder.disabled=true;
+    jump.replaceChildren(placeholder,...options);
+    jump.value='';
+    jump.hidden=Boolean(findInput.value.trim());
+  }
+  jump.addEventListener('change',()=>{
+    if(jump.hidden || !jump.value || !searchThread || searchThread!==conversation?.id || sourceRestricted)return;
+    const key=jump.value;
+    jump.value='';
+    for(const row of $('models-messages').children){
+      const prompt=Array.from(row.children).find(field=>field.dataset.messageKey===key);
+      if(prompt && key.endsWith('-q')){
+        closeFind();
+        prompt.tabIndex=-1;
+        prompt.focus({preventScroll:true});
+        prompt.scrollIntoView({block:'start',inline:'nearest'});
+        return;
+      }
+    }
+  });
   function selectHit(index,move){
     hits[hit]?.classList.toggle('chat-match',false);
     hit=hits.length?(index+hits.length)%hits.length:-1;
@@ -683,6 +716,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function findMessages(move){
     const query=findInput.value.trim().toLowerCase();
+    jump.hidden=Boolean(query) || jump.children.length<3;
     hits[hit]?.classList.toggle('chat-match',false);
     const previous=move?null:hits[hit]?.dataset.messageKey;
     hits=[];
@@ -697,7 +731,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     hit=-1;selectHit(last<0?hits.length-1:last,move);
   }
   function closeFind(focus=false){
-    findVersion++;searchThread=null;findBar.hidden=true;findInput.value='';findMessages(false);
+    findVersion++;searchThread=null;findBar.hidden=true;findInput.value='';questionIndex();findMessages(false);
     findToggle.setAttribute('aria-expanded','false');
     if(focus)findToggle.focus();
   }
@@ -705,7 +739,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(!conversation || sourceRestricted)return;
     if(!findBar.hidden){closeFind(true);return;}
     searchThread=conversation.id;findBar.hidden=false;findToggle.setAttribute('aria-expanded','true');
-    findMessages(false);findInput.focus();
+    questionIndex();findMessages(false);findInput.focus();
   });
   $('chat-find-close').addEventListener('click',()=>closeFind(true));
   $('chat-find-previous').addEventListener('click',()=>selectHit(hit-1,true));
@@ -845,7 +879,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if (item.context_omitted) node.append(element('p', '本次带入最近 ' + item.context_turns + ' 轮；更早的 ' + item.context_omitted + ' 轮未发送给模型。', 'muted small'));
       return node;
     }));
-    if(searchThread)findMessages(false);
+    if(searchThread){questionIndex();findMessages(false);}
   }
   const sourceTitles = {'vega.hardware.general':'Vega · 节点状态','lyra.usage.mine':'Lyra · 本人用量','lyra.reports.monthly.mine':'Lyra · 本人月度用量','lyra.reports.daily.mine':'Lyra · 本人已保存日报','lyra.reports.daily.node':'Lyra · 节点已保存日报','lyra.reports.weekly.mine':'Lyra · 本人已保存周报','lyra.reports.weekly.node':'Lyra · 节点已保存周报','lyra.reports.weekly.combined.node':'Lyra · 跨节点已保存周报','lyra.reports.weekly.combined.mine':'Lyra · 本人跨节点已保存周报','nova.reservations.mine':'Nova · 本人预约','nova.reservations.change_preview':'Nova · 预约操作预览','nova.reservations.choices':'Nova · 可预约设备','nova.reservations.availability':'Nova · 时段评估','nova.reservations.create_preview':'Nova · 新建预约预览','nova.reservations.extend_preview':'Nova · 延长预约预览','nova.reminders.mine':'Nova · 本人提醒','nova.reminders.create_preview':'Nova · 新建提醒预览','nova.reminders.cancel_preview':'Nova · 取消提醒预览'};
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});

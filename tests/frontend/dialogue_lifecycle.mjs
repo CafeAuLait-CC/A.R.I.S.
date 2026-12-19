@@ -237,6 +237,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert.equal($('models-question').value,'Draft while running');
   $('chat-find-toggle').listeners.click();
   const find=$('chat-find-input');
+  assert($('chat-jump').hidden);
   find.value='E';find.listeners.input({});
   assert.equal($('chat-find-count').textContent,'2 / 2');
   $('chat-find-previous').listeners.click();
@@ -309,6 +310,17 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   await abandoned;delayThread=null;
   assert(!walk($('models-messages')).find(n=>n.textContent==='Amber night').visited);
   assert($('chat-find').hidden && more.hidden);
+  const jump=$('chat-jump'),beforeJump=calls.length;
+  assert.equal(jump.children.length,0);
+  $('chat-find-toggle').listeners.click();
+  assert(!jump.hidden);
+  assert(jump.children.some(option=>option.textContent.endsWith('Amber night')));
+  find.value='amber';find.listeners.input({});assert(jump.hidden);
+  find.value='';find.listeners.input({});assert(!jump.hidden);
+  jump.value='first-q';jump.listeners.change();
+  assert($('chat-find').hidden && jump.hidden && !jump.children.length);
+  assert(walk($('models-messages')).find(n=>n.textContent==='Amber night').visited);
+  assert.equal(calls.length,beforeJump);
   assert.equal($('models-question').value,'Unsaved follow up');
   $('models-question').value='';
   assert.equal(usageLoads,0);const recent=$('chat-recent').children.find(child=>child.tagName==='button');

@@ -220,6 +220,7 @@
           <div id="chat-title" hidden><form id="models-rename-form" class="model-rename-form" hidden><input aria-label="对话标题" id="models-title-input" maxlength="96" required><div class="dialog-actions"><button id="models-rename-save" type="submit" aria-label="保存标题">保存</button><button id="models-rename-cancel" type="button" class="quiet">取消</button></div></form><div class="model-thread-heading"><h2 id="models-thread-title"></h2><div class="dialog-actions"><button id="chat-find-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="chat-find" aria-label="在当前对话中查找">查找</button><button id="models-rename" type="button" class="quiet">重命名</button><button id="models-end" type="button" class="quiet" hidden>结束对话</button></div></div></div>
           <div id="chat-find" role="search" aria-label="当前对话" hidden>
             <input id="chat-find-input" type="search" aria-label="查找已加载的问答" autocomplete="off" maxlength="128" placeholder="查找已加载的问答">
+            <select id="chat-jump" aria-label="跳转到已加载的提问" hidden></select>
             <span id="chat-find-count" role="status"></span>
             <button id="chat-find-older" type="button" class="quiet" aria-label="在更早一页中查找" hidden>查更早</button>
             <button id="chat-find-previous" type="button" class="quiet" aria-label="上一条匹配消息">↑</button>
