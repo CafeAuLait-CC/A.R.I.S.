@@ -85,14 +85,21 @@ for(const layout of layouts){
   {
     const ui=await page(layout,{overviewOnly:true,overview:async query=>{
       if(query.intent==='reservation_choices')return {body:{facts:{labels:['node-a','node-b'].map(node_id=>({node_id,index:1,gpu_uuid:node_id+'-1',model:'Fixture'}))}}};
-      return {body:hardware(query.node_id)};
+      const frame=hardware(query.node_id);
+      frame.gpus[0].temperature_c=null;
+      frame.gpus[1].temperature_c=71.5;
+      if(query.node_id==='node-b')frame.telemetry_status='STALE';
+      return {body:frame};
     }});
     const account=ui.hooks.state.session;
     Object.assign(account,{nodes:['node-a','node-b'],reservation_booking:{create_nodes:['node-b'],min_notice_seconds:60,max_advance_seconds:86400,max_duration_seconds:3600}});
     ui.$('general-node').value='';
     await ui.hooks.refreshOverview();
     const rows=ui.$('general-data').querySelectorAll('.gpu-row');
+    assert.match(contents(ui.$('general-data').querySelector('.gpu-columns')),/利用率.*温度.*显存/);
+    assert.deepEqual(rows.map(row=>row.querySelector('.gpu-temperature').textContent),['—','71.5 °C','—','—']);
     rows[1].listeners.click[0]();
+    assert.match(contents(ui.$('gpu-detail')),/71.5 °C/);
     assert(!contents(ui.$('gpu-detail')).includes('预约这张 GPU'));
     ui.$('gpu-dialog').close();
     rows[3].listeners.click[0]();

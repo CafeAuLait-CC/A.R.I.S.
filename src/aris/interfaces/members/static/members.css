@@ -128,7 +128,7 @@ input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; margin: 0; ac
 .status-badge.active { background: var(--aris-active-bg); color: var(--aris-active); }
 .status-badge.reserved { background: var(--aris-reserved-bg); color: var(--aris-reserved); }
 .status-badge.danger { background: var(--aris-danger-bg); color: var(--aris-danger); }
-.gpu-columns, .gpu-row { display: grid; grid-template-columns: minmax(101px, 1.65fr) minmax(42px, .72fr) minmax(73px, 1fr) 18px; align-items: center; gap: 9px; padding: 7px 14px; }
+.gpu-columns, .gpu-row { display: grid; grid-template-columns: minmax(110px, 1.35fr) minmax(43px, .6fr) minmax(52px, .6fr) minmax(94px, 1.1fr) 18px; align-items: center; gap: 9px; padding: 7px 14px; }
 .gpu-columns { border-top: 1px solid var(--aris-border); background: color-mix(in srgb, var(--aris-canvas) 68%, var(--aris-surface)); color: var(--aris-quiet); font-size: .75rem; }
 button.gpu-row { width: 100%; min-height: 58px; border: 0; border-top: 1px solid color-mix(in srgb, var(--aris-border) 64%, var(--aris-surface)); border-radius: 0; background: var(--aris-surface); color: var(--aris-text); text-align: left; font: 500 .8rem/1.4 var(--aris-mono); }
 button.gpu-row:hover:not(:disabled) { background: var(--aris-selected); }
@@ -149,6 +149,16 @@ button.gpu-row:hover:not(:disabled) { background: var(--aris-selected); }
 .vega-system summary::after { content: ""; display: block; clear: both; }
 .vega-system[open] .system-inline { display:none; }
 .node-panel { container-type:inline-size; }
+@container (max-width: 410px) {
+  .gpu-columns, button.gpu-row { grid-template-columns: minmax(0,1.2fr) 42px 48px minmax(86px,1fr); padding-inline: 10px; gap: 5px; }
+  button.gpu-row { font-size: .75rem; }
+  .gpu-identity .status-badge { font-size: .6875rem; }
+  .gpu-columns > :last-child, .gpu-row .gpu-next { display:none; }
+}
+@container (max-width: 300px) {
+  .gpu-columns, button.gpu-row { grid-template-columns: minmax(56px,1fr) 38px 44px minmax(0,1.4fr); gap:3px; padding-inline:7px; }
+  .gpu-memory { overflow-wrap:anywhere; }
+}
 .system-resources { display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.35fr);align-items:start;gap:9px 18px;margin-top:9px;font-size:.75rem; }
 .system-facts { display:grid;gap:6px;margin:0;padding-top:12px; }
 .system-facts > div { display:flex;align-items:baseline;gap:8px; }
@@ -438,9 +448,6 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
   .overview-controls label { min-width: 0; }
   .overview-controls button { grid-column: 1 / -1; }
   .overview-metric { padding: 10px; }
-  .gpu-columns, button.gpu-row { grid-template-columns: minmax(94px, 1.15fr) minmax(35px, .49fr) minmax(68px, .85fr) 17px; padding-inline: 10px; gap: 4px; }
-  button.gpu-row { font-size: .75rem; }
-  .gpu-identity .status-badge { font-size: .6875rem; }
   .system-inline { float: none; display: block; margin-left: 15px; }
   .members-heading { flex-wrap: wrap; }
   .member-filters { align-items: start; }

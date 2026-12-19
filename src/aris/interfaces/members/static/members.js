@@ -2582,12 +2582,16 @@
     figure.append(caption,chart,times);
     return figure;
   }
+  function gpuTemperature(hardware,gpu) {
+    return hardware.status==='ONLINE' && hardware.telemetry_status==='CURRENT' && Number.isFinite(gpu.temperature_c)
+      ? number.format(gpu.temperature_c)+' °C' : '—';
+  }
   function refreshGpuReadout(readout,hardware,gpu,history) {
     const values=el('div',undefined,'overview-metrics gpu-detail-metrics');
     values.append(
       metric('利用率',percent(gpu.utilization_percent),''),
       metric('已用显存',memory(gpu.memory_used_mib,gpu.memory_total_mib,1024),''),
-      metric('温度',gpu.temperature_c===null?'—':number.format(gpu.temperature_c)+' °C',''),
+      metric('温度',gpuTemperature(hardware,gpu),''),
     );
     const summary=el('p',gpu.name,'gpu-detail-name');
     summary.append(badge(gpuStates[gpu.state]));
@@ -2651,7 +2655,9 @@
     row.dataset.gpuIndex=String(gpu.index);
     const identity=el('span',undefined,'gpu-identity');
     identity.append(el('strong','GPU '+gpu.index),badge(gpuStates[gpu.state]));
-    const memoryCell=el('span',memory(gpu.memory_used_mib,gpu.memory_total_mib,1024),'gpu-memory');
+    const used=memory(gpu.memory_used_mib,gpu.memory_total_mib,1024);
+    const utilization=percent(gpu.utilization_percent),temperature=gpuTemperature(hardware,gpu);
+    const memoryCell=el('span',used,'gpu-memory');
     if(gpu.memory_used_mib!==null && gpu.memory_total_mib>0) {
       const load=gpu.memory_used_mib/gpu.memory_total_mib;
       const meter=el('meter');
@@ -2662,7 +2668,9 @@
     }
     const next=el('span',undefined,'gpu-next');
     next.append(overviewIcon('search'));
-    row.append(identity,el('span',percent(gpu.utilization_percent)),memoryCell,next);
+    row.setAttribute('aria-label',[hardware.node_id+' GPU '+gpu.index,gpuStates[gpu.state][0],
+      '利用率 '+utilization,'温度 '+temperature,'显存 '+used,'查看详情'].join('，'));
+    row.append(identity,el('span',utilization),el('span',temperature,'gpu-temperature'),memoryCell,next);
     row.addEventListener('click',()=>showGpu(hardware,gpu));
     return row;
   }
@@ -2732,7 +2740,7 @@
     node.append(heading);
     if(hardware.gpus.length) {
       const columns=el('div',undefined,'gpu-columns');
-      ['设备状态','利用率','显存',''].forEach(label=>columns.append(el('span',label)));
+      ['设备状态','利用率','温度','显存',''].forEach(label=>columns.append(el('span',label)));
       columns.setAttribute('aria-hidden','true');
       node.append(columns,...hardware.gpus.map(gpu=>gpuRow(hardware,gpu)));
     } else {
