@@ -987,6 +987,18 @@
     if(result.length>30)throw new Error('This selection is too large. Split it into smaller batches.');
     return result;
   }
+  const bookingLabels={
+    'reservation.create':'新建预约', 'reservation.extend':'延长预约',
+    'reservation.cancel':'取消预约', 'reservation.release':'释放预约',
+    'plugin.create_reservation':'新建预约',
+  };
+  function reviewButtons(command){
+    const booking=bookingLabels[command];
+    if(!booking)return;
+    $('confirm-review').textContent='确认'+booking;
+    $('withdraw-review').textContent=command==='reservation.cancel' || command==='reservation.release'
+      ? '保留预约' : '返回';
+  }
   function begin(command,parameters,selected,reservation=null,policy=null) {
     if(held() || (state.directoryBusy && (command==='identity.manage_members' || isNodeAccess(command))))return;
     clearTimeout(reviewTimer);reviewTimer=null;
@@ -1000,6 +1012,7 @@
     $('review-title').textContent=isWorkflow(command)?'确认扩展变更':isReminder(command)?(isSubscription(command)?'确认定时查询':'确认提醒'):isAdminReservation(command)?'确认管理员预约操作':isMaintenance(command)?'确认维护日历':isNodeAccess(command)?'确认节点预约权限':reservationChange?'确认预约变更':isReportChange(command)?(command==='usage.seal_shared_day'?'确认保存共享来源':command==='usage.cancel_report_correction'?'确认停止准备':'确认报告修订'):policyChange?'确认策略变更':'Confirm changes';
     $('confirm-review').textContent=reservationChange || policyChange?'确认变更':'Confirm changes';
     $('withdraw-review').textContent=reservationChange || policyChange?'取消':'Cancel';
+    reviewButtons(command);
     const content=$('review-content');content.replaceChildren();describeReview(content,state.intent,parameters);
     reviewView('confirmation',isWorkflow(command)?'核对扩展内容和所需能力后确认。':isReminder(command)?(isSubscription(command)?'核对查询内容、时间和接收范围后确认。':'核对提醒内容和时间后确认。'):isAdminReservation(command)?'核对成员、GPU 和预约时段后确认。':isMaintenance(command)?'核对范围和维护安排后确认。':isNodeAccess(command)?'核对所选成员和节点后确认。':reservationChange?'核对这笔预约后确认。':command==='usage.seal_shared_day'?'核对所选日期和共享时段后确认。':isReportChange(command)?'核对报告修订后确认。':policyChange?'核对策略及操作范围后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
     $('review-dialog').showModal();controls();
@@ -1064,8 +1077,7 @@
     if(isWorkflow(intent.command)){content.append(el('h3',intent.policy?.title || '只读扩展变更'));for(const line of intent.policy?.lines || [])content.append(el('p',line));return;}
     if(isReminder(intent.command)){content.append(el('h3',intent.policy?.title || '本人的提醒'));for(const line of intent.policy?.lines || [])content.append(el('p',line));return;}
     if(intent.command.startsWith('reservation.') && !isAdminReservation(intent.command)) {
-      const titles={'reservation.cancel':'取消预约','reservation.release':'释放预约','reservation.create':'新建预约','reservation.extend':'延长预约'};
-      content.append(el('h3',titles[intent.command]),el('p',intent.reservation?.label || '本人的预约'),el('p',intent.reservation?.window || '请核对原预约时段。'));
+      content.append(el('h3',bookingLabels[intent.command]),el('p',intent.reservation?.label || '本人的预约'),el('p',intent.reservation?.window || '请核对原预约时段。'));
       if(intent.command==='reservation.create')content.append(el('p','用途：'+parameters.purpose));
       else if(intent.command==='reservation.extend')content.append(el('p','延长后将保留新的结束时刻；不会启动或停止 GPU 上的程序。'));
       else content.append(el('p',intent.command==='reservation.cancel'?'取消后，这个预约时段将不再保留。':'释放剩余预约时段；不会停止 GPU 上的程序。'));
@@ -1230,7 +1242,7 @@
       if(outcome.state==='awaiting_confirmation' && intent.requestedSave && !intent.pendingOperation) {
         if(reviewFingerprint(parameters)!==intent.consentSignature) {
           intent.requestedSave=false;intent.confirmedAt=null;intent.awaitingUser=true;intent.proof=outcome.proof;
-          reviewView('confirmation','Some details changed. Review these changes before saving.');
+          reviewView('confirmation',$('review-dialog').lang==='zh-CN'?'内容有变化，请重新核对后确认。':'Some details changed. Review these changes before saving.');
           $('confirm-review').disabled=false;$('withdraw-review').disabled=false;
           return;
         }
@@ -1273,6 +1285,12 @@
   function operate(kind) {
     const intent=state.intent;if(!intent || intent.busy || intent.terminal || intent.pendingOperation)return;
     if(kind==='withdraw' && !intent.commandId) {
+      // The initial review is local. Return directly to the underlying form,
+      // retaining the user's edits. Never drop a request with an uncertain result.
+      if(bookingLabels[intent.command] && intent.awaitingUser && !intent.requestedSave){
+        $('review-dialog').close();
+        return;
+      }
       intent.awaitingUser=false;intent.terminal=true;
       reviewView('terminal',isSubscription(intent.command)?'已取消，未保存定时查询。':$('review-dialog').lang==='zh-CN'?'已取消，未保存更改。':'Changes cancelled. Nothing was saved. Your edits are kept.');controls();return;
     }
@@ -1289,7 +1307,11 @@
     $('review-dialog').showModal();controls();
     if(!state.intent.terminal || state.intent.needsRefresh)advanceReview();});
   $('review-dialog').addEventListener('close',()=>{
-    if(state.intent?.terminal && !state.intent.needsRefresh){
+    if($('review-dialog').open)return;
+    const intent=state.intent;
+    const localBooking=intent && bookingLabels[intent.command] && intent.awaitingUser &&
+      !intent.busy && !intent.commandId && !intent.requestedSave && !intent.pendingOperation;
+    if(localBooking || (intent?.terminal && !intent.needsRefresh)){
       clearTimeout(reviewTimer);reviewTimer=null;state.intent=null;$('review-content').replaceChildren();
     }
     controls();

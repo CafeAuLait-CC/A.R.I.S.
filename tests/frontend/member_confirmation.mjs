@@ -699,6 +699,35 @@ for(const layout of layouts){
     assert(!p.$('notice').hidden,'actual errors in the reset flow remain visible');checks++;
   }
   {
+    const p=await page(layout,{blockSubmit:true});
+    p.hooks.begin('reservation.cancel',{reservation_id:'mine'},[],{label:'node-a · GPU 0',window:'10:00 – 11:00'});
+    p.hooks.operate('confirm');await settle();
+    p.$('review-dialog').close();p.$('review-dialog').listeners.close[0]();
+    assert(!p.$('resume-review').hidden);
+    p.control.release();await settle();
+    assert.equal(p.control.submitted,1);
+    assert.equal(p.control.confirmed,1);
+    assert.equal(p.control.cancelled,0);
+  }
+  for(const [action,label,back] of [
+    ['create','新建预约','返回'],['extend','延长预约','返回'],
+    ['cancel','取消预约','保留预约'],['release','释放预约','保留预约'],
+  ]){
+    const p=await page(layout);
+    p.$('booking-purpose').value='Draft';
+    p.hooks.begin('reservation.'+action,{purpose:'Draft'},[],{label:'node-a · GPU 0',window:'10:00 – 11:00'});
+    assert.equal(p.$('confirm-review').textContent,'确认'+label);
+    assert.equal(p.$('withdraw-review').textContent,back);
+    if(action==='extend')p.$('review-dialog').close();
+    else p.hooks.operate('withdraw');
+    assert(!p.$('review-dialog').open);
+    p.$('review-dialog').listeners.close[0]();
+    assert.equal(p.hooks.state.intent,null);
+    assert.equal(p.$('booking-purpose').value,'Draft');
+    assert(p.$('resume-review').hidden);
+    assert.equal(p.control.submitted,0);assert.equal(p.control.cancelled,0);
+  }
+  {
     const p=await page(layout);p.begin();
     assert(p.$('review-dialog').open);assert.equal(p.$('confirm-review').disabled,false);
     assert.equal(p.$('review-dialog').classList.contains('preparing'),false);
