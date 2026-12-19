@@ -1,7 +1,21 @@
 """Bounded indexed absence checks, without decoding packets or a ledger prefix."""
 
-from sqlalchemy import BigInteger, DateTime, and_, literal, select, union_all
+from collections.abc import Iterator
+
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Integer,
+    String,
+    and_,
+    column,
+    literal,
+    select,
+    union_all,
+    values,
+)
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import FromClause
 
 from aris.modules.lyra.captured_ledger_schemas import CapturedLedgerWindow
 from aris.modules.lyra.models import UsageLedgerEntryRow
@@ -10,6 +24,54 @@ from aris.modules.lyra.models import UsageLedgerEntryRow
 class CapturedLedgerRepository:
     def __init__(self, db: Session) -> None:
         self.db = db
+
+    def _ranges(
+        self, windows: tuple[CapturedLedgerWindow, ...], through_revision: int
+    ) -> Iterator[tuple[FromClause, int]]:
+        pending = tuple(
+            (index, window)
+            for index, window in enumerate(windows)
+            if window.head.revision < through_revision
+        )
+        # PostgreSQL avoids planning one SELECT per window. Keep SQLite within
+        # its compound SELECT and bind limits, including the optional 128 GPUs.
+        postgres = self.db.get_bind().dialect.name == "postgresql"
+        batch = 512 if postgres else 128
+        for offset in range(0, len(pending), batch):
+            group = pending[offset : offset + batch]
+            # Bound the node/revision index scan as well as matching each
+            # window's own (possibly later) revision in the join.
+            earliest = min(w.head.revision for _, w in group)
+            if postgres:
+                yield (
+                    values(
+                        column("position", Integer),
+                        column("start_at", DateTime(timezone=True)),
+                        column("end_at", DateTime(timezone=True)),
+                        column("revision", BigInteger),
+                        column("gpu_uuid", String),
+                        name="capture_ranges",
+                    ).data(
+                        [(i, w.start_at, w.end_at, w.head.revision, w.gpu_uuid) for i, w in group]
+                    ),
+                    earliest,
+                )
+                continue
+            yield (
+                union_all(
+                    *(
+                        select(
+                            literal(index).label("position"),
+                            literal(window.start_at, DateTime(timezone=True)).label("start_at"),
+                            literal(window.end_at, DateTime(timezone=True)).label("end_at"),
+                            literal(window.head.revision, BigInteger).label("revision"),
+                            literal(window.gpu_uuid).label("gpu_uuid"),
+                        )
+                        for index, window in group
+                    )
+                ).subquery(),
+                earliest,
+            )
 
     def changed(
         self,
@@ -20,24 +82,11 @@ class CapturedLedgerRepository:
     ) -> bool:
         if len(windows) > 32768 or not 1 <= len(gpu_uuids) <= 128:
             raise ValueError("Ledger capture checks require bounded explicit source scopes")
-        pending = tuple(window for window in windows if window.head.revision < through_revision)
         row = UsageLedgerEntryRow
-        # 128 ranges fit SQLite's compound-select and parameter limits as well
-        # as PostgreSQL. This is one indexed join per batch, not one per capture.
-        for offset in range(0, len(pending), 128):
-            ranges = union_all(
-                *(
-                    select(
-                        literal(window.start_at, DateTime(timezone=True)).label("start_at"),
-                        literal(window.end_at, DateTime(timezone=True)).label("end_at"),
-                        literal(window.head.revision, BigInteger).label("revision"),
-                        literal(window.gpu_uuid).label("gpu_uuid"),
-                    )
-                    for window in pending[offset : offset + 128]
-                )
-            ).subquery()
+        for ranges, earliest in self._ranges(windows, through_revision):
             found = self.db.scalar(
-                select(row.id)
+                # Test existence using the covered revision, without loading an entry ID.
+                select(row.revision)
                 .join(
                     ranges,
                     and_(
@@ -50,6 +99,7 @@ class CapturedLedgerRepository:
                 .where(
                     row.node_id == node_id,
                     row.gpu_uuid.in_(gpu_uuids),
+                    row.revision > earliest,
                     row.revision <= through_revision,
                 )
                 .limit(1)
@@ -63,26 +113,9 @@ class CapturedLedgerRepository:
     ) -> frozenset[int]:
         if len(windows) > 32768:
             raise ValueError("Ledger change selection exceeds its bounded captures")
-        pending = tuple(
-            (index, row)
-            for index, row in enumerate(windows)
-            if row.head.revision < through_revision
-        )
         changed: set[int] = set()
         row = UsageLedgerEntryRow
-        for offset in range(0, len(pending), 128):
-            ranges = union_all(
-                *(
-                    select(
-                        literal(index).label("position"),
-                        literal(window.start_at, DateTime(timezone=True)).label("start_at"),
-                        literal(window.end_at, DateTime(timezone=True)).label("end_at"),
-                        literal(window.head.revision, BigInteger).label("revision"),
-                        literal(window.gpu_uuid).label("gpu_uuid"),
-                    )
-                    for index, window in pending[offset : offset + 128]
-                )
-            ).subquery()
+        for ranges, earliest in self._ranges(windows, through_revision):
             changed.update(
                 self.db.scalars(
                     select(ranges.c.position)
@@ -96,7 +129,11 @@ class CapturedLedgerRepository:
                             row.gpu_uuid == ranges.c.gpu_uuid,
                         ),
                     )
-                    .where(row.node_id == node_id, row.revision <= through_revision)
+                    .where(
+                        row.node_id == node_id,
+                        row.revision > earliest,
+                        row.revision <= through_revision,
+                    )
                 )
             )
         return frozenset(changed)

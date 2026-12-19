@@ -327,6 +327,24 @@ def test_current_period_detects_late_ledger_corrections_without_scanning_raw_sou
             request.query.node_id, scope, (*((empty,) * 128), affected), later.revision + 1
         )
         assert not checks.changed(request.query.node_id, scope, (affected,), anchor.revision)
+        # Keep original positions across filtered captures and both batch sizes.
+        skipped = affected.model_copy(
+            update={"head": later.model_copy(update={"revision": later.revision + 1})}
+        )
+        windows = (skipped, *((empty,) * 512), affected, affected)
+        statements.clear()
+        event.listen(engine, "before_cursor_execute", no_raw_sources)
+        try:
+            assert checks.changed(request.query.node_id, scope, windows, later.revision + 1)
+            assert checks.changed_windows(request.query.node_id, windows, later.revision + 1) == {
+                513,
+                514,
+            }
+        finally:
+            event.remove(engine, "before_cursor_execute", no_raw_sources)
+        assert len(statements) == (4 if engine.dialect.name == "postgresql" else 10)
+        if engine.dialect.name == "postgresql":
+            assert all("VALUES" in sql and "UNION ALL" not in sql for sql in statements)
     forged = anchored.model_copy(
         update={"ledger_anchor": anchor.model_copy(update={"fingerprint": "f" * 64})}
     )
