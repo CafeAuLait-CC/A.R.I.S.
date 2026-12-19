@@ -122,16 +122,27 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   for(const name of ['chat','usage','settings']){
     $('assistant-'+name).addEventListener('click',()=>{if(name!==pane)selectPane(name);});
   }
-  for(const id of ['status','quota','calendar']){
-    const example=$('chat-example-'+id);
+  const question=$('models-question');
+  const examples=['status','quota','calendar'].map(id=>$('chat-example-'+id));
+  const starters={
+    resources:['想了解什么？',...examples.map(button=>button.textContent)],
+    vega:['查看 GPU 状态','现在有哪些空闲 GPU？','哪张卡剩余显存最多？','各张 GPU 的温度如何？'],
+    lyra:['查看我的用量','我本周用了多少 GPU 小时？','上周我的用量是多少？','对比我本周在各节点的用量。'],
+    nova:['管理预约和提醒','我接下来有哪些预约？','我有哪些预约提醒？','帮我查询本周的剩余额度。'],
+    chat:['今天想聊些什么？'],
+  };
+  function updateExamples(){
+    for(const example of examples)example.disabled=busy || Boolean(question.value.trim());
+  }
+  for(const example of examples){
     example.addEventListener('click',()=>{
-      if(busy || run || branchDraft || conversation || $('models-question').value.trim())return;
-      $('models-question').value=example.textContent;
-      $('models-question').focus();
+      if(busy || run || branchDraft || conversation || example.hidden || $('chat-examples').hidden || question.value.trim())return;
+      question.value=example.textContent;
+      updateExamples();question.focus();
     });
   }
-  const question=$('models-question');
-  question.addEventListener('input',()=>{if(draftNotice)message('');});
+  $('chat-connect').addEventListener('click',()=>selectPane('settings'));
+  question.addEventListener('input',()=>{updateExamples();if(draftNotice)message('');});
   question.addEventListener('keydown',event=>{
     if(event.key!=='Enter' || event.isComposing || event.keyCode===229 || event.shiftKey ||
        event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.defaultPrevented)return;
@@ -165,6 +176,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     return Boolean($('models-model-change-confirm').checked && target && saved && target.enabled && (target.owned || target.shared) && saved.id === target.id && saved.version === target.version);
   }
   function controls() {
+    updateExamples();
     restoreButton.hidden=!newDraft;
     restoreButton.disabled=busy || active(run) || Boolean(branchDraft || pendingAsk);
     $('models-refresh').disabled=busy || saving || active(run);
@@ -425,6 +437,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-purpose').value='vega';
     newChat();
     question.value='请查询 '+node+' 的 GPU '+gpuIndex+' 当前状态，说明利用率、显存占用和温度。';
+    updateExamples();
     if(!$('models-connection').value)message('请先在「模型连接」中设置模型，再发送问题。');
   }
   restoreButton.addEventListener('click',()=>{
@@ -540,9 +553,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(!conversation)latest.hidden=true;
     $('chat-start').hidden=Boolean(conversation || run || branchDraft);
     const available=connections.some(item=>item.enabled && (item.owned || item.shared));
-    $('chat-examples').hidden=!available || $('models-purpose').value!=='resources';
-    $('chat-start-note').textContent=!available?'请先在「模型连接」中设置模型。':
-      $('chat-examples').hidden?'输入问题开始新对话。':'选择一个示例，编辑后再发送。';
+    const [greeting,...prompts]=starters[$('models-purpose').value] || starters.resources;
+    $('chat-greeting').textContent=available?greeting:'先连接模型，开始对话';
+    $('chat-connect').hidden=available;
+    $('chat-examples').hidden=!available || !prompts.length;
+    examples.forEach((button,i)=>{button.hidden=!prompts[i];button.textContent=prompts[i] || '';});
     $('models-thread').hidden = !conversation;
     $('models-thread-title').textContent = conversation?.title || '';
     $('models-thread-title').title=conversation?.title || '';
