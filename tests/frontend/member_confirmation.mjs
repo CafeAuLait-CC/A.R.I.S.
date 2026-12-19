@@ -838,7 +838,20 @@ for(const layout of layouts){
     for(const [status,key] of [['ready','UX1'],['pending','UX0'],['suspended','UX2']]){
       p.$('member-activation').value=status;p.$('member-activation').listeners.change[0]();assert.equal(visible(),key);
     }
-    assert(!p.$('active-only').checked);assert.equal(p.control.submitted,0);
+    assert(p.$('member-slack-active').hidden);
+    const beforeFilters=p.calls.length;
+    const checkbox=p.$('members-body').children.find(row=>!row.hidden).querySelector('input');
+    checkbox.checked=true;checkbox.listeners.change[0]();
+    p.$('member-activation').value='all';p.$('member-activation').listeners.change[0]();
+    assert.equal(visible(),'UX0,UX1,UX2');
+    assert.equal(p.$('selection-count').textContent,'已选 1 人');
+    assert(!p.$('member-filter-reset').hidden);
+    p.$('member-filter-reset').listeners.click[0]();
+    assert(p.$('member-filter-reset').hidden);
+    assert.equal(visible(),'UX0,UX1');
+    assert.match(p.$('selection-count').textContent,/列表外 1 人/);
+    assert.equal(p.calls.length,beforeFilters);
+    assert.equal(p.control.submitted,0);
     await p.hooks.load('registered',true);
     assert(!p.$('previous-members').hidden);
     await p.$('previous-members').listeners.click[0]();
@@ -852,6 +865,7 @@ for(const layout of layouts){
     await p.hooks.load('registered');
     p.$('filter').value='kept-search';p.$('active-only').checked=false;
     await p.hooks.load('slack');
+    assert(!p.$('member-slack-active').hidden && p.$('member-activation-label').hidden);
     p.$('filter').value='slack-search';
     await p.hooks.load('registered');
     assert.equal(count('directory'),1);

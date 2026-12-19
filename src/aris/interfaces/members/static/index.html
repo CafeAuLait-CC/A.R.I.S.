@@ -60,12 +60,13 @@
       <section id="member-results" role="tabpanel" aria-labelledby="members-registered">
         <div class="member-filters">
           <label class="member-search" for="filter">搜索成员<span><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg><input id="filter" type="search" placeholder="姓名、邮箱、登录名、Linux 用户名或 Slack ID" autocomplete="off"></span></label>
-          <label for="member-activation" id="member-activation-label">登录状态<select id="member-activation"><option value="">全部状态</option><option value="ready">已激活</option><option value="pending">待激活</option><option value="suspended">已停用</option></select></label>
-          <label class="check"><input id="active-only" type="checkbox" checked><span id="member-active-label">隐藏已停用成员</span></label>
+          <label for="member-activation" id="member-activation-label">账号状态<select id="member-activation"><option value="">未停用</option><option value="all">全部状态</option><option value="ready">已激活</option><option value="pending">待激活</option><option value="suspended">已停用</option></select></label>
+          <label id="member-slack-active" class="check" hidden><input id="active-only" type="checkbox" checked>仅显示启用的 Slack 账号</label>
+          <button id="member-filter-reset" class="quiet" type="button" hidden>重置筛选</button>
         </div>
         <section class="panel member-directory" aria-label="成员搜索结果">
           <div id="bulk-controls" class="bulk-controls" hidden>
-            <span id="selection-count">已选 0 人</span>
+            <span id="selection-count" aria-live="polite">已选 0 人</span>
             <button id="bulk-member" type="button" class="quiet">设为成员</button>
             <button id="bulk-admin" type="button" class="quiet">设为管理员</button>
             <button id="bulk-remove" type="button" class="quiet danger">停用所选</button>

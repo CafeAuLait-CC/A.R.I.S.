@@ -83,6 +83,7 @@
     document.querySelectorAll('#members-panel input,#members-panel button').forEach(node=>node.disabled=directoryLocked || node.classList.contains('no-edit'));
     $('filter').disabled=disabled;
     $('active-only').disabled=disabled;
+    $('member-filter-reset').disabled=disabled;
     document.querySelectorAll('#profile-form input,#profile-form button,#account-password-form input,#account-password-form button').forEach(node=>node.disabled=disabled || node.classList.contains('no-edit'));
     $('account-edit').disabled=disabled;
     profileControls(disabled);
@@ -105,12 +106,13 @@
     policyWorkspace.controls();ownQuota.controls();window.arisReportCorrections.controls();nodeAccess.controls();maintenance.controls();reservationAdmin.controls();
     models?.controls?.();
     reminders.controls();gpuWatches?.controls();extensions?.controls();subscriptions?.controls();
-    $('selection-count').textContent='已选 '+state.selected.size+' 人';
     const selected=[...state.selected].map(id=>state.rows.get(id));
     $('bulk-member').disabled=directoryLocked || !selected.some(row=>row?.user);
     for(const id of ['bulk-admin','bulk-remove'])$(id).disabled=directoryLocked || selected.some(row=>!row?.user);
     const visible=visibleMemberRows().filter(row=>state.rows.get(row.dataset.id).eligible);
     const count=visible.filter(row=>state.selected.has(row.dataset.id)).length;
+    const outside=state.selected.size-count;
+    $('selection-count').textContent='已选 '+state.selected.size+' 人'+(outside>0?'（含当前列表外 '+outside+' 人）':'');
     $('select-visible').checked=visible.length>0 && count===visible.length;
     $('select-visible').indeterminate=count>0 && count<visible.length;
     $('select-visible').disabled=directoryLocked || !visible.length;
@@ -728,7 +730,7 @@
   }
   function render() {
     const slack=state.source==='slack';
-    $('member-active-label').textContent=slack?'仅显示启用的 Slack 账号':'隐藏已停用成员';
+    $('member-slack-active').hidden=!slack;
     $('member-activation-label').hidden=slack;
     $('filter').placeholder=slack?'姓名、邮箱或 Slack ID':'姓名、邮箱、登录名、Linux 用户名或 Slack ID';
     for(const source of ['registered','slack']) {
@@ -810,11 +812,13 @@
   }
   function filterMembers() {
     const query=$('filter').value.trim().toLowerCase();
-    const activation=state.source==='registered'?$('member-activation').value:'';
-    const onlyActive=$('active-only').checked;
+    const slack=state.source==='slack';
+    const activation=slack?'':$('member-activation').value;
+    const onlyActive=slack?$('active-only').checked:!activation;
+    $('member-filter-reset').hidden=!query && onlyActive;
     for(const row of document.querySelectorAll('#members-body tr')) {
       row.hidden=(onlyActive && row.dataset.inactive==='true') ||
-        (Boolean(activation) && row.dataset.activation!==activation) ||
+        (Boolean(activation) && activation!=='all' && row.dataset.activation!==activation) ||
         (Boolean(query) && !row.dataset.search.includes(query));
     }
     const count=visibleMemberRows().length;
@@ -841,13 +845,13 @@
     });
   }
   $('filter').addEventListener('input',filterMembers);
-  $('active-only').addEventListener('change',()=>{
-    if($('active-only').checked && $('member-activation').value==='suspended')$('member-activation').value='';
-    filterMembers();
-  });
-  $('member-activation').addEventListener('change',()=>{
-    if($('member-activation').value==='suspended')$('active-only').checked=false;
-    filterMembers();
+  $('active-only').addEventListener('change',filterMembers);
+  $('member-activation').addEventListener('change',filterMembers);
+  $('member-filter-reset').addEventListener('click',()=>{
+    $('filter').value='';
+    if(state.source==='slack')$('active-only').checked=true;
+    else $('member-activation').value='';
+    filterMembers();$('filter').focus();
   });
   $('select-visible').addEventListener('change',()=>{
     const checked=$('select-visible').checked;
