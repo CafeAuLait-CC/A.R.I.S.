@@ -12,7 +12,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     return node;
   };
 
-  let cancelRange, stopClock, suggest, clearSuggestion;
+  let cancelRange, stopClock, suggest, clearSuggestion, search;
   const finder=$('calendar-finder'),lengthPicker=$('calendar-length'),results=$('calendar-suggestions');
   const dayPicker=$('calendar-slot-day'),afterPicker=$('calendar-slot-after');
   const paging=$('calendar-slot-paging'),earlier=$('calendar-earlier'),later=$('calendar-later');
@@ -30,20 +30,27 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const node=week.node_id,rules=session().session?.reservation_booking;
     if(!week.includes_other_bookings || week.truncated || !week.gpu_indices.length ||
        !bookingWindow(node,bounds[0],bounds[7]))return;
-    const lengths=[15,30,60,90,120,180,240,360,480,720,1440].filter(minutes=>minutes*60<=rules.max_duration_seconds);
+    const hint=search?.node===node && search.monday===week.monday ? search : null;
+    const lengths=[5,10,15,30,60,90,120,180,240,360,480,720,1440].filter(minutes=>minutes*60<=rules.max_duration_seconds);
+    if(hint && hint.minutes*60<=rules.max_duration_seconds && !lengths.includes(hint.minutes)){
+      lengths.push(hint.minutes);lengths.sort((a,b)=>a-b);
+    }
     if(!lengths.length)return;
-    const old=Number(lengthPicker.value);
-    lengthPicker.replaceChildren(...lengths.map(minutes=>new Option(minutes<60?minutes+' 分钟':minutes/60+' 小时',String(minutes))));
+    const initial=hint?.initial;
+    if(hint)hint.initial=false;
+    const old=initial?hint.minutes:Number(lengthPicker.value);
+    lengthPicker.replaceChildren(...lengths.map(minutes=>new Option(minutes%60?minutes+' 分钟':minutes/60+' 小时',String(minutes))));
     lengthPicker.value=String(lengths.includes(old)?old:lengths.includes(60)?60:lengths[0]);
     const dayLabel=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,weekday:'short',month:'numeric',day:'numeric'});
     const dates=slots.map((_,i)=>atDay(week.monday,i));
-    const oldDay=dayPicker.value,oldTime=afterPicker.value;
+    const hintDay=hint?.from!=null && dates.find((_,i)=>hint.from>=bounds[i] && hint.from<bounds[i+1]);
+    const oldDay=initial?hintDay:dayPicker.value,oldTime=initial && hintDay?'requested':afterPicker.value;
     const days=dates.filter((_,i)=>bookingWindow(node,bounds[i],bounds[i+1]));
     dayPicker.replaceChildren(new Option('任意一天',''),...days.map(day=>new Option(dayLabel.format(bounds[dates.indexOf(day)]),day)));
     dayPicker.value=days.includes(oldDay)?oldDay:'';
     const times=Array.from(new Set(slots.flat().map(slot=>slot.label))).sort();
     afterPicker.replaceChildren(new Option('不限',''),...times.filter(t=>t!=='00:00').map(t=>new Option(t,t)));
-    afterPicker.value=times.includes(oldTime)?oldTime:'';
+
     const choices=slots.flat();
     const time=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'shortOffset'});
     const formatTime=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -58,6 +65,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     }
     const shortTime=instant=>localDay.format(instant)+' '+formatTime.format(instant);
     const seconds=new Intl.DateTimeFormat('zh-CN',{...time.resolvedOptions(),second:'2-digit'});
+    if(hintDay)afterPicker.append(new Option(seconds.format(hint.from)+' 起','requested'));
+    afterPicker.value=(hintDay && oldTime==='requested') || times.includes(oldTime)?oldTime:'';
     const ambiguous=t=>repeated.has(shortTime(Math.floor(t/1800000)*1800000));
     const rangeText=(start,end)=>{
       if(start%60000 || end%60000)return seconds.format(start)+' – '+seconds.format(end);
@@ -71,10 +80,12 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const starts=new Set(choices.map(slot=>slot.instant));
       starts.add(Math.ceil(range.earliest/300000)*300000);
       for(const booking of week.bookings)starts.add(Math.ceil(Date.parse(booking.end_at)/1000)*1000);
+      const requested=hintDay && afterPicker.value==='requested';
+      if(requested)starts.add(hint.from);
       const day=dates.indexOf(dayPicker.value);
       return [...starts].filter(t=>Number.isFinite(t) && t>=range.earliest && t<=range.latest && t+length<=bounds[7] &&
         (!dayPicker.value || (day>=0 && t>=bounds[day] && t<bounds[day+1])) &&
-        (!afterPicker.value || formatTime.format(t)>=afterPicker.value)).sort((a,b)=>a-b);
+        (requested ? t>=hint.from : !afterPicker.value || formatTime.format(t)>=afterPicker.value)).sort((a,b)=>a-b);
     }
     const note=$('calendar-slot-note');
     let revision=0,anchor;
@@ -145,6 +156,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     if(finder.open)suggest();
   }
   function leave() {
+    search=undefined;
     cancelRange?.();
     stopClock?.();resetFinder();finder.open=false;
     generation++;
@@ -180,7 +192,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
     $('calendar-node').replaceChildren(...identity.nodes.map(node => new Option(node, node)));
   }
-  function focusNode(node,{find=false}={}) {
+  function focusNode(node,{find=false,windowHint}={}) {
     const identity = session().session;
     if (!identity?.reservation_history_available || !identity.nodes.includes(node)) return false;
     if(find && !identity.reservation_booking?.create_nodes.includes(node))return false;
@@ -188,8 +200,20 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     if ($('calendar-node').value !== node) return false;
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
     preferredGpu = undefined;
+    search=undefined;
     if(find){
       resetFinder();
+      const {minutes,from}=windowHint || {};
+      if(Number.isInteger(minutes) && minutes>0 && minutes*60<=identity.reservation_booking.max_duration_seconds){
+        const future=Number.isSafeInteger(from) && !(from%1000) && bookingWindow(node,from,from+1000);
+        if(future){
+          const parts=new Intl.DateTimeFormat('en-CA',{timeZone:identity.actor.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(from);
+          const {year,month,day}=Object.fromEntries(parts.map(p=>[p.type,p.value]));
+          const date=year+'-'+month+'-'+day;
+          monday=atDay(date,-((new Date(date+'T12:00Z').getUTCDay()+6)%7));
+        }
+        search={node,monday,minutes,from:future?from:null,initial:true};
+      }
       dayPicker.value='';afterPicker.value='';lengthPicker.value='';
       finder.open=true;
     }
