@@ -26,7 +26,8 @@ for(const layout of layouts){
   let selected=structuredClone(original),held=false,delayed=null,corrupt=false,staleVersion=false,historyError=false,historyCorrupt=false,wrongNotify=false;
   const state={epoch:1,session:{scheduled_queries_available:true,actor:{timezone:'Asia/Kathmandu'}}},calls=[],intents=[];
   const row={id:'00000000-0000-4000-8000-000000000001',source:{plugin_id:manifest.plugin_id,version:manifest.version,fingerprint:original.fingerprint,revision:0},name:'GPU 状态',parameters:{node_id:'node-a'},repeat:{frequency:'daily',timezone:'UTC',until:null},first_at:new Date().toISOString(),state:'active',version:7,next_due_at:new Date(Date.now()+600000).toISOString(),skipped:0,reason:null,last_result:{state:'ready',scheduled_for:new Date().toISOString(),delivery_state:'delivered',content:{summary:'node-a：未知',context:['查询于今天']}}};
-  const page=()=>({subscriptions:[structuredClone(row)],next_before:null});
+  let emptyPlans=false;
+  const page=()=>({subscriptions:emptyPlans?[]:[structuredClone(row)],next_before:null});
   const opened=[];
   const surface=window.ARISReadSubscriptions({$,openUpdatedTemplate:async(source,current,supported)=>{
     assert(current());assert(supported(manifest));opened.push(source.plugin_id);return true;
@@ -286,6 +287,21 @@ for(const layout of layouts){
   $('scheduled-query-close').listeners.click();
   $('workspace-schedule').listeners.click();assert.equal(notify.value,'always');
   $('scheduled-query-close').listeners.click();
+  emptyPlans=true;$('scheduled-query-filter').value='current';
+  $('scheduled-query-filter').listeners.change();await settle();
+  const afterPage=calls.length;
+  for(const id of ['personal_saved_day','personal_saved_week']){
+    selected={manifest:layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.'+id)};
+    assert(selected.manifest);surface.controls();
+    assert($('workspace-schedule').hidden);
+    assert.match($('scheduled-query-status').textContent,/仅支持单次/);
+    assert.doesNotMatch($('scheduled-query-status').textContent,/设为定时查询/);
+  }
+  selected=original;surface.controls();
+  assert.match($('scheduled-query-status').textContent,/设为定时查询/);
+  assert.equal(calls.length,afterPage);
+  $('scheduled-query-filter').value='history';$('scheduled-query-filter').listeners.change();await settle();
+  surface.controls();assert.match($('scheduled-query-status').textContent,/已停止或已结束/);
   delayed=true;$('scheduled-query-refresh').listeners.click();await settle();
   surface.clear();state.epoch++;delayed(page());await settle();assert($('scheduled-query-section').hidden);assert.equal($('scheduled-query-list').children.length,0);
 }

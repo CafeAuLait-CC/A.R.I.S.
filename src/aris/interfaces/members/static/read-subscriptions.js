@@ -11,7 +11,13 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,selection,openUpdate
     firstInput.value=window.arisZonedClock(timeZone).format(initial);
   }
   const stamp=(value,tz)=>window.arisClockLabel(tz).format(value);
-  const message=(text,error=false)=>{$('scheduled-query-status').textContent=text;$('scheduled-query-status').classList.toggle('error',error);};
+  let emptyCurrent=false;
+  function message(text,error=false,empty=false){
+    emptyCurrent=empty;
+    const status=$('scheduled-query-status');
+    if(status.textContent!==text)status.textContent=text;
+    status.classList.toggle('error',error);
+  }
   const digest='plugin.aris.own_reminders';
   const digestNote='仅汇总待办数量和最早三条的时间，不含提醒正文。';
   const agenda='plugin.aris.own_agenda';
@@ -102,7 +108,13 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,selection,openUpdate
   });
   $('scheduled-query-notify').addEventListener('change',notifyNote);
   function controls(){
-    $('workspace-schedule').hidden=!available || !supported(selection()?.manifest);
+    const manifest=available && selection()?.manifest;
+    const canSchedule=available && supported(manifest);
+    $('workspace-schedule').hidden=!canSchedule;
+    if(emptyCurrent){
+      const hint=canSchedule?'可点上方“设为定时查询”。':manifest?'当前查询仅支持单次执行。':'';
+      message('还没有定时查询。'+hint,false,true);
+    }
     for(const id of ['scheduled-query-filter','scheduled-query-refresh'])$(id).disabled=loading || busy || held();
     for(const id of ['workspace-schedule','scheduled-query-monday','scheduled-query-tomorrow','scheduled-query-first','scheduled-query-repeat','scheduled-query-until','scheduled-query-notify','scheduled-query-save'])$(id).disabled=busy || held();
     $('scheduled-query-pages').hidden=!back.length && !next;
@@ -180,7 +192,11 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,selection,openUpdate
         }
         return card;
       });
-      $('scheduled-query-list').replaceChildren(...rows);message(rows.length?'':$('scheduled-query-filter').value==='history'?'没有已停止或已结束的计划。':'还没有定时查询。选择上方的查询，再点“设为定时查询”即可。');
+      $('scheduled-query-list').replaceChildren(...rows);
+      if(rows.length)message('');
+      else if($('scheduled-query-filter').value==='history')message('没有已停止或已结束的计划。');
+      else if(cursor)message('本页没有计划。请返回上一页。');
+      else message('',false,true);
     }catch(error){if(current())message(error.status===401?'登录已过期，请重新登录。':'暂时无法读取计划，请重试。',true);}
     finally{if(current()){loading=false;$('scheduled-query-list').setAttribute('aria-busy','false');controls();}}
   }
