@@ -296,6 +296,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     resetTrial();
     resetTransfer();
     $('extensions-list').replaceChildren();$('extensions-builtins').replaceChildren();$('extensions-history-content').replaceChildren();
+    $('extensions-search').value='';$('extensions-catalog').hidden=true;$('extensions-resume').hidden=true;
     editor();$('extensions-current').textContent='';$('extensions-editor-title').textContent='添加扩展';$('extensions-enabled').checked=true;$('extensions-editor').hidden=true;$('extensions-history').hidden=true;message('');controls();
   }
   function select(item=null){
@@ -303,6 +304,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     resetCheck();
     resetTrial();
     resetTransfer();
+    $('extensions-catalog').hidden=true;
     $('extensions-editor').hidden=false;$('extensions-editor-title').textContent=item?item.manifest.name:'添加扩展';
     $('extensions-current').textContent=item?item.manifest.plugin_id+' · '+item.manifest.version+' · '+labels[item.state]+' · 修订 '+item.revision:'新的快捷查询或待确认建议';
     editor(item?.manifest || null);
@@ -318,9 +320,40 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     $('extensions-list').replaceChildren(...values.map(item=>{
       const button=node('button',undefined,'quiet extension-item');button.type='button';button.setAttribute('aria-pressed',String(selected?.manifest.plugin_id===item.manifest.plugin_id));
       button.append(node('strong',item.manifest.name),node('span',item.manifest.version+' · '+labels[item.state],'muted small'));
-      button.addEventListener('click',()=>{if(!busy && !held())select(item);});return button;
+      button.addEventListener('click',()=>{if(data?.workflows.includes(item) && !busy && !held() && permitted()){select(item);$('extensions-editor-title').focus?.();}});return button;
     }));
     if(!values.length)$('extensions-list').append(node('p','尚未添加扩展。','muted small'));
+  }
+  function browse(resume=true){
+    if(!data || !permitted() || busy || trialRunning || transferring || held())return;
+    $('extensions-resume').hidden=!resume;
+    $('extensions-editor').hidden=true;
+    $('extensions-catalog').hidden=false;
+    if(resume)$('extensions-catalog-title').focus?.();
+  }
+  function catalog(){
+    if(!data || !permitted())return;
+    const query=$('extensions-search').value.trim().toLowerCase();
+    const entries=data.builtins.filter(item=>(item.name+' '+item.description).toLowerCase().includes(query));
+    $('extensions-empty').hidden=entries.length!==0;
+    $('extensions-builtins').replaceChildren(...entries.map(item=>{
+      const button=node('button',undefined,'quiet extension-builtin');
+      button.type='button';
+      button.append(node('strong',item.name),node('span',item.description,'muted small'),node('span','使用模板','extension-use'));
+      button.addEventListener('click',()=>{
+        if(!data?.builtins.includes(item) || !permitted() || busy || trialRunning || transferring || held())return;
+        const value=structuredClone(item);
+        const base='plugin.custom.'+item.plugin_id.split('.').at(-1);
+        let id=base,number=2;
+        while(data.workflows.some(entry=>entry.manifest.plugin_id===id))id=base+'_'+number++;
+        value.plugin_id=id;value.provided_tools=[id+'.run'];
+        select();editor(value);
+        $('extensions-enabled').checked=false;
+        $('extensions-current').textContent='来自“'+item.name+'” · 尚未安装';
+        message('');controls();$('extensions-editor-title').focus?.();
+      });
+      return button;
+    }));
   }
   async function load({force=false,id=selected?.manifest.plugin_id}={}){
     if(!permitted() || busy || trialRunning || (!force && held()))return;
@@ -330,8 +363,12 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
       if(!valid(token,epoch))return;
       if(!Array.isArray(next.workflows) || next.workflows.length>64 || !Array.isArray(next.builtins))throw Error('扩展列表暂时不可用。');
       data=next;busy=false;
-      $('extensions-builtins').replaceChildren(...next.builtins.map(item=>{const card=node('div',undefined,'extension-builtin');card.append(node('strong',item.name),node('p',item.description,'muted small'));return card;}));
-      select(next.workflows.find(item=>item.manifest.plugin_id===id) || null);message('');
+      const current=next.workflows.find(item=>item.manifest.plugin_id===id);
+      select(current || null);
+      $('extensions-search').value='';
+      catalog();
+      if(!current)browse(false);
+      message('');
     }catch(error){if(valid(token,epoch)){data=null;message(error.status===403?'当前账号没有扩展管理权限。':'暂时无法读取扩展，请刷新重试。',true);}}
     finally{if(valid(token,epoch)){busy=false;controls();}}
   }
@@ -426,7 +463,16 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     }catch(error){if(token===historyVersion && epoch===session().epoch && permitted())message(error.status===403?'当前账号没有扩展管理权限。':'暂时无法读取变更记录。',true);}
     finally{if(token===historyVersion && epoch===session().epoch && permitted())controls();}
   }
-  $('extensions-refresh').addEventListener('click',()=>load());$('extensions-new').addEventListener('click',()=>select());
+  $('extensions-refresh').addEventListener('click',()=>load());$('extensions-new').addEventListener('click',()=>{
+    if(!data || !permitted() || busy || trialRunning || transferring || held())return;
+    select();message('');$('extensions-editor-title').focus?.();
+  });
+  $('extensions-search').addEventListener('input',catalog);
+  $('extensions-browse').addEventListener('click',()=>browse());
+  $('extensions-resume').addEventListener('click',()=>{
+    if(!data || !permitted() || busy || trialRunning || transferring || held() || $('extensions-resume').hidden)return;
+    $('extensions-catalog').hidden=true;$('extensions-editor').hidden=false;$('extensions-editor-title').focus?.();
+  });
   $('extensions-copy').addEventListener('click',duplicate);
   $('extensions-import').addEventListener('click',()=>{if(!busy && !trialRunning && !transferring && !held() && data && permitted())$('extensions-import-file').click();});
   $('extensions-import-file').addEventListener('change',()=>{const file=$('extensions-import-file').files?.[0];if(file)void transfer(file);});

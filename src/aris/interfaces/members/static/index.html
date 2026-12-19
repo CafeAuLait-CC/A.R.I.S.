@@ -105,14 +105,14 @@
       <details id="quota-policy-history" class="quota-policy-history" hidden><summary>修改记录</summary><div id="quota-policy-history-list"></div><button id="quota-policy-history-more" class="quiet" type="button" hidden>更早记录</button></details>
     </section>
     <section id="extensions-panel" aria-labelledby="extensions-title" hidden>
-      <header class="workbench-page-heading members-heading"><div><h1 id="extensions-title">扩展</h1><p>管理团队可用的快捷查询、提醒与预约建议。</p></div><div class="dialog-actions"><button id="extensions-import" type="button" class="quiet">导入配置</button><button id="extensions-refresh" type="button" class="quiet">刷新</button></div></header>
+      <header class="workbench-page-heading members-heading"><div><h1 id="extensions-title">扩展</h1><p>管理团队可用的快捷查询、提醒与预约建议。</p></div><div class="dialog-actions"><button id="extensions-new" type="button">新建空白扩展</button><button id="extensions-import" type="button" class="quiet">导入配置</button><button id="extensions-refresh" type="button" class="quiet">刷新</button></div></header>
       <input id="extensions-import-file" type="file" accept=".json,application/json" aria-label="选择扩展配置 JSON 文件" hidden>
       <p id="extensions-message" class="notice" role="status" aria-live="polite" hidden></p>
       <div class="extensions-grid">
-        <aside class="panel"><div class="policy-section-heading"><h2>已安装的扩展</h2><button id="extensions-new" type="button" class="quiet">添加扩展</button></div><label class="check"><input id="extensions-removed" type="checkbox">显示已移除</label><div id="extensions-list"></div></aside>
+        <aside class="panel"><div class="policy-section-heading"><h2>已安装的扩展</h2></div><label class="check"><input id="extensions-removed" type="checkbox">显示已移除</label><div id="extensions-list"></div></aside>
         <div>
           <section id="extensions-editor" class="panel" hidden>
-            <div class="policy-section-heading"><h2 id="extensions-editor-title">添加扩展</h2><button id="extensions-copy" type="button" class="quiet" hidden>另存为新扩展</button></div><p id="extensions-current" class="muted small"></p>
+            <div class="policy-section-heading"><h2 id="extensions-editor-title" tabindex="-1">添加扩展</h2><button type="button" id="extensions-browse" class="quiet">浏览模板</button><button id="extensions-copy" type="button" class="quiet" hidden>另存为新扩展</button></div><p id="extensions-current" class="muted small"></p>
             <form id="extensions-form" autocomplete="off">
               <label for="extensions-mode">配置方式<select id="extensions-mode"><option value="form">常用表单</option><option value="json">高级 JSON</option></select></label>
               <div id="extensions-builder" class="extension-builder">
@@ -149,7 +149,13 @@
             <div id="extensions-state" class="dialog-actions" hidden><button id="extensions-enable" type="button" class="quiet" hidden>启用</button><button id="extensions-disable" type="button" class="quiet" hidden>停用</button><button id="extensions-remove" type="button" class="quiet danger" hidden>移除</button></div>
             <details id="extensions-history" hidden><summary>变更记录</summary><div id="extensions-history-content"></div><button id="extensions-history-more" type="button" class="quiet" hidden>更早记录</button></details>
           </section>
-          <details class="panel"><summary>内置模板</summary><div id="extensions-builtins"></div></details>
+          <section id="extensions-catalog" aria-labelledby="extensions-catalog-title" hidden>
+            <div class="policy-section-heading"><h2 id="extensions-catalog-title" tabindex="-1">内置模板</h2><button id="extensions-resume" type="button" class="quiet" hidden>继续编辑</button></div>
+            <p class="muted small">选择模板以创建副本。核对并保存后，团队才能使用你的改动。</p>
+            <input type="search" id="extensions-search" aria-label="搜索内置模板" placeholder="搜索模板，如预约、周报、提醒">
+            <div id="extensions-builtins"></div>
+            <p id="extensions-empty" class="muted" role="status" hidden>没有匹配的模板，请尝试其他关键词。</p>
+          </section>
         </div>
       </div>
     </section>

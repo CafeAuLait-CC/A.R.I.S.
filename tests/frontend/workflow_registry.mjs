@@ -27,6 +27,32 @@ for(const layout of layouts){
   const surface=window.ARISWorkflowRegistry({$,request:async(...args)=>{calls.push(args);if(args[1].intent==='read_workflow_validation')return checkDefer?new Promise(resolve=>{checkDefer=resolve;}):copy(checkResult);if(args[1].intent==='read_workflow_trial')return trialDefer?new Promise(resolve=>{trialDefer=resolve;}):copy(trialResult);return defer?new Promise(resolve=>{defer=resolve;}):copy(args[1].intent==='read_workflow_history'?historyResponse:response);},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,onSaved:()=>{}});
   surface.open();await settle();assert.equal(calls.length,0,'members do not load administrator configuration');
   session.session.workflow_management_available=true;session.session.actor.role='admin';surface.open();await settle();
+  assert($('extensions-editor').hidden);
+  assert(!$('extensions-catalog').hidden);
+  const catalog=$('extensions-builtins'),search=$('extensions-search');
+  const staleButton=catalog.children[0];
+  assert.equal(catalog.children.length,layout.workflow_manifests.length);
+  search.value='nothing-found';search.listeners.input();assert.equal(catalog.children.length,0);assert(!$('extensions-empty').hidden);
+  search.value='周报';search.listeners.input();assert(catalog.children.length);assert($('extensions-empty').hidden);
+  search.value='';search.listeners.input();
+  for(const [i,button] of catalog.children.entries()){
+    const source=layout.workflow_manifests[i];
+    button.click();
+    assert(!$('extensions-editor').hidden);
+    assert($('extensions-catalog').hidden);
+    assert(!$('extensions-enabled').checked);
+    const draft=JSON.parse($('extensions-json').value);
+    assert.equal(draft.plugin_id,'plugin.custom.'+source.plugin_id.split('.').at(-1));
+    assert.deepEqual(draft,{...source,plugin_id:draft.plugin_id,provided_tools:[draft.plugin_id+'.run']});
+    $('extensions-browse').click();
+    assert(!$('extensions-catalog').hidden);
+    assert(!$('extensions-resume').hidden);
+    $('extensions-resume').click();
+    assert.deepEqual(JSON.parse($('extensions-json').value),draft);
+    $('extensions-browse').click();
+  }
+  assert.equal(intents.length,0);
+  $('extensions-new').click();
   assert.equal(calls.length,1);assert(!$('extensions-builder').hidden);assert($('extensions-json').disabled);
   $('extensions-name').value='Team resource overview';$('extensions-id').value='plugin.fixture.overview';$('extensions-version').value='1.0.0';$('extensions-description').value='Only the current member’s authorized resources';
   for(const id of ['hardware','usage','reservations'])$('extensions-query-'+id).checked=true;
@@ -130,8 +156,8 @@ for(const layout of layouts){
   $('extensions-copy').listeners.click();assert.equal(intents.length,beforeExhausted,'copying cannot restore an old administrator draft');assert.equal($('extensions-json').value,'');
   session.session.actor.role='admin';session.epoch++;
   defer=true;surface.open();await settle();surface.clear();session.epoch++;session.session.actor.role='member';defer(copy(response));await settle();
-  assert($('extensions-editor').hidden);assert.equal($('extensions-list').children.length,0);assert.equal($('extensions-name').value,'','late reads cannot restore an old administrator draft');
-  defer=null;session.session.actor.role='admin';session.epoch++;response.workflows=[];surface.open();await settle();
+  staleButton.click();assert($('extensions-catalog').hidden);assert.equal(catalog.children.length,0);assert($('extensions-editor').hidden);assert.equal($('extensions-list').children.length,0);assert.equal($('extensions-name').value,'','late reads cannot restore an old administrator draft');
+  defer=null;session.session.actor.role='admin';session.epoch++;response.workflows=[];surface.open();await settle();$('extensions-new').click();
   $('extensions-mode').value='json';$('extensions-json').value=JSON.stringify(created);const trialRaw=$('extensions-json').value;
   const beforeTrialCalls=calls.length,beforeTrialIntents=intents.length;
   $('extensions-try').listeners.click();assert(!$('extensions-trial').hidden);assert.equal(calls.length,beforeTrialCalls,'opening the parameter form does not query');
@@ -149,7 +175,7 @@ for(const layout of layouts){
   $('extensions-try').listeners.click();trialParam('node_id').value='node-a';trialParam('period').value='week';trialDefer=true;$('extensions-trial-run').listeners.click();await settle();
   surface.clear();session.epoch++;session.session.actor.role='member';trialDefer(copy(trialResult));trialDefer=null;await settle();assert($('extensions-trial').hidden);assert.equal($('extensions-trial-results').children.length,0,'old administrator results cannot survive logout');
   $('extensions-try').listeners.click();assert($('extensions-trial').hidden);
-  session.session.actor.role='admin';session.epoch++;surface.open();await settle();$('extensions-mode').value='json';$('extensions-json').value=JSON.stringify(layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.quick_reminder'));
+  session.session.actor.role='admin';session.epoch++;surface.open();await settle();$('extensions-new').click();$('extensions-mode').value='json';$('extensions-json').value=JSON.stringify(layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.quick_reminder'));
   const noPreviewReads=calls.length;$('extensions-try').listeners.click();assert($('extensions-trial').hidden);assert.equal(calls.length,noPreviewReads);assert($('extensions-message').textContent.includes('仅支持查询'));
   const portable=copy(advanced);portable.plugin_id='plugin.fixture.portable';portable.provided_tools=[portable.plugin_id+'.run'];portable.parameters[0].default='node-b';
   const portableRaw=JSON.stringify(portable),file=raw=>({size:new TextEncoder().encode(raw).length,arrayBuffer:async()=>new TextEncoder().encode(raw).buffer});
@@ -168,7 +194,7 @@ for(const layout of layouts){
   checkDefer=true;$('extensions-import-file').files=[file(portableRaw)];$('extensions-import-file').listeners.change();await settle();assert($('extensions-name').disabled);assert($('extensions-new').disabled);assert($('extensions-import').disabled);
   surface.clear();session.epoch++;session.session.actor.role='member';checkDefer(copy(validPortable));checkDefer=null;await settle();assert.equal($('extensions-json').value,'');assert($('extensions-editor').hidden);assert.equal(downloads.length,1,'late imports cannot restore private drafts');
   $('extensions-export').listeners.click();await settle();assert.equal(downloads.length,1,'members cannot export administrator drafts');
-  session.session.actor.role='admin';session.epoch++;surface.open();await settle();$('extensions-mode').value='json';$('extensions-json').value=portableRaw;checkDefer=true;$('extensions-export').listeners.click();await settle();$('extensions-panel').hidden=true;checkDefer(copy(validPortable));checkDefer=null;await settle();assert.equal(downloads.length,1,'leaving the page discards a late download');$('extensions-panel').hidden=false;
+  session.session.actor.role='admin';session.epoch++;surface.open();await settle();$('extensions-new').click();$('extensions-mode').value='json';$('extensions-json').value=portableRaw;checkDefer=true;$('extensions-export').listeners.click();await settle();$('extensions-panel').hidden=true;checkDefer(copy(validPortable));checkDefer=null;await settle();assert.equal(downloads.length,1,'leaving the page discards a late download');$('extensions-panel').hidden=false;
   checkResult=validPortable;$('extensions-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,portableCommands+1);assert.equal(intents.at(-1)[1].expected_revision,0);assert.equal(intents.at(-1)[0],'plugin.save_read_workflow');assert.equal(JSON.stringify(response.workflows),sourceRegistration);
   const conditional=copy(portable);conditional.compatible_sdk=2;conditional.entry='declarative_read_v2';conditional.steps[1].run_when='any_unavailable';
   $('extensions-mode').value='json';$('extensions-json').value=JSON.stringify(conditional);const conditionalRaw=$('extensions-json').value;
