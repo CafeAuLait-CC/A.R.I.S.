@@ -176,7 +176,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   }
   function configure(identity) {
     clear();
-    $('calendar-create').hidden = !identity.reservation_booking?.create_nodes.length && !identity.reservation_booking_unavailable;
+    $('calendar-create').hidden = !identity.reservation_history_available || (!identity.reservation_booking?.create_nodes.length && !identity.reservation_booking_unavailable);
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
     $('calendar-node').replaceChildren(...identity.nodes.map(node => new Option(node, node)));
   }
@@ -243,7 +243,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:zone, hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
     const fullTime = new Intl.DateTimeFormat('zh-CN', {timeZone:zone, month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZoneName:'shortOffset'});
     const currentDay = bounds.findIndex((start, i) => start <= Date.now() && Date.now() < bounds[i + 1]);
-    const text = [week.includes_other_bookings ? '节点预约' : '仅本人预约', zone];
+    const text = [zone==='America/Vancouver'?'温哥华时间':zone];
+    if(!week.includes_other_bookings)text.push('仅本人预约');
     if (preferredGpu !== undefined && !tracks.includes(preferredGpu)) {
       text.push('此设备不在当前日历中，请重新选择');
       preferredGpu = undefined;
@@ -572,7 +573,11 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     days.replaceChildren();
     $('calendar-selection').textContent = '';
     $('calendar-legend').hidden = true;
-    $('calendar-caption').textContent = monday + ' — ' + atDay(monday, 6);
+    const endDay=atDay(monday,6);
+    const dateText=iso=>iso.slice(0,4)+' 年 '+Number(iso.slice(5,7))+' 月 '+Number(iso.slice(8))+' 日';
+    const ending=monday.slice(0,4)!==endDay.slice(0,4)?dateText(endDay):
+      (monday.slice(0,7)===endDay.slice(0,7)?'':Number(endDay.slice(5,7))+' 月 ')+Number(endDay.slice(8))+' 日';
+    $('calendar-caption').textContent=dateText(monday)+' – '+ending;
     if (!node) { status.textContent = '暂无可查看的节点。'; return; }
     status.textContent = '正在读取预约…';
     try {

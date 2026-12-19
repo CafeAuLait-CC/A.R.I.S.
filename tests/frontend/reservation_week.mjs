@@ -46,6 +46,7 @@ for (const [monday, midnights, events, expected] of [
   };
   const view = window.ARISReservationWeek({$, session:() => ({session:identity}), request:async (_url, query) => {assert.equal(query.include_my_actions,true);return week;},actions,openBooking:value=>opened.push(value)});
   view.configure(identity); $('calendar-node').value = 'one'; await view.load();
+  assert.equal($('calendar-caption').textContent,monday==='2026-10-26'?'2026 年 10 月 26 日 – 11 月 1 日':'2026 年 3 月 2 日 – 8 日');
   const grid = $('calendar-days'), days = grid.querySelectorAll('.calendar-day');
   assert.equal(days.length, 7);
   const tracks = days[6].querySelectorAll('.calendar-track');

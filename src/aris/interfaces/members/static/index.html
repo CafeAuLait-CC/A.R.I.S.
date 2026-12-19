@@ -325,6 +325,7 @@
     </section>
     <section id="reservations-panel" aria-labelledby="reservations-title" hidden>
       <header class="workbench-page-heading overview-heading"><h1 id="reservations-title">预约日历</h1><div class="overview-actions">
+          <button id="calendar-create" type="button" hidden>新建预约</button>
           <button id="overview-reservations" class="quiet" type="button" aria-controls="reservation-dialog" hidden>我的预约</button>
       </div></header>
       <section id="own-quota-panel" class="calendar-quota" aria-labelledby="quota-heading" hidden>
@@ -338,15 +339,22 @@
           <button id="own-quota-refresh" type="button" class="quiet" aria-label="刷新额度" title="刷新额度"><svg class="aris-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg></button>
         </div>
       </section>
-      <div id="calendar-body"><div class="calendar-toolbar"><label>节点<select id="calendar-node"></select></label>
-        <h2 id="calendar-caption"></h2>
-        <button id="calendar-create" type="button" hidden>新建预约</button>
-        <div class="overview-actions"><button type="button" class="quiet" id="calendar-prev">上一周</button><button type="button" class="quiet" id="calendar-today">本周</button><button type="button" class="quiet" id="calendar-next">下一周</button><button type="button" class="quiet" id="calendar-refresh">刷新</button></div>
+      <div id="calendar-body"><div class="calendar-toolbar">
+        <label class="calendar-node-picker">节点<select id="calendar-node"></select></label>
+        <div class="calendar-pager">
+          <button type="button" class="quiet" id="calendar-prev" aria-label="上一周" title="上一周">‹</button>
+          <h2 id="calendar-caption" aria-live="polite"></h2>
+          <button type="button" class="quiet" id="calendar-next" aria-label="下一周" title="下一周">›</button>
+        </div>
+        <button type="button" class="quiet" id="calendar-today">本周</button>
+        <button type="button" class="quiet" id="calendar-refresh" aria-label="刷新预约" title="刷新预约">
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 8a7.2 7.2 0 1 0-1.5 7M17 3v5h-5"/></svg>
+        </button>
       </div>
       <div class="calendar-meta">
         <p id="calendar-status" class="muted small" role="status"></p>
         <p id="calendar-create-hint" class="muted small" hidden>双击空档预约半小时，或在同一列拖选多个时段</p>
-        <div id="calendar-legend" hidden><span id="calendar-outside" class="calendar-key" hidden>不可选起点</span><span class="calendar-key own-booking">我的预约</span><span class="calendar-key other-booking">其他预约</span></div>
+        <div id="calendar-legend" hidden><span id="calendar-outside" class="calendar-key" title="这格的开始时间已过或超出预约范围" hidden>不可选</span><span class="calendar-key own-booking">我的预约</span><span class="calendar-key other-booking">其他预约</span></div>
       </div>
       <details id="calendar-finder" hidden>
         <summary>找空档</summary>

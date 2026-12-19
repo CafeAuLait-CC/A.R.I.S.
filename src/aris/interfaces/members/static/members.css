@@ -497,9 +497,17 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 #overview-stats .overview-stat { border:0; border-radius:0; box-shadow:none; background:none; padding:0; min-width:7rem; }
 #general-panel .overview-controls { padding:0; }
 #general-panel .node-panel { box-shadow:none; }
-.calendar-toolbar {display:flex;align-items:end;flex-wrap:wrap;gap:.75rem 1.25rem;margin-block:.75rem .4rem;}
-.calendar-toolbar h2 {margin:0 auto 0 0;font-size:1.15rem;font-variant-numeric:tabular-nums;}
-.calendar-meta {display:flex;align-items:center;justify-content:space-between;gap:.5rem 1.25rem;flex-wrap:wrap;margin:.9rem 0 .65rem;}
+#calendar-create[hidden], #overview-reservations[hidden] { display:none; }
+.calendar-toolbar, .calendar-pager, .calendar-node-picker {display:flex; flex-direction:row; align-items:center; gap:8px;}
+.calendar-toolbar {flex-wrap:wrap; margin:1rem 0 .65rem;}
+.calendar-node-picker {margin:0 auto 0 0; min-width:0; color:var(--aris-muted); font-size:.875rem; }
+#calendar-node {width:auto; min-width:88px; max-width:min(40vw,15rem); min-height:36px; padding:6px 25px 6px 10px;}
+.calendar-toolbar h2 {margin:0; font-size:1rem; text-align:center; font-variant-numeric:tabular-nums;}
+.calendar-pager {margin-inline-end:8px;}
+.calendar-toolbar button.quiet {padding:6px 10px; min-height:36px; display:grid; place-items:center;}
+.calendar-pager button.quiet, #calendar-refresh {width:36px; background:transparent; font-size:1.35rem; line-height:1; border-color:transparent; padding:0;}
+.calendar-pager button.quiet:hover, #calendar-refresh:hover {background:var(--aris-selected);}
+.calendar-meta {display:flex;align-items:center;justify-content:space-between;gap:.4rem 1rem;flex-wrap:wrap;margin:.5rem 0 .35rem;}
 .calendar-meta p {margin:0;}
 #calendar-legend:not([hidden]) {display:flex;align-items:center;gap:.4rem 1rem;flex-wrap:wrap;}
 #calendar-outside { --event-line:#dce4e8; }
@@ -574,7 +582,12 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .calendar-selection .quiet {min-height:2rem;padding:.32rem .6rem;font-size:.82rem;}
 .calendar-secondary {margin:1rem 0;}
 @media (max-width:760px) {
-  .calendar-toolbar {gap:.6rem 1rem;}
+  .calendar-toolbar {gap:6px;}
+  .calendar-pager {order:1; flex:1 0 100%; justify-content:space-between; margin:0;}
+  #reservations-panel .overview-heading {gap:6px; align-items:center;}
+  #reservations-title {font-size:1.2rem;}
+  #reservations-panel .overview-actions {gap:5px;}
+  #reservations-panel .overview-heading button {padding:6px 9px; font-size:.85rem;}
   .calendar-toolbar h2 {font-size:.95rem;}
   .calendar-days {--axis-width:3rem;}
 }
