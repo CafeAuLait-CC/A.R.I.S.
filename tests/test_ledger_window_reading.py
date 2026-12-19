@@ -300,3 +300,52 @@ def test_live_query_can_see_a_commit_and_index_completed_after_the_request_start
     with pytest.raises(DomainError) as error:
         reader(indexing, committed + timedelta(seconds=3)).read(window(first), read_at=started)
     assert error.value.code == "VALIDATION_ERROR"
+
+
+def test_ledger_page_reads_have_one_budgeted_query_and_reject_oversized_sources(ledger):
+    service, first, now = fixture(ledger)
+    head = UsageLedgerHead(node_id=first.node_id, revision=1, fingerprint=first.fingerprint)
+    stored = service.capture(CONTEXT, request(service, head))
+    engine = service.sessions.kw["bind"]
+    statements = []
+
+    def executed(_db, _cursor, statement, *_args):
+        statements.append(statement)
+
+    with service.sessions() as db:
+        repo = LedgerSegmentRepository(db)
+
+        def page(start, *, limit=1, size=262144):
+            return tuple(
+                repo.intersecting(
+                    first.node_id,
+                    1,
+                    start,
+                    now,
+                    configuration_fingerprint=service.configuration.fingerprint,
+                    max_segments=limit,
+                    max_bytes=size,
+                )
+            )
+
+        start = first.details.measurement.start_at
+        event.listen(engine, "before_cursor_execute", executed)
+        try:
+            assert page(start) == (stored,)
+            assert page(first.details.measurement.end_at) == ()
+            entries, used = repo.entries(first.node_id, 1, 1)
+            assert entries == (first,) and used > 0
+            assert repo.targets((first.id,), used) == entries
+            assert len(statements) == 4
+            for values in ({"limit": 0}, {"size": 1}):
+                with pytest.raises(DomainError) as oversized:
+                    page(start, **values)
+                assert oversized.value.code == "USAGE_REPORT_TOO_LARGE"
+            with pytest.raises(DomainError) as oversized:
+                repo.targets((first.id,), used - 1)
+            assert oversized.value.code == "LEDGER_SEGMENT_TOO_LARGE"
+            with pytest.raises(DomainError, match="inconsistent"):
+                repo.entries(first.node_id, 1, 2)
+            assert len(statements) == 8
+        finally:
+            event.remove(engine, "before_cursor_execute", executed)

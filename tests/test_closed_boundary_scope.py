@@ -84,7 +84,7 @@ def test_closed_fact_reuse_keeps_ranges_heads_mutation_and_transaction_boundarie
                 with segment_decoding_scope(db):
                     repo = ClosedLedgerRepository(db)
                     assert repo.boundary("node-a") == original
-                    assert repo.boundary("node-a") == original and len(statements) == 6
+                    assert repo.boundary("node-a") == original and len(statements) == 2
                 with pytest.raises(ValueError):
                     with segment_decoding_scope(db, reuse_queries=True):
                         pytest.fail("SQLite must not reuse SQL results")
@@ -94,7 +94,7 @@ def test_closed_fact_reuse_keeps_ranges_heads_mutation_and_transaction_boundarie
             with segment_decoding_scope(db, reuse_queries=True):
                 repo = ClosedLedgerRepository(db)
                 first = repo.boundary("node-a")
-                assert first == original and len(statements) == 3
+                assert first == original and len(statements) == 1
                 scope = db.info[ledger_segment_decode._SCOPE]
                 # Even a caller forcibly mutating its frozen DTO cannot alter the private fact.
                 object.__setattr__(first, "sealed_before", first.sealed_before + timedelta(days=1))
@@ -110,17 +110,17 @@ def test_closed_fact_reuse_keeps_ranges_heads_mutation_and_transaction_boundarie
                     UsageLedgerRepository(db).require_head(
                         original.segment.head.model_copy(update={"fingerprint": "0" * 64})
                     )
-                assert different.value.code == "USAGE_DETAIL_EXPIRED" and len(statements) == 3
+                assert different.value.code == "USAGE_DETAIL_EXPIRED" and len(statements) == 1
                 assert repo.boundary("missing-node") is None
                 assert repo.boundary("missing-node") is None
-                assert len(statements) == 5  # Absence is deliberately not retained.
+                assert len(statements) == 3  # Absence is deliberately not retained.
                 db.commit()
                 assert scope.closed and scope.encoded_bytes == 0 and not scope.boundaries
                 assert ledger_segment_decode._SCOPE not in db.info
                 readonly(db)
                 start = len(statements)
                 assert repo.boundary("node-a") == original
-                assert len(statements) == start + 3
+                assert len(statements) == start + 1
             assert db.info == before
             with segment_decoding_scope(db, reuse_queries=True):
                 outer = db.info[ledger_segment_decode._SCOPE]
@@ -132,7 +132,7 @@ def test_closed_fact_reuse_keeps_ranges_heads_mutation_and_transaction_boundarie
                 assert outer.closed and not outer.boundaries
                 start = len(statements)
                 assert repo.boundary("node-a") == original
-                assert len(statements) == start + 3
+                assert len(statements) == start + 1
             db.rollback()
         for limit_name in ("MAX_SNAPSHOT_QUERIES", "MAX_LEDGER_WINDOW_SEGMENT_BYTES"):
             with monkeypatch.context() as patch, schedules.sessions() as db:
@@ -143,7 +143,7 @@ def test_closed_fact_reuse_keeps_ranges_heads_mutation_and_transaction_boundarie
                     assert repo.boundary("node-a") == original
                     start = len(statements)
                     assert repo.boundary("node-a") == original
-                    assert len(statements) == start + 3
+                    assert len(statements) == start + 1
         with schedules.sessions() as db:
             db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ WRITE"))
             with pytest.raises(ValueError, match="read-only repeatable"):
@@ -154,7 +154,7 @@ def test_closed_fact_reuse_keeps_ranges_heads_mutation_and_transaction_boundarie
                 assert repo.boundary("node-a") == original
                 start = len(statements)
                 assert repo.boundary("node-a") == original
-                assert len(statements) == start + 3
+                assert len(statements) == start + 1
     finally:
         event.remove(engine, "before_cursor_execute", executed)
 
@@ -176,25 +176,23 @@ def test_first_closed_fact_still_rejects_bad_receipt_marker_and_fingerprint(
                 readonly(db)
             else:
                 db.connection()
-            get = db.get
+            # The header and both proofs now arrive in one LEFT JOIN. Corrupt
+            # the joined input before validation without mutating ORM state.
+            repo = ClosedLedgerRepository(db)
+            verify = repo._verified_boundary
 
-            def corrupted(entity, *args, model=model, changes=changes, original_get=get, **kwargs):
-                row = original_get(entity, *args, **kwargs)
-                if entity is model and row is not None:
-                    return SimpleNamespace(
-                        **{
-                            **{
-                                column.name: getattr(row, column.name)
-                                for column in model.__table__.c
-                            },
-                            **changes,
-                        }
-                    )
-                return row
+            def corrupted(*joined, model=model, changes=changes, original_verify=verify):
+                inputs = list(joined)
+                index = next(i for i, value in enumerate(inputs) if isinstance(value, model))
+                row = inputs[index]
+                inputs[index] = SimpleNamespace(
+                    **{**{c.name: getattr(row, c.name) for c in model.__table__.c}, **changes}
+                )
+                return original_verify(*inputs)
 
             with monkeypatch.context() as patch:
-                patch.setattr(db, "get", corrupted)
+                patch.setattr(repo, "_verified_boundary", corrupted)
                 with segment_decoding_scope(db, reuse_queries=postgres):
                     with pytest.raises(DomainError, match="boundary is inconsistent"):
-                        ClosedLedgerRepository(db).boundary("node-a")
+                        repo.boundary("node-a")
             assert ClosedLedgerRepository(db).boundary("node-a") == original

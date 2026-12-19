@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import LargeBinary, Select, cast, exists, func, select
+from sqlalchemy import LargeBinary, Select, and_, cast, exists, func, select
 from sqlalchemy.orm import Session, aliased
 
 from aris.core.contracts import DomainError
@@ -160,17 +160,47 @@ class LedgerSegmentRepository:
             )
         )
 
-    def _size(self, scope: tuple[Any, ...]) -> tuple[int, int]:
-        column = UsageLedgerEntryRow.canonical_entry
+    def _bounded_page(
+        self,
+        model: type[LedgerSegmentRow] | type[UsageLedgerEntryRow],
+        scope: tuple[Any, ...],
+        column: Any,
+        order: Any,
+        *,
+        max_rows: int,
+        max_bytes: int,
+        limit: int,
+    ) -> tuple[int, int, list[dict[str, Any]]]:
+        """Read counts and the first bounded page from a single statement snapshot."""
         size = (
             func.octet_length(column)
             if self.session.get_bind().dialect.name == "postgresql"
             else func.length(cast(column, LargeBinary))
         )
-        count, encoded = self.session.execute(
-            select(func.count(), func.coalesce(func.sum(size), 0)).where(*scope)
-        ).one()
-        return int(count), int(encoded)
+        budget = (
+            select(func.count().label("_rows"), func.coalesce(func.sum(size), 0).label("_bytes"))
+            .where(*scope)
+            .subquery()
+        )
+        # Preserve a single count-only row for an empty or oversized scope.
+        statement = (
+            select(budget.c._rows, budget.c._bytes, *model.__table__.c)
+            .select_from(budget)
+            .outerjoin(
+                model,
+                and_(*scope, budget.c._rows <= max_rows, budget.c._bytes <= max_bytes),
+            )
+            .order_by(order)
+            .limit(limit)
+        )
+        page = self.session.execute(statement).mappings().all()
+        count, encoded = int(page[0]["_rows"]), int(page[0]["_bytes"])
+        rows = [
+            {k: v for k, v in row.items() if k not in ("_rows", "_bytes")}
+            for row in page
+            if row["id"] is not None
+        ]
+        return count, encoded, rows
 
     def entries(
         self, node_id: str, first: int, last: int
@@ -183,25 +213,23 @@ class LedgerSegmentRepository:
             UsageLedgerEntryRow.node_id == node_id,
             UsageLedgerEntryRow.revision.between(first, last),
         )
-        count, size = self._size(scope)
+        count, size, rows = self._bounded_page(
+            UsageLedgerEntryRow,
+            scope,
+            UsageLedgerEntryRow.canonical_entry,
+            UsageLedgerEntryRow.revision,
+            max_rows=last - first + 1,
+            max_bytes=MAX_LEDGER_SEGMENT_SOURCE_BYTES,
+            limit=257,
+        )
         if count != last - first + 1:
             raise segment_inconsistent()
         if size > MAX_LEDGER_SEGMENT_SOURCE_BYTES:
             raise DomainError("LEDGER_SEGMENT_TOO_LARGE", "Split the original ledger segment", 503)
-        rows = (
-            self.session.execute(
-                select(*UsageLedgerEntryRow.__table__.c)
-                .where(*scope)
-                .order_by(UsageLedgerEntryRow.revision)
-                .limit(257)
-            )
-            .mappings()
-            .all()
-        )
         if len(rows) != count:
             raise segment_inconsistent()
         values = UsageLedgerRepository(self.session)._decoded_entries(
-            tuple(dict(row) for row in rows), max_bytes=MAX_LEDGER_SEGMENT_SOURCE_BYTES
+            tuple(rows), max_bytes=MAX_LEDGER_SEGMENT_SOURCE_BYTES
         )
         return values, sum(len(canonical_ledger(value).encode()) for value in values)
 
@@ -211,22 +239,25 @@ class LedgerSegmentRepository:
         if len(ids) > 256:
             raise segment_inconsistent()
         scope = (UsageLedgerEntryRow.id.in_(tuple(str(id) for id in ids)),)
-        count, size = self._size(scope)
+        count, size, rows = self._bounded_page(
+            UsageLedgerEntryRow,
+            scope,
+            UsageLedgerEntryRow.canonical_entry,
+            UsageLedgerEntryRow.revision,
+            max_rows=len(ids),
+            max_bytes=remaining_bytes,
+            limit=257,
+        )
         if count != len(ids):
             raise segment_inconsistent()
         if size > remaining_bytes:
             raise DomainError(
                 "LEDGER_SEGMENT_TOO_LARGE", "Split ledger segment target dependencies", 503
             )
-        rows = (
-            self.session.execute(select(*UsageLedgerEntryRow.__table__.c).where(*scope).limit(257))
-            .mappings()
-            .all()
-        )
         if len(rows) != count:
             raise segment_inconsistent()
         return UsageLedgerRepository(self.session)._decoded_entries(
-            tuple(dict(row) for row in rows), max_bytes=remaining_bytes
+            tuple(rows), max_bytes=remaining_bytes
         )
 
     def has_historical_overlap(self, node_id: str, first: int, last: int) -> bool:
@@ -361,39 +392,33 @@ class LedgerSegmentRepository:
             LedgerSegmentRow.minimum_start < end_at,
             LedgerSegmentRow.maximum_end > start_at,
         )
-        column = LedgerSegmentRow.canonical_segment
-        encoded = (
-            func.octet_length(column)
-            if self.session.get_bind().dialect.name == "postgresql"
-            else func.length(cast(column, LargeBinary))
+        page_size = 16
+        count, size, page = self._bounded_page(
+            LedgerSegmentRow,
+            scope,
+            LedgerSegmentRow.canonical_segment,
+            LedgerSegmentRow.first_revision,
+            max_rows=max_segments,
+            max_bytes=max_bytes,
+            limit=page_size,
         )
-        count, size = self.session.execute(
-            select(func.count(), func.coalesce(func.sum(encoded), 0)).where(*scope)
-        ).one()
-        if int(count) > max_segments or int(size) > max_bytes:
+        if count > max_segments or size > max_bytes:
             raise DomainError("USAGE_REPORT_TOO_LARGE", "Split the indexed ledger window", 503)
-        seen, after = 0, 0
-        while True:
-            rows = (
-                self.session.execute(
-                    select(*LedgerSegmentRow.__table__.c)
-                    .where(
-                        *scope,
-                        LedgerSegmentRow.first_revision > after,
-                    )
-                    .order_by(LedgerSegmentRow.first_revision)
-                    .limit(16)
-                )
-                .mappings()
-                .all()
-            )
-            if not rows:
-                break
-            for row in rows:
+        seen = 0
+        while page:
+            for row in page:
                 seen += 1
-                if seen > max_segments:
+                if seen > count:
                     raise segment_inconsistent()
-                yield decode_segment_row(self.session, dict(row), self._stored)
-            after = rows[-1]["first_revision"]
-        if seen != int(count):
+                yield decode_segment_row(self.session, row, self._stored)
+            if len(page) < page_size:
+                break
+            rows = self.session.execute(
+                select(*LedgerSegmentRow.__table__.c)
+                .where(*scope, LedgerSegmentRow.first_revision > page[-1]["first_revision"])
+                .order_by(LedgerSegmentRow.first_revision)
+                .limit(page_size)
+            ).mappings()
+            page = [dict(record) for record in rows]
+        if seen != count:
             raise segment_inconsistent()
