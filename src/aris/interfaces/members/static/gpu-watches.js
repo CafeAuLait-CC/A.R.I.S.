@@ -4,32 +4,29 @@ window.ARISPersonalGpuWatches=({$,request,begin,session,held})=>{
   let version=0,busy=false,cursor=null,next=null,back=[],buttons=[];
   const until=$('gpu-watch-until'),hours=$('gpu-watch-hours'),selected=$('gpu-watch-node');
   const waiting=new Map();
-  const localMinute=ms=>new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16);
-  const localZone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone=()=>session().session?.actor?.timezone || 'UTC';
   function deadline(){
     const now=Date.now();
     if(hours.value!=='until'){
       if(![1,4,12,24].includes(Number(hours.value)))return null;
       return now+Number(hours.value)*3600000;
     }
-    const ms=Date.parse(until.value);
-    if(!Number.isFinite(ms) || localMinute(ms)!==until.value || ms<now+60000 || ms>now+86400000)return null;
-    // datetime-local has no UTC offset. Do not silently choose one occurrence.
-    if([30,60,120].some(n=>localMinute(ms+n*60000)===until.value))return null;
-    return ms;
+    const choices=window.arisZonedClock(zone()).candidates(until.value);
+    if(choices.length!==1 || choices[0]<now+60000 || choices[0]>now+86400000)return null;
+    return choices[0];
   }
   function timeFields(){
     const custom=hours.value==='until';
     $('gpu-watch-until-field').hidden=!custom;
     until.required=custom;
-    if(custom && !until.value)until.value=localMinute(Date.now()+4*3600000);
-    $('gpu-watch-time').textContent=custom?'按浏览器时区 '+localZone+'，请选择 1 分钟后至 24 小时内的时间。':'';
+    if(custom && !until.value)until.value=window.arisZonedClock(zone()).format(Date.now()+4*3600000).slice(0,16);
+    $('gpu-watch-time').textContent=custom?'时区 '+zone()+'，请选择 1 分钟后至 24 小时内的时间。':'';
     $('gpu-watch-time').hidden=!custom;
     controls();
   }
   const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
   const allowed=()=>session().session?.gpu_watch_nodes || [];
-  const stamp=value=>new Date(value).toLocaleString('zh-CN',{timeZone:session().session?.actor.timezone || 'UTC'});
+  const stamp=value=>new Date(value).toLocaleString('zh-CN',{timeZone:zone(),timeZoneName:'shortOffset'});
   const message=(value,error=false)=>{$('gpu-watch-status').textContent=value;$('gpu-watch-status').classList.toggle('error',error);};
   function controls(){
     const locked=held() || !allowed().length;

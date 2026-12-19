@@ -61,7 +61,8 @@ for(const layout of layouts){
   hours.value='until';hours.listeners.change();
   assert(!until.disabled);assert(!$('gpu-watch-until-field').hidden);
   assert.match($('gpu-watch-time').textContent,/24 小时/);
-  const local=until.value,at=Date.parse(local);
+  assert.match($('gpu-watch-time').textContent,/UTC/);
+  const local=until.value,at=Date.parse(local+'Z');
   assert(at===fixed+4*3600000);
   for(const invalid of ['','2000-01-01T10:00','2099-01-01T10:00']){
     until.value=invalid;$('gpu-watch-form').listeners.submit({preventDefault(){}});

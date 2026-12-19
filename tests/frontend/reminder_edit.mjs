@@ -42,6 +42,7 @@ for(const layout of layouts){
   assert.notEqual(parameters.replacement.id,original.id);
   assert.equal(parameters.replacement.repeat.timezone,'Pacific/Auckland','editing preserves the original calendar zone');
   assert.equal(parameters.replacement.text,'Updated text');
+  assert.equal(Date.parse(parameters.replacement.due_at),Date.parse(original.due_at));
   assert(preview.lines.some(line=>line.includes('本组之后')),'the full recurring scope must be visible before confirmation');
   await preview.onSaved();assert($('cancel-reminder-edit').hidden);assert.equal($('reminder-text').value,'');
   walk($('reminder-list'),'修改')[0].listeners.click();
@@ -51,8 +52,9 @@ for(const layout of layouts){
   assert($('reminder-pages').hidden);
   $('close-reminders').listeners.click();
   const previous=intents.length,start=Math.floor(Date.now()/1000)*1000+1800000;
+  session.session.actor={timezone:'Asia/Kathmandu'};
   surface.fromReservation({node_id:'node-a',index:0},start,'开始');await settle();
-  assert.equal($('reminder-due').value,localDateInput(start-600000));
+  assert.equal($('reminder-due').value,new Date(start-600000+345*60000).toISOString().slice(0,19));
   assert.match($('reminder-text').value,/node-a · GPU 0/);
   assert(!$('reminder-booking-note').hidden);
   walk($('reminder-list'),'修改')[0].listeners.click();assert.match($('reminder-text').value,/node-a · GPU 0/);
@@ -70,6 +72,7 @@ for(const layout of layouts){
   $('reminder-text').value='Pending';repeat.listeners.click();
   assert.equal($('reminder-text').value,'Pending');
   $('close-reminders').listeners.click();original.state='scheduled';
+  delete session.session.actor;
   delayed=true;$('shortcuts-reminders').listeners.click();await settle();
   assert(!$('reminder-text').disabled && $('save-reminder').disabled);
   $('reminder-text').value='Draft';$('reminder-tomorrow').listeners.click();
