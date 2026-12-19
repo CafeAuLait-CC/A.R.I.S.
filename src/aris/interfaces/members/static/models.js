@@ -264,7 +264,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const drafting=active(run) && conversation && canContinue && !sourceRestricted;
     question.disabled = (busy && !initialDraft) || (active(run) && !drafting) || !canContinue || Boolean(branchDraft?.changeModel && pendingAsk);
     question.placeholder=initialDraft?'可以先写问题，模型就绪后再发送':drafting?'可以先写下一条，回答结束后再发送':'发消息给 Aris';
-    for (const id of ['models-more-chats', 'models-older-turns']) $(id).disabled = busy || active(run);
+    for (const id of ['models-more-chats', 'models-older-turns', 'chat-find-older']) $(id).disabled = busy || active(run);
     for (const id of ['models-search', 'models-history-purpose', 'models-search-submit', 'models-search-clear', 'models-title-input', 'models-rename-save', 'models-rename-cancel']) $(id).disabled = busy || active(run);
     $('models-rename').disabled = busy || active(run) || !conversation || held();
     $('models-end').hidden = !conversation || Boolean(conversation.ending);
@@ -625,12 +625,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     message('请选择模型并确认发送上下文。点击“发送”才会重新调用，可能产生新的费用；原失败记录保留。点击“新对话”可取消。');
   }
   const findBar=$('chat-find'),findInput=$('chat-find-input'),findToggle=$('chat-find-toggle');
-  let searchThread=null, hits=[], hit=-1;
+  let searchThread=null, hits=[], hit=-1, findVersion=0;
+  const findOlder=$('chat-find-older');
   function selectHit(index,move){
     hits[hit]?.classList.toggle('chat-match',false);
     hit=hits.length?(index+hits.length)%hits.length:-1;
     $('chat-find-previous').disabled=$('chat-find-next').disabled=hits.length<2;
-    $('chat-find-count').textContent=!findInput.value.trim()?'':hit<0?'未找到':(hit+1)+' / '+hits.length;
+    findOlder.hidden=!olderTurn || !searchThread || sourceRestricted || !findInput.value.trim();
+    $('chat-find-count').textContent=!findInput.value.trim()?'':hit<0?(findOlder.hidden?'未找到':'本页未找到'):(hit+1)+' / '+hits.length;
     if(hit<0)return;
     hits[hit].classList.toggle('chat-match',true);
     if(move)hits[hit].scrollIntoView({block:'center',inline:'nearest'});
@@ -651,7 +653,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     hit=-1;selectHit(last<0?hits.length-1:last,move);
   }
   function closeFind(focus=false){
-    searchThread=null;findBar.hidden=true;findInput.value='';findMessages(false);
+    findVersion++;searchThread=null;findBar.hidden=true;findInput.value='';findMessages(false);
     findToggle.setAttribute('aria-expanded','false');
     if(focus)findToggle.focus();
   }
@@ -664,7 +666,18 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   $('chat-find-close').addEventListener('click',()=>closeFind(true));
   $('chat-find-previous').addEventListener('click',()=>selectHit(hit-1,true));
   $('chat-find-next').addEventListener('click',()=>selectHit(hit+1,true));
-  findInput.addEventListener('input',event=>{if(!event.isComposing)findMessages(true);});
+  findInput.addEventListener('input',event=>{findVersion++;if(!event.isComposing)findMessages(true);});
+  findOlder.addEventListener('click',async()=>{
+    if(findOlder.hidden || findOlder.disabled || !olderTurn || !searchThread || sourceRestricted)return;
+    const previous=new Set(hits.map(item=>item.dataset.messageKey));
+    const epoch=session().epoch,thread=searchThread,token=++findVersion,term=findInput.value;
+    const loaded=await chooseConversation(thread,true);
+    if(!loaded || token!==findVersion || !current(epoch) || searchThread!==thread || term!==findInput.value)return;
+    const added=hits.filter(item=>!previous.has(item.dataset.messageKey));
+    if(added.length)selectHit(hits.indexOf(added.at(-1)),true);
+    else if(hits.length)$('chat-find-count').textContent+=' · 无新增';
+    findInput.focus();
+  });
   findBar.addEventListener('keydown',event=>{
     if(event.isComposing || event.keyCode===229)return;
     if(event.key==='Escape'){event.preventDefault();closeFind(true);}
@@ -1184,6 +1197,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     try{
       await loadConversation(id,older,valid);
       if(valid() && !active(run))message('');
+      return valid();
     }catch(error){
       if(valid())message(error.message,true);
     }finally{

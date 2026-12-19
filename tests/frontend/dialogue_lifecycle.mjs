@@ -50,7 +50,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',answer_html:'<pre><code>fixture</code></pre>',state:'completed',purpose:'chat',created_at:summary.updated_at};
   const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
   let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
-  let delayThread=null,missingThread=null;
+  let delayThread=null,missingThread=null,olderAvailable=false;
   let serverRun=null, restricted=false, offline=false, runErrors=0, deferredRun=null;
   const request=async(path,body)=>{
     calls.push(body);
@@ -66,7 +66,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:serverRun,can_manage_shared:false};
     if(body.action==='conversation' && body.conversation_id===missingThread)throw Object.assign(Error('Unavailable'),{status:404});
     if(body.action==='conversation' && delayThread)return new Promise(resolve=>{delayThread=resolve;});
-    if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:run.purpose,source_access:restricted?'restricted':undefined};
+    if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:olderAvailable?4:null,can_continue:canContinue,purpose:run.purpose,source_access:restricted?'restricted':undefined};
     if(body.action==='close_conversation'){
       if(delayedClose)return new Promise(resolve=>{delayedClose=resolve;});
       canContinue=false;summary={...summary,ending:{reason:'owner_ended',at:new Date().toISOString()}};return structuredClone(summary);
@@ -276,10 +276,32 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-question').value='';
   delayThread=true;
   $('models-conversation').value='other-thread';$('models-conversation').listeners.change();await settle();
-  const lateThread=delayThread;delayThread=null;
+  const lateThread=delayThread;delayThread=null;olderAvailable=true;
   $('chat-recent').children.find(child=>child.tagName==='button').listeners.click();await settle();
   lateThread({conversation:{...summary,id:'other-thread'},runs:[],can_continue:false,purpose:'vega'});await settle();
   assert.equal($('models-conversation').value,summary.id);
+  assert.equal($('models-question').value,'Unsaved follow up');
+  olderAvailable=false;
+  $('chat-find-toggle').listeners.click();
+  const more=$('chat-find-older');
+  assert(more.hidden);
+  find.value='amber';find.listeners.input({});
+  assert(!more.hidden);assert.equal($('chat-find-count').textContent,'本页未找到');
+  delayThread=true;
+  const page=more.listeners.click();await settle();
+  assert(more.disabled);assert.equal(calls.at(-1).before_turn,4);
+  assert(!JSON.stringify(calls.at(-1)).includes('amber'));
+  delayThread({conversation:summary,runs:[{...run,id:'early',prompt:'Amber day'}],before_turn:2,can_continue:true,purpose:'chat'});
+  await page;
+  assert(walk($('models-messages')).find(n=>n.textContent==='Amber day').visited);
+  assert.equal($('chat-find-count').textContent,'1 / 1');
+  delayThread=true;
+  const abandoned=more.listeners.click();await settle();
+  $('chat-find-close').listeners.click();
+  delayThread({conversation:summary,runs:[{...run,id:'first',prompt:'Amber night'}],before_turn:null,can_continue:true,purpose:'chat'});
+  await abandoned;delayThread=null;
+  assert(!walk($('models-messages')).find(n=>n.textContent==='Amber night').visited);
+  assert($('chat-find').hidden && more.hidden);
   assert.equal($('models-question').value,'Unsaved follow up');
   $('models-question').value='';
   assert.equal(usageLoads,0);const recent=$('chat-recent').children.find(child=>child.tagName==='button');

@@ -779,6 +779,12 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 #chat-find { display:flex; gap:4px; align-items:center; border-bottom:1px solid var(--aris-border); padding:6px 12px; font-size:.83rem; }
 #chat-find-input { min-width:0; flex:1; font-size:.9rem; padding:6px 8px; min-height:34px; }
 #chat-find-count { color:var(--aris-muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+#chat-find-older { white-space:nowrap; }
+@media (max-width:540px) {
+  #chat-find { flex-wrap:wrap; }
+  #chat-find-input { flex-basis:100%; }
+  #chat-find-count { margin-right:auto; }
+}
 #chat-find button { padding:4px 8px; min-width:32px; min-height:34px; border:0; }
 .model-turn .chat-match { outline:2px solid var(--aris-action); outline-offset:3px; scroll-margin-block:10px; }
 #chat-scroll { min-height:0; flex:1; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable both-edges; padding:14px clamp(10px,3vw,42px); }
