@@ -21,7 +21,11 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
       const item=node('div','','week-device');
       const label=Number.isInteger(row.index) && row.index>=0?'GPU '+row.index:'编号未知';
       const bar=node('meter','');
-      bar.min=0;bar.max=day.verified_usage_microseconds;bar.value=row.microseconds;
+      const percent=100*row.microseconds/day.verified_usage_microseconds;
+      bar.min=0;bar.max=100;bar.value=percent;
+      const share=percent<.1?'不足 0.1%':percent.toLocaleString('zh-CN',{maximumFractionDigits:1})+'%';
+      bar.setAttribute('aria-valuetext',share);
+      bar.title=share;
       bar.setAttribute('aria-label',label+' 占当日驻留的比例');
       item.append(node('span',label),bar,node('span',shortAmount(row.microseconds)));
       list.append(item);
@@ -75,7 +79,8 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
           if(!showPeak && value===peak && peak>0)showPeak=selectDay;
         }
       }else track.classList.add('week-no-data');
-      const amount=!day.available?'—':value>0 && value/unit<.01?'<0.01':number(value/unit);
+      const amount=!day.available?'—':value>0 && value/unit<.01?'<0.01':
+        label==='秒' && value>=1000000?(value/unit).toLocaleString('zh-CN',{maximumFractionDigits:1}):number(value/unit);
       column.append(node('strong',amount),track,node('span',weekday),node('small',day.day.slice(5).replace('-','/')));
       plot.append(column);
     }
