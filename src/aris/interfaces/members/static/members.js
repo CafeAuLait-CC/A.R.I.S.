@@ -969,16 +969,16 @@
       const row=prepared?.row || state.rows.get(id);if(!row?.eligible)throw new Error('Only verified active human members can be registered.');
       const values=prepared?.edits || state.edits.get(id) || {};
       const chosen=(key,fallback)=>values[key] ?? fallback;
-      if(!row.manual && row.revision!==state.revision)throw new Error('Load the current page for '+id+' before review. Your edits are preserved.');
+      if(!row.manual && row.revision!==state.revision)throw new Error('请先刷新 '+id+' 所在的名单页。暂存的修改已保留。');
       const profile={display_name:chosen('display_name',row.profile.display_name).trim(),timezone:row.profile.timezone,email:chosen('email',row.profile.email || '').trim() || null};
-      if(!profile.display_name)throw new Error('Enter a display name for '+id+'.');
+      if(!profile.display_name)throw new Error('请为 '+id+' 填写显示名称。');
       const loginValue=chosen('login_username',row.login_username || '').trim();
-      if(row.user && row.login_username && !loginValue)throw new Error('Keep the existing login username or enter a new one for '+id+'.');
+      if(row.user && row.login_username && !loginValue)throw new Error('请为 '+id+' 保留或重新填写登录名。');
       const login=loginValue?username(loginValue):null;
       const mappings=[];
       for(const node of state.session.nodes) {
         const links=mappingsFor(row,node);if(links.length>1)continue;
-        const value=chosen('node:'+node,links[0]?.os_username || '').trim();if(value && /\s/.test(value))throw new Error('Linux usernames cannot contain whitespace.');
+        const value=chosen('node:'+node,links[0]?.os_username || '').trim();if(value && /\s/.test(value))throw new Error('Linux 用户名不能包含空白字符。');
         if(!row.user){if(value)mappings.push({node_id:node,os_username:value});}
         else {
           if(links[0] && links[0].os_username!==value)result.push({type:'remove_node_user',node_id:node,os_username:links[0].os_username,expected_user_id:row.user});
@@ -995,14 +995,18 @@
         if(Object.keys(change).length>2)result.push(change);
       }
     }
-    if(!result.length)throw new Error('The selected members have no changes.');
-    if(result.length>30)throw new Error('This selection is too large. Split it into smaller batches.');
+    if(!result.length)throw new Error('所选成员没有待保存的修改。');
+    if(result.length>30)throw new Error('变更超过 30 项，请分批保存。');
     return result;
   }
   const bookingLabels={
     'reservation.create':'新建预约', 'reservation.extend':'延长预约',
     'reservation.cancel':'取消预约', 'reservation.release':'释放预约',
     'plugin.create_reservation':'新建预约',
+  };
+  const identityLabels={
+    'identity.edit_own_profile':'个人资料',
+    'identity.manage_members':'成员变更',
   };
   const reminderLabels={
     'reminder.create_own':'创建提醒','reminder.replace_own':'修改提醒','reminder.cancel_own':'取消提醒',
@@ -1015,9 +1019,14 @@
   function canReturnToDraft(intent){
     if(!intent || intent.busy || !intent.awaitingUser || intent.commandId || intent.requestedSave || intent.pendingOperation)return false;
     const localBooking=Boolean(bookingLabels[intent.command]);
-    return localBooking || Boolean(reminderLabels[intent.command]);
+    return localBooking || Boolean(reminderLabels[intent.command] || identityLabels[intent.command]);
   }
   function reviewButtons(command){
+    if(identityLabels[command]){
+      $('confirm-review').textContent='确认保存';
+      $('withdraw-review').textContent='返回';
+      return;
+    }
     const reminder=reminderLabels[command];
     if(reminder){
       $('confirm-review').textContent='确认'+reminder;
@@ -1039,14 +1048,14 @@
     state.intent.reservation=reservation;state.intent.policy=policy;
     const reservationChange=command.startsWith('reservation.') || isWorkflowBooking(command);
     const policyChange=command.startsWith('policy.') || isReminder(command) || isReportChange(command) || isNodeAccess(command) || isMaintenance(command) || isWorkflow(command);
-    $('review-dialog').lang=reservationChange || policyChange?'zh-CN':'en';
-    $('close-review').textContent=reservationChange || policyChange?'关闭':'Close';
-    $('review-title').textContent=isWorkflow(command)?'确认扩展变更':isReminder(command)?(isSubscription(command)?'确认定时查询':'确认提醒'):isAdminReservation(command)?'确认管理员预约操作':isMaintenance(command)?'确认维护日历':isNodeAccess(command)?'确认节点预约权限':reservationChange?'确认预约变更':isReportChange(command)?(command==='usage.seal_shared_day'?'确认保存共享来源':command==='usage.cancel_report_correction'?'确认停止准备':'确认报告修订'):policyChange?'确认策略变更':'Confirm changes';
-    $('confirm-review').textContent=reservationChange || policyChange?'确认变更':'Confirm changes';
-    $('withdraw-review').textContent=reservationChange || policyChange?'取消':'Cancel';
+    $('review-dialog').lang='zh-CN';
+    $('close-review').textContent='关闭';
+    $('review-title').textContent=isWorkflow(command)?'确认扩展变更':isReminder(command)?(isSubscription(command)?'确认定时查询':'确认提醒'):isAdminReservation(command)?'确认管理员预约操作':isMaintenance(command)?'确认维护日历':isNodeAccess(command)?'确认节点预约权限':reservationChange?'确认预约变更':isReportChange(command)?(command==='usage.seal_shared_day'?'确认保存共享来源':command==='usage.cancel_report_correction'?'确认停止准备':'确认报告修订'):policyChange?'确认策略变更':identityLabels[command]?'核对'+identityLabels[command]:'核对变更';
+    $('confirm-review').textContent='确认变更';
+    $('withdraw-review').textContent='取消';
     reviewButtons(command);
     const content=$('review-content');content.replaceChildren();describeReview(content,state.intent,parameters);
-    reviewView('confirmation',isWorkflow(command)?'核对扩展内容和所需能力后确认。':isReminder(command)?(isSubscription(command)?'核对查询内容、时间和接收范围后确认。':'核对提醒内容和时间后确认。'):isAdminReservation(command)?'核对成员、GPU 和预约时段后确认。':isMaintenance(command)?'核对范围和维护安排后确认。':isNodeAccess(command)?'核对所选成员和节点后确认。':reservationChange?'核对这笔预约后确认。':command==='usage.seal_shared_day'?'核对所选日期和共享时段后确认。':isReportChange(command)?'核对报告修订后确认。':policyChange?'核对策略及操作范围后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'Confirm these changes to save.');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
+    reviewView('confirmation',isWorkflow(command)?'核对扩展内容和所需能力后确认。':isReminder(command)?(isSubscription(command)?'核对查询内容、时间和接收范围后确认。':'核对提醒内容和时间后确认。'):isAdminReservation(command)?'核对成员、GPU 和预约时段后确认。':isMaintenance(command)?'核对范围和维护安排后确认。':isNodeAccess(command)?'核对所选成员和节点后确认。':reservationChange?'核对这笔预约后确认。':command==='usage.seal_shared_day'?'核对所选日期和共享时段后确认。':isReportChange(command)?'核对报告修订后确认。':policyChange?'核对策略及操作范围后确认。':command==='lyra.retry_week_retention'?'确认恢复这项数据整理任务。':'核对以上内容后确认保存。');$('confirm-review').disabled=false;$('withdraw-review').disabled=false;
     $('review-dialog').showModal();controls();
   }
   function reviewMemberChanges(selected,values) {
@@ -1086,7 +1095,7 @@
     const delay=immediate?250:Math.min(5000,500*2**Math.min(intent.pollCount++,4));
     reviewTimer=setTimeout(()=>{reviewTimer=null;advanceReview();},delay);
   }
-  function savingText(intent) {if(isWorkflow(intent.command))return '正在保存扩展…';if(isReminder(intent.command))return isSubscription(intent.command)?'正在保存定时查询…':'正在保存提醒…';if(isAdminReservation(intent.command))return '正在保存预约变更…';if(isMaintenance(intent.command))return '正在保存维护日历…';if(isNodeAccess(intent.command))return '正在保存节点预约权限…';if(isReportChange(intent.command))return intent.command==='usage.seal_shared_day'?'正在保存共享时段来源…':intent.command==='usage.cancel_report_correction'?'正在停止准备…':'正在保存报告修订…';if(intent.command.startsWith('policy.'))return '正在保存策略变更…';if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'Still saving…':'Saving…';}
+  function savingText(intent) {if(identityLabels[intent.command])return '正在保存'+identityLabels[intent.command]+'…';if(isWorkflow(intent.command))return '正在保存扩展…';if(isReminder(intent.command))return isSubscription(intent.command)?'正在保存定时查询…':'正在保存提醒…';if(isAdminReservation(intent.command))return '正在保存预约变更…';if(isMaintenance(intent.command))return '正在保存维护日历…';if(isNodeAccess(intent.command))return '正在保存节点预约权限…';if(isReportChange(intent.command))return intent.command==='usage.seal_shared_day'?'正在保存共享时段来源…':intent.command==='usage.cancel_report_correction'?'正在停止准备…':'正在保存报告修订…';if(intent.command.startsWith('policy.'))return '正在保存策略变更…';if(intent.command.startsWith('reservation.'))return '正在保存预约…';if(intent.command==='lyra.retry_week_retention')return '正在恢复整理…';return intent.confirmedAt && Date.now()-intent.confirmedAt>=15000?'仍在保存，请稍候…':'正在保存…';}
   function safeTarget(change,intent) {
     if(change.type==='register_identity')return change.subject.provider==='slack' && change.subject.namespace===state.session.workspace_namespace && intent.selected.includes(change.subject.external_id) && change.mappings.every(link=>state.session.nodes.includes(link.node_id));
     if(change.type==='remove_node_user')return intent.users.has(change.expected_user_id) && state.session.nodes.includes(change.node_id);
@@ -1128,30 +1137,31 @@
         if(!groups.has(key))groups.set(key,{row,title:(change.type==='register_identity'?change.profile.display_name:row?.name || user)+(row?.id?' · '+row.id:''),lines:[]});
         const lines=groups.get(key).lines;
         if(change.type==='register_identity') {
-          lines.push('Register as Member.','Display name: '+change.profile.display_name,'Email: '+(change.profile.email || 'Not set'));
-          if(change.login_username)lines.push('Login username: '+change.login_username);
-          if(!change.mappings.length)lines.push('No Linux username links.');
-          change.mappings.forEach(link=>lines.push('Link '+link.node_id+' / '+link.os_username));
+          lines.push('登记为普通成员。','显示名称  '+change.profile.display_name,'邮箱  '+(change.profile.email || '未设置'));
+          if(change.login_username)lines.push('登录名  '+change.login_username);
+          if(!change.mappings.length)lines.push('未关联 Linux 用户名。');
+          change.mappings.forEach(link=>lines.push('关联 '+link.node_id+' / '+link.os_username));
         } else if(change.type==='edit_member') {
-          if(change.profile)lines.push('Display name: '+change.profile.display_name,'Email: '+(change.profile.email || 'Not set'));
-          if(change.active===false)lines.push('Remove this member and disable login. History is retained.');
-          if(change.active===true)lines.push('Restore this member. They can request an invitation code to activate or reset their password.');
-          if(change.login_username)lines.push('Login username: '+change.login_username);
+          if(change.profile)lines.push('显示名称  '+change.profile.display_name,'邮箱  '+(change.profile.email || '未设置'));
+          if(change.active===false)lines.push('停用账号并禁止登录，历史记录保留。');
+          if(change.active===true)lines.push('恢复账号。该成员可申请邀请码激活账号或重置密码。');
+          if(change.login_username)lines.push('登录名  '+change.login_username);
           if(change.role) {
-            lines.push('Set role to '+(change.role==='admin'?'Admin':'Member')+'.');
+            lines.push('角色改为'+(change.role==='admin'?'管理员':'普通成员')+'。');
             const remove=change.role==='member'?(row?.revoked_when_member || []):change.previous_bindings.filter(binding=>['admin','member'].includes(binding.role_name) && !(binding.role_name===change.role && binding.scope.type==='global' && binding.scope.id==='*'));
-            remove.forEach(binding=>lines.push('Remove access binding: '+binding.role_name+' ('+binding.scope.type+' / '+binding.scope.id+')'));
+            remove.forEach(binding=>lines.push('移除权限  '+binding.role_name+' ('+binding.scope.type+' / '+binding.scope.id+')'));
             const removed=new Set(remove.map(binding=>JSON.stringify(binding)));
             const retained=change.previous_bindings.filter(binding=>!removed.has(JSON.stringify(binding)));
-            if(retained.length)lines.push('Keep existing access: '+retained.map(binding=>binding.role_name+' ('+binding.scope.id+')').join(', '));
+            if(retained.length)lines.push('保留权限  '+retained.map(binding=>binding.role_name+' ('+binding.scope.id+')').join(', '));
           }
-        } else if(change.type==='assign_node_user')lines.push('Link '+change.node_id+' / '+change.os_username);
-        else if(change.type==='remove_node_user')lines.push('Unlink '+change.node_id+' / '+change.os_username);
+        } else if(change.type==='assign_node_user')lines.push('关联 '+change.node_id+' / '+change.os_username);
+        else if(change.type==='remove_node_user')lines.push('解除关联 '+change.node_id+' / '+change.os_username);
       }
       for(const group of groups.values()){content.append(el('h3',group.title));const list=el('ul');group.lines.forEach(line=>list.append(el('li',line)));content.append(list);}
     }
 
   }
+  const identitySuccess=command=>(identityLabels[command] || '变更')+'已保存。';
   async function applySavedChanges(intent) {
     intent.needsRefresh=true;
     if(isWorkflowBooking(intent.command)){if(intent.policy?.onSaved)await intent.policy.onSaved();intent.needsRefresh=false;intent.successApplied=true;notice(reservationSuccess(intent));return;}
@@ -1202,7 +1212,7 @@
       clear({checkingSession:true});
       setupSession(next);
       await navigate(localUrl());
-      notice(isNodeAccess(intent.command)?'节点预约权限已保存。':'Changes saved.');
+      notice(isNodeAccess(intent.command)?'节点预约权限已保存。':identitySuccess(intent.command));
       return;
     }
     rememberSession(next);profileRevision=next.actor.directory_revision;
@@ -1221,9 +1231,9 @@
         notice('个人资料已保存。');
         return;
       }
-      if(!await load(state.source,false,true))throw new Error('Changes saved, but the member list could not refresh. Retrying automatically.');
+      if(!await load(state.source,false,true))throw new Error('已保存，正在重新读取成员名单。');
     } else if(!$('members-panel').hidden) {await navigate(new URL('/internal/members/ui#profile',window.location.origin),{push:true});}
-    intent.needsRefresh=false;notice(isNodeAccess(intent.command)?'节点预约权限已保存。':'Changes saved.');
+    intent.needsRefresh=false;notice(isNodeAccess(intent.command)?'节点预约权限已保存。':identitySuccess(intent.command));
   }
   function policySuccess(intent) {return {'policy.update_quota_settings':intent.outcome?.result?.changed===false?'规则没有变化。':'配额规则已保存并生效。','policy.record_draft':'草稿已保存。','policy.record_historical_review':'审核样本已保存。','policy.approve_source':'本人批准已保存。','policy.revoke_source_approval':'本人批准已撤销。','policy.configure_enforcement':intent.parameters.enabled?'正式配额规则已生效。':'正式配额规则已停用。','policy.publish_shadow':intent.parameters.rollback_to?'试运行已回退到所选版本。':'试运行版本已更新。'}[intent.command] || '策略变更已保存。';}
   function failedMessage(code,intent) {
@@ -1240,11 +1250,10 @@
     if(['reservation.create','reservation.extend','plugin.create_reservation'].includes(intent?.command))return {CONFLICT:'时段冲突或预约已变化，请重新核对。',GPU_QUOTA_REACHED:'已核实用量已达到该节点本周额度。仍可预约下一自然周。',QUOTA_NOT_READY:'用量或规则正在更新，暂时无法确认剩余额度，请稍后重试。',CONCURRENT_GPU_LIMIT_REACHED:'这会超过同时预约的 GPU 数量上限，请减少重叠预约或换个时段。',PERMISSION_DENIED:'当前账号无权执行这项预约操作。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_FOUND:'设备或本人的预约已不可用。'}[code] || '预约未能保存，请稍后重试。';
     if(intent?.command.startsWith('reservation.'))return code==='CONFLICT'?'预约状态或版本已变化，请刷新后重新核对。':code==='PERMISSION_DENIED'?'当前账号无权修改这笔预约。':code==='NOT_FOUND'?'这笔本人预约已不可用。':'预约未能保存，请刷新记录后重试。';
     if(intent?.command==='lyra.retry_week_retention')return code==='CONFLICT'?'整理状态已变化，请刷新后再试。':code==='PERMISSION_DENIED'?'当前账号无权恢复这项整理任务。':'暂时无法恢复整理任务，请稍后再试。';
-    const known={CONFLICT:'The member directory changed. Reload the selected members before trying again.',PERMISSION_DENIED:'Your permission changed. Sign in with an authorized account.',VALIDATION_ERROR:'Some member details were rejected. Check the entries before trying again.',DEPENDENCY_UNAVAILABLE:'A required service was unavailable.'};
-    return 'Changes were not saved. '+(known[code] || 'Please check your entries and try again.')+' Your edits are kept.';
+    const known={CONFLICT:'资料已变化，请刷新后重新核对。',PERMISSION_DENIED:'当前账号没有修改权限。',VALIDATION_ERROR:'请核对填写的信息。',DEPENDENCY_UNAVAILABLE:'服务暂不可用，请稍后重试。'};
+    return '未保存更改。'+(known[code] || '请检查输入后重试。');
   }
-  function checkingNotice(error) {
-    if($('review-dialog').lang!=='zh-CN')return 'The result is not yet verified. '+error.message+' Checking this same request automatically. You can close this window and use View save progress.';
+  function checkingNotice() {
     return '还未收到保存结果，正在自动核对。可先关闭窗口，稍后点击「查看保存进度」。';
   }
   async function advanceReview() {
@@ -1271,11 +1280,11 @@
       if(['succeeded','failed','expired','cancelled'].includes(outcome.state)) {
         intent.terminal=true;intent.pendingOperation=null;
         if(outcome.state==='succeeded') {
-          try {intent.outcome=outcome;await applySavedChanges(intent);reviewView('terminal',isWorkflow(intent.command)?workflowSuccess(intent):isReminder(intent.command)?reminderSuccess(intent):isAdminReservation(intent.command)?adminReservationSuccess(intent):isMaintenance(intent.command)?maintenanceSuccess(intent):isNodeAccess(intent.command)?'节点预约权限已保存。':isReportChange(intent.command)?reportSuccess(intent.command):intent.command.startsWith('policy.')?policySuccess(intent):(isWorkflowBooking(intent.command) || intent.command.startsWith('reservation.'))?reservationSuccess(intent):intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':'Changes saved.');}
-          catch(error){reviewView('terminal',error.message || 'Changes saved. Retrying the page update automatically.',true,true);}
+          try {intent.outcome=outcome;await applySavedChanges(intent);reviewView('terminal',isWorkflow(intent.command)?workflowSuccess(intent):isReminder(intent.command)?reminderSuccess(intent):isAdminReservation(intent.command)?adminReservationSuccess(intent):isMaintenance(intent.command)?maintenanceSuccess(intent):isNodeAccess(intent.command)?'节点预约权限已保存。':isReportChange(intent.command)?reportSuccess(intent.command):intent.command.startsWith('policy.')?policySuccess(intent):(isWorkflowBooking(intent.command) || intent.command.startsWith('reservation.'))?reservationSuccess(intent):intent.command==='lyra.retry_week_retention'?'已恢复整理任务，保留上次进度。':identitySuccess(intent.command));}
+          catch(error){reviewView('terminal',error.message || '已保存，正在重新加载页面内容。',true,true);}
         } else if(outcome.state==='failed')reviewView('terminal',failedMessage(outcome.code,intent),true);
-        else if(outcome.state==='expired')reviewView('terminal','These changes expired before they could be saved. Your edits are kept.',true);
-        else reviewView('terminal',isSubscription(intent.command)?'已取消，未保存定时查询。':$('review-dialog').lang==='zh-CN'?'已取消，未保存更改。':'Changes cancelled. Nothing was saved. Your edits are kept.');
+        else if(outcome.state==='expired')reviewView('terminal','确认已过期，未保存更改。请重新核对。',true);
+        else reviewView('terminal',isSubscription(intent.command)?'已取消，未保存定时查询。':'已取消，未保存更改。');
         return;
       }
       if(outcome.state==='queued') {
@@ -1284,8 +1293,8 @@
       }
       if(outcome.state==='awaiting_confirmation' && intent.requestedSave && !intent.pendingOperation) {
         if(reviewFingerprint(parameters)!==intent.consentSignature) {
-          intent.requestedSave=false;intent.confirmedAt=null;intent.awaitingUser=true;intent.proof=outcome.proof;
-          reviewView('confirmation',$('review-dialog').lang==='zh-CN'?'内容有变化，请重新核对后确认。':'Some details changed. Review these changes before saving.');
+          intent.requestedSave=false;intent.confirmedAt=null;intent.awaitingUser=true;intent.proof=outcome.proof;$('withdraw-review').textContent='撤回申请';
+          reviewView('confirmation','内容有变化，请重新核对后确认。');
           $('confirm-review').disabled=false;$('withdraw-review').disabled=false;
           return;
         }
@@ -1293,32 +1302,32 @@
       }
       if(intent.pendingOperation && ['awaiting_confirmation','queued'].includes(outcome.state)) {
         const operation=intent.pendingOperation;
-        reviewView(operation.kind==='withdraw'?'cancelling':'saving',operation.kind==='withdraw'?'Cancelling…':savingText(intent),false,true);
+        reviewView(operation.kind==='withdraw'?'cancelling':'saving',operation.kind==='withdraw'?'正在撤回…':savingText(intent),false,true);
         try {
           const action=operation.kind==='withdraw'?(document.documentElement.dataset.cancelPath || 'withdraw'):operation.kind;
           const path='/internal/commands/'+encodeURIComponent(intent.commandId)+'/'+action;
           await request(path,operation.kind==='confirm'?{proof:operation.proof}:{},'POST',operation.kind==='confirm'?intent.confirmKey:intent.withdrawKey);
         } catch(error) {
           intent.uncertain=true;
-          reviewNotice(checkingNotice(error),false,true);
+          reviewNotice(checkingNotice(),false,true);
         }
         return;
       }
       if(outcome.state==='queued' || intent.confirmedAt) {
         reviewView('saving',savingText(intent),false,true);
       } else if(outcome.state==='awaiting_confirmation') {
-        intent.awaitingUser=true;intent.proof=outcome.proof;
-        reviewView('confirmation','Confirm these changes to save.');$('withdraw-review').disabled=false;$('confirm-review').disabled=false;
+        intent.awaitingUser=true;intent.proof=outcome.proof;$('withdraw-review').textContent='撤回申请';
+        reviewView('confirmation','核对以上内容后确认保存。');$('withdraw-review').disabled=false;$('confirm-review').disabled=false;
       } else throw new Error('The request state is not yet verified.');
     } catch(error) {
       if(state.intent!==intent)return;
       if(error.localTerminal){intent.terminal=true;reviewView('terminal',error.message,true);return;}
       if(!intent.commandId && !intent.uncertain && [400,401,403,409,422].includes(error.status)) {
         intent.terminal=true;
-        reviewView('terminal','Changes were not saved. '+error.message+' Your edits are kept.',true);
+        reviewView('terminal',failedMessage(error.code,intent),true);
       } else {
         intent.uncertain=true;
-        reviewView('checking',checkingNotice(error),false,true);
+        reviewView('checking',checkingNotice(),false,true);
       }
     } finally {
       intent.busy=false;
@@ -1335,14 +1344,14 @@
         return;
       }
       intent.awaitingUser=false;intent.terminal=true;
-      reviewView('terminal',isSubscription(intent.command)?'已取消，未保存定时查询。':$('review-dialog').lang==='zh-CN'?'已取消，未保存更改。':'Changes cancelled. Nothing was saved. Your edits are kept.');controls();return;
+      reviewView('terminal',isSubscription(intent.command)?'已取消，未保存定时查询。':'已取消，未保存更改。');controls();return;
     }
     intent.awaitingUser=false;intent.pollCount=0;
     if(kind==='confirm') {
       intent.consentSignature=reviewFingerprint(intent.reviewParameters);intent.requestedSave=true;intent.confirmedAt=Date.now();
       if(intent.proof)intent.pendingOperation={kind,proof:intent.proof};
     } else intent.pendingOperation={kind,proof:intent.proof};
-    reviewView(kind==='withdraw'?'cancelling':'saving',kind==='withdraw'?'Cancelling…':savingText(intent),false,true);
+    reviewView(kind==='withdraw'?'cancelling':'saving',kind==='withdraw'?'正在撤回…':savingText(intent),false,true);
     advanceReview();
   }
   $('confirm-review').addEventListener('click',()=>operate('confirm'));$('withdraw-review').addEventListener('click',()=>operate('withdraw'));$('close-review').addEventListener('click',()=>$('review-dialog').close());

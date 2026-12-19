@@ -758,31 +758,34 @@ for(const layout of layouts){
   }
   {
     const p=await page(layout);p.begin();
+    assert.equal(p.$('review-title').textContent,'核对个人资料');assert.equal(p.$('withdraw-review').textContent,'返回');
     assert(p.$('review-dialog').open);assert.equal(p.$('confirm-review').disabled,false);
     assert.equal(p.$('review-dialog').classList.contains('preparing'),false);
     assert(p.$('review-content').children.length);assert.equal(p.control.submitted,0);
     p.hooks.operate('withdraw');await settle();
     assert.equal(p.control.submitted,0);assert.equal(p.control.cancelled,0);
-    assert(p.hooks.state.intent.terminal);assert(p.$('review-status').textContent.includes('Nothing was saved'));checks++;
+    assert(!p.$('review-dialog').open);p.$('review-dialog').listeners.close[0]();
+    assert.equal(p.hooks.state.intent,null);checks++;
   }
   {
     const p=await page(layout,{blockSubmit:true});p.begin();p.hooks.operate('confirm');
-    assert.equal(p.$('review-status').textContent,'Saving…');assert.equal(p.control.submitted,1);assert.equal(p.control.confirmed,0);
+    assert.equal(p.$('review-status').textContent,'正在保存个人资料…');assert.equal(p.control.submitted,1);assert.equal(p.control.confirmed,0);
     p.control.release();await settle();assert.equal(p.control.confirmed,1);
-    assert.notEqual(p.$('review-status').textContent,'Changes saved.');
-    p.control.phase='succeeded';await p.tick();assert.equal(p.$('review-status').textContent,'Changes saved.');checks++;
+    assert.notEqual(p.$('review-status').textContent,'个人资料已保存。');
+    p.control.phase='succeeded';await p.tick();assert.equal(p.$('review-status').textContent,'个人资料已保存。');checks++;
   }
   {
     const p=await page(layout,{changeDetails:true});p.begin();p.hooks.operate('confirm');await settle();
     assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.awaitingUser);
-    assert(p.$('review-status').textContent.includes('Some details changed'));
+    assert.equal(p.$('withdraw-review').textContent,'撤回申请');
+    assert(p.$('review-status').textContent.includes('内容有变化'));
     assert(p.$('review-content').children.some(node=>node.textContent.includes('changed@example.test')));
     p.hooks.operate('confirm');await settle();assert.equal(p.control.confirmed,1);checks++;
   }
   {
     const p=await page(layout,{changeDetails:true});p.begin();p.hooks.operate('confirm');await settle();
     p.hooks.operate('withdraw');await settle();assert.equal(p.control.cancelled,1);assert.equal(p.control.confirmed,0);
-    await p.tick();assert(p.hooks.state.intent.terminal);assert(p.$('review-status').textContent.includes('Nothing was saved'));checks++;
+    await p.tick();assert(p.hooks.state.intent.terminal);assert(p.$('review-status').textContent.includes('未保存更改'));checks++;
   }
   {
     const p=await page(layout,{loseSubmit:true});p.begin();p.hooks.operate('confirm');await settle();
@@ -807,7 +810,7 @@ for(const layout of layouts){
   {
     const p=await page(layout,{phase:'failed'});p.begin();p.hooks.operate('confirm');await settle();
     assert.equal(p.control.confirmed,0);assert(p.hooks.state.intent.terminal);
-    assert(p.$('review-status').textContent.includes('Changes were not saved.'));checks++;
+    assert(p.$('review-status').textContent.includes('未保存更改。'));checks++;
   }
   for(const visited of [false,true]){
     const p=await page(layout);
