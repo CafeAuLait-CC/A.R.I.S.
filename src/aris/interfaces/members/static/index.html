@@ -168,6 +168,7 @@
       <div id="assistant-chat-pane" class="model-chat">
         <aside class="chat-sidebar" aria-label="历史对话">
           <button id="models-new-chat" type="button">＋ 新对话</button>
+          <button type="button" id="chat-resume-draft" class="quiet" hidden>继续草稿</button>
           <div class="chat-mobile-picker"><label for="models-conversation">本人对话<select id="models-conversation"><option value="">新对话</option></select></label></div>
           <details class="chat-search" id="chat-search"><summary>搜索对话</summary>
         <form id="models-search-form" class="model-conversation-search"><label for="models-search"><input aria-label="按标题查找" id="models-search" type="search" maxlength="80" placeholder="按标题查找"></label><label for="models-history-purpose"><select aria-label="筛选对话用途" id="models-history-purpose"><option value="">全部用途</option><option value="resources">资源助手</option><option value="chat">通用对话</option><option value="vega">Vega</option><option value="lyra">Lyra</option><option value="nova">Nova</option></select></label><button id="models-search-submit" type="submit" class="quiet">查找</button><button id="models-search-clear" type="button" class="quiet">重置</button></form>

@@ -54,8 +54,22 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   });
   // Never persist prompts or move them to another conversation or login.
   const drafts=new Map();
+  let newDraft=null;
+  const draftFields=['purpose','explanation-pair','max-turns','max-tokens','max-cost','accept-until'];
+  const restoreButton=$('chat-resume-draft');
+  function sameConnection(draft){
+    return connections.some(item=>item.id===draft.id && item.version===draft.version && item.enabled && (item.owned || item.shared));
+  }
   function rememberDraft(){
-    if(!conversation || sourceRestricted || pendingAsk || branchDraft)return;
+    if(sourceRestricted || pendingAsk || branchDraft)return;
+    if(!conversation){
+      if(run || !question.value.trim())return;
+      const selected=connections.find(item=>item.id===$('models-connection').value);
+      newDraft={text:question.value,id:selected?.id,version:selected?.version,
+        fields:draftFields.map(key=>$('models-'+key).value),
+        explanation:$('models-explanation').checked,explanationTurns};
+      return;
+    }
     drafts.delete(conversation.id);
     if(!question.value.trim())return;
     if(drafts.size>=20)drafts.delete(drafts.keys().next().value);
@@ -151,11 +165,13 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     return Boolean($('models-model-change-confirm').checked && target && saved && target.enabled && (target.owned || target.shared) && saved.id === target.id && saved.version === target.version);
   }
   function controls() {
+    restoreButton.hidden=!newDraft;
+    restoreButton.disabled=busy || active(run) || Boolean(branchDraft || pendingAsk);
     $('models-refresh').disabled=busy || saving || active(run);
     for(const button of $('chat-recent').children)button.disabled=busy || active(run);
     catalog.controls();
     dailyBudget.controls();
-    $('models-send').disabled = busy || active(run) || !canContinue || !connections.some(item => item.enabled) || !modelChangeConfirmed();
+    $('models-send').disabled = busy || active(run) || !canContinue || !$('models-connection').value || !connections.some(item => item.enabled) || !modelChangeConfirmed();
     $('chat-options').hidden=Boolean(conversation && !conversation.limits && !branchDraft && !$('models-explanation').checked);
     $('models-connection').disabled = busy || active(run) || Boolean(conversation) || Boolean(branchDraft && !branchDraft.changeModel) || Boolean(branchDraft?.changeModel && pendingAsk);
     $('models-model-change-confirm').disabled = busy || active(run) || Boolean(pendingAsk);
@@ -190,7 +206,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     ++pollVersion; clearTimeout(timer); timer=null; pollFailures=0; offerResume();
   }
   function clear() {
-    drafts.clear();selectPane('chat');
+    drafts.clear();newDraft=null;restoreButton.hidden=true;selectPane('chat');
     $('chat-options').open=false;
     catalog.clear();
     usage.clear();
@@ -236,6 +252,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function pricingControls() {
     for (const id of ['models-input-price','models-output-price']) $(id).disabled = !$('models-pricing-enabled').checked || saving;
+  }
+  function requireModelChoice(){
+    const select=$('models-connection');
+    select.append(new Option('请重新选择模型',''));
+    select.value='';
   }
   function renderModelChoices() {
     if (branchDraft?.changeModel && pendingAsk) return;
@@ -365,6 +386,21 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-question').value = ''; $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     renderConversationList(); renderThread(); message(''); controls(); $('chat-options').open=false;question.focus();
   }
+  restoreButton.addEventListener('click',()=>{
+    if(!newDraft || busy || active(run) || branchDraft || pendingAsk || held())return;
+    const saved=newDraft;
+    const compatible=sameConnection(saved);
+    newDraft=null;
+    newChat();
+    if(compatible)$('models-connection').value=saved.id;
+    else requireModelChoice();
+    draftFields.forEach((key,i)=>{$('models-'+key).value=saved.fields[i];});
+    $('models-explanation').checked=saved.explanation;explanationTurns=saved.explanationTurns;
+    question.value=saved.text;
+    renderThread();controls();question.focus();
+    message(compatible?'已恢复新对话草稿，尚未发送。':'已恢复文字，原模型连接有变化，请重新选择模型。',!compatible);
+    draftNotice=true;
+  });
   function forkFrom(item, changeModel = false) {
     if(item.source_access==='restricted')return;
     if (busy || active(run) || held()) return;
@@ -830,14 +866,19 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     try {
       const value = await call({ action: 'connections' });
       if (!current(epoch) || token !== version) return;
+      const composing=!conversation && !run && !branchDraft && Boolean(question.value.trim());
+      const original=composing && connections.find(item=>item.id===$('models-connection').value);
+      if(original && value.active_run)rememberDraft();
       renderConnections(value);
-      const selected = value.active_run?.conversation_id || conversation?.id || (!branchDraft ? conversations[0]?.id : null);
+      const needsModel=composing && !value.active_run && (!original || !sameConnection(original));
+      if(needsModel)requireModelChoice();
+      const selected = value.active_run?.conversation_id || conversation?.id || (!branchDraft && !composing ? conversations[0]?.id : null);
       if (selected) await loadConversation(selected);
       else if (active(run)) {renderRun();schedule();}
-      else if (!run && !branchDraft && recent.length) await readHistory(recent[0].id, true);
+      else if (!run && !branchDraft && !composing && recent.length) await readHistory(recent[0].id, true);
       else renderThread();
       if(pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
-      if (current(epoch) && token === version) message(active(run) ? '正在思考…' : '', false, active(run));
+      if (current(epoch) && token === version) message(needsModel?'请为草稿重新选择模型。':active(run) ? '正在思考…' : '', needsModel, active(run));
     } finally { if (current(epoch) && token === version) { busy = false; controls(); } }
   }
   function renderRun() {
@@ -1006,7 +1047,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     finally { if (current(epoch)) { busy = false; controls(); } }
   });
   $('models-connection').addEventListener('change', () => {
-    if (!branchDraft?.changeModel) return;
+    if (!branchDraft?.changeModel) { controls();return; }
     if (pendingAsk) { $('models-connection').value = pendingAsk.connection_id; return; }
     $('models-model-change-confirm').checked = false; branchDraft.confirmedTarget = null; renderThread(); controls();
   });
