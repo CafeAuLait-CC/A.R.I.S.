@@ -11,6 +11,7 @@ class Item extends Element {
   replaceChildren(...rows){super.replaceChildren(...rows);if(this.tagName==='select' && !rows.some(row=>row.value===this.value))this.value=rows[0]?.value || '';}
   closest(){return this.label ||= new Element('label');}
   removeAttribute(){}
+  reportValidity(){return true;}
 }
 class Choice extends Item {constructor(label,value){super('option');this.textContent=label;this.value=value;}}
 for(const layout of layouts){
@@ -22,13 +23,17 @@ for(const layout of layouts){
   let pending=null;
   const fetch=async(path,request)=>{
     const query=JSON.parse(request.body);calls.push({path,query});
+    if(path.endsWith('/usage/query')){
+      const log=calls.at(-1);log.signal=request.signal;
+      return new Promise(resolve=>{log.fail=()=>resolve({ok:false,status:503,json:async()=>({error:{code:'UNAVAILABLE'}})});});
+    }
     if(pending)await pending;
     if(path.endsWith('/monthly/day'))return {ok:true,json:async()=>({node_id:query.node_id,mode:query.mode,month:query.month,timezone:query.timezone,day:query.expected_day,gpus:[]})};
     assert.match(path,/\/usage\/monthly\/query$/);
     return {ok:true,json:async()=>({...query,timezone:'America/Vancouver',read_at:'2026-12-15T00:00:00Z',saved_days:2,recorded_microseconds:0,retained_gap_microseconds:null,session_microseconds:null,fingerprint:'a'.repeat(64),days:[1,2].map(day=>({day:query.month.slice(0,8)+String(day).padStart(2,'0'),state:'saved',coverage:'complete',recorded_microseconds:0,retained_gap_microseconds:null,session_microseconds:null}))})};
   };
   const document={getElementById:$,createElement:tag=>new Item(tag),createElementNS:(_ns,tag)=>new Item(tag)};
-  const context=vm.createContext({window,document,fetch,URLSearchParams,Intl,Date,Option:Choice,AbortSignal,structuredClone,console});
+  const context=vm.createContext({window,document,fetch,URLSearchParams,Intl,Date,Option:Choice,AbortSignal,AbortController,structuredClone,console});
   vm.runInContext(monthly,context);vm.runInContext(layout.usage_controller,context);
   const nodes=[{node_id:'node-a',mine:true,node:true},{node_id:'node-b',mine:true,node:false},{node_id:'admin-node',mine:false,node:true},{node_id:'node:&/中',mine:true,node:false}];
   const identity={csrf_token:'fixture',actor:{role:'admin',timezone:'UTC'},usage_access:{actor:{display_name:'Fixture',timezone:'UTC'},nodes,activity_preview_nodes:[],daily_summaries_available:true,weekly_reports_available:true,saved_snapshots_available:true}};
@@ -87,5 +92,22 @@ for(const layout of layouts){
   let finish;pending=new Promise(resolve=>finish=resolve);
   const signingOut=surface.prepare('monthly?node=node-b&month=2026-10');await settle();surface.clear();finish();await signingOut;
   assert.equal($('monthly-days').children.length,0);assert.equal($('monthly-csv').disabled,true,'A late linked response after logout cannot restore usage');
+  surface.configure(identity,()=>{},()=>{});
+  const firstView=await surface.prepare('records');
+  surface.present(firstView);await settle();
+  const original=calls.at(-1);
+  assert.match(original.path,/usage\/query$/);assert(!$('node').disabled);
+  assert($('query').disabled && $('results').hidden);
+  $('node').value='node-b';$('node').listeners.change[0]();await settle();
+  const nextRead=calls.at(-1);assert.equal(nextRead.query.node_id,'node-b');
+  assert(original.signal.aborted && !nextRead.signal.aborted);
+  original.fail();await settle();assert($('query').disabled);
+  assert.match($('message').textContent,/正在读取/);
+  surface.close();assert(nextRead.signal.aborted);
+  nextRead.fail();await settle();assert($('message').hidden);
+  surface.present(await surface.prepare('records'));await settle();
+  assert.notEqual(calls.at(-1),nextRead);calls.at(-1).fail();await settle();
+  assert(!$('query').disabled && !$('message').hidden);
+  surface.clear();
 }
 console.log('Saved day links: exact personal node/month/day, calendar validation, cached day changes, missing days, superseded routing, cleared views and logout passed');

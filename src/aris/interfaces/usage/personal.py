@@ -49,6 +49,7 @@ class PersonalUsageQueries:
         node_ids: tuple[str, ...],
         *,
         clock: Callable[[], datetime] | None = None,
+        portal: bool = False,
     ) -> None:
         if not 1 <= len(node_ids) <= 8 or len(set(node_ids)) != len(node_ids):
             raise ValueError("personal usage requires explicit unique bounded nodes")
@@ -56,7 +57,12 @@ class PersonalUsageQueries:
             AccessScope(type="node", id=node)
         self.namespace, self.node_ids = namespace, node_ids
         self.clock = clock or (lambda: datetime.now(UTC))
-        self.usage = IndexedUsageHistoryService(sessions, clock=self.clock, timeout_ms=1200)
+        # Keep Slack's short response budget. Portal workflows run inside an
+        # eight-second plan and must leave time for the other read-only tools.
+        self.read_budget_ms = 4500 if portal else 1500
+        self.usage = IndexedUsageHistoryService(
+            sessions, clock=self.clock, timeout_ms=self.read_budget_ms - 300
+        )
         self.sessions, self.access = sessions, self.usage.access
 
     @staticmethod
@@ -75,12 +81,12 @@ class PersonalUsageQueries:
             self.namespace.namespace,
         ):
             raise DomainError("PERMISSION_DENIED", "Usage identity namespace differs", 403)
-        deadline = monotonic() + 1.5
+        deadline = monotonic() + self.read_budget_ms / 1000
         try:
             with self.sessions() as session, session.no_autoflush:
                 if session.get_bind().dialect.name == "postgresql":
                     session.execute(text("SET TRANSACTION READ ONLY"))
-                transaction_budget(session, 100, 500, 1500)
+                transaction_budget(session, 100, 500, self.read_budget_ms)
                 principal = self.access.resolve_external_in_transaction(session, context.subject)
                 if principal is None:
                     raise DomainError(

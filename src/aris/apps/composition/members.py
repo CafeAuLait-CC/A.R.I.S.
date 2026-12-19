@@ -731,7 +731,9 @@ def build_member_components(
             reservation_changes=config.own_reservation_changes,
             booking=config.booking is not None,
             hardware=GeneralHardwareQueries(hardware, config.namespace, config.node_ids),
-            usage=PersonalUsageQueries(sessions, config.namespace, config.node_ids, clock=clock),
+            usage=PersonalUsageQueries(
+                sessions, config.namespace, config.node_ids, clock=clock, portal=True
+            ),
             reservations=PersonalReservationQueries(
                 sessions,
                 reservations,

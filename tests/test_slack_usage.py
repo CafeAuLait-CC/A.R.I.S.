@@ -407,3 +407,21 @@ def test_postgresql_personal_usage_is_read_only_and_recovers_after_ledger_lock(
         assert "temporarily unavailable" in failed.text and "0 GPU seconds" not in failed.text
         blocker.rollback()
     assert "30 GPU seconds recorded" in request(client).text and counts(readings[0]) == before
+
+
+def test_member_week_read_has_a_separate_bounded_budget(usage_slack, monkeypatch):
+    _, slack, _, _ = usage_slack
+    portal = PersonalUsageQueries(
+        slack.sessions, NAMESPACE, ("node-a",), clock=slack.usage.clock, portal=True
+    )
+    assert slack.usage.timeout_ms == 1200
+    assert portal.usage.timeout_ms == 4200
+    for service, seconds, late in [(slack, 1.8, True), (portal, 1.8, False), (portal, 4.6, True)]:
+        ticks = iter([0.0, seconds])
+        monkeypatch.setattr("aris.interfaces.usage.personal.monotonic", ticks.__next__)
+        if late:
+            with pytest.raises(DomainError) as error:
+                service.choices(CONTEXT)
+            assert error.value.code == "RETRYABLE_DATABASE_ERROR"
+        else:
+            assert service.choices(CONTEXT) == ("node-a",)

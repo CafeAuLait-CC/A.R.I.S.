@@ -6,6 +6,15 @@
   let csrf = '', token = '', session = null, current = null, selection = null;
   let busy = false, epoch = 0, drillParent = null, activeTab = null, staging = false;
   let pendingMessage = null, preparedForm = null;
+  let detailRequest=null, needsDetails=false;
+  function cancelDetails(){
+    if(!detailRequest)return;
+    detailRequest.abort();
+    detailRequest=null;
+    needsDetails=true;
+    $('query').disabled=false;
+    message('');
+  }
   const views = new Map(), waiting = [];
   const text = (tag, value, className) => {const node = document.createElement(tag); node.textContent = value; if(className) node.className = className; return node;};
   const hours = value => (value / 3600000000).toLocaleString("zh-CN", {maximumFractionDigits:3});
@@ -21,9 +30,9 @@
   function releaseWaiters() {
     if(!busy && !staging)waiting.splice(0).forEach(resolve=>resolve());
   }
-  async function request(path, body, accept="application/json") {
+  async function request(path, body, accept="application/json", controller=null) {
     const pendingEpoch = epoch;
-    const response = await fetch(`/internal/usage/${path}`, {method:'POST', cache:'no-store', credentials:embedded?'same-origin':'omit', headers:{Accept:accept,...(embedded?{'X-CSRF-Token':csrf}:{Authorization:`Bearer ${token}`}), ...(body ? {'Content-Type':'application/json'} : {})}, body:body ? JSON.stringify(body) : undefined, signal:AbortSignal.timeout(12000)});
+    const response = await fetch(`/internal/usage/${path}`, {method:'POST', cache:'no-store', credentials:embedded?'same-origin':'omit', headers:{Accept:accept,...(embedded?{'X-CSRF-Token':csrf}:{Authorization:`Bearer ${token}`}), ...(body ? {'Content-Type':'application/json'} : {})}, body:body ? JSON.stringify(body) : undefined, signal:controller ? AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000)});
     if(pendingEpoch !== epoch) throw new Error('连接已结束。');
     if(!response.ok) {if(embedded && response.status===401)expired();let code; try{code = (await response.json()).error.code;}catch{code = 'UNAVAILABLE';} const errors = {USAGE_DETAIL_EXPIRED:'这份逐时段明细已过保留期。日汇总和周报仍可查看或下载。',NOT_FOUND:path==='snapshots/read'?(body?.source==='daily_summary'?'这份日汇总已不可用。已保存的周报汇总仍可查看或下载。':'这份逐时段明细已不可用。日汇总或周报汇总仍可从上方入口查看。'):'没有找到这份已保存的记录。',PERMISSION_DENIED:'没有相应的使用记录读取权限，或凭据已失效。', VALIDATION_ERROR:'请检查日期范围与查询条件。', USAGE_REPORT_TOO_LARGE:'查询范围过大，请缩短日期范围再试。', CONFLICT:'数据已更新，请重新查询。'}; throw new Error(errors[code] || '使用记录暂时不可用，请稍后重试。');}
     return response;
@@ -166,6 +175,9 @@
       message(...(views.get(tab)?.message || ['']));
     }
     if(tab==='monthly')monthly.revealDay();
+    if(embedded && session && tab==='records' && needsDetails && !detailRequest){
+      void load(0,false,true);
+    }
     return view;
   }
   function destination(hash) {
@@ -199,6 +211,7 @@
     };
   }
   async function prepare(hash, stillCurrent=()=>true) {
+    cancelDetails();
     while(busy || staging)await new Promise(resolve=>waiting.push(resolve));
     if(!session || !stillCurrent())return 'records';
     const {target,archiveNode,allowed,review,monthLink,matchesMonth,matchesDay}=destination(hash);
@@ -224,6 +237,13 @@
     if(!possible)values.mode=enabled.some(node=>node.mine)?'mine':'node';
     preparedForm=review || monthLink?{...base,values,owner:''}:{...base,values};
     if(cached && !changeNode && !review && !changeMonth && matchesDay())return target;
+    if(embedded && target==='records'){
+      // Publish filters before the first read. The incoming response belongs
+      // only to this selection and must not cover a newer view.
+      views.set(target,{form:preparedForm,message:null});
+      current=null;selection=null;needsDetails=true;
+      return target;
+    }
     const operation=epoch;
     staging=true;
     pendingMessage=null;
@@ -264,7 +284,8 @@
     await chooseTab('weekly');
     if(weekly.active)$('combined-week-date').focus();
   });
-  async function load(offset=0, fixed=false) {
+  async function load(offset=0, fixed=false, automatic=false) {
+    cancelDetails();
     if(activity.active)return activity.load();
     if(group.active)return group.load();
     if(monthly.active)return monthly.load();
@@ -274,9 +295,40 @@
     if(!fixed && ((!staging && (!$('start').reportValidity() || !$('end').reportValidity())) || !filter('start') || !filter('end') || filter('start')>filter('end'))){
       message('请检查起止日期。',true);return false;
     }
-    const operation=epoch;lock(true);message('正在读取使用记录…');
+    const operation=epoch;
+    const controller=automatic?new AbortController():null;
+    needsDetails=false;
+    if(controller){
+      detailRequest=controller;
+      $('query').disabled=true;
+      $('results').hidden=true;
+      current=null;selection=null;
+    }else lock(true);
+    const valid=()=>operation===epoch && (!controller || controller===detailRequest);
+    message('正在读取使用记录…');
     const input=fixed && selection ? {...selection,offset} : {node_id:filter('node'),mode:filter('mode'),owner_id:filter('mode')==='node'?filter('owner') || null:null, window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone},limit:25,offset:0,presentation:'continuous',include_sessions:session.session_occupancy_available===true};
-    try{const result=await (await request('query',input)).json();if(operation!==epoch)return false;current=result;selection={...input,window:{kind:'utc',start_at:result.report.start_at,end_at:result.report.end_at,timezone:result.report.timezone},snapshot:result.report.snapshot,offset:0,...(result.session_occupancy?{session_read_at:result.session_occupancy.as_of,session_identity_revision:result.session_occupancy.identity_revision}:{})};if(!input.owner_id){const owners=[new Option('全部用户',''),...result.report.owners.map(owner=>new Option(result.labels[owner.owner_id] || owner.owner_id,owner.owner_id))];if(preparedForm){preparedForm.owners=owners;preparedForm.owner='';}else $('owner').replaceChildren(...owners);}render();message('');return true;}catch(error){if(operation!==epoch)return false;message(error.message,true);if(!fixed){$('results').hidden=true;current=null;selection=null;}return false;}finally{if(operation===epoch)lock(false);}
+    try{
+      const result=await (await request('query',input,'application/json',controller)).json();
+      if(!valid())return false;
+      current=result;
+      selection={...input,window:{kind:'utc',start_at:result.report.start_at,end_at:result.report.end_at,timezone:result.report.timezone},
+        snapshot:result.report.snapshot,offset:0,...(result.session_occupancy?{
+          session_read_at:result.session_occupancy.as_of,
+          session_identity_revision:result.session_occupancy.identity_revision}:{} )};
+      if(!input.owner_id){
+        const owners=[new Option('全部用户',''),...result.report.owners.map(owner=>new Option(result.labels[owner.owner_id] || owner.owner_id,owner.owner_id))];
+        if(preparedForm){preparedForm.owners=owners;preparedForm.owner='';}
+        else $('owner').replaceChildren(...owners);
+      }
+      render();message('');return true;
+    }catch(error){
+      if(!valid())return false;
+      message(error.name==='TimeoutError'?'读取时间较长，请缩短日期范围或重试。':error.message,true);
+      if(!fixed){$('results').hidden=true;current=null;selection=null;}
+      return false;
+    }finally{
+      if(valid()){detailRequest=null;lock(false);}
+    }
   }
   function configure(access, actor) {
     session=access;
@@ -297,6 +349,7 @@
     modes();dates();
   }
   function clearConnection() {
+    cancelDetails();needsDetails=false;
     epoch++;token='';csrf='';session=null;portalActor=null;correctionNodes=[];current=null;selection=null;activeTab=null;staging=false;pendingMessage=null;preparedForm=null;views.clear();
     clearDrill();$('export-dialog').close();monthly.active=false;monthly.reset();
     saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();
@@ -335,16 +388,26 @@
     activity.reset();
     if($('tab-activity').hidden)chooseTab('records');
   }
+  function changedDetailFilters(){
+    if(!embedded || activeTab!=='records' || busy)return;
+    cancelDetails();
+    clearDrill();current=null;selection=null;$('results').hidden=true;
+    if($('range').value==='custom'){
+      needsDetails=false;message('选好起止日期后点击查询。');return;
+    }
+    void load(0,false,true);
+  }
   $('node').addEventListener('change',()=>{
     clearDrill();modes();updateActivityFilters();
-    $('owner').replaceChildren(new Option('全部用户',''));
+    $('owner').replaceChildren(new Option('全部用户',''));changedDetailFilters();
   });
   $('mode').addEventListener('change',()=>{
     clearDrill();modes();updateActivityFilters();$('owner').value='';
     if(group.active)group.refreshNodes();
+    changedDetailFilters();
   });
-  $('range').addEventListener('change',()=>{clearDrill();dates();});
-  ['start','end'].forEach(id=>$(id).addEventListener('change',()=>{clearDrill();$('range').value='custom';}));
+  $('range').addEventListener('change',()=>{clearDrill();dates();changedDetailFilters();});
+  ['start','end'].forEach(id=>$(id).addEventListener('change',()=>{clearDrill();$('range').value='custom';changedDetailFilters();}));
   $('query').addEventListener('click',()=>{clearDrill();load();});
   $('owner').addEventListener('change',()=>{clearDrill();load();});
   $('previous').addEventListener('click',()=>load(Math.max(0,current.offset-current.limit),true));
@@ -383,7 +446,7 @@
       prepare,
       destination,
       present,
-      close(){ $('export-dialog').close();window.arisReportCorrections?.pause(); },
+      close(){ cancelDetails();$('export-dialog').close();window.arisReportCorrections?.pause(); },
       clear:clearConnection,
     };
   } else {
