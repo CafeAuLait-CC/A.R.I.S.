@@ -368,8 +368,18 @@
   }
   function authControls() {
     document.querySelectorAll('#login-panel input,#login-panel button').forEach(node=>node.disabled=state.authBusy);
-    $('send-invitation').disabled=state.authBusy || Date.now()<state.invitationSendAfter;
-    if(Date.now()<state.invitationSendAfter && invitationTimer===null)invitationTimer=setTimeout(()=>{invitationTimer=null;authControls();},state.invitationSendAfter-Date.now());
+    updateInvitationButton();
+  }
+  function updateInvitationButton() {
+    clearTimeout(invitationTimer);invitationTimer=null;
+    const remaining=Math.max(0,state.invitationSendAfter-Date.now());
+    const send=$('send-invitation');
+    send.disabled=state.authBusy || remaining>0;
+    const label=state.invitation?'Resend invitation code':'Send invitation code';
+    send.textContent=remaining?label+' ('+Math.ceil(remaining/1000)+'s)':label;
+    if(remaining && state.authMode!=='login' && !state.session){
+      invitationTimer=setTimeout(updateInvitationButton,Math.min(1000,remaining));
+    }
   }
   function authMode(mode) {
     if(state.authBusy)return;
@@ -388,8 +398,11 @@
   }
   for(const [id,mode] of [['auth-sign-in','login'],['auth-activate','activate'],['auth-reset','reset']]) {
     $(id).addEventListener('click',()=>{
+      if(state.authBusy)return;
+      const name=$(state.authMode==='login'?'login-username':'invitation-username').value;
       authMode(mode);
-      $(mode==='login'?'login-username':'invitation-username').focus();
+      const field=$(mode==='login'?'login-username':'invitation-username');
+      field.value=name;field.focus();
     });
   }
   async function signIn(payload) {
@@ -406,14 +419,26 @@
     if(state.authBusy || Date.now()<state.invitationSendAfter || state.authMode==='login')return;
     let account;try{account=username($('invitation-username').value);}catch(error){notice(error.message,true);return;}
     state.authBusy=true;state.invitation=null;state.invitationSendAfter=Date.now()+60000;authControls();notice('');$('invitation-fields').hidden=true;$('invitation-message').textContent='Sending invitation code…';
-    clearTimeout(invitationTimer);invitationTimer=setTimeout(()=>{invitationTimer=null;authControls();},60000);
+    const epoch=state.epoch;
+    for(const id of ['invitation-code','invitation-password','invitation-confirm'])$(id).value='';
     try {
       const data=await request('/internal/members/invitation',{username:account,purpose:state.authMode});
+      if(epoch!==state.epoch || state.session)return;
       if(typeof data.challenge_id!=='string' || !data.challenge_id || !Number.isFinite(data.expires_in) || data.expires_in<=0 || data.expires_in>600)throw new Error('Invitation delivery could not be verified.');
       state.invitation={username:account,purpose:state.authMode,id:data.challenge_id,expiresAt:Date.now()+data.expires_in*1000};
       $('invitation-fields').hidden=false;$('invitation-message').textContent=data.message || 'Check Slack for your invitation code.';
-    } catch(error){$('invitation-message').textContent=error.message+(error.status?'':' Delivery is uncertain. Wait before requesting another code.');}
-    finally{state.authBusy=false;authControls();}
+    } catch(error){if(epoch===state.epoch && !state.session)$('invitation-message').textContent=error.message+(error.status?'':' Delivery is uncertain. Wait before requesting another code.');}
+    finally{
+      state.authBusy=false;authControls();
+      if(epoch===state.epoch && state.invitation && !state.session)$('invitation-code').focus();
+    }
+  });
+  $('invitation-username').addEventListener('keydown',event=>{
+    if(event.key!=='Enter' || event.isComposing || event.repeat)return;
+    event.preventDefault();
+    if(state.authBusy || state.authMode==='login')return;
+    if(state.invitation)$('invitation-code').focus();
+    else if(!$('send-invitation').disabled)$('send-invitation').focus();
   });
   $('invitation-form').addEventListener('submit',async event=>{
     event.preventDefault();if(state.authBusy)return;

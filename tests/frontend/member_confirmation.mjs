@@ -335,13 +335,19 @@ for(const layout of layouts){
   assert(layout.html.indexOf('id="auth-activate"')<layout.html.indexOf('id="login-form"'));
   assert(layout.html.indexOf('id="login-form"')<layout.html.indexOf('id="auth-reset"'));
   {
-    const p=await page(layout,{signedOut:true});
+    let now=Date.now();
+    class Clock extends Date {static now(){return now;}}
+    const p=await page(layout,{signedOut:true,Date:Clock});
     p.$('login-username').value='test-only';p.$('login-password').value='fixture-password-123';
     p.$('login-form').listeners.submit[0]({preventDefault(){}});await settle();
     assert.equal(p.$('notice').textContent,'Please sign in to continue');
     assert(p.$('notice').classList.contains('error'));
     p.$('auth-reset').listeners.click[0]();
     assert(p.$('notice').hidden,'switching to password reset clears the previous login error');
+    assert.equal(p.$('invitation-username').value,'test-only');
+    assert(!p.$('invitation-password').value);
+    p.$('invitation-username').listeners.keydown[0]({key:'Enter',preventDefault(){}});
+    assert(!p.calls.some(call=>call.path===layout.account+'/invitation'),'keyboard focus does not send a code');
     p.$('invitation-form').listeners.submit[0]({preventDefault(){}});await settle();
     assert(!p.$('notice').hidden,'current validation errors remain visible');
     p.$('invitation-username').value='test-only';
@@ -350,6 +356,13 @@ for(const layout of layouts){
     assert.equal(p.$('notice').classList.contains('error'),false);
     assert.equal(p.$('invitation-fields').hidden,false);
     assert.equal(p.$('invitation-message').textContent,'Check Slack for your invitation code.');
+    assert.match(p.$('send-invitation').textContent,/60s/);
+    now+=53000;await p.tick();assert.match(p.$('send-invitation').textContent,/7s/);
+    await p.$('send-invitation').listeners.click[0]();
+    assert.equal(p.calls.filter(call=>call.path===layout.account+'/invitation').length,1);
+    now+=7000;await p.tick();
+    assert.equal(p.$('send-invitation').textContent,'Resend invitation code');
+    assert(!p.$('send-invitation').disabled);
     p.$('invitation-code').value='incorrect';
     await p.$('invitation-form').listeners.submit[0]({preventDefault(){}});
     assert.equal(p.$('notice').textContent,'Enter the six-digit invitation code from Slack.');
