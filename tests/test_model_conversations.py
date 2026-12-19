@@ -16,6 +16,7 @@ from sqlalchemy import select, text, update
 from aris.core.contracts import DomainError
 from aris.intelligence.dialogue_lifecycle import DialogueLimits
 from aris.intelligence.model_records import ModelConversationRow, ModelRunRow
+from aris.intelligence.model_repo import ModelRepository
 from aris.intelligence.model_workspace_schemas import AskModel, RenameModelConversation
 from tests.test_member_portal_core import members as members
 from tests.test_model_workspace import chat, execute
@@ -37,6 +38,37 @@ def complete(m, *, previous=None, prompt="First question", answer="Remembered an
     execution = m.service.claim(m.member_actor, run.id)
     m.service.finish_run(m.member_actor, run.id, expected_owner=m.member, answer=answer)
     return m.service.read_run(m.member_actor, run.id), execution
+
+
+def test_origin_is_reused_without_skipping_latest_scope_on_older_pages(models, monkeypatch):
+    m = models
+    last = None
+    for _ in range(3):
+        last, _ = complete(m, previous=last)
+    reads = []
+    original = ModelRepository.details_at_turn
+
+    def trace(repo, owner, identifier, turn):
+        assert owner == m.member and identifier == last.conversation_id
+        reads.append(turn)
+        return original(repo, owner, identifier, turn)
+
+    monkeypatch.setattr(ModelRepository, "details_at_turn", trace)
+    head = m.service.read_conversation(m.member_actor, last.conversation_id)
+    assert reads == [3]
+    for _ in range(3):
+        last, _ = complete(m, previous=last)
+    reads.clear()
+    recent = m.service.read_conversation(m.member_actor, last.conversation_id)
+    assert reads == [6, 1]
+    reads.clear()
+    older = m.service.read_conversation(
+        m.member_actor, last.conversation_id, before_turn=recent.before_turn
+    )
+    assert reads == [6]
+    assert [run.turn_index for run in older.runs] == [1, 2]
+    assert head.purpose == older.purpose == recent.purpose
+    assert head.parent is older.parent is recent.parent is None
 
 
 def test_conversation_updated_window_is_half_open_and_uses_absolute_time(models):

@@ -740,6 +740,7 @@ class ModelWorkspaceService:
                 pass
             scopes = self.inherited_scopes(repo, owner, identifier, row.version)
             source_access = self.source_access(db, owner, scopes)
+            first = self.first_turn_details(repo, owner, identifier, rows)
             return ModelConversationView(
                 source_access=None if source_access else "restricted",
                 conversation=summary,
@@ -749,8 +750,8 @@ class ModelWorkspaceService:
                 can_restart=same_connection and source_access
                 if summary.ending is not None
                 else None,
-                purpose=self.conversation_purpose(repo, owner, identifier),
-                parent=self.conversation_parent(repo, owner, identifier),
+                purpose=first.purpose,
+                parent=first.parent,
             )
 
     def conversation_usage(
@@ -811,22 +812,19 @@ class ModelWorkspaceService:
             return self.conversation_view(row, repo)
 
     @staticmethod
-    def conversation_purpose(
-        repo: ModelRepository, owner: UUID, identifier: UUID
-    ) -> ConversationPurpose:
-        details = repo.conversation_details(owner, identifier)
+    def first_turn_details(
+        repo: ModelRepository,
+        owner: UUID,
+        identifier: UUID,
+        page: tuple[ModelRunRow, ...] = (),
+    ) -> ModelRunDetails:
+        # Purpose and ancestry both belong to turn one. Never use this for current access.
+        details = next((row.result_details for row in page if row.turn_index == 1), None)
         if details is None:
-            raise DomainError("DEPENDENCY_UNAVAILABLE", "Conversation purpose is unavailable", 503)
-        return ModelRunDetails.model_validate_json(details).purpose
-
-    @staticmethod
-    def conversation_parent(
-        repo: ModelRepository, owner: UUID, identifier: UUID
-    ) -> ModelParentReference | None:
-        details = repo.conversation_details(owner, identifier)
+            details = repo.conversation_details(owner, identifier)
         if details is None:
-            raise DomainError("DEPENDENCY_UNAVAILABLE", "Conversation ancestry is unavailable", 503)
-        return ModelRunDetails.model_validate_json(details).parent
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Conversation origin is unavailable", 503)
+        return ModelRunDetails.model_validate_json(details)
 
     def branch_parent(
         self,
@@ -989,8 +987,8 @@ class ModelWorkspaceService:
                             "This dialogue has ended; start another",
                             409,
                         )
-                    purpose = self.conversation_purpose(repo, owner, request.conversation_id)
-                    parent = self.conversation_parent(repo, owner, request.conversation_id)
+                    origin = self.first_turn_details(repo, owner, request.conversation_id)
+                    purpose, parent = origin.purpose, origin.parent
                     if request.purpose is not None and request.purpose != purpose:
                         raise DomainError(
                             "MODEL_CONVERSATION_CHANGED",
@@ -1130,7 +1128,7 @@ class ModelWorkspaceService:
                         "MODEL_CONVERSATION_CHANGED", "Conversation model changed", 409
                     )
                 assert row.turn_index is not None
-                parent = self.conversation_parent(repo, owner, UUID(row.conversation_id))
+                parent = self.first_turn_details(repo, owner, UUID(row.conversation_id)).parent
                 context = context_history(
                     repo, owner, UUID(row.conversation_id), row.turn_index, parent
                 )
