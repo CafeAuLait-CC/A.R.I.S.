@@ -11,6 +11,8 @@ class Element {
   addEventListener(event,callback){this.listeners[event]=callback;}
   setAttribute(){}
   click(){this.listeners.click?.();}
+  showModal(){this.open=true;}
+  close(){this.open=false;}
   remove(){}
 }
 const settle=async()=>{for(let n=0;n<4;n++)await new Promise(setImmediate);};
@@ -52,6 +54,19 @@ for(const layout of layouts){
     $('extensions-browse').click();
   }
   assert.equal(intents.length,0);
+  assert($('extensions-installed').hidden);
+  $('extensions-resume').click();
+  $('extensions-name').value='Keep this';
+  $('extensions-form').listeners.input();
+  $('extensions-browse').click();catalog.children[0].click();
+  const warning=$('extensions-discard');
+  assert(warning.open);assert.equal($('extensions-name').value,'Keep this');
+  $('extensions-keep').click();assert(!warning.open);
+  $('extensions-resume').click();assert.equal($('extensions-name').value,'Keep this');
+  $('extensions-refresh').click();assert(warning.open);warning.listeners.cancel();
+  assert.equal(calls.length,1);
+  $('extensions-new').click();assert(warning.open);$('extensions-replace').click();
+  assert(!warning.open);assert.equal($('extensions-name').value,'');
   $('extensions-new').click();
   assert.equal(calls.length,1);assert(!$('extensions-builder').hidden);assert($('extensions-json').disabled);
   $('extensions-name').value='Team resource overview';$('extensions-id').value='plugin.fixture.overview';$('extensions-version').value='1.0.0';$('extensions-description').value='Only the current member’s authorized resources';
