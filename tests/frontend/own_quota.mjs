@@ -39,8 +39,9 @@ for(const layout of layouts){
   value={...value,state:'recorded_below_limit',limit:{kind:'limited',gpu_seconds:604800},recorded_weighted_gpu_seconds:{numerator:3600,denominator:1}};
   $('own-quota-refresh').listeners.click();await settle();
   output=content($('own-quota-result'));
-  assert.match(output,/已记录用量 1 GPU 小时/);
-  assert.match(output,/额度 168 GPU 小时/);
+  assert.match(output,/已记录用量 1 \/ 168 GPU 小时/);
+  assert.equal($('own-quota-result').children[2].max,604800);
+  assert.equal($('own-quota-result').children[2].value,3600);
   assert(!alert.hidden);
   await Promise.all([alert.listeners.click(),alert.listeners.click()]);
   assert.equal(alerts,1);assert(guard());
@@ -61,13 +62,13 @@ for(const layout of layouts){
   $('calendar-node').value='node-b';await $('calendar-node').listeners.change();
   finish({...value,node_id:'node-a'});await stale;
   output=content($('own-quota-result'));
-  assert.match(output,/node-b 已核实使用 2 GPU 小时/);
+  assert.match(output,/node-b 已核实使用 2 \/ 168 GPU 小时/);
   assert.match(output,/预计剩余 165 – 166 GPU 小时/);
   assert.match(output,/部分时段待核实/);
   assert(link.hidden && !link.href,'node-wide permission alone does not provide a personal link');
   const compact=new Element();assert(panel.renderInto(compact,value));
   const [brief,details]=compact.children;
-  assert.match(content(brief),/已核实使用 2 GPU 小时.*预计剩余 165 – 166 GPU 小时/);
+  assert.match(content(brief),/已核实使用 2 \/ 168 GPU 小时.*预计剩余 165 – 166 GPU 小时/);
   assert.doesNotMatch(content(brief),/采样|版本|角色/);
   assert.match(content(details),/查看计算依据/);assert(!details.open);
   const exactBound={numerator:18,denominator:5};

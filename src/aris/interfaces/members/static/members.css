@@ -612,16 +612,35 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .quota-explanation { margin-top:10px; }
 .quota-explanation > summary { color:var(--aris-action); font-size:.85rem; cursor:pointer; }
 .quota-explanation .policy-sample-node { margin-top:10px; }
-#own-quota-result progress, .quota-brief progress { width:clamp(80px,10vw,150px); height:9px; accent-color:var(--aris-action); }
-#own-quota-refresh, #own-quota-alert { font-size:.81rem; padding:4px 8px; min-height:30px; }
-#own-quota-details, #own-quota-details[hidden] + #own-quota-refresh { margin-left:auto; }
+:is(#own-quota-result,.quota-brief) progress {
+  appearance:none; border:0; width:clamp(72px,8vw,124px); height:6px;
+  background:#dce5e9; accent-color:var(--aris-action); overflow:hidden; border-radius:3px;
+}
+:is(#own-quota-result,.quota-brief) progress::-webkit-progress-bar { background:#dce5e9; }
+:is(#own-quota-result,.quota-brief) progress::-webkit-progress-value { background:var(--aris-action); }
+:is(#own-quota-result,.quota-brief) progress::-moz-progress-bar { background:var(--aris-action); }
+.quota-actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; margin-left:auto; }
+.quota-actions button.quiet { display:inline-flex; align-items:center; font-size:.82rem; padding:4px 6px; min-height:32px; border:0; background:transparent; color:var(--aris-action); }
+.quota-actions button.quiet:hover:not(:disabled) { background:var(--aris-selected); }
 #own-quota-details { font-size:.82rem; }
 .quota-balance small { display:block; font-size:.76rem; font-weight:400; line-height:1.4; }
 .quota-balance { color:var(--aris-action-hover); }
+.calendar-quota { container-type:inline-size; }
+#own-quota-result { min-height:2.45rem; }
+#own-quota-result:empty + #own-quota-status { display:flex; align-items:center; min-height:2.45rem; }
+@container (max-width:940px) {
+  #own-quota-result { order:2; width:100%; gap:5px 10px; font-size:.84rem; }
+  #own-quota-status { order:3; }
+  .quota-actions { gap:3px 6px; }
+}
+@container (max-width:535px) {
+  #own-quota-result { display:grid; grid-template-columns:auto minmax(0,1fr); }
+  #own-quota-result progress { grid-column:1/-1; width:100%; }
+  #own-quota-result .quota-balance { grid-column:1/-1; display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 9px; }
+  #own-quota-result:empty { display:none; }
+}
 @media (max-width:760px) {
   .calendar-quota { gap:6px 10px; }
-  #own-quota-result { order:2; width:100%; gap:4px 10px; font-size:.82rem; }
-  #own-quota-status { order:3; }
 }
 
 /* Assistant. Only the transcript and history list scroll on a desktop. */

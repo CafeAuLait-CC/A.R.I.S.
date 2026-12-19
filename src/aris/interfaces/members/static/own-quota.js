@@ -2,7 +2,8 @@
 window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   let nodes=[], version=0, busy=false;
   const text=(tag,value,css)=>{const node=document.createElement(tag);node.textContent=value;if(css)node.className=css;return node;};
-  const hours=value=>value===null || value===undefined?'尚未评估':(Number(value)/3600).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时';
+  const gpuHours=seconds=>(Number(seconds)/3600).toLocaleString('zh-CN',{maximumFractionDigits:3});
+  const hours=value=>value==null?'尚未评估':gpuHours(value)+' GPU 小时';
   const moment=value=>new Date(value).toLocaleString('zh-CN');
   function status(value,error=false){$('own-quota-status').textContent=value;$('own-quota-status').classList.toggle('error',error);}
   let visible=false, weekTimer=null;
@@ -108,8 +109,15 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const ceiling=value.limit?.gpu_seconds;
     const unlimited=value.limit?.kind==='unlimited';
     const label=balance?'已核实使用':'已记录用量';
-    target.append(text('span',value.node_id+(value.mode==='enforced'?'':' · 试运行'),'muted'),
-      text('strong',label+' '+hours(used)),text('span',unlimited?'不限额':'额度 '+hours(ceiling)));
+    target.append(text('span',value.node_id+(value.mode==='enforced'?'':' · 试运行'),'muted'));
+    const combined=!unlimited && used!==null && ceiling!=null;
+    if(combined){
+      const usage=text('strong',label+' '+gpuHours(used)+' / '+hours(ceiling),'quota-fraction');
+      usage.setAttribute('aria-label',label+' '+hours(used)+'，本周额度 '+hours(ceiling));
+      target.append(usage);
+    }else{
+      target.append(text('strong',label+' '+hours(used)),text('span',unlimited?'不限额':'额度 '+hours(ceiling)));
+    }
     if(!unlimited && used!==null && ceiling>0){
       const bar=document.createElement('progress');
       bar.max=ceiling;bar.value=Math.min(used,ceiling);
