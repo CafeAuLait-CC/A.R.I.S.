@@ -11,7 +11,7 @@ class Element {
   addEventListener(name,callback){this.listeners[name]=callback;}
   showModal(){this.open=true;}
   close(){this.open=false;this.listeners.close?.();}
-  focus(){}
+  focus(){this.focused=true;}
   reset(){}
 }
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(setImmediate);};
@@ -40,6 +40,9 @@ for(const layout of layouts){
   const surface=window.ARISPersonalReminders({$,request:async(...args)=>{calls.push(args);return delayed?new Promise(resolve=>{delayed=resolve;}):response();},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,localDateInput});
   surface.configure(true);$('open-reminders').listeners.click();await settle();
   assert.equal(calls.length,1);
+  assert($('reminder-text').focused);
+  assert.equal($('reminder-due').step,'60');
+  assert(layout.html.indexOf('id="reminder-text"')<layout.html.indexOf('id="reminder-due"'));
   const plan=(date,rule='daily',until='')=>window.arisRecurrencePreview('America/New_York',new Date(date),rule,until).label;
   assert.match(plan('2030-03-09T07:30:00Z'),/03\/09.*03\/11.*03\/12.*02:30/);
   assert.match(plan('2030-11-02T05:30:00Z'),/11\/02.*11\/03.*11\/04.*01:30/);
@@ -50,6 +53,7 @@ for(const layout of layouts){
   assert($('reminder-next-weekday').hidden);
   $('reminder-repeat').value='';$('reminder-repeat').listeners.change();assert($('reminder-preview').hidden);
   walk($('reminder-list'),'修改')[0].listeners.click();
+  assert.equal($('reminder-due').step,'1');
   assert.equal($('reminder-text').value,'Original text');
   assert($('reminder-timezone').textContent.includes('Pacific/Auckland'));
   $('cancel-reminder-edit').listeners.click();assert.equal(calls.length,1);assert.equal(intents.length,0);assert($('cancel-reminder-edit').hidden);
@@ -74,6 +78,7 @@ for(const layout of layouts){
   const previous=intents.length,start=Math.floor(Date.now()/1000)*1000+1800000;
   session.session.actor={timezone:'Asia/Kathmandu'};
   surface.fromReservation({node_id:'node-a',index:0},start,'开始');await settle();
+  assert.equal($('reminder-due').step,'1');
   assert.equal($('reminder-due').value,new Date(start-600000+345*60000).toISOString().slice(0,19));
   assert.match($('reminder-text').value,/node-a · GPU 0/);
   assert.match($('reminder-text').value,/\d\d:\d\d:\d\d \(GMT\+5:45\)/);

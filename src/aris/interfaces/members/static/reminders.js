@@ -33,11 +33,12 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
     const due=$('reminder-due').value;
     $('reminder-until-label').hidden=!$('reminder-repeat').value;
     $('reminder-until').min=due.slice(0,10);
-    $('reminder-timezone').textContent='时区 '+repeatZone();
+    $('reminder-timezone').textContent=repeatZone()+' · 首次提醒可设在 1 分钟后至 366 天内';
     previewRepeat();
   }
   let initialTime=null;
-  function setInstant(instant){
+  function setInstant(instant,precise=false){
+    $('reminder-due').step=precise?'1':'60';
     initialTime=instant;
     $('reminder-due').value=window.arisZonedClock(repeatZone()).format(instant);
   }
@@ -54,6 +55,7 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
   }
   function setDue(minutes){
     initialTime=null;
+    $('reminder-due').step='60';
     if(minutes===null)$('reminder-due').value=window.arisZonedClock(repeatZone()).morning();
     else setInstant(Math.ceil(Date.now()/60000)*60000+minutes*60000);
     repeatFields();
@@ -67,7 +69,7 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
     if(held() || busy)return;
     if(editing){message('请先保存或取消当前修改。',true);return;}
     if($('reminder-text').value.trim()){message('请先完成或清空新提醒草稿，再修改已有提醒。',true);return;}
-    initialTime=null;$('reminder-booking-note').hidden=true;editing=structuredClone(row);$('reminder-editor-title').textContent=row.repeat?'修改本组后续提醒':'修改提醒';$('save-reminder').textContent='保存修改';$('cancel-reminder-edit').hidden=false;setInstant(Date.parse(row.due_at));$('reminder-text').value=row.text;$('reminder-repeat').value=row.repeat?.rule.frequency || '';$('reminder-until').value=row.repeat?.rule.until || '';repeatFields();message(row.repeat?'保存后将替换本组之后的重复提醒，已发送记录保留。':'保存后将替换这条待发提醒，旧记录保留。');$('reminder-text').focus();}
+    initialTime=null;$('reminder-booking-note').hidden=true;editing=structuredClone(row);$('reminder-editor-title').textContent=row.repeat?'修改本组后续提醒':'修改提醒';$('save-reminder').textContent='保存修改';$('cancel-reminder-edit').hidden=false;setInstant(Date.parse(row.due_at),true);$('reminder-text').value=row.text;$('reminder-repeat').value=row.repeat?.rule.frequency || '';$('reminder-until').value=row.repeat?.rule.until || '';repeatFields();message(row.repeat?'保存后将替换本组之后的重复提醒，已发送记录保留。':'保存后将替换这条待发提醒，旧记录保留。');$('reminder-text').focus();}
   async function load(force=false){
     if((held() && !force) || !dialog.open || !session().session?.reminders_available)return;
     const token=++version,epoch=session().epoch,current=()=>token===version && epoch===session().epoch && dialog.open;
@@ -103,6 +105,7 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
     if(dialog.open || held() || !session().session?.reminders_available)return;
     resetEditor();cursor=next=null;back=[];
     $('reminder-filter').value='upcoming';setDue(10);dialog.showModal();
+    if(!window.matchMedia?.('(pointer: coarse), (max-width: 540px)').matches)$('reminder-text').focus({preventScroll:true});
     return load();
   }
   async function fromShortcut(expected){
@@ -126,7 +129,7 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
     const lead=[10,5,1,0].find(minutes=>instant-now>=(minutes+2)*60000);
     const due=Math.floor((instant-lead*60000)/1000)*1000;
     open();
-    setInstant(due);
+    setInstant(due,true);
     const zone=accountZone();
     const when=stamp(instant,zone);
     $('reminder-text').value=label.node_id+' · GPU '+label.index+' 的预约'+kind+'时间为 '+when+'。';

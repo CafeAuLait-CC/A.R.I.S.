@@ -15,7 +15,15 @@ textarea { font:inherit; width:100%; padding:10px; border:1px solid var(--aris-b
 .workspace-reminder p { margin:0; grid-column:1; }
 .workspace-reminder button { grid-area:1/2/4; align-self:center; }
 .reminder-body { white-space:pre-wrap; overflow-wrap:anywhere; }
-#reminders-dialog { width:min(680px,calc(100vw - 32px)); }
+#reminders-dialog { width:min(640px,calc(100vw - 32px)); }
+#reminder-form { display:grid; gap:10px; padding:16px 0; border-bottom:1px solid var(--aris-border); }
+#reminder-form :is(.dialog-actions,.reminder-presets) { margin:0; }
+#reminder-form .reminder-schedule { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(0,1fr); gap:12px; }
+#reminder-text { display:block; margin-top:5px; font-weight:400; color:var(--aris-text); font-size:1rem; }
+#reminders-dialog > .dialog-actions { justify-content:space-between; align-items:end; }
+#reminder-filter { min-width:9rem; }
+#reminder-status { margin-block:8px; }
+@media(max-width:540px) { #reminder-form .reminder-schedule { grid-template-columns:minmax(0,1fr); } }
 button {
   min-height: 35px;
   padding: 7px 11px;

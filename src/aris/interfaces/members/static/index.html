@@ -577,22 +577,24 @@
 <dialog id="models-budget-dialog" aria-labelledby="models-budget-title"><div class="dialog-header"><h2 id="models-budget-title">Confirm Changes</h2><button id="models-budget-close" type="button" class="quiet">Cancel</button></div><dl id="models-budget-review" class="policy-rules"></dl><p class="muted small">达到阈值后暂停新问题；已开始的回答仍可完成。这不是提供方账单的硬上限。</p><p id="models-budget-saving" class="muted small" role="status"></p><div class="dialog-actions"><button id="models-budget-cancel" type="button" class="quiet">Cancel</button><button id="models-budget-confirm" type="button">Confirm Changes</button></div></dialog>
 <dialog id="reminders-dialog" aria-labelledby="reminders-title">
   <div class="dialog-header"><h2 id="reminders-title">我的提醒</h2><button id="close-reminders" type="button" class="quiet">关闭</button></div>
-  <p class="muted small">到期后由 Slack bot 私信本人。可设为单次、每天、工作日或每周提醒；首次最多提前 366 天。离线恢复后最多补发 24 小时内的一次提醒。</p>
+  <p class="muted small">到时通过 Slack 私信提醒你。离线恢复后最多补发 24 小时内的一次提醒。</p>
   <form id="reminder-form">
     <h3 id="reminder-editor-title">新建提醒</h3>
     <p id="reminder-booking-note" class="muted small" hidden>这是独立提醒。更改、取消或释放预约后，请另行调整提醒。</p>
-    <label for="reminder-due">提醒时间<input id="reminder-due" type="datetime-local" step="1" required></label>
+    <label for="reminder-text">内容<textarea id="reminder-text" maxlength="1000" rows="2" placeholder="要提醒你什么？" required></textarea></label>
+    <div class="reminder-schedule">
+      <label for="reminder-due">提醒时间<input id="reminder-due" type="datetime-local" step="60" aria-describedby="reminder-timezone" required></label>
+      <label for="reminder-repeat">重复<select id="reminder-repeat"><option value="">不重复</option><option value="daily">每天</option><option value="weekdays">每周一至周五</option><option value="weekly">每周</option></select></label>
+    </div>
+    <p id="reminder-timezone" class="muted small"></p>
     <div class="reminder-presets" role="group" aria-label="快捷设置提醒时间">
       <button class="quiet" type="button" id="reminder-in-10">10 分钟后</button>
       <button class="quiet" type="button" id="reminder-in-60">1 小时后</button>
       <button class="quiet" type="button" id="reminder-tomorrow">明早 9 点</button>
     </div>
+    <label id="reminder-until-label" for="reminder-until" hidden>结束日期（可选）<input id="reminder-until" type="date"><span class="muted small">未设置时持续提醒，直到你停止。</span></label>
     <p id="reminder-preview" class="muted small" role="status" hidden></p>
     <button id="reminder-next-weekday" class="quiet" type="button" hidden>改到周一，保留时刻</button>
-    <p id="reminder-timezone" class="muted small"></p>
-    <label for="reminder-repeat">重复<select id="reminder-repeat"><option value="">不重复</option><option value="daily">每天</option><option value="weekdays">每周一至周五</option><option value="weekly">每周</option></select></label>
-    <label id="reminder-until-label" for="reminder-until" hidden>结束日期（可选）<input id="reminder-until" type="date"><span class="muted small">未设置时持续提醒，直到你停止。</span></label>
-    <label for="reminder-text">内容<textarea id="reminder-text" maxlength="1000" rows="3" required></textarea></label>
     <div class="dialog-actions"><button id="cancel-reminder-edit" type="button" class="quiet" hidden>取消修改</button><button id="save-reminder" type="submit">创建提醒</button></div>
   </form>
   <div class="dialog-actions"><label for="reminder-filter">列表<select id="reminder-filter"><option value="upcoming">待提醒</option><option value="history">历史提醒</option></select></label><button id="refresh-reminders" type="button" class="quiet">刷新</button></div>
