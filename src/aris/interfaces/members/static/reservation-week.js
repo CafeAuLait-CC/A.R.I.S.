@@ -58,7 +58,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     };
     const note=$('calendar-slot-note');
     let revision=0;
-    suggest=(expired=false)=>{
+    const showSuggestions=(expired=false)=>{
       if(stamp!==generation || !finder.open)return;
       const duration=Number(lengthPicker.value),token=++revision;
       results.replaceChildren();
@@ -83,7 +83,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         const button=element('button','GPU '+gpu+' · '+rangeText(start,end));
         button.type='button';button.className='quiet';button.title=time.format(start)+' – '+time.format(end);
         button.addEventListener('click',()=>{
-          if(stamp!==generation || token!==revision || !finder.open)return;
+          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions)return;
           const valid=bookingWindow(node,start,end);
           if(valid?.earliest!==start || week.truncated || !week.includes_other_bookings ||
              length>session().session.reservation_booking.max_duration_seconds*1000){suggest(true);return;}
@@ -93,6 +93,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       }
       note.textContent=(expired?'原时段已过，请重新选择。':'')+'按每天的最早开始时间筛选。选择空档后再核对维护和预约冲突。';
     };
+    suggest=showSuggestions;
     finder.hidden=false;
     if(finder.open)suggest();
   }
@@ -108,6 +109,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     visibleWeek = null;
     $('calendar-create').hidden = true;
     $('calendar-create').disabled = true;
+    $('calendar-create').textContent='新建预约';
     $('calendar-create-hint').hidden = true;
     monday = '';
     $('calendar-days').replaceChildren();
@@ -206,10 +208,9 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     };
     const sheet = block('div','calendar-sheet');
     const {reference, days: slots} = weekScale(bounds, clock);
-    configureFinder(week,bounds,slots,stamp);
+    let finderWindow;
     $('calendar-create-hint').textContent=window.matchMedia?.('(pointer: coarse)').matches
       ? '轻点空档选择半小时，在表单中调整时长' : '双击空档预约半小时，或在同一列拖选多个时段';
-    $('calendar-create-hint').hidden = !bookingWindow(node, bounds[0], bounds[7]) || week.truncated;
     sheet.style.setProperty('--gpu-count', tracks.length);
     sheet.style.setProperty('--slot-count', reference.length);
     const axis = block('div','calendar-axis');
@@ -236,19 +237,24 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const col = block('section','calendar-day'), date = atDay(monday, index);
       const head = block('div','calendar-day-head'), title = element('h3','');
       const from = bounds[index], until = bounds[index + 1];
-      const canBook = bookingWindow(node, from, until);
-      const label = block(canBook ? 'button' : 'span', 'calendar-day-label', name);
-      label.append(element('b', date.slice(5).replace('-', '/')));
-      if (canBook) {
-        label.type = 'button';
-        label.setAttribute('aria-label', '预约 ' + node + ' · ' + date);
-        label.addEventListener('click', () => {
-          const selection = bookingWindow(node, from, until);
-          if (selection && stamp === generation) openBooking(bookingTarget(selection));
-        });
-      }
-      if (index === currentDay) title.setAttribute('aria-current','date');
-      title.append(label); head.append(title);
+      let canBook;
+      const updateDate=available=>{
+        if(canBook===available)return;
+        canBook=available;
+        const label=block(available?'button':'span','calendar-day-label',name);
+        label.append(element('b',date.slice(5).replace('-','/')));
+        if(available){
+          label.type='button';
+          label.setAttribute('aria-label','预约 '+node+' · '+date);
+          label.addEventListener('click',()=>{
+            const selection=bookingWindow(node,from,until);
+            if(selection && stamp===generation)openBooking(bookingTarget(selection));
+          });
+        }
+        title.dataset.outside=String(!available);
+        title.replaceChildren(label);
+      };
+      head.append(title);
       const headers = block('div','calendar-gpu-headings'), lanes = block('div','calendar-lanes');
       const occupiedRows = new Set(slots[index].map(slot => slot.row));
       const byGpu = new Map();
@@ -410,7 +416,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         }
       }
       const nowLine=block('div','calendar-now');
-      nowLine.hidden=true;lanes.append(nowLine);markers.push({title,nowLine});
+      nowLine.hidden=true;lanes.append(nowLine);markers.push({title,nowLine,lanes,updateDate});
       head.append(headers); col.append(head, lanes); sheet.append(col);
     });
     days.replaceChildren(sheet);
@@ -420,8 +426,22 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       if(timer!==undefined)window.clearTimeout(timer);
       if(stamp!==generation || document.hidden)return;
       const now=Date.now();
-      let active=false;
-      for(const [index,{title,nowLine}] of markers.entries()){
+      let active=false,shaded=false;
+      const rules=session().session?.reservation_booking;
+      const enabled=rules?.create_nodes.includes(node);
+      const range=bookingWindow(node,bounds[0],bounds[7]);
+      const mask=enabled && !week.truncated;
+      const dayWindows=[];
+      for(const [index,{title,nowLine,lanes,updateDate}] of markers.entries()){
+        const dateEnabled=Boolean(bookingWindow(node,bounds[index],bounds[index+1]));
+        updateDate(dateEnabled);
+        // The cutoffs limit start times only. Actual events are drawn over this shade.
+        const rows=mask?slots[index].filter(slot=>range && slot.instant>=range.earliest && slot.instant<=range.latest):slots[index];
+        const first=rows[0]?.row ?? reference.length,after=rows.length ? rows.at(-1).row+1 : first;
+        dayWindows.push([dateEnabled,first,after].join(':'));
+        lanes.style.setProperty('--first-start',first*100/reference.length+'%');
+        lanes.style.setProperty('--after-start',after*100/reference.length+'%');
+        if(mask && rows.length<slots[index].length)shaded=true;
         const slot=slots[index].find(s=>s.instant<=now && now<s.end);
         nowLine.hidden=!slot;
         if(!slot){title.removeAttribute?.('aria-current');continue;}
@@ -440,8 +460,22 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
             Math.max(0,(days.clientWidth-axis.offsetWidth-column.offsetWidth)/2));
         }
       }
+      const windowKey=dayWindows.join(',');
+      if(windowKey!==finderWindow){
+        finderWindow=windowKey;
+        resetFinder();
+        configureFinder(week,bounds,slots,stamp);
+      }
       labelNow.hidden=!active;
-      if(active && window.setTimeout)timer=window.setTimeout(()=>paintTime(),60000-now%60000);
+      $('calendar-outside').hidden=!shaded;
+      $('calendar-create-hint').hidden=!range || week.truncated;
+      $('calendar-create').textContent=enabled && !range?'预约其他日期':'新建预约';
+      if(active && window.setTimeout)timer=window.setTimeout(()=>paintTime(),60000-now%60000+1);
+      else if(enabled && now<bounds[0] && window.setTimeout){
+        const next=slots.flat().find(slot=>slot.instant>now+rules.max_advance_seconds*1000);
+        const wake=Math.min(bounds[0],next?next.instant-rules.max_advance_seconds*1000:Infinity);
+        if(wake-now<2147483647)timer=window.setTimeout(()=>paintTime(),wake-now+1);
+      }
     };
     labelNow.addEventListener('click',()=>paintTime(true));
     const repaint=()=>paintTime();
@@ -463,6 +497,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const node = $('calendar-node').value;
     visibleWeek = null;
     $('calendar-create').disabled = true;
+    $('calendar-create').textContent='新建预约';
     const days = $('calendar-days'), status = $('calendar-status');
     $('calendar-create-hint').hidden = true;
     days.replaceChildren();

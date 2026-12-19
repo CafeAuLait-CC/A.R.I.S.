@@ -501,7 +501,14 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 .calendar-toolbar h2 {margin:0 auto 0 0;font-size:1.15rem;font-variant-numeric:tabular-nums;}
 .calendar-meta {display:flex;align-items:center;justify-content:space-between;gap:.5rem 1.25rem;flex-wrap:wrap;margin:.9rem 0 .65rem;}
 .calendar-meta p {margin:0;}
-#calendar-legend:not([hidden]) {display:flex;align-items:center;gap:1rem;}
+#calendar-legend:not([hidden]) {display:flex;align-items:center;gap:.4rem 1rem;flex-wrap:wrap;}
+#calendar-outside { --event-line:#dce4e8; }
+.calendar-track::before {
+  content:""; position:absolute; inset:0; pointer-events:none;
+  --shade:rgba(123,144,155,.14);
+  background:linear-gradient(to bottom,var(--shade) var(--first-start,0%),transparent var(--first-start,0%) var(--after-start,100%),var(--shade) var(--after-start,100%));
+}
+.calendar-day-head h3[data-outside="true"] :is(.calendar-day-label,b) { color:var(--aris-quiet); font-weight:400; }
 .calendar-key {display:inline-flex;align-items:center;gap:.35rem;color:var(--aris-muted);font-size:.78rem;}
 .calendar-key::before {content:"";width:.65rem;height:.65rem;border-radius:2px;background:var(--event-line);}
 .own-booking {--event-line:#137984;--event-fill:#c5e7e7;--event-ink:#084b55;}
