@@ -100,6 +100,7 @@ export async function page(layout,options={}) {
     document.body={append(link){link.click=()=>options.calendarDownload(link);link.remove=()=>{};}};
   }
   vm.runInContext(layout.workbench,context);
+  if(options.calendar)window.ARISReservationWeek=()=>options.calendar;
   if(options.findSlots)window.ARISReservationWeek=()=>({focusNode:options.findSlots,clear(){},configure(){}});
   if(options.watch)window.ARISPersonalGpuWatches=()=>({open:options.watch,clear(){},configure(){},controls(){}});
   const exposed=options.overviewOnly?'state,trackUtilization,refreshGpuReadout,previewHardware,systemResources,readOverviewNode,refreshOverview,displayMember':"state,displayMember,reservationRecord,reservationActions,openCreateBooking,bookingValues,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceHardware,workspaceQuota,workspaceReminders,workspaceReservations,workspaceSavedReport,workflowFields,openUpdatedTemplate,refreshPersonalWorkspace,setWorkflowCatalog:items=>workspaceCatalog=items,workflowChange:proposal=>workspaceReminderChange({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBatch:proposals=>workspaceReminderBatch(proposals,state.epoch,workspaceVersion),workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,\"UTC\")";

@@ -1837,6 +1837,23 @@
     if(row.purpose)record.append(el('p',row.purpose,'muted reservation-purpose'));
     const version=reservationVersion;
     const actions=reservationActions(row,label,interval+' · '+timezoneLabel(zone),()=>version===reservationVersion && $('reservation-dialog').open);
+    const canLocate=()=>calendar && label?.gpu_uuid && label.gpu_uuid===row.gpu_uuid &&
+      state.session?.reservation_history_available && state.session.nodes.includes(label.node_id) &&
+      row.id && ['confirmed','active'].includes(row.status) && start<end && Date.now()<end;
+    if(canLocate()){
+      const epoch=state.epoch,locate=el('button','在日历中查看','quiet');
+      locate.type='button';
+      locate.addEventListener('click',()=>{
+        if(epoch!==state.epoch || version!==reservationVersion || !$('reservation-dialog').open || held() || !canLocate())return;
+        const changed=$('calendar-node').value!==label.node_id;
+        if(!calendar.focusReservation(label.node_id,row))return;
+        $('reservation-dialog').close();
+        if(state.view!=='reservations')return navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
+        if(changed)ownQuota.show();
+        return calendar.load();
+      });
+      actions.append(locate);
+    }
     const canRepeat=()=>label && label.gpu_uuid===row.gpu_uuid && ['completed','cancelled'].includes(row.status) &&
       state.session?.reservation_booking?.create_nodes.includes(label.node_id) &&
       duration>0 && duration<=state.session.reservation_booking.max_duration_seconds*1000;

@@ -1,6 +1,6 @@
 "use strict";
 window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
-  let monday = '', generation = 0, visibleWeek, preferredGpu;
+  let monday = '', generation = 0, visibleWeek, preferredGpu, locate;
   // null shows the whole week. A day index always refers to server-provided local midnights.
   let dayIndex=null, lastDay=null;
   const jump=$('calendar-jump-date'),choose=$('calendar-choose');
@@ -320,6 +320,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     return promise;
   }
   function leave() {
+    locate=undefined;
     cancelWeek();
     search=undefined;
     cancelRange?.();
@@ -361,6 +362,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const identity = session().session;
     if (!identity?.reservation_history_available || !identity.nodes.includes(node)) return false;
     if(find && !identity.reservation_booking?.create_nodes.includes(node))return false;
+    locate=undefined;
     $('calendar-node').value = node;
     if ($('calendar-node').value !== node) return false;
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
@@ -372,9 +374,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       if(Number.isInteger(minutes) && minutes>0 && minutes*60<=identity.reservation_booking.max_duration_seconds){
         const future=Number.isSafeInteger(from) && !(from%1000) && bookingWindow(node,from,from+1000);
         if(future){
-          const parts=new Intl.DateTimeFormat('en-CA',{timeZone:identity.actor.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(from);
-          const {year,month,day}=Object.fromEntries(parts.map(p=>[p.type,p.value]));
-          const date=year+'-'+month+'-'+day;
+          const date=dateAt(from,identity.actor.timezone);
           monday=atDay(date,-((new Date(date+'T12:00Z').getUTCDay()+6)%7));
         }
         search={node,monday,minutes,from:future?from:null,initial:true};
@@ -382,6 +382,21 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       resetFilters();
       finder.open=true;
     }
+    return true;
+  }
+  function dateAt(instant,timeZone) {
+    const parts=new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(instant);
+    const {year,month,day}=Object.fromEntries(parts.map(p=>[p.type,p.value]));
+    return year+'-'+month+'-'+day;
+  }
+  function focusReservation(node,row) {
+    const start=Date.parse(row.start_at),end=Date.parse(row.end_at),now=Date.now();
+    if(!row.id || !(start<end && now<end) || !['confirmed','active'].includes(row.status) || !focusNode(node))return false;
+    const date=dateAt(Math.max(start,now),session().session.actor.timezone);
+    dayIndex=(new Date(date+'T12:00Z').getUTCDay()+6)%7;
+    monday=atDay(date,-dayIndex);
+    resetFilters();finder.open=false;
+    locate={node,id:row.id,date};
     return true;
   }
   function focusDevice(node, index) {
@@ -425,7 +440,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     return parts;
   }
 
-  function renderWeek(week, bounds, stamp, viewport) {
+  function renderWeek(week, bounds, stamp, viewport, target) {
     const zone = week.timezone, node = week.node_id, tracks = week.gpu_indices;
     const days = $('calendar-days'), status = $('calendar-status'), legend = $('calendar-legend');
     const selectionText = $('calendar-selection');
@@ -443,6 +458,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     else if (!week.bookings.some(b=>Date.parse(b.start_at)<bounds.at(-1) && Date.parse(b.end_at)>bounds[0])) text.push(week.includes_other_bookings ? '暂无预约' : '暂无本人预约');
     if (session().session?.reservation_booking_unavailable) text.push('新建预约暂不可用：预约规则需要核对，请稍后刷新或联系管理员');
     status.textContent = text.join(' · ');
+    if(target)status.textContent+=' · 未在当天找到这笔预约，请在我的预约中核对最新状态。';
     if (!tracks.length) return;
     legend.hidden = false;
     legend.lastElementChild.hidden = !week.includes_other_bookings;
@@ -488,7 +504,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       }
       return ()=>{for(const piece of pieces)piece.remove();};
     }
-    let selected;
+    let selected, reveal;
     slots.forEach((_, index) => {
       const offset=(dayIndex??0)+index,name=weekdays[offset];
       const col = block('section',offset>=5?'calendar-day weekend':'calendar-day'), date = atDay(monday,offset);
@@ -655,7 +671,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
           if (length >= 0.85) event.append(element('span', clock.format(Math.max(from, start))));
           if (length >= 2) event.append(element('small', end >= until ? '24:00' : clock.format(end)));
           position(event, part.top, part.bottom - part.top);
-          event.addEventListener('click', () => {
+          const select=(scroll=true) => {
             if (stamp !== generation) return;
             selected?.setAttribute('aria-pressed','false');
             selected = event; event.setAttribute('aria-pressed','true');
@@ -667,8 +683,16 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
               const buttons = actions(row, label, fullTime.format(start) + ' — ' + fullTime.format(end), valid);
               if (buttons.children.length) selectionText.append(buttons);
             }
-            selectionText.scrollIntoView?.({block:'nearest',inline:'nearest'});
-          });
+            if(scroll)selectionText.scrollIntoView?.({block:'nearest',inline:'nearest'});
+          };
+          event.addEventListener('click',()=>select());
+          if(target && !reveal && booking.mine && booking.action?.id===target.id){
+            reveal=()=>{
+              select(false);
+              event.focus({preventScroll:true});
+              event.scrollIntoView?.({block:'center',inline:'nearest'});
+            };
+          }
           lane.append(event);
         }
       }
@@ -744,7 +768,10 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     };
     paintTime(true);
     if(currentDay<0){days.scrollTop=0;days.scrollLeft=0;}
-    if(viewport && viewport.bounds.length===bounds.length && viewport.bounds.every((t,i)=>t===bounds[i])){
+    if(reveal){
+      status.textContent=text.join(' · ');
+      reveal();
+    }else if(viewport && viewport.bounds.length===bounds.length && viewport.bounds.every((t,i)=>t===bounds[i])){
       days.scrollTop=viewport.top;
       // Two- and three-card grids can have different column widths.
       const column=sheet.children[1]?.offsetWidth;
@@ -753,6 +780,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   }
 
   async function load(reuse=false,center=false) {
+    const target=locate && locate.node===$('calendar-node').value && dayIndex!==null && locate.date===atDay(monday,dayIndex) ? locate : null;
+    locate=undefined;
     const displayed=visibleWeek?.stamp===generation ? visibleWeek : null;
     const grid=$('calendar-days');
     const viewport=!center && displayed?.bounds && grid.clientHeight ? {
@@ -809,7 +838,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const bounds = single ? all.slice(dayIndex,dayIndex+2) : all;
       visibleWeek = {node, bounds, stamp, week, identity};
       $('calendar-create').disabled = !identity.reservation_booking?.create_nodes.includes(node);
-      renderWeek(week, bounds, stamp, viewport);
+      renderWeek(week, bounds, stamp, viewport, target);
     } catch {
       if (stamp === generation) status.textContent = '暂时无法读取预约，请刷新重试。';
     } finally {
@@ -859,5 +888,5 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const selection = bounds && bookingWindow(node, bounds[0], bounds.at(-1));
     openBooking(bookingTarget(selection || {node}));
   });
-  return {clear, configure, load, focusNode, focusDevice, leave};
+  return {clear, configure, load, focusNode, focusDevice, focusReservation, leave};
 };

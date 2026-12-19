@@ -14,7 +14,9 @@ try {
     let waitForLabels,waitForCheck,checks=0;
     let availability='NOT_EVALUATED',lastRead,signal;
     const files=[];
-    const p=await page(layout,{Date:Clock,calendarDownload:link=>files.push(link),overview:async(body,request)=>{
+    const visits=[];
+    const calendar={configure(){},clear(){},focusReservation:(node,r)=>{visits.push([node,r.id]);return true;},load(){visits.push('read');}};
+    const p=await page(layout,{Date:Clock,calendar,calendarDownload:link=>files.push(link),overview:async(body,request)=>{
       if(body.intent==='reservation_availability'){
         checks++;lastRead=body;signal=request.signal;
         if(waitForCheck)await waitForCheck;
@@ -166,6 +168,20 @@ try {
     const old={...row,status:'completed',gpu_uuid:'GPU-2',purpose:'My earlier project',
       start_at:'2026-10-20T05:00:00Z',end_at:'2026-10-20T05:15:00Z'};
     const historical={...device,gpu_uuid:'GPU-2',model:'Fixture'};
+    const originalView=p.hooks.state.view;
+    p.hooks.state.view='reservations';
+    Object.assign(p.hooks.state.session,{nodes:['node-a'],reservation_history_available:true});
+    const locate=r=>p.hooks.reservationRecord(r,historical).querySelectorAll('button').find(b=>b.textContent==='在日历中查看');
+    assert(!locate(old));
+    assert(!locate({...event,gpu_uuid:'GPU-wrong'}));
+    const jump=locate({...event,gpu_uuid:'GPU-2'});
+    await jump.listeners.click[0]();
+    assert.deepEqual(visits,[['node-a','private-id'],'read']);
+    assert(!p.$('reservation-dialog').open);
+    await jump.listeners.click[0]();
+    assert.equal(visits.length,2);
+    p.hooks.state.view=originalView;
+    p.$('reservation-dialog').open=true;
     const card=p.hooks.reservationRecord(old,historical);
     assert.equal(card.tagName,'article');
     assert.equal(card.querySelector('.reservation-purpose').textContent,old.purpose);
