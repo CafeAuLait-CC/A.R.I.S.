@@ -370,13 +370,22 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     updateDraftPicker();
     const shown = conversation && !conversations.some(item => item.id === conversation.id) ? [conversation, ...conversations] : conversations;
     const date=new Intl.DateTimeFormat('zh-CN',{timeZone:session().session?.actor?.timezone || 'UTC',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-    const rows=shown.map(item=>({item,updated:item.updated_at?date.format(new Date(item.updated_at)):''}));
+    const rows=shown.map(item=>{
+      if(!item.updated_at)return {item,day:'',time:'',updated:''};
+      const part=Object.fromEntries(date.formatToParts(new Date(item.updated_at)).map(p=>[p.type,p.value]));
+      const day=part.year+'/'+part.month+'/'+part.day,time=part.hour+':'+part.minute;
+      return {item,day,time,updated:day+' '+time};
+    });
     $('models-conversation').replaceChildren(new Option('新对话', ''), ...rows.map(({item,updated}) => {
       const pinned=(searchQuery || purposeQuery) && !conversations.some(result => result.id === item.id);
       return new Option((drafts.has(item.id)?'草稿 · ':'')+(pinned?'当前对话 · ':'')+(updated?updated+' · ':'')+item.title,item.id);
     }));
     if (conversation) $('models-conversation').value = conversation.id;
-    $('chat-recent').replaceChildren(...rows.map(({item,updated})=>{
+    const history=[];
+    let previousDay;
+    for(const {item,day,time,updated} of rows){
+      if(day && day!==previousDay)history.push(element('h3',day,'chat-day'));
+      previousDay=day;
       const button=element('button',undefined,'chat-link');
       button.type='button';button.title=item.title;
       button.append(element('span',item.title));
@@ -385,16 +394,18 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         button.append(element('small','草稿'));
       }
       if(updated){
-        const time=element('time',updated);
-        time.dateTime=item.updated_at;
-        button.append(time);
+        const timestamp=element('time',time);
+        timestamp.dateTime=item.updated_at;
+        button.append(timestamp);
         button.title+=' · 更新于 '+updated;
+        button.setAttribute('aria-label',item.title+(drafts.has(item.id)?' · 草稿':'')+' · '+updated);
       }
       button.setAttribute('aria-current',String(item.id===conversation?.id));
       button.dataset.thread=item.id;
       button.addEventListener('click',()=>{if(selecting || item.id!==conversation?.id)chooseConversation(item.id);});
-      return button;
-    }));
+      history.push(button);
+    }
+    $('chat-recent').replaceChildren(...history);
     if(selecting)$('models-conversation').value=selecting.id;
     navigationControls();
     $('models-more-chats').hidden = !moreChats;
