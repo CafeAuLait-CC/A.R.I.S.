@@ -16,6 +16,7 @@ from aris.plugins.manifest import ReadWorkflowManifest
 from aris.plugins.registry_repo import ReadWorkflowRepository
 from aris.plugins.registry_service import ReadWorkflowRegistry
 from aris.plugins.subscription_schemas import (
+    PERMISSION,
     SUBSCRIPTION_CAPABILITIES,
     CreateReadSubscription,
     SubscriptionSource,
@@ -138,10 +139,14 @@ class SubscriptionSources:
         manifest, source = self.current(db, request.workflow, lock=lock)
         if source != request.source:
             raise DomainError("PLUGIN_CHANGED", "The workflow revision changed", 409)
-        if set(manifest.permissions) - SUBSCRIPTION_CAPABILITIES:
+        # Only the pinned built-in can request the pending-reminder digest.
+        allowed = SUBSCRIPTION_CAPABILITIES
+        if source.revision == 0 and source.plugin_id == "plugin.aris.own_reminders":
+            allowed = frozenset({"nova.reminders.mine"})
+        if set(manifest.permissions) - allowed:
             raise DomainError(
                 "SUBSCRIPTION_NOT_SUPPORTED",
-                "Scheduled queries currently support GPU status, own usage, quota and reservations",
+                "This workflow cannot be scheduled",
                 422,
             )
         host = ReadWorkflowHost(
@@ -160,12 +165,18 @@ class SubscriptionSources:
                     422,
                 )
             tool = task.call.name
-            if tool not in SUBSCRIPTION_CAPABILITIES or not any(
+            if tool not in allowed or not any(
                 item.name == tool for item in self.runtime.manifest(task.role_id).tools
             ):
                 raise DomainError("TOOL_NOT_ALLOWED", "This scheduled query is unavailable", 403)
             self.runtime.validate_call(task.role_id, task.call)
-            if tool == "nova.reservations.mine":
+            if tool == "nova.reminders.mine":
+                if task.call.arguments != {"state": "upcoming", "limit": 20}:
+                    raise DomainError(
+                        "SUBSCRIPTION_NOT_SUPPORTED", "Only the pending digest is available", 422
+                    )
+                permission, scope = PERMISSION, AccessScope(type="global", id="*")
+            elif tool == "nova.reservations.mine":
                 permission, scope = "reservation.mine", AccessScope(type="global", id="*")
             else:
                 node = task.call.arguments.get("node_id")

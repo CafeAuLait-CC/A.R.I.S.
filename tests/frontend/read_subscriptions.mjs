@@ -186,6 +186,13 @@ for(const layout of layouts){
   assert(intents.at(-1)[4].lines.some(line=>line.includes('新版状态') && line.includes('2.0.0')));
   row.upgrade.source.version=row.source.version;await refresh();
   assert(cardText().includes('已重新启用'));
+  const digest=layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.own_reminders');
+  selected={...original,manifest:{...digest,plugin_id:'plugin.custom.sample'}};
+  surface.controls();assert($('workspace-schedule').hidden);
+  selected={...original,manifest:digest,parameters:{},labels:[]};
+  surface.controls();assert(!$('workspace-schedule').hidden);$('workspace-schedule').listeners.click();
+  assert.match($('scheduled-query-name').textContent,/不含提醒正文/);
+  assert($('scheduled-query-quota').hidden);$('scheduled-query-close').listeners.click();
   selected={...original,manifest:{...manifest,permissions:['nova.reminders.create_preview']}};surface.controls();assert($('workspace-schedule').hidden);
   selected={...original,manifest:layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.own_quota')};
   surface.controls();$('workspace-schedule').listeners.click();

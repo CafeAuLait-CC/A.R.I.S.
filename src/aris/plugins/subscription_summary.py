@@ -18,6 +18,7 @@ from aris.interfaces.usage.personal import PersonalUsageSummary
 from aris.modules.nova.own_policy_usage import OwnPolicyUsage
 from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.schemas import BLOCKING_STATUSES
+from aris.modules.reminders.schemas import ReminderPage
 from aris.plugins.host import ReadWorkflowResult
 from aris.plugins.subscription_schemas import QuotaMilestone
 
@@ -25,6 +26,7 @@ LABELS = {
     "vega.hardware.general": "GPU 状态",
     "lyra.usage.mine": "本人用量",
     "nova.reservations.mine": "本人预约",
+    "nova.reminders.mine": "本人待办提醒",
     "nova.quota.mine": "本人额度",
 }
 
@@ -141,6 +143,25 @@ def _line(task: ReadTaskResult, read_at: datetime, timezone: str) -> str:
                     end = row.end_at.astimezone(ZoneInfo(timezone)).strftime("%m/%d %H:%M")
                     items.append(f"{resource} {start}–{end}")
                 return f"本人预约：本页未结束 {len(upcoming)} 笔；" + "；".join(items)
+            case "nova.reminders.mine":
+                reminders = ReminderPage.model_validate(facts)
+                rows = reminders.reminders
+                if (
+                    len(rows) > 20
+                    or (reminders.next_cursor is not None and len(rows) != 20)
+                    or any(row.state != "scheduled" for row in rows)
+                ):
+                    raise DomainError("TOOL_OUTPUT_INVALID", "Invalid pending reminders", 503)
+                if not rows:
+                    return "本人待办提醒：暂无待办"
+                count = ("至少 " if reminders.next_cursor is not None else "") + str(len(rows))
+                zone = ZoneInfo(timezone)
+                # Never persist or send free text, identifiers or reminder rule details.
+                times = "、".join(
+                    due.astimezone(zone).strftime("%m/%d %H:%M")
+                    for due in sorted(row.due_at for row in rows)[:3]
+                )
+                return f"本人待办提醒：{count} 条；最早 {min(3, len(rows))} 条时间 {times}"
             case "nova.quota.mine":
                 quota = OwnPolicyUsage.model_validate(facts)
                 return _quota_line(quota)

@@ -37,6 +37,7 @@ from tests.test_member_portal_api import login, perform, post
 from tests.test_member_portal_core import MEMBER_TOKEN, members
 from tests.test_notifications import LIMITS, FixtureTransport
 from tests.test_personal_reminders import CONTEXT, execution, reminders
+from tests.test_personal_reminders import create as create_reminder
 from tests.test_workflow_registry import context
 from tests.test_workflow_reminder_handoffs import build
 
@@ -78,7 +79,9 @@ def preview(state, *, manifest=None, member=False, finite=False):
             plugin_id=manifest.plugin_id,
             version=manifest.version,
             fingerprint=manifest.fingerprint,
-            parameters={"node_id": "node-a"},
+            parameters={}
+            if manifest.plugin_id == "plugin.aris.own_reminders"
+            else {"node_id": "node-a"},
         ),
         first_at=first,
         repeat={
@@ -655,3 +658,24 @@ def test_scheduling_checks_original_tool_input_model_without_invoking_the_tool(s
         preview(t, manifest=manifest)
     assert bad.value.code == "TOOL_INPUT_INVALID" and bad.value.status == 422
     assert count(t, ReadSubscriptionRow) == count(t, ReadSubscriptionRunRow) == 0
+
+
+def test_scheduled_pending_digest_is_owner_only_and_does_not_copy_reminder_text(subscriptions):
+    t = subscriptions
+    template = next(
+        m for m in t.service.sources.registry.builtins if m.plugin_id == "plugin.aris.own_reminders"
+    )
+    own = create_reminder(t.s, body="private note")
+    create_reminder(t.s, t.s.member, body="another note")
+    request = create(t, manifest=template, finite=True)
+    assert count(t, NotificationOutbox) == 0
+    due(t, request)
+    assert t.runs.run_once() == "ready"
+    page = t.service.read(actor(t), SubscriptionQuery(state="history"))
+    notice = page.subscriptions[0].last_result.content
+    assert "本人待办提醒：1 条" in notice.summary
+    assert own.due_at.strftime("%m/%d %H:%M") in notice.summary
+    assert "note" not in page.model_dump_json() and str(own.id) not in page.model_dump_json()
+    assert not t.service.read(actor(t, True), SubscriptionQuery(state="history")).subscriptions
+    assert t.dispatcher.run_once().state == "delivered"
+    assert len(t.transport.sent) == 1 and t.transport.sent[0].target.external_id == "UADMIN"

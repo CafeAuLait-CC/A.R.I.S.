@@ -16,6 +16,7 @@ from aris.modules.nova.policy_schemas import LimitedQuota, UnlimitedQuota
 from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.policy_units import PolicyTimeWindow
 from aris.modules.nova.recorded_quota_balance import RecordedQuotaBalance
+from aris.modules.reminders.schemas import ReminderPage, ReminderView
 from aris.plugins.host import ReadWorkflowResult
 from aris.plugins.subscription_summary import subscription_summary
 
@@ -214,3 +215,26 @@ def test_quota_schedule_uses_conservative_balance_without_inventing_permission(
     assert expected in notice.summary and "已核实使用" in notice.summary
     assert "试运行" not in notice.summary
     assert any("可预约结论" in text for text in notice.context)
+
+
+def test_personal_digest_limits_dates_and_omits_text_and_ids():
+    rows = tuple(
+        ReminderView(
+            id=uuid4(),
+            text="private note",
+            due_at=NOW + timedelta(minutes=i),
+            state="scheduled",
+            version=1,
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        for i in range(1, 21)
+    )
+    page = ReminderPage(reminders=rows, next_cursor=rows[-1].id, read_at=NOW)
+    notice = summary("nova.reminders.mine", page)
+    assert "至少 20 条" in notice.summary and "12/14" in notice.summary
+    assert notice.summary.count("12/14") == 3
+    assert "private note" not in notice.model_dump_json()
+    assert all(str(row.id) not in notice.model_dump_json() for row in rows)
+    empty = ReminderPage(reminders=(), next_cursor=None, read_at=NOW)
+    assert "暂无待办" in summary("nova.reminders.mine", empty).summary
