@@ -21,8 +21,22 @@ for(const layout of layouts){
   $('mode').replaceChildren(new Choice('我的用量','mine'),new Choice('节点用量','node'));
   const stub=()=>({active:false,load:async()=>{},reset(){},setBusy(){},configure(){},configureCombined(){},refreshNodes(){}});
   const calls=[],window={arisCalendarRange:()=>['2026-11-16','2026-11-22'],createSavedUsage:stub,createWeeklyUsage:stub,createGroupUsage:stub,createActivityUsage:stub};
+  const weeklyReads=[];
+  let deferWeekly=false;
+  window.createWeeklyUsage=({request,selection})=>({
+    ...stub(),
+    async load(more,review,automatic){
+      if(!deferWeekly)return;
+      assert(automatic && !review && !more);
+      const params=selection();
+      try{await request('weekly/query',params);}catch{}
+    },
+  });
   let pending=null;
   const fetch=async(path,request)=>{
+    if(path.endsWith('/weekly/query')){
+      return new Promise(resolve=>weeklyReads.push({query:JSON.parse(request.body),signal:request.signal,resolve}));
+    }
     const query=JSON.parse(request.body);calls.push({path,query});
     if(path.endsWith('/usage/query')){
       const log=calls.at(-1);log.signal=request.signal;
@@ -154,6 +168,21 @@ for(const layout of layouts){
   $('end').value='2026-11-14';$('end').listeners.change[0]();
   assert($('report-period-actions').hidden);
   assert.match($('message').textContent,/点击查询/);
+  surface.clear();surface.configure(identity,()=>{},()=>{});
+  deferWeekly=true;
+  const reportView=await surface.prepare('weekly');
+  assert.equal(weeklyReads.length,0,'filters become visible before the first read');
+  surface.present(reportView);
+  assert.equal(weeklyReads.length,1);assert($('weekly-results').inert);
+  assert($('query').disabled && !$('node').disabled && !$('usage-format').disabled);
+  $('node').value='node-b';$('node').listeners.change[0]();
+  assert(weeklyReads[0].signal.aborted);
+  assert.equal(weeklyReads[1].query.node_id,'node-b');
+  weeklyReads[0].resolve({ok:true});await settle();assert($('query').disabled);
+  surface.close();assert(weeklyReads[1].signal.aborted);
+  await open('weekly');assert.equal(weeklyReads.length,3);
+  weeklyReads[1].resolve({ok:true});weeklyReads[2].resolve({ok:true});await settle();
+  assert(!$('query').disabled && !$('weekly-results').inert);
   surface.clear();
 }
 console.log('Saved day links: exact personal node/month/day, calendar validation, cached day changes, missing days, superseded routing, cleared views and logout passed');

@@ -215,8 +215,12 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   }
 
   async function open(item,input){if(isBusy())return;const ticket=version;lock(true);message('正在读取周报…');try{await openItem(item,input,ticket);if(ticket===version)message('');}catch(error){if(ticket===version){el('weekly-detail').hidden=true;chosen=null;message(error.message,true);}}finally{if(ticket===version)lock(false);}}
-  async function load(more=false,review=null){
-    if(isBusy())return;lock(true);message('正在读取已保存的周报…');if(!more)reset();const ticket=version;
+  async function load(more=false,review=null,automatic=false){
+    if(!automatic && isBusy())return;
+    if(!automatic)lock(true);
+    message('正在读取已保存的周报…');
+    if(!more)reset();
+    const ticket=version;
     const {owner_id,...base}=selection();const input=more && selectedQuery ? selectedQuery:{...base,limit:16};
     if(!more && plansAvailable()){
       void request('weekly/plans',{node_id:input.node_id,mode:input.mode})
@@ -242,7 +246,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
           (ordered.length===1 && chosen?.id===ordered[0].id && chosen.source===ordered[0].source));
         message('');
       }
-    }catch(error){if(ticket===version)message(error.message,true);}finally{if(ticket===version)lock(false);}
+    }catch(error){if(ticket===version)message(error.message,true);}finally{if(ticket===version && !automatic)lock(false);}
   }
   async function download(kind){if(isBusy() || !chosen)return;const ticket=version,input={...chosen};lock(true);try{const blob=await (await request(`weekly/${kind}`,input)).blob();if(ticket!==version)return;const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`aris-weekly-usage.${kind==='report' ? 'html':'csv'}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message('已导出这份保存的周报。');}catch(error){if(ticket===version)message(error.message,true);}finally{if(ticket===version)lock(false);}}
   let combined = null;

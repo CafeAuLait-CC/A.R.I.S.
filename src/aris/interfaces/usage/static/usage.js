@@ -7,6 +7,37 @@
   let busy = false, epoch = 0, drillParent = null, activeTab = null, staging = false;
   let pendingMessage = null, preparedForm = null;
   let detailRequest=null, needsDetails=false;
+  let weeklyRequest=null, needsWeekly=false;
+  function weeklyPending(value){
+    $('weekly-results').inert=value;
+    $('weekly-results').setAttribute('aria-busy',String(value));
+    $('query').disabled=value;
+  }
+  function cancelWeekly(){
+    if(!weeklyRequest)return;
+    weeklyRequest.abort();
+    weeklyRequest=null;
+    weekly.reset();
+    needsWeekly=true;
+    weeklyPending(false);
+    message('');
+  }
+  async function autoWeekly(){
+    if(!embedded || !weekly.active || busy || staging || !session)return;
+    cancelWeekly();
+    const controller=new AbortController();
+    weeklyRequest=controller;
+    needsWeekly=false;
+    weeklyPending(true);
+    try{
+      await weekly.load(false,null,true);
+    }finally{
+      if(weeklyRequest===controller){
+        weeklyRequest=null;
+        weeklyPending(false);
+      }
+    }
+  }
   function cancelDetails(){
     if(!detailRequest)return;
     detailRequest.abort();
@@ -94,7 +125,7 @@
       $('start').value=next.start;$('end').value=next.end;
       $('range').value=next.start===detailRange('previous_week')[0]?'previous_week':'custom';
     }
-    dateFields();return load();
+    dateFields();return embedded && weekly.active?autoWeekly():load();
   }
   $('report-period-back').addEventListener('click',()=>moveReport(-1));
   $('report-period-forward').addEventListener('click',()=>moveReport(1));
@@ -169,7 +200,8 @@
     selection:()=>({node_id:filter('node'),mode:filter('mode'),owner_id:filter('mode')==='node'?filter('owner') || null:null,
       window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone}}),
     timezone:()=>session.actor.timezone});
-  const weekly = window.createWeeklyUsage({el:$,request,lock,message,isBusy:()=>busy,
+  const weekly = window.createWeeklyUsage({el:$,lock,message,isBusy:()=>busy || Boolean(weeklyRequest),
+    request:(path,body,accept)=>request(path,body,accept,weeklyRequest),
     dailyReportsAvailable:()=>Boolean(session?.daily_weekly_reports_available),
     recordedReportsAvailable:()=>Boolean(session?.recorded_weekly_reports_available ?? session?.weekly_reports_available),
     openSavedDay:async input=>{
@@ -236,6 +268,7 @@
       message(...(views.get(tab)?.message || ['']));
     }
     if(tab==='monthly')monthly.revealDay();
+    if(tab==='weekly' && needsWeekly && !weeklyRequest)void autoWeekly();
     if(embedded && session && tab==='records' && needsDetails && !detailRequest){
       void load(0,false,true);
     }
@@ -277,7 +310,7 @@
     };
   }
   async function prepare(hash, stillCurrent=()=>true) {
-    cancelDetails();
+    cancelDetails();cancelWeekly();
     while(busy || staging)await new Promise(resolve=>waiting.push(resolve));
     if(!session || !stillCurrent())return 'records';
     const {target,archiveNode,allowed,review,personalLink,detail,monthLink,matchesMonth,matchesDay}=destination(hash);
@@ -315,6 +348,12 @@
     if(!possible)values.mode=enabled.some(node=>node.mine)?'mine':'node';
     preparedForm=review || monthLink?{...base,values,owner:''}:{...base,values};
     if(cached && !changeNode && !review && !changeMonth && matchesDay())return target;
+    if(embedded && target==='weekly' && !review){
+      needsWeekly=true;
+      views.set(target,{form:preparedForm,message:null});
+      return target;
+    }
+    if(target==='weekly')needsWeekly=false;
     if(embedded && target==='records'){
       // Publish filters before the first read. The incoming response belongs
       // only to this selection and must not cover a newer view.
@@ -370,7 +409,7 @@
     if(activity.active)return activity.load();
     if(group.active)return group.load();
     if(monthly.active)return monthly.load();
-    if(weekly.active)return weekly.load();
+    if(weekly.active)return embedded?autoWeekly():weekly.load();
     if(saved.active)return saved.load();
     if(busy)return;
     if(!fixed && ((!staging && (!$('start').reportValidity() || !$('end').reportValidity())) || !filter('start') || !filter('end') || filter('start')>filter('end'))){
@@ -430,7 +469,7 @@
     modes();dates();
   }
   function clearConnection() {
-    cancelDetails();needsDetails=false;
+    cancelDetails();cancelWeekly();needsWeekly=false;needsDetails=false;
     epoch++;token='';csrf='';session=null;portalActor=null;correctionNodes=[];current=null;selection=null;activeTab=null;staging=false;pendingMessage=null;preparedForm=null;views.clear();
     clearDrill();$('export-dialog').close();monthly.active=false;monthly.reset();
     saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();
@@ -481,9 +520,10 @@
       const report=weekly.active?weekly:saved;
       reportPeriodControls();
       if($('range').value==='custom' && (editingDates || !$('start').value || !$('end').value || $('start').value>$('end').value)){
+        if(weekly.active){cancelWeekly();needsWeekly=false;}
         report.reset();message('选好起止日期后点击查询。');return;
       }
-      void report.load();return;
+      if(weekly.active)void autoWeekly();else void report.load();return;
     }
     if(activeTab!=='records')return;
     cancelDetails();
@@ -543,7 +583,7 @@
       prepare,
       destination,
       present,
-      close(){ cancelDetails();$('export-dialog').close();window.arisReportCorrections?.pause(); },
+      close(){ cancelDetails();cancelWeekly();$('export-dialog').close();window.arisReportCorrections?.pause(); },
       clear:clearConnection,
     };
   } else {
