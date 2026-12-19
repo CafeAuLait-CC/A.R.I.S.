@@ -1476,7 +1476,8 @@
     if(total==null)note.push('完整用量未知，仅显示已核实部分');
     if(gap===0 && sessionTime===recorded && recorded!=null)note.push('无核实短空档，会话占用与记录相同');
     card.append(el('p',note.join(' · '),'muted small'));
-    const savedLink=window.arisReportLink(state.session?.usage_access,facts);
+    const savedLink=window.arisReportLink(state.session?.usage_access,facts) ||
+      (!weekly && window.arisRecentDayLink(state.session?.usage_access,facts,state.session?.actor.timezone));
     if(savedLink)card.append(savedLink);
 
     return card;

@@ -111,6 +111,20 @@
     if(!(end>start))throw Error('所选日期在此时区不存在。');
     return {start_at:new Date(start).toISOString(),end_at:new Date(end).toISOString()};
   };
+  // Offer only recent, complete calendar days, within the detail retention horizon.
+  window.arisRecentDayLink = function(access,facts,zone){
+    const {node_id:node,day,timezone}=facts || {};
+    if(!zone || zone!==timezone || facts.report?.timezone && facts.report.timezone!==zone ||
+       facts.source!=='calendar_day' || facts.state!=='saved' || !facts.report ||
+       !access?.nodes?.some(row=>row.node_id===node && row.mine) ||
+       !/^\d{4}-\d\d-\d\d$/.test(day) || new Date(day+'T00:00:00Z').toJSON()?.slice(0,10)!==day ||
+       day<window.arisCalendarRange(zone,'previous_week')[0] || day>=window.arisCalendarRange(zone,'week')[1])return null;
+    const link=document.createElement('a');
+    link.textContent='查看当天使用明细';
+    link.title='按当前可查的个人使用记录打开，可能与保存日报时不同';
+    link.href='/internal/usage/ui#records?node='+encodeURIComponent(node)+'&period=day&day='+day+'&zone='+encodeURIComponent(zone);
+    return link;
+  };
   // Resolve dates in the report's calendar, independent of browser time zone.
   window.arisReportLink = function(access,facts,scope='mine') {
     if(!access?.weekly_reports_available || !access.daily_weekly_reports_available ||

@@ -422,6 +422,15 @@ for(const layout of layouts){
       '#weekly?node=node-a&scope=mine&week=2026-11-16'+(period==='day'?'&day=2026-11-22':''));
     assert(!savedLink({[period]:'2026-11-31',source:'saved_weekly_report'}));
     assert(!savedLink({day:'2026-11-22',source:'calendar_day'}));
+    if(period==='day'){
+      const now=new Date();now.setUTCDate(now.getUTCDate()-1);
+      const daily={source:'calendar_day',timezone:'UTC',day:now.toISOString().slice(0,10),report:{...facts.report,timezone:'UTC'}};
+      assert.equal(savedLink(daily).href,(layout.account==='/account'?'/usage':'/internal/usage/ui')+
+        '#records?node=node-a&period=day&day='+daily.day+'&zone=UTC');
+      assert(!savedLink({...daily,timezone:'America/Vancouver'}));
+      assert(!savedLink({...daily,day:'2024-05-10'}));
+      access.nodes[0].mine=false;assert(!savedLink(daily));
+    }
     access.nodes[0].mine=false;assert(!savedLink(ref));
     assert.match(card,/0 GPU 小时/);assert.match(card,/完整用量未知/);assert.match(card,/会话占用 未知/);assert.match(card,/部分覆盖/);assert.match(card,/温哥华时间/);
     const summary=overrides=>content(p.hooks.workspaceSavedReport({tool,facts:{...facts,report:{...facts.report,...overrides}}}));

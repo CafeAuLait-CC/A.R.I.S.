@@ -181,9 +181,17 @@ for(const layout of layouts){
   week.success(3600000000);await settle();
   assert(!$('results').hidden && $('empty').hidden && !$('daily-charts').hidden && !$('record-table').hidden);
   assert($('record-pages').hidden && $('records').children.length===1);
-  for(const link of ['records?node=admin-node&period=week','records?node=node-a&node=node-b&period=week','records?node=node-b&period=invalid']){
+  const sameDay='records?node=node-b&period=day&day=2026-11-20&zone=UTC';
+  surface.present(await surface.prepare(sameDay));await settle();
+  const onDay=calls.at(-1);
+  assert.equal(onDay.query.mode,'mine');assert.equal(onDay.query.node_id,'node-b');
+  assert.equal(onDay.query.window.start_date,'2026-11-20');assert.equal(onDay.query.window.end_date,'2026-11-20');
+  onDay.success();await settle();
+  for(const link of [sameDay+'&day=2026-11-21',sameDay+'&zone=UTC',sameDay.replace('UTC','America%2FVancouver'),
+    ...['2026-02-30','2026-11-22','2026-11-15'].map(day=>sameDay.replace('2026-11-20',day)),
+    'records?node=admin-node&period=week','records?node=node-a&node=node-b&period=week','records?node=node-b&period=invalid']){
     surface.present(await surface.prepare(link));await settle();
-    assert.equal(calls.at(-1),week,'bad personal links never request node totals');
+    assert.equal(calls.at(-1),onDay,'bad personal links never request node totals');
     assert($('results').hidden && !$('query').disabled);
     assert.match($('message').textContent,/链接不可用/);
   }

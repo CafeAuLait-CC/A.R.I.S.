@@ -317,9 +317,20 @@
     const target=tabs.includes(name) && (name==='activity'?allowed.length:!$('tab-'+name).hidden)?name:'records';
     const personalLink=embedded && target==='records' && name==='records' && (params.has('node') || params.has('period'));
     const period=params.get('period');
-    const detail=personalLink && params.getAll('node').length===1 && params.getAll('period').length===1 &&
-      session.nodes.some(item=>item.node_id===requestedNode && item.mine) && ['today','week'].includes(period)
-      ? {node:requestedNode,range:period} : null;
+    let detail=null;
+    if(personalLink && params.getAll('node').length===1 && params.getAll('period').length===1 &&
+       session.nodes.some(item=>item.node_id===requestedNode && item.mine)){
+      if(['today','week'].includes(period) && !params.has('day') && !params.has('zone')){
+        detail={node:requestedNode,range:period};
+      }else if(period==='day' && params.getAll('day').length===1 && params.getAll('zone').length===1 &&
+               params.get('zone')===session.actor.timezone){
+        const date=params.get('day');
+        if(/^\d{4}-\d\d-\d\d$/.test(date) && new Date(date+'T00:00:00Z').toJSON()?.slice(0,10)===date &&
+           date>=detailRange('previous_week')[0] && date<detailRange('today')[0]){
+          detail={node:requestedNode,range:'custom',start:date,end:date};
+        }
+      }
+    }
     const archiveNode=target==='activity' && allowed.includes(requestedNode)?requestedNode:null;
     const monthLink=target==='monthly'?monthly.fromLink(params,session.nodes):null;
     const matchesMonth=values=>!monthLink || (!monthLink.error && values.node===monthLink.node && values['usage-month']===monthLink.month && values.mode==='mine');
@@ -383,7 +394,7 @@
       clearDrill();current=null;selection=null;
       if(detail){
         Object.assign(values,detail,{mode:'mine'});
-        [values.start,values.end]=detailRange(values.range);
+        if(values.range!=='custom')[values.start,values.end]=detailRange(values.range);
       }
       preparedForm={values,owner:'',owners:[new Option('全部用户','')]};
       views.set(target,{form:preparedForm,message:detail?null:['这条个人用量链接不可用，请重新选择节点和日期。',true]});
