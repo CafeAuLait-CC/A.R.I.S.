@@ -647,6 +647,8 @@ button.calendar-day-label:hover {text-decoration:underline;}
 .calendar-day-head h3[aria-current=date] .calendar-day-label,.calendar-day-head h3[aria-current=date] b {color:#08606a;}
 .calendar-gpu-headings,.calendar-lanes {display:grid;grid-template-columns:repeat(var(--gpu-count),minmax(0,1fr));}
 .calendar-gpu-label {font-size:.67rem;letter-spacing:.015em;color:#4d626e;text-align:center;line-height:1.5rem;white-space:nowrap;}
+button.calendar-gpu-label {min-width:0;min-height:0;padding:0;border:0;border-radius:0;color:#08606a;background:transparent;font-weight:550;}
+button.calendar-gpu-label:hover:not(:disabled),button.calendar-gpu-label:focus-visible {background:#d6efef;text-decoration:underline;text-underline-offset:.17rem;outline-offset:-2px;}
 .calendar-gpu-label + .calendar-gpu-label,.calendar-track + .calendar-track {border-inline-start:1px solid #e1e8eb;}
 .calendar-track,.calendar-axis-body {position:relative;height:calc(var(--slot-count) * var(--half-hour));}
 .calendar-track {background-color:#fff;background-image:linear-gradient(to bottom,#cedbe0 1px,transparent 1px,transparent 50%,#edf1f3 50%,#edf1f3 calc(50% + 1px),transparent calc(50% + 1px));background-size:100% calc(2 * var(--half-hour));}

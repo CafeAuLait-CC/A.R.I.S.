@@ -49,12 +49,12 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   const paging=$('calendar-slot-paging'),earlier=$('calendar-earlier'),later=$('calendar-later');
   earlier.addEventListener('click',()=>suggest?.(-1));
   later.addEventListener('click',()=>suggest?.(1));
-  let cancelContinuation;
+  let cancelContinuation,findColumn;
   function resetFinder(){
     cancelContinuation?.();cancelContinuation=null;
     clearSuggestion?.();clearSuggestion=null;
     paging.hidden=true;
-    suggest=null;finder.hidden=true;results.replaceChildren();
+    suggest=findColumn=null;finder.hidden=true;results.replaceChildren();
     $('calendar-slot-note').textContent='';
   }
   finder.addEventListener('toggle',()=>{if(finder.open)suggest?.();else {clearSuggestion?.();cancelContinuation?.();}});
@@ -299,6 +299,19 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         target?'点击时段核对维护和预约冲突。':'每张卡显示一个可选时段，选中后核对维护和预约冲突。';
       note.textContent=(expired?'原时段已过，请重新选择。':'')+help;
     };
+    findColumn=(date,gpu)=>{
+      const i=dates.indexOf(date);
+      if(stamp!==generation || !validViewer() || !indices.includes(gpu) || i<0 ||
+         !bookingWindow(node,bounds[i],bounds[i+1]))return;
+      dayPicker.value=date;
+      devicePicker.value='gpu-'+gpu;
+      // Opening a column starts from the first available time that day.
+      afterPicker.value='';
+      if(finder.open)showSuggestions();
+      else finder.open=true;
+      lengthPicker.focus({preventScroll:true});
+      finder.scrollIntoView?.({block:'nearest'});
+    };
     suggest=showSuggestions;
     finder.hidden=false;
     if(finder.open)suggest();
@@ -495,8 +508,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const sheet = block('div',dayIndex===null?'calendar-sheet':'calendar-sheet single-day');
     const {reference, days: slots} = weekScale(bounds, clock);
     let finderWindow;
-    $('calendar-create-hint').textContent=window.matchMedia?.('(pointer: coarse)').matches
-      ? '轻点空档选择半小时，在表单中调整时长' : '双击空档预约半小时，或在同一列拖选多个时段';
+    const createHint=window.matchMedia?.('(pointer: coarse)').matches
+      ? '轻点空档选半小时' : '双击选半小时，拖动选时段';
     sheet.style.setProperty('--gpu-count', tracks.length);
     sheet.style.setProperty('--slot-count', reference.length);
     const axis = block('div','calendar-axis');
@@ -537,8 +550,26 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const col = block('section',offset>=5?'calendar-day weekend':'calendar-day'), date = atDay(monday,offset);
       const head = block('div','calendar-day-head'), title = element('h3','');
       const from = bounds[index], until = bounds[index + 1];
-      let canBook;
+      let canBook,canFind;
       const updateDate=available=>{
+        const searchable=available && Boolean(findColumn);
+        if(searchable!==canFind){
+          canFind=searchable;
+          headers.replaceChildren(...tracks.map(gpu=>{
+            const label=block(searchable?'button':'span','calendar-gpu-label','GPU '+gpu);
+            if(gpu===preferredGpu)label.dataset.selected='true';
+            if(searchable){
+              label.type='button';
+              label.title='查找 '+node+' · '+date+' · GPU '+gpu+' 的预约空档';
+              label.setAttribute('aria-label',label.title);
+              label.setAttribute('aria-controls','calendar-finder');
+              label.addEventListener('click',()=>{
+                if(stamp===generation)findColumn?.(date,gpu);
+              });
+            }
+            return label;
+          }));
+        }
         if(canBook===available)return;
         canBook=available;
         const label=block(available?'button':'span','calendar-day-label',name);
@@ -559,12 +590,10 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const occupiedRows = new Set(slots[index].map(slot => slot.row));
       const byGpu = new Map();
       for (const gpu of tracks) {
-        const heading = block('span','calendar-gpu-label','GPU ' + gpu);
-        headers.append(heading);
         const lane = block('div','calendar-track');
         lane.dataset.gpuIndex = gpu;
         if (gpu === preferredGpu) {
-          heading.dataset.selected = lane.dataset.selected = 'true';
+          lane.dataset.selected = 'true';
         }
         const hover = block('div','calendar-slot-hover');
         hover.hidden = true;
@@ -739,10 +768,10 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const enabled=rules?.create_nodes.includes(node);
       const range=bookingWindow(node,bounds[0],bounds.at(-1));
       const mask=enabled && !week.truncated;
-      const dayWindows=[];
-      for(const [index,{title,nowLine,lanes,updateDate}] of markers.entries()){
+      const dayWindows=[],enabledDates=[];
+      for(const [index,{title,nowLine,lanes}] of markers.entries()){
         const dateEnabled=Boolean(bookingWindow(node,bounds[index],bounds[index+1]));
-        updateDate(dateEnabled);
+        enabledDates.push(dateEnabled);
         // The cutoffs limit start times only. Actual events are drawn over this shade.
         const rows=mask?slots[index].filter(slot=>range && slot.instant>=range.earliest && slot.instant<=range.latest):slots[index];
         const first=rows[0]?.row ?? reference.length,after=rows.length ? rows.at(-1).row+1 : first;
@@ -773,7 +802,9 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         finderWindow=windowKey;
         resetFinder();
         configureFinder(week,bounds,slots,stamp,preview);
+        $('calendar-create-hint').textContent=(findColumn?'点 GPU 列头找空档 · ':'')+createHint;
       }
+      markers.forEach(({updateDate},i)=>updateDate(enabledDates[i]));
       labelNow.hidden=!active;
       $('calendar-outside').hidden=!shaded;
       $('calendar-create-hint').hidden=!range || week.truncated;

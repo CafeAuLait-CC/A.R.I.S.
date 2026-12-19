@@ -215,6 +215,27 @@ for (const [monday, midnights, events, expected] of [
   const finder=$('calendar-finder'),picker=$('calendar-length'),results=$('calendar-suggestions');
   now=Date.parse(bounds[6])+3*1800000;
   await view.load();assert(!finder.hidden);
+  {
+    const labels=grid.querySelectorAll('.calendar-gpu-label'),device=$('calendar-slot-device');
+    assert.equal(labels[0].tagName,'span');
+    const gpu=labels.at(-1),date=$('calendar-slot-day'),after=$('calendar-slot-after');
+    assert.equal(gpu.tagName,'button');
+    assert.match(gpu.title,/GPU 2 的预约空档/);
+    assert.match($('calendar-create-hint').textContent,/点 GPU 列头找空档/);
+    const count=opened.length;
+    picker.value='30';after.value='21:30';
+    gpu.listeners.click[0]();assert(finder.open);finder.listeners.toggle[0]();
+    assert.equal(device.value,'gpu-2');
+    assert.equal(date.value,bounds[6].slice(0,10));
+    assert.equal(after.value,'');assert.equal(picker.value,'30');
+    assert.equal(results.children.length,1);assert.match(results.children[0].textContent,/^GPU 2/);
+    labels.at(-2).listeners.click[0]();
+    assert.match(results.children[0].textContent,/^GPU 0/);
+    assert.equal(opened.length,count);
+    finder.open=false;finder.listeners.toggle[0]();
+    picker.value='60';date.value=device.value='';
+    await view.load();gpu.listeners.click[0]();assert(!finder.open);
+  }
   finder.open=true;finder.listeners.toggle[0]();
   assert.equal(results.children.length,2);
   assert.match(results.children[0].textContent,/GPU 0.* – /);
@@ -408,7 +429,10 @@ for (const [monday, midnights, events, expected] of [
   assert.equal(picker.value,'60');
   const previous=results.children[0];
   week.truncated=true;await view.load();assert(finder.hidden);previous.listeners.click[0]();assert.equal(opened.length,before);
+  assert(grid.querySelectorAll('.calendar-gpu-label').every(item=>item.tagName==='span'));
   week.truncated=false;week.includes_other_bookings=false;await view.load();assert(finder.hidden);
+  assert(grid.querySelectorAll('.calendar-gpu-label').every(item=>item.tagName==='span'));
+  assert.doesNotMatch($('calendar-create-hint').textContent,/点 GPU 列头/);
   week.includes_other_bookings=true;now=Date.parse(bounds[0]);
   identity.reservation_booking.max_advance_seconds=3600;
   now=Date.parse(bounds[0])-3600000-30000;
