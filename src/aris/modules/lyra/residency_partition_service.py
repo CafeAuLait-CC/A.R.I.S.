@@ -40,7 +40,7 @@ from aris.modules.lyra.segment_store_schemas import (
 )
 from aris.modules.lyra.segment_store_service import ResidencySegmentStore
 from aris.modules.lyra.trace_attestation_schemas import StoredTraceAttestation
-from aris.modules.lyra.trace_attestation_service import TraceRecordVerifier
+from aris.modules.lyra.trace_attestation_service import TraceAttestationService, TraceRecordVerifier
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import (
     ConsumedTraceSource,
@@ -48,7 +48,7 @@ from aris.modules.lyra.trace_consumer_schemas import (
     canonical_trace,
     trace_fingerprint,
 )
-from aris.modules.lyra.trace_consumer_service import TraceArchiveReader
+from aris.modules.lyra.trace_consumer_service import TraceArchiveReader, UsageTraceConsumerService
 from aris.modules.lyra.trace_state import observation_stamp
 from aris.modules.vega.usage_archive_schemas import (
     MAX_ARCHIVE_SOURCE_CHARACTERS,
@@ -254,7 +254,20 @@ class ResidencyPartitionService:
         expected_attestation_fingerprint: str,
         expected_configuration_fingerprint: str,
     ) -> StoredTraceConsumption:
-        proof = self.attestations.reverify_in_transaction(session, attestation_id)
+        # The built-in attester already reproduces this record from the current
+        # page and anchor. Share that one result only inside this binding check.
+        # The closing check after window replay must read the originals again.
+        sources = None
+        if (
+            type(self.attestations) is TraceAttestationService
+            and type(self.records) is UsageTraceConsumerService
+            and self.attestations.verifier is self.records
+        ):
+            proof, sources = self.attestations.reverify_sources_in_transaction(
+                session, attestation_id
+            )
+        else:
+            proof = self.attestations.reverify_in_transaction(session, attestation_id)
         proof = StoredTraceAttestation.model_validate(proof.model_dump(mode="json"))
         if (
             proof.request.id != attestation_id
@@ -264,12 +277,15 @@ class ResidencyPartitionService:
             or proof.configuration_fingerprint != expected_configuration_fingerprint
         ):
             raise DomainError("CONFLICT", "Fixed run attestation binding differs", 409)
-        record = self.records.verify_record_in_transaction(
-            session,
-            reference.record_id,
-            reference.expected_record_fingerprint,
-            reference.source_cutoff,
-        )
+        if sources is not None and proof.request.source_cutoff == reference.source_cutoff:
+            record = sources.record
+        else:
+            record = self.records.verify_record_in_transaction(
+                session,
+                reference.record_id,
+                reference.expected_record_fingerprint,
+                reference.source_cutoff,
+            )
         record = StoredTraceConsumption.model_validate(record.model_dump(mode="json"))
         if (
             record.request.id != reference.record_id

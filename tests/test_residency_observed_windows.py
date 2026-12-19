@@ -166,3 +166,76 @@ def test_postgresql_observed_window_preserves_owner_work_budget_and_recovers_fro
     assert app.observed_window(query).fingerprint == value.fingerprint
     assert stable.verify(stable_request).fingerprint == fixed.fingerprint
     assert counts(state) == before
+
+
+def test_exact_attestation_shares_one_record_per_check_only(partitioned, monkeypatch):
+    state, ref, proofs = partitioned
+    proof = proofs[-1]
+    query = observed(state, ref, proof)
+    cutoff = proof.request.source_cutoff
+    query = query.model_copy(
+        update={"reference": query.reference.model_copy(update={"source_cutoff": cutoff})}
+    )
+    app = verifier(state)
+    independent = app.observed_window(query)
+    checked = []
+    records = app.attestations.verifier
+    original = records.verify_sources_in_transaction
+
+    def count(db, record_id, fingerprint, bound):
+        checked.append((record_id, bound))
+        return original(db, record_id, fingerprint, bound)
+
+    monkeypatch.setattr(records, "verify_sources_in_transaction", count)
+    app.records = records
+    result = app.observed_window(query)
+    assert result.fingerprint == independent.fingerprint
+    assert checked == [(proof.request.record_id, cutoff)] * 2
+    checked.clear()
+    other = cutoff - timedelta(microseconds=1)
+    alternate = query.model_copy(
+        update={"reference": query.reference.model_copy(update={"source_cutoff": other})}
+    )
+    app.observed_window(alternate)
+    assert [bound for _, bound in checked] == [cutoff, other] * 2
+    too_early = state.service.exact(proof.request.record_id).created_at - timedelta(microseconds=1)
+    with pytest.raises(DomainError, match="follows the source cutoff"):
+        app.observed_window(
+            query.model_copy(
+                update={
+                    "reference": query.reference.model_copy(update={"source_cutoff": too_early})
+                }
+            )
+        )
+
+
+def test_same_verifier_still_detects_source_disappearance_after_window(partitioned, monkeypatch):
+    state, ref, proofs = partitioned
+    proof = proofs[0]
+    query = observed(state, ref, proof)
+    query = query.model_copy(
+        update={
+            "reference": query.reference.model_copy(
+                update={"source_cutoff": proof.request.source_cutoff}
+            )
+        }
+    )
+    app = verifier(state)
+    app.records = app.attestations.verifier
+    original = app._window
+    reached = []
+
+    def remove_after_replay(db, *args):
+        result = original(db, *args)
+        reached.append(True)
+        db.execute(delete(AgentMessage).where(AgentMessage.seq == 4))
+        return result
+
+    with state.sessions() as db:
+        with monkeypatch.context() as patch:
+            patch.setattr(app, "_window", remove_after_replay)
+            with pytest.raises(DomainError):
+                app.observed_window_in_transaction(db, query)
+        db.rollback()
+    assert reached == [True]
+    assert app.observed_window(query).state_at_record == "open"
