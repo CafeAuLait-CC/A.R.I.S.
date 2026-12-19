@@ -163,6 +163,38 @@ for(const layout of layouts){
     }
     checks++;
   }
+  for(const [period,expected] of [['day',['2026-12-12','2026-12-11']],['week',['2026-11-30','2026-11-23']]]){
+    const reads=[];
+    // Monday UTC, still Sunday in the account timezone.
+    class Clock extends Date{constructor(...args){super(...(args.length?args:['2026-12-14T02:00:00Z']));}}
+    const p=await page(layout,{Date:Clock,overview:body=>{
+      reads.push(body);
+      return {body:{state:'completed',tasks:[],read_at:'2026-12-14T02:00:00Z'}};
+    }});
+    const session=p.hooks.state.session;
+    session.actor.timezone='America/Phoenix';session.workspace_overview_available=true;
+    p.$('workspace-detail').hidden=false;
+    const manifest=layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.personal_saved_'+period);
+    p.hooks.setWorkflowCatalog([{manifest,fingerprint:'a'.repeat(64)}]);
+    p.$('workspace-workflow').value=manifest.plugin_id;
+    await p.hooks.workflowFields();
+    const parameters=p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]');
+    parameters.find(input=>input.dataset.workflowParameter==='node_id').value='node-a';
+    const controls=p.$('workspace-period').querySelectorAll('button');
+    assert.equal(controls.length,2);assert.equal(reads.length,0);
+    for(const [index,control] of controls.entries()){
+      await control.listeners.click[0]();
+      assert.equal(reads.length,index+1);
+      assert.equal(reads[index].intent,'read_workflow');
+      assert.deepEqual(reads[index].request.parameters,{node_id:'node-a',[period]:expected[index]});
+    }
+    await p.$('workspace-filters').listeners.submit[0]({preventDefault(){}});
+    assert.equal(reads.length,3);assert.equal(reads[2].intent,'read_workflow');
+    assert.equal(reads[2].request.fingerprint,'a'.repeat(64));
+    p.$('workspace-toggle').listeners.click[0]();await controls[0].listeners.click[0]();
+    assert.equal(reads.length,3);
+    checks++;
+  }
   for(const period of ['day','week']){
     const p=await page(layout);p.$('workspace-detail').hidden=false;
     const manifest=layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.personal_saved_'+period);

@@ -1215,6 +1215,7 @@
     $('workspace-toggle-hint').textContent='展开查看';
     $('workspace-detail').hidden=true;
     workspaceCatalog=null;
+    $('workspace-period').hidden=true;$('workspace-period').replaceChildren();
     $('workspace-workflow').replaceChildren();$('workspace-parameters').replaceChildren();$('workspace-description').textContent='';
     $('workspace-facts').replaceChildren();
     $('workspace-facts').setAttribute('aria-busy','false');
@@ -1704,6 +1705,45 @@
     const labels=selected.manifest.parameters.filter(item=>Object.hasOwn(parameters,item.name)).map(item=>item.title+'：'+(item.choice_labels?.[parameters[item.name]] || ({today:'今天',week:'本周'}[parameters[item.name]]) || parameters[item.name]));
     return {...selected,parameters,labels,error};
   }
+  function reportPeriods(selected,epoch,version){
+    const panel=$('workspace-period');
+    panel.hidden=true;panel.replaceChildren();
+    const id=selected?.manifest.plugin_id;
+    const weekly=id==='plugin.aris.personal_saved_week';
+    if(!weekly && id!=='plugin.aris.personal_saved_day')return;
+    const input=Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]'))
+      .find(field=>field.type==='date' && field.dataset.workflowParameter===(weekly?'week':'day'));
+    if(!input)return;
+    const zone=state.session.actor.timezone;
+    const last=()=>weekly?window.arisCalendarRange(zone,'previous_week')[0]:window.arisCalendarRange(zone,'seven')[1];
+    const period=back=>{
+      const day=new Date(last()+'T12:00:00Z');
+      day.setUTCDate(day.getUTCDate()-back*(weekly?7:1));
+      return day.toISOString().slice(0,10);
+    };
+    const buttons=(weekly?['上周','上上周']:['昨天','前天']).map((label,back)=>{
+      const button=el('button',label,'quiet');
+      button.type='button';
+      button.addEventListener('click',()=>{
+        if(epoch!==state.epoch || version!==workspaceFieldsVersion || $('workspace-detail').hidden ||
+           !state.session?.workspace_overview_available || selectedWorkflow()!==selected)return;
+        input.value=period(back);
+        reflect();
+        return refreshPersonalWorkspace();
+      });
+      return button;
+    });
+    function reflect(){
+      buttons.forEach((button,back)=>{
+        const value=period(back);
+        button.title=value+(weekly?' 当周':'');
+        button.setAttribute('aria-pressed',String(input.value===value));
+      });
+    }
+    input.oninput=reflect;
+    reflect();panel.hidden=false;
+    panel.append(...buttons,el('span',timezoneLabel(zone)+(weekly?' · 每周从周一开始':''),'muted small'));
+  }
   async function workflowFields() {
     const version=++workspaceFieldsVersion,epoch=state.epoch;
     const previous=Object.fromEntries(Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]')).map(input=>[input.dataset.workflowParameter,input.value]));
@@ -1729,6 +1769,7 @@
       } else {input.type=parameter.input_type || 'text';input.maxLength=parameter.max_length;input.value=previous[parameter.name] || parameter.default || '';}
       label.append(input);$('workspace-parameters').append(label);
     }
+    reportPeriods(selected,epoch,version);
     if(devices.length){
       const current=()=>epoch===state.epoch && version===workspaceFieldsVersion && !$('workspace-detail').hidden && selectedWorkflow()?.fingerprint===selected?.fingerprint;
       try{
@@ -1939,11 +1980,19 @@
     $('workspace-detail').hidden=!open;
     $('workspace-toggle').setAttribute('aria-expanded',String(open));
     $('workspace-toggle-hint').textContent=open?'收起':'展开查看';
-    if(open)refreshPersonalWorkspace({overviewOnly:true});
+    if(open){
+      reportPeriods(selectedWorkflow(),state.epoch,workspaceFieldsVersion);
+      refreshPersonalWorkspace({overviewOnly:true});
+    }
     else {workspaceVersion++;workspaceFieldsVersion++;$('workspace-refresh').disabled=false;$('workspace-facts').setAttribute('aria-busy','false');}
   }
   $('workspace-toggle').addEventListener('click',()=>toggleWorkspace($('workspace-detail').hidden));
-  $('workspace-filters').addEventListener('submit',event=>{event.preventDefault();refreshPersonalWorkspace({refreshCatalog:true,generateSuggestion:true});});
+  $('workspace-filters').addEventListener('submit',event=>{
+    event.preventDefault();
+    const selected=selectedWorkflow();
+    const readOnly=selected?.manifest.permissions.every(name=>!name.endsWith('_preview'));
+    return refreshPersonalWorkspace({refreshCatalog:!readOnly,generateSuggestion:true});
+  });
   $('workspace-workflow').addEventListener('change',async()=>{if(await workflowFields())refreshPersonalWorkspace();});
   $('workspace-parameters').addEventListener('change',refreshPersonalWorkspace);
   const svgNs='http://www.w3.org/2000/svg';
