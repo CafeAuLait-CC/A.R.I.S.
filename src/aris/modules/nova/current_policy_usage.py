@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
 from fractions import Fraction
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -161,6 +161,13 @@ class CurrentPolicyPublicationReader(Protocol):
     def history(
         self, actor: ActorContext, name: str, *, before: int | None = None, limit: int = 10
     ) -> PolicyPublicationPage | UsageSelectionPage: ...
+
+
+@runtime_checkable
+class BoundSelectionReader(Protocol):
+    def selected_source(
+        self, actor: ActorContext, name: str
+    ) -> tuple[UsageSelection, PolicySourceView] | None: ...
 
 
 class CurrentPolicyUsage(RoleScopedEvidence):
@@ -433,7 +440,8 @@ class CurrentPolicyUsageService:
         before = self.publications.history(actor, query.name, limit=1).current
         if before is None or before.reference != query.expected_current:
             raise DomainError("CONFLICT", "The current trial policy changed; refresh it first", 409)
-        return self._evaluate(actor, query, method, before)
+        source = self.publications.catalog.exact(actor, before.source)
+        return self._evaluate(actor, query, method, before, source)
 
     def read_selected(
         self, actor: ActorContext, scope: CurrentPolicyUsageScope
@@ -442,12 +450,20 @@ class CurrentPolicyUsageService:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
         scope = CurrentPolicyUsageScope.model_validate(scope.model_dump(mode="json"))
         method = self._method(scope)
-        before = self.publications.history(actor, scope.name, limit=1).current
-        if before is None:
+        if isinstance(self.publications, BoundSelectionReader):
+            selection = self.publications.selected_source(actor, scope.name)
+        else:
+            current = self.publications.history(actor, scope.name, limit=1).current
+            selection = (
+                (current, self.publications.catalog.exact(actor, current.source))
+                if current is not None
+                else None
+            )
+        if selection is None:
             if self.publications.history(actor, scope.name, limit=1).current is not None:
                 raise DomainError("CONFLICT", "The selected policy changed", 409)
             return None
-        return self._evaluate(actor, scope, method, before)
+        return self._evaluate(actor, scope, method, *selection)
 
     def _method(self, query: CurrentPolicyUsageScope) -> CurrentUsageNode:
         method = next((node for node in self.nodes if node.node_id == query.node_id), None)
@@ -461,8 +477,8 @@ class CurrentPolicyUsageService:
         query: CurrentPolicyUsageScope,
         method: CurrentUsageNode,
         before: UsageSelection,
+        source: PolicySourceView,
     ) -> CurrentPolicyUsage:
-        source = self.publications.catalog.exact(actor, before.source)
         compiled = compile_policy(source.source)
         role_context = None
         if (

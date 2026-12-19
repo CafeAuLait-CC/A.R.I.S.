@@ -227,51 +227,68 @@ class _OwnSelectedSource:
                 db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
             transaction_budget(db, 100, 1000, 3000)
             current = self._current(db, actor)
+            selected = self._selection(current)
             self.authorize(db, actor)
-            selected: UsageSelection | None
-            if isinstance(current, (StoredPolicyEnforcement, StoredQuotaSettings)):
-                assert current.request.source is not None
-                assert current.request.expected_source_fingerprint is not None
-                assert current.source_id is not None
-                selected = EnforcedUsageSelection(
-                    reference=current.reference,
-                    revision=current.revision,
-                    source=current.request.source,
-                    source_fingerprint=current.request.expected_source_fingerprint,
-                    source_id=current.source_id,
-                    published_at=current.published_at,
-                )
-            else:
-                selected = publication_summary(current) if current else None
-            return UsageSelectionPage(
-                current=selected,
-                items=(),
-                next_before_revision=None,
-            )
+            return UsageSelectionPage(current=selected)
 
-    def exact(self, actor: ActorContext, reference: PolicySourceReference) -> PolicySourceView:
+    @staticmethod
+    def _selection(
+        current: StoredPolicyPublication | StoredPolicyEnforcement | StoredQuotaSettings | None,
+    ) -> UsageSelection | None:
+        selected: UsageSelection | None
+        if isinstance(current, (StoredPolicyEnforcement, StoredQuotaSettings)):
+            assert current.request.source is not None
+            assert current.request.expected_source_fingerprint is not None
+            assert current.source_id is not None
+            selected = EnforcedUsageSelection(
+                reference=current.reference,
+                revision=current.revision,
+                source=current.request.source,
+                source_fingerprint=current.request.expected_source_fingerprint,
+                source_id=current.source_id,
+                published_at=current.published_at,
+            )
+        else:
+            selected = publication_summary(current) if current else None
+        return selected
+
+    def selected_source(
+        self, actor: ActorContext, name: str
+    ) -> tuple[UsageSelection, PolicySourceView] | None:
+        if name != self.name:
+            raise DomainError("PERMISSION_DENIED", "Own policy workspace differs", 403)
         with self.sessions() as db:
             if db.get_bind().dialect.name == "postgresql":
                 db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
             transaction_budget(db, 100, 1000, 3000)
             current = self._current(db, actor)
-            if current is None or current.request.source != reference:
-                raise DomainError("CONFLICT", "The selected policy changed; refresh this view", 409)
-            record = PolicyCatalogRepository(db).exact(reference)
-            if record is None:
-                raise DomainError(
-                    "DEPENDENCY_UNAVAILABLE", "Selected policy source is unavailable", 503
-                )
-            value = PolicyCatalogService._view(record)
-            if (str(value.id), value.fingerprint) != (
-                str(current.source_id),
-                current.request.expected_source_fingerprint,
-            ) or value.created_at > current.published_at:
-                raise DomainError(
-                    "DEPENDENCY_UNAVAILABLE", "Selected policy source binding differs", 503
-                )
+            selected = self._selection(current)
+            result = (selected, self._source(db, selected)) if selected is not None else None
             self.authorize(db, actor)
-            return value
+            return result
+
+    def exact(self, actor: ActorContext, reference: PolicySourceReference) -> PolicySourceView:
+        result = self.selected_source(actor, self.name)
+        if result is None or result[0].source != reference:
+            raise DomainError("CONFLICT", "The selected policy changed; refresh this view", 409)
+        return result[1]
+
+    @staticmethod
+    def _source(db: Session, selected: UsageSelection) -> PolicySourceView:
+        record = PolicyCatalogRepository(db).exact(selected.source)
+        if record is None:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Selected policy source is unavailable", 503
+            )
+        value = PolicyCatalogService._view(record)
+        if (str(value.id), value.fingerprint) != (
+            str(selected.source_id),
+            selected.source_fingerprint,
+        ) or value.created_at > selected.published_at:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Selected policy source binding differs", 503
+            )
+        return value
 
 
 class OwnPolicyUsageService:

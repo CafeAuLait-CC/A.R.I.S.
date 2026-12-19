@@ -1227,17 +1227,27 @@ def test_member_own_policy_selected_only_and_revocation(publication, monkeypatch
     source = p.service.catalog.exact(p.actor, p.query.source)
     member_usage_only(p, method.node_id)
     assert own.accessible_nodes(p.actor) == ("node-a",)
-    history = _OwnSelectedSource.history
+    # The selected publication and its source must share the first snapshot.
+    current = _OwnSelectedSource._current
+    source_reader = _OwnSelectedSource._source
     checks = []
+    binding_reads = []
 
-    def counted(self, *args, **kwargs):
-        checks.append(len(seen))
-        return history(self, *args, **kwargs)
+    def counted(self, db, actor):
+        checks.append((db, len(seen)))
+        return current(self, db, actor)
+
+    def read_bound(db, selected):
+        binding_reads.append(db)
+        return source_reader(db, selected)
 
     with monkeypatch.context() as patch:
-        patch.setattr(_OwnSelectedSource, "history", counted)
+        patch.setattr(_OwnSelectedSource, "_current", counted)
+        patch.setattr(_OwnSelectedSource, "_source", staticmethod(read_bound))
         value = own.read(p.actor, "node-a")
-    assert checks == [0, 1]  # Check the selection once before and once after the usage read.
+    assert [count for _, count in checks] == [0, 1]
+    assert binding_reads == [checks[0][0]]
+    assert checks[0][0] is not checks[1][0]
 
     assert value.owner_id == p.actor.actor_id and value.source_version == p.query.source.version
     assert value.recorded_weighted_gpu_seconds is not None and value.limit is not None
@@ -1277,14 +1287,13 @@ def test_member_own_policy_selected_only_and_revocation(publication, monkeypatch
     assert "owner_id" not in seen[0].model_dump() and seen[0].snapshot is None
 
     # A changed selection between the two boundaries must still discard the result.
-    def unselected_after_read(self, *args, **kwargs):
-        page = history(self, *args, **kwargs)
-        checks.append(len(seen))
-        return page if len(checks) == 1 else page.model_copy(update={"current": None})
+    def unselected_after_read(self, db, actor):
+        result = counted(self, db, actor)
+        return result if len(checks) == 1 else None
 
     checks.clear()
     with monkeypatch.context() as patch:
-        patch.setattr(_OwnSelectedSource, "history", unselected_after_read)
+        patch.setattr(_OwnSelectedSource, "_current", unselected_after_read)
         with pytest.raises(DomainError) as stale:
             own.read(p.actor, "node-a")
     assert stale.value.code == "CONFLICT" and len(checks) == 2
