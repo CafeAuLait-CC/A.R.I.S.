@@ -1253,14 +1253,30 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   $('models-search-clear').addEventListener('click', () => { if (!busy && !active(run)) { $('models-search').value = ''; $('models-history-purpose').value = ''; filterPanel(false); findConversations(); } });
   $('models-rename').addEventListener('click', () => {
     if (busy || active(run) || !conversation || held()) return;
+    if(renameDraft)return;
+    closeFind();
     renameDraft = {conversation_id:conversation.id,expected_version:conversation.version,expected_title:conversation.title};
-    $('models-title-input').value = conversation.title; $('models-rename-form').hidden = false; $('models-title-input').focus();
+    const input=$('models-title-input');
+    input.value=conversation.title;
+    $('models-rename-form').hidden=false;
+    input.focus({preventScroll:true});
+    input.select?.();
   });
-  $('models-rename-cancel').addEventListener('click', closeRename);
+  function cancelRename(){
+    if(busy || !renameDraft)return;
+    closeRename();$('models-rename').focus({preventScroll:true});
+  }
+  $('models-rename-cancel').addEventListener('click',cancelRename);
+  $('models-rename-form').addEventListener('keydown',event=>{
+    if(event.key==='Escape' && !event.isComposing && event.keyCode!==229){
+      event.preventDefault();cancelRename();
+    }
+  });
   $('models-rename-form').addEventListener('submit', async event => {
-    event.preventDefault(); if (busy || active(run) || !renameDraft) return;
+    event.preventDefault(); if (busy || active(run) || !renameDraft || held() || conversation?.id!==renameDraft.conversation_id) return;
     const epoch = session().epoch, draft = {...renameDraft,title:$('models-title-input').value.trim()};
-    if (!draft.title) return;
+    if(!draft.title){$('models-title-input').focus();return;}
+    if(draft.title===draft.expected_title){cancelRename();return;}
     busy = true; controls(); message('正在保存标题…',false,true);
     try {
       const value = await call({action:'rename_conversation',request:draft});

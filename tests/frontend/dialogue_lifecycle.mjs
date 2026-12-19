@@ -190,6 +190,16 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const reuse=walk($('models-messages')).find(node=>node.textContent==='再次编辑');
   reuse.isConnected=true;
   const beforeReuse=calls.length;
+  const rename=$('models-rename'),editTitle=$('models-rename-form'),titleInput=$('models-title-input');
+  assert(layout.html.indexOf('id="models-rename-form"')<layout.html.indexOf('id="chat-scroll"'));
+  rename.listeners.click();assert.equal(titleInput.value,summary.title);
+  await editTitle.listeners.submit({preventDefault(){}});
+  assert(editTitle.hidden);assert.equal(calls.length,beforeReuse);
+  rename.listeners.click();titleInput.value='Draft';
+  editTitle.listeners.keydown({key:'Escape',isComposing:true});assert(!editTitle.hidden);
+  editTitle.listeners.keydown({key:'Escape',preventDefault(){}});
+  assert(editTitle.hidden);assert.equal(titleInput.value,'');assert.equal(viewport.scrollTop,0);
+  assert.equal($('models-question').value,'Draft while running');
   $('chat-find-toggle').listeners.click();
   const find=$('chat-find-input');
   find.value='E';find.listeners.input({});

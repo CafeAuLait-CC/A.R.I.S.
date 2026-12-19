@@ -455,7 +455,11 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 #models-dialogue-settings .member-form-grid { margin-top:12px; }
 .model-thread-heading h2 { min-width:0; }
 .model-thread-heading button { flex-shrink:0; }
-.model-rename-form { padding:1rem; border:1px solid var(--aris-border); border-radius:7px; margin-bottom:1rem; }
+#chat-title:has(.model-rename-form:not([hidden])) .model-thread-heading { display:none; }
+#chat-title .model-rename-form { display:flex; align-items:center; padding:6px 10px; gap:6px; margin:0; border-bottom:1px solid var(--aris-border); }
+.model-rename-form input { flex:1; min-width:0; padding:6px 8px; min-height:36px; }
+.model-rename-form .dialog-actions { flex:none; margin:0; gap:4px; }
+.model-rename-form button { font-size:.85rem; min-height:36px; padding:5px 10px; }
 .model-turn { padding:1.1rem 0; border-top:1px solid var(--line, #dbe3ea); }
 .model-turn h3 { font-size:.85rem; color:var(--muted, #60717e); margin:.5rem 0; }
 .model-prompt { white-space:pre-wrap; overflow-wrap:anywhere; margin-bottom:1rem; }

@@ -194,7 +194,7 @@
         <details id="models-history" hidden><summary>早前的单次问题</summary><div id="models-history-list"></div></details>
         </aside>
         <div class="chat-main">
-          <div id="chat-title" hidden><div class="model-thread-heading"><h2 id="models-thread-title"></h2><div class="dialog-actions"><button id="chat-find-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="chat-find" aria-label="在当前对话中查找">查找</button><button id="models-rename" type="button" class="quiet">重命名</button><button id="models-end" type="button" class="quiet" hidden>结束对话</button></div></div></div>
+          <div id="chat-title" hidden><form id="models-rename-form" class="model-rename-form" hidden><input aria-label="对话标题" id="models-title-input" maxlength="96" required><div class="dialog-actions"><button id="models-rename-save" type="submit" aria-label="保存标题">保存</button><button id="models-rename-cancel" type="button" class="quiet">取消</button></div></form><div class="model-thread-heading"><h2 id="models-thread-title"></h2><div class="dialog-actions"><button id="chat-find-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="chat-find" aria-label="在当前对话中查找">查找</button><button id="models-rename" type="button" class="quiet">重命名</button><button id="models-end" type="button" class="quiet" hidden>结束对话</button></div></div></div>
           <div id="chat-find" role="search" aria-label="当前对话" hidden>
             <input id="chat-find-input" type="search" aria-label="查找已加载的问答" autocomplete="off" maxlength="128" placeholder="查找已加载的问答">
             <span id="chat-find-count" role="status"></span>
@@ -212,7 +212,7 @@
                 <button type="button" class="quiet" id="chat-example-calendar">我有哪些即将开始的预约？</button>
               </div>
             </div>
-        <section id="models-thread" aria-labelledby="models-thread-title" hidden><form id="models-rename-form" class="model-rename-form" hidden><label for="models-title-input">对话标题<input id="models-title-input" maxlength="96" required></label><div class="dialog-actions"><button id="models-rename-save" type="submit">保存标题</button><button id="models-rename-cancel" type="button" class="quiet">取消</button></div></form><p id="models-parent-note" class="muted small" hidden></p><button id="models-older-turns" type="button" class="quiet" hidden>更早的消息</button><div id="models-messages" aria-live="polite"></div></section>
+        <section id="models-thread" aria-labelledby="models-thread-title" hidden><p id="models-parent-note" class="muted small" hidden></p><button id="models-older-turns" type="button" class="quiet" hidden>更早的消息</button><div id="models-messages" aria-live="polite"></div></section>
         <div id="models-answer" class="model-answer" aria-live="polite" hidden><h2>回答</h2><div id="models-answer-text"></div></div>
         <details id="models-conversation-usage" hidden><summary>本对话用量</summary><button id="models-conversation-usage-refresh" type="button" class="quiet">刷新用量</button><p id="models-conversation-usage-status" class="muted small" role="status"></p><dl id="models-conversation-usage-rows" class="own-quota-metrics"></dl><p id="models-conversation-usage-note" class="muted small"></p><p id="models-conversation-usage-time" class="muted small"></p><p class="muted small">仅统计本对话发起的模型调用；分支不重复计入原对话的历史调用。模型读取上下文产生的输入正常计入。</p></details>
           </div>
