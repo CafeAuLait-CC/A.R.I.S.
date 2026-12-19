@@ -1,11 +1,15 @@
 "use strict";
-window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selection,openUpdatedTemplate})=>{
+window.ARISReadSubscriptions=({$,request,begin,session,held,selection,openUpdatedTemplate})=>{
   const dialog=$('scheduled-query-dialog'),allowed=new Set(['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.quota.mine']);
   let listVersion=0,loading=false,version=0,busy=false,draft=null,cursor=null,next=null,back=[],buttons=[],available=false;
   const resultsDialog=$('scheduled-query-results-dialog');
   let resultsVersion=0,resultsBusy=false,resultPlan=null,resultCursor=null,resultNext=null,resultBack=[];
   const node=(tag,value,css)=>{const e=document.createElement(tag);if(value!==undefined)e.textContent=value;if(css)e.className=css;return e;};
-  const zone=()=>Intl.DateTimeFormat().resolvedOptions().timeZone;
+  function initialTime(timeZone,initial){
+    draft.timeZone=timeZone;
+    draft.initial=initial;
+    firstInput.value=window.arisZonedClock(timeZone).format(initial);
+  }
   const stamp=(value,tz)=>new Date(value).toLocaleString('zh-CN',{timeZone:tz});
   const message=(text,error=false)=>{$('scheduled-query-status').textContent=text;$('scheduled-query-status').classList.toggle('error',error);};
   const supported=manifest=>Boolean(manifest?.permissions?.length && manifest.permissions.every(cap=>allowed.has(cap)) && manifest.steps?.every(step=>(!step.run_when || step.run_when==='all_available') && Object.values(step.arguments || {}).every(arg=>arg.source!=='task_result')));
@@ -38,14 +42,14 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   const firstInput=$('scheduled-query-first'),untilInput=$('scheduled-query-until');
   const cadence=$('scheduled-query-repeat'),preview=$('scheduled-query-preview');
   function previewTime(){
-    const entered=firstInput.value;
-    const value=entered.length===16?entered+':00':entered,first=new Date(value);
-    const timeZone=draft?.previous?.repeat.timezone || zone();
-    let error='',label='';
+    if(!draft)return null;
+    const {timeZone,initial}=draft;
+    let first,error='',label='';
     untilInput.min='';
-    if(!Number.isFinite(first.getTime()) || localDateInput(first)!==value || first.getTime()<Date.now()+60000){
-      error='请选择有效且至少一分钟后的本地时间。';
-    }else{
+    try{first=window.arisZonedClock(timeZone).resolve(firstInput.value,initial);}
+    catch(e){error=e.message;}
+    if(!error && first.getTime()<Date.now()+60000)error='请选择至少一分钟后的时间。';
+    if(!error){
       const parts=new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',weekday:'short'}).formatToParts(first);
       const {year,month,day,weekday}=Object.fromEntries(parts.map(part=>[part.type,part.value]));
       const anchor=year+'-'+month+'-'+day;
@@ -66,9 +70,8 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   }
   function suggestFirst(monday){
     if(!dialog.open || !draft || held() || busy)return;
-    const date=new Date();
-    date.setDate(date.getDate()+(monday?8-(date.getDay() || 7):1));date.setHours(9,0,0,0);
-    firstInput.value=localDateInput(date);previewTime();
+    firstInput.value=window.arisZonedClock(draft.timeZone).morning(monday);
+    previewTime();
   }
   $('scheduled-query-tomorrow').addEventListener('click',()=>suggestFirst(false));
   $('scheduled-query-monday').addEventListener('click',()=>suggestFirst(true));
@@ -212,7 +215,8 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     version++;draft=structuredClone(selected);$('scheduled-query-form').reset();$('scheduled-query-name').textContent=[draft.manifest.name,...draft.labels].join(' · ');$('scheduled-query-editor-title').textContent='安排定时查询';
     notifyChoices(notify);
     if(notify==='quota_milestones')$('scheduled-query-editor-title').textContent='设置额度提醒';
-    $('scheduled-query-first').value=localDateInput(new Date(Math.ceil(Date.now()/60000)*60000+5*60000));$('scheduled-query-timezone').textContent='时间采用浏览器时区 '+zone()+'。通知仅发给本人，不调用模型。';
+    initialTime(session().session?.actor?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,Math.ceil(Date.now()/60000)*60000+5*60000);
+    $('scheduled-query-timezone').textContent='时区 '+draft.timeZone+' · 仅通知本人，不调用模型。';
     $('scheduled-query-editor-status').textContent='';previewTime();dialog.showModal();controls();
   }
   function edit(row){
@@ -222,8 +226,8 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     $('scheduled-query-name').textContent=[row.upgrade?upgradeReview(row)[0]:row.name,...displayParameters(row)].join(' · ');
     notifyChoices(mode(row));
     const next=row.next_due_at && Date.parse(row.next_due_at)>Date.now()+60000?new Date(row.next_due_at):new Date(Date.now()+5*60000);
-    $('scheduled-query-first').value=localDateInput(next);$('scheduled-query-repeat').value=row.repeat.frequency;$('scheduled-query-until').value=row.repeat.until || '';
-    $('scheduled-query-timezone').textContent='首次时间采用浏览器时区 '+zone()+'；重复安排和结束日期保持 '+row.repeat.timezone+'。原查询内容保持，已保存结果保留。';
+    initialTime(row.repeat.timezone,next.getTime());$('scheduled-query-repeat').value=row.repeat.frequency;$('scheduled-query-until').value=row.repeat.until || '';
+    $('scheduled-query-timezone').textContent='所有时间保持 '+row.repeat.timezone+'。原查询内容保持，已保存结果保留。';
     $('scheduled-query-editor-status').textContent='';previewTime();dialog.showModal();controls();
   }
   async function save(event){
@@ -246,7 +250,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
         dialog.close();begin(data.command,change,[],null,{title:old.upgrade?'按新版安排定时查询':old.state==='active'?'修改定时查询':'重新安排定时查询',scope:{type:'global',id:'*'},lines:[...review,'原安排：'+window.ARISReminderRuleText(old.repeat)+' · '+modeText(old),...(!old.upgrade && old.next_due_at?['原下次 '+stamp(old.next_due_at,old.repeat.timezone)]:[]),'新安排：首次 '+stamp(plan.first_at,plan.repeat.timezone),window.ARISReminderRuleText(plan.repeat),noticeReview(plan),'查询内容与本人范围保持。原安排将停止，已保存结果保留；已经开始发送的消息可能仍会送达。'],onSaved:async()=>{$('scheduled-query-filter').value='current';$('scheduled-query-browser').hidden=false;cursor=next=null;back=[];await load(true);}});
         return;
       }
-      const input={notify,id:crypto.randomUUID(),workflow:{plugin_id:captured.manifest.plugin_id,version:captured.manifest.version,fingerprint:captured.fingerprint,parameters:captured.parameters},first_at:first.toISOString(),repeat:{frequency,timezone:zone(),until:until || null}};
+      const input={notify,id:crypto.randomUUID(),workflow:{plugin_id:captured.manifest.plugin_id,version:captured.manifest.version,fingerprint:captured.fingerprint,parameters:captured.parameters},first_at:first.toISOString(),repeat:{frequency,timezone:captured.timeZone,until:until || null}};
       const data=await call({intent:'preview_read_subscription',request:input});
       if(!current())return;
       const plan=data.request;if(data.command!=='plugin.create_read_subscription' || !plan || mode(plan)!==notify || plan.id!==input.id || plan.source?.fingerprint!==captured.fingerprint || plan.source?.plugin_id!==captured.manifest.plugin_id || plan.source?.version!==captured.manifest.version || !Number.isSafeInteger(plan.source?.revision) || plan.source.revision<0 || Date.parse(plan.first_at)!==first.getTime() || stable(plan.parameters)!==stable(captured.parameters) || stable(plan.repeat)!==stable(input.repeat))throw Error('Preview differs');

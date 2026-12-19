@@ -40,7 +40,7 @@
   const isMaintenance=command=>command==='maintenance.publish_calendar';
   const reservationAdmin=window.ARISReservationAdministration({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const reminders=window.ARISPersonalReminders({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),localDateInput});
-  const subscriptions=window.ARISReadSubscriptions?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),localDateInput,selection:scheduledWorkflowSelection,openUpdatedTemplate});
+  const subscriptions=window.ARISReadSubscriptions?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),selection:scheduledWorkflowSelection,openUpdatedTemplate});
   const gpuWatches=window.ARISPersonalGpuWatches?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const isAdminReservation=command=>['reservation.admin_cancel','reservation.admin_release'].includes(command);
   const adminReservationSuccess=intent=>intent.command==='reservation.admin_cancel'?'已取消这笔预约，原记录与历史保留。':'已释放剩余预约时段；不会停止 GPU 程序。';
@@ -1393,16 +1393,12 @@
   function localDateInput(value) {
     const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);
   }
-  function calendarClock(instant){
-    const parts=Object.fromEntries(bookingContext.clock.formatToParts(instant).map(part=>[part.type,part.value]));
-    return parts.year+'-'+parts.month+'-'+parts.day+'T'+parts.hour+':'+parts.minute+':'+parts.second;
-  }
   function describeBookingTime(instant){
     return new Date(instant).toLocaleString('zh-CN',{timeZone:bookingContext.zone,timeZoneName:'shortOffset'});
   }
   function setBookingTime(key,instant) {
     const field=$('booking-'+key);
-    field.value=calendarClock(instant);
+    field.value=bookingContext.clock.format(instant);
     // Preserve an exact calendar choice even if datetime-local drops seconds.
     bookingContext.initialTimes[key]={value:field.value,instant};
     bookingTime(key);
@@ -1412,16 +1408,7 @@
     const picker=$('booking-'+key+'-fold'),field=$('booking-'+key+'-fold-field');
     let options=bookingContext.times[key];
     if(!options || options.value!==value || options.initial!==initial){
-      const local=value.length===16?value+':00':value,wall=Date.parse(local+'Z');
-      const candidates=new Set();
-      // Check both sides of a clock change, including non-hour offsets.
-      if(Number.isFinite(wall)){
-        for(const sample of [wall-86400000,wall,wall+86400000]){
-          const instant=wall-(Date.parse(calendarClock(sample)+'Z')-sample);
-          if(Number.isFinite(instant) && calendarClock(instant)===local)candidates.add(instant);
-        }
-      }
-      const choices=[...candidates].sort((a,b)=>a-b);
+      const choices=bookingContext.clock.candidates(value);
       options=bookingContext.times[key]={value,initial,choices};
       field.hidden=choices.length<2 || (bookingContext.kind==='extend' && key==='start');
       picker.disabled=field.hidden;
@@ -1510,8 +1497,7 @@
   function prepareBookingDialog(kind) {
     resetBookingDialog();
     const zone=state.session.actor.timezone;
-    const clock=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
-      hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+    const clock=window.arisZonedClock(zone);
     bookingContext={kind,labels:new Map(),initialTimes:{},times:{},zone,clock};
     const extending=kind==='extend';
     $('booking-title').textContent=extending?'延长预约':'新建预约';

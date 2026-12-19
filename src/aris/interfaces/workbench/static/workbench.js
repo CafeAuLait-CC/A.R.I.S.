@@ -1,5 +1,38 @@
 "use strict";
 (() => {
+  // datetime-local carries wall time only. Round-trip each plausible offset.
+  window.arisZonedClock = function(timeZone) {
+    const formatter=new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',
+      hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+    function format(instant){
+      const parts=Object.fromEntries(formatter.formatToParts(instant).map(part=>[part.type,part.value]));
+      return parts.year+'-'+parts.month+'-'+parts.day+'T'+parts.hour+':'+parts.minute+':'+parts.second;
+    }
+    function candidates(value){
+      const local=value.length===16?value+':00':value,wall=Date.parse(local+'Z');
+      const choices=new Set();
+      if(Number.isFinite(wall)){
+        for(const sample of [wall-86400000,wall,wall+86400000]){
+          const instant=wall-(Date.parse(format(sample)+'Z')-sample);
+          if(Number.isFinite(instant) && format(instant)===local)choices.add(instant);
+        }
+      }
+      return [...choices].sort((a,b)=>a-b);
+    }
+    function resolve(value,initial){
+      const choices=candidates(value);
+      if(initial && choices.includes(Math.floor(initial/1000)*1000))return new Date(initial);
+      if(choices.length>1)throw Error('时钟回拨，这个时间会出现两次。请换一个时间。');
+      if(!choices.length)throw Error('请选择该时区内有效的日期和时间。');
+      return new Date(choices[0]);
+    }
+    function morning(monday=false){
+      const day=new Date(format(Date.now()).slice(0,10)+'T09:00:00Z');
+      day.setUTCDate(day.getUTCDate()+(monday?8-(day.getUTCDay() || 7):1));
+      return day.toISOString().slice(0,19);
+    }
+    return {format,candidates,resolve,morning};
+  };
   window.arisCalendarRange = function (timezone, preset) {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',

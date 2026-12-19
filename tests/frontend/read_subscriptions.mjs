@@ -24,7 +24,7 @@ for(const layout of layouts){
   const manifest=layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.node_status');
   const original={manifest,fingerprint:'a'.repeat(64),parameters:{node_id:'node-a'},labels:['节点：node-a']};
   let selected=structuredClone(original),held=false,delayed=null,corrupt=false,staleVersion=false,historyError=false,historyCorrupt=false,wrongNotify=false;
-  const state={epoch:1,session:{scheduled_queries_available:true}},calls=[],intents=[];
+  const state={epoch:1,session:{scheduled_queries_available:true,actor:{timezone:'Asia/Kathmandu'}}},calls=[],intents=[];
   const row={id:'00000000-0000-4000-8000-000000000001',source:{plugin_id:manifest.plugin_id,version:manifest.version,fingerprint:original.fingerprint,revision:0},name:'GPU 状态',parameters:{node_id:'node-a'},repeat:{frequency:'daily',timezone:'UTC',until:null},first_at:new Date().toISOString(),state:'active',version:7,next_due_at:new Date(Date.now()+600000).toISOString(),skipped:0,reason:null,last_result:{state:'ready',scheduled_for:new Date().toISOString(),delivery_state:'delivered',content:{summary:'node-a：未知',context:['查询于今天']}}};
   const page=()=>({subscriptions:[structuredClone(row)],next_before:null});
   const opened=[];
@@ -48,8 +48,14 @@ for(const layout of layouts){
   assert(!$('workspace-schedule').hidden);
   $('workspace-schedule').listeners.click();assert($('scheduled-query-dialog').open);
   assert($('scheduled-query-name').textContent.includes('节点：node-a'));
-  assert($('scheduled-query-timezone').textContent.includes(Intl.DateTimeFormat().resolvedOptions().timeZone));
+  assert($('scheduled-query-timezone').textContent.includes('Asia/Kathmandu'));
   const first=$('scheduled-query-first'),until=$('scheduled-query-until'),preview=$('scheduled-query-preview');
+  assert.equal(window.arisZonedClock('Asia/Kathmandu').resolve('2030-01-02T09:00').toISOString(),'2030-01-02T03:15:00.000Z');
+  const ny=window.arisZonedClock('America/New_York');
+  assert.throws(()=>ny.resolve('2030-03-10T02:15'),/有效/);
+  assert.throws(()=>ny.resolve('2030-11-03T01:30'),/两次/);
+  const late=Date.parse('2030-11-03T06:30:00Z');
+  assert.equal(ny.resolve('2030-11-03T01:30',late).getTime(),late);
   $('scheduled-query-monday').listeners.click();
   assert.equal(new Date(first.value).getDay(),1);assert.equal(new Date(first.value).getHours(),9);
   assert.match(preview.textContent,/周一/);
@@ -79,11 +85,13 @@ for(const layout of layouts){
   corrupt=false;
   const change=()=>walk($('scheduled-query-list')).find(e=>e.tagName==='button' && e.textContent==='修改安排');
   const beforeEditCalls=calls.length;change().listeners.click();assert($('scheduled-query-dialog').open);
+  assert.equal(first.value,row.next_due_at.slice(0,19));
   assert($('scheduled-query-timezone').textContent.includes('保持 UTC'));$('scheduled-query-close').listeners.click();
   assert.equal(calls.length,beforeEditCalls,'Closing an editor does not change an existing schedule');
   change().listeners.click();$('scheduled-query-repeat').value='weekly';$('scheduled-query-form').listeners.submit({preventDefault(){}});await settle();
   assert.equal(calls.at(-1).intent,'preview_reschedule_read_subscription');assert.equal(intents.length,3);
   const revised=intents.at(-1);assert.equal(revised[0],'plugin.reschedule_read_subscription');assert.equal(revised[1].previous.expected_version,7);
+  assert.equal(revised[1].replacement.first_at,row.next_due_at);
   assert.equal(revised[1].replacement.repeat.timezone,'UTC');assert.equal(revised[1].replacement.parameters.node_id,'node-a');
   assert(revised[4].lines.some(text=>text.includes('原安排')) && revised[4].lines.some(text=>text.includes('新安排')));
   assert.equal(calls.length,beforeEditCalls+1,'Rescheduling first opens local review, without saving');
