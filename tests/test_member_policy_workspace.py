@@ -716,6 +716,25 @@ def test_current_trial_includes_bound_day_progress_without_turning_it_into_quota
     assert selected_periods[0][1].query.end_at == result.assessed_at
     assert result.period_coverage.own_verified_microseconds is None
     assert not result.period_coverage.quota_usage_available
+
+    def combined(subject, request):
+        assert subject == p.actor and request == selected_periods[0][1]
+        return result.period_coverage, result.day_progress
+
+    assert usage.period_coverage is not None
+    usage.period_coverage = SimpleNamespace(
+        progress_reader=usage.day_progress,
+        read_with_progress=combined,
+        read=lambda *_: pytest.fail("duplicate period read"),
+    )
+    joined = usage.read(
+        p.actor,
+        CurrentPolicyUsageQuery(
+            name=current.source.name, node_id=method.node_id, expected_current=current.reference
+        ),
+    )
+    assert len(seen) == 1
+    assert joined == result
     with pytest.raises(ValidationError):
         CurrentUsageNode.model_validate(
             {**method.model_dump(), "expected_coverage_configuration_fingerprint": "f" * 64}

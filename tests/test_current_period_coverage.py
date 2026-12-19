@@ -8,6 +8,7 @@ from sqlalchemy import delete, event
 from aris.core.access.models import RoleBinding
 from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_stream_calendar import coverage_day_id, coverage_day_query
+from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
 from aris.modules.lyra.coverage_stream_schemas import CreateCoverageStream
 from aris.modules.lyra.coverage_stream_service import CoverageStreamService
 from aris.modules.lyra.current_period_repo import CurrentPeriodCoverageRepository
@@ -119,6 +120,40 @@ def test_current_period_reads_own_compacted_facts_with_explicit_missing_time(fra
     assert all(part.source_fingerprint is None for part in missing_day.parts)
 
 
+def test_one_period_snapshot_binds_day_progress_even_at_midnight(fragments, monkeypatch):
+    _, state, stream, initial, reader, request, actor, _, _ = setup(fragments)
+    state.writer.record(POST, state.incoming)
+    stream.advance(CONTEXT, incoming(initial))
+    original = CoverageStreamRepository.get
+    reads = []
+
+    def tracked(repo, key):
+        reads.append(key)
+        return original(repo, key)
+
+    monkeypatch.setattr(CoverageStreamRepository, "get", tracked)
+    coverage, progress = reader.read_with_progress(actor, request)
+    assert len(reads) == 1
+    assert coverage == reader.read(actor, request)
+    assert progress == reader.progress_reader.read(actor, progress.query)
+    assert progress.processed_until == coverage.parts[-1].processed_until
+    tomorrow = progress.day.end_at
+    reader.clock = lambda: tomorrow
+    boundary = request.model_copy(
+        update={
+            "query": request.query.model_copy(update={"end_at": tomorrow}),
+            "daily_snapshot_ids": (uuid4(),),
+        }
+    )
+    reads.clear()
+    saved, new_day = reader.read_with_progress(actor, boundary)
+    assert len(reads) == 1
+    assert new_day.day.start_at == tomorrow and new_day.state == "not_started"
+    assert len(saved.parts) == 1 and saved.parts[0].source == "saved_day"
+    assert saved == reader.read(actor, boundary)
+    assert len(reads) == 1
+
+
 def test_current_period_never_skips_a_missing_capture_or_oversized_journal(fragments, monkeypatch):
     _, state, stream, initial, reader, request, actor, _, _ = setup(fragments)
     state.writer.record(POST, state.incoming)
@@ -137,8 +172,9 @@ def test_current_period_never_skips_a_missing_capture_or_oversized_journal(fragm
     assert reader.read(actor, request).own_verified_microseconds == 30_000_000
 
 
+@pytest.mark.parametrize("combined", [True, False])
 def test_current_period_rechecks_current_authority_after_reading_its_fixed_journal(
-    fragments, monkeypatch
+    fragments, monkeypatch, combined
 ):
     _, state, stream, initial, reader, request, actor, _, ids = setup(fragments)
     state.writer.record(POST, state.incoming)
@@ -154,7 +190,7 @@ def test_current_period_rechecks_current_authority_after_reading_its_fixed_journ
     with monkeypatch.context() as patch:
         patch.setattr(CurrentPeriodCoverageRepository, "fragments", revoke)
         with pytest.raises(DomainError) as error:
-            reader.read(actor, request)
+            (reader.read_with_progress if combined else reader.read)(actor, request)
         assert error.value.code == "PERMISSION_DENIED"
 
 

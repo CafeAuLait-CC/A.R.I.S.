@@ -16,12 +16,63 @@ from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.coverage_stream_calendar import coverage_day_id, coverage_day_query
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
+from aris.modules.lyra.coverage_stream_schemas import CoverageStreamState
 from aris.modules.lyra.current_coverage_progress import (
     CurrentDayCoverageProgress,
     CurrentDayCoverageQuery,
     CurrentDayCoverageState,
 )
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
+from aris.modules.lyra.window_schemas import UsageWindowQuery
+
+
+def day_progress(
+    db: Session,
+    query: CurrentDayCoverageQuery,
+    day: UsageWindowQuery,
+    state: CoverageStreamState | None,
+    now: datetime,
+) -> CurrentDayCoverageProgress:
+    """Derive source progress inside the authorized day or period snapshot."""
+    status: CurrentDayCoverageState = "not_started"
+    processed = None
+    pending = None
+    unknown = None
+    if state is not None:
+        if (
+            state.plan.configuration.fingerprint != query.expected_configuration_fingerprint
+            or state.plan.request.query != day
+        ):
+            raise DomainError("CONFLICT", "Day progress configuration differs", 409)
+        position = UsageTraceRepository(db).position(state.plan.configuration.trace)
+        through = state.position.source.revision if state.position.source else 0
+        if position.revision < through:
+            raise DomainError("CONFLICT", "Day progress source is ahead of its consumer", 409)
+        pending = position.revision - through
+        processed = state.position.covered_until
+        unknown = state.position.has_unknown
+        status = (
+            "requires_review"
+            if state.position.requires_rebuild
+            else "processing"
+            if pending or state.position.revision == 0
+            else "newer_than_usage_read"
+            if state.position.updated_at > query.at
+            else "captured"
+        )
+    draft = CurrentDayCoverageProgress.model_construct(
+        query=query,
+        day=day,
+        processed_until=processed,
+        pending_batches=pending,
+        has_unknown=unknown,
+        state=status,
+        read_at=now,
+        fingerprint="0" * 64,
+    )
+    return CurrentDayCoverageProgress.model_validate(
+        {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
+    )
 
 
 class CurrentDayCoverageService:
@@ -62,48 +113,7 @@ class CurrentDayCoverageService:
                 state = CoverageStreamRepository(db).get(
                     coverage_day_id(query.expected_configuration_fingerprint, day)
                 )
-                status: CurrentDayCoverageState = "not_started"
-                processed = None
-                pending = None
-                unknown = None
-                if state is not None:
-                    if (
-                        state.plan.configuration.fingerprint
-                        != query.expected_configuration_fingerprint
-                        or state.plan.request.query != day
-                    ):
-                        raise DomainError("CONFLICT", "Day progress configuration differs", 409)
-                    position = UsageTraceRepository(db).position(state.plan.configuration.trace)
-                    through = state.position.source.revision if state.position.source else 0
-                    if position.revision < through:
-                        raise DomainError(
-                            "CONFLICT", "Day progress source is ahead of its consumer", 409
-                        )
-                    pending = position.revision - through
-                    processed = state.position.covered_until
-                    unknown = state.position.has_unknown
-                    status = (
-                        "requires_review"
-                        if state.position.requires_rebuild
-                        else "processing"
-                        if pending or state.position.revision == 0
-                        else "newer_than_usage_read"
-                        if state.position.updated_at > query.at
-                        else "captured"
-                    )
-                draft = CurrentDayCoverageProgress.model_construct(
-                    query=query,
-                    day=day,
-                    processed_until=processed,
-                    pending_batches=pending,
-                    has_unknown=unknown,
-                    state=status,
-                    read_at=now,
-                    fingerprint="0" * 64,
-                )
-                result = CurrentDayCoverageProgress.model_validate(
-                    {**draft.model_dump(mode="json"), "fingerprint": draft.content_fingerprint()}
-                )
+                result = day_progress(db, query, day, state, now)
             with self.sessions() as db:
                 transaction_budget(db, 100, 1000, 5000)
                 self.access.require_in_transaction(db, access)

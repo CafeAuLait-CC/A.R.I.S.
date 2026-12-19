@@ -20,6 +20,14 @@ from aris.modules.lyra.captured_ledger_schemas import CapturedLedgerCheck, Captu
 from aris.modules.lyra.captured_ledger_service import check_captured_ledger
 from aris.modules.lyra.coverage_stream_calendar import coverage_day_id, coverage_day_query
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
+from aris.modules.lyra.current_coverage_progress import (
+    CurrentDayCoverageProgress,
+    CurrentDayCoverageQuery,
+)
+from aris.modules.lyra.current_coverage_progress_service import (
+    CurrentDayCoverageService,
+    day_progress,
+)
 from aris.modules.lyra.current_period_repo import CurrentPeriodCoverageRepository
 from aris.modules.lyra.current_period_schemas import (
     CurrentCoveragePart,
@@ -196,6 +204,7 @@ class CurrentPeriodCoverageService:
         self.sessions, self.access = sessions, AccessService(sessions)
         self.clock = clock or (lambda: datetime.now(UTC))
         self.current_sessions = current_sessions
+        self.progress_reader = CurrentDayCoverageService(sessions, clock=self.clock)
 
     def _read(
         self,
@@ -203,7 +212,10 @@ class CurrentPeriodCoverageService:
         actor: ActorContext,
         request: CurrentPeriodCoverageRequest,
         deadline: float,
-    ) -> tuple[CurrentPeriodCoverage, CapturedSessionRequest | None]:
+        with_progress: bool,
+    ) -> tuple[
+        CurrentPeriodCoverage, CapturedSessionRequest | None, CurrentDayCoverageProgress | None
+    ]:
         query, config = request.query, request.configuration
         count = len(config.gpu_uuids)
         parts = []
@@ -289,16 +301,37 @@ class CurrentPeriodCoverageService:
                 raise DomainError(
                     "RETRYABLE_DATABASE_ERROR", "Current period read budget exceeded", 503
                 )
-        if len(periods) > len(request.daily_snapshot_ids):
-            start, end = periods[-1]
+        progress = None
+        include_today = len(periods) > len(request.daily_snapshot_ids)
+        state = None
+        if include_today or with_progress:
+            # At exactly local midnight the progress belongs to the new day.
+            # It does not contribute a duration to the period that just ended.
             day = coverage_day_query(
-                query.node_id, start.astimezone(ZoneInfo(query.timezone)).date(), query.timezone
+                query.node_id,
+                query.end_at.astimezone(ZoneInfo(query.timezone)).date(),
+                query.timezone,
             )
             state = CoverageStreamRepository(db).get(coverage_day_id(config.fingerprint, day))
             if state is not None and (
                 state.plan.configuration != config or state.plan.request.query != day
             ):
                 raise DomainError("CONFLICT", "Current day differs from its configured period", 409)
+            if with_progress:
+                progress = day_progress(
+                    db,
+                    CurrentDayCoverageQuery(
+                        node_id=query.node_id,
+                        timezone=query.timezone,
+                        at=query.end_at,
+                        expected_configuration_fingerprint=config.fingerprint,
+                    ),
+                    day,
+                    state,
+                    self.clock(),
+                )
+        if include_today:
+            start, end = periods[-1]
             if state is None or state.position.covered_until <= start:
                 parts.append(_part(start, end, "current_day", count))
             else:
@@ -357,16 +390,22 @@ class CurrentPeriodCoverageService:
                         identity_revision=latest.identity_revision,
                         origin_fingerprint=state.position.fingerprint,
                     )
-        return _assemble(
-            query.model_copy(update={"owner_id": actor.actor_id}),
-            config.fingerprint,
-            count,
-            tuple(parts),
-            self.clock(),
-            check_captured_ledger(db, query, config, request.ledger_anchor, tuple(ledger_windows))
-            if request.ledger_anchor is not None
-            else None,
-        ), session_request
+        return (
+            _assemble(
+                query.model_copy(update={"owner_id": actor.actor_id}),
+                config.fingerprint,
+                count,
+                tuple(parts),
+                self.clock(),
+                check_captured_ledger(
+                    db, query, config, request.ledger_anchor, tuple(ledger_windows)
+                )
+                if request.ledger_anchor is not None
+                else None,
+            ),
+            session_request,
+            progress,
+        )
 
     def read(
         self,
@@ -375,6 +414,24 @@ class CurrentPeriodCoverageService:
         *,
         deadline: float | None = None,
     ) -> CurrentPeriodCoverage:
+        return self._authorized_read(actor, request, deadline, with_progress=False)[0]
+
+    def read_with_progress(
+        self, actor: ActorContext, request: CurrentPeriodCoverageRequest
+    ) -> tuple[CurrentPeriodCoverage, CurrentDayCoverageProgress]:
+        coverage, progress = self._authorized_read(actor, request, None, with_progress=True)
+        if progress is None:
+            raise DomainError("DEPENDENCY_UNAVAILABLE", "Day progress is unavailable", 503)
+        return coverage, progress
+
+    def _authorized_read(
+        self,
+        actor: ActorContext,
+        request: CurrentPeriodCoverageRequest,
+        deadline: float | None,
+        *,
+        with_progress: bool,
+    ) -> tuple[CurrentPeriodCoverage, CurrentDayCoverageProgress | None]:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
         request = CurrentPeriodCoverageRequest.model_validate(request.model_dump(mode="json"))
         access = AccessRequest(
@@ -396,7 +453,9 @@ class CurrentPeriodCoverageService:
                     db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
                 transaction_budget(db, 100, 1000, 10000)
                 self.access.require_in_transaction(db, access)
-                result, session_request = self._read(db, actor, request, deadline)
+                result, session_request, progress = self._read(
+                    db, actor, request, deadline, with_progress
+                )
             if session_request is not None and self.current_sessions is not None:
                 try:
                     evidence = self.current_sessions.read(
@@ -443,7 +502,7 @@ class CurrentPeriodCoverageService:
                 raise DomainError(
                     "RETRYABLE_DATABASE_ERROR", "Current period read budget exceeded", 503
                 )
-            return result
+            return result, progress
         except DBAPIError:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Current period database is unavailable", 503

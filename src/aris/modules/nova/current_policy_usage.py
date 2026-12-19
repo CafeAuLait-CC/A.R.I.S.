@@ -150,6 +150,16 @@ class CurrentPeriodReader(Protocol):
     ) -> CurrentPeriodCoverage: ...
 
 
+@runtime_checkable
+class PeriodWithProgressReader(Protocol):
+    @property
+    def progress_reader(self) -> DayProgressReader: ...
+
+    def read_with_progress(
+        self, actor: ActorContext, request: CurrentPeriodCoverageRequest
+    ) -> tuple[CurrentPeriodCoverage, CurrentDayCoverageProgress]: ...
+
+
 class CurrentPolicyCatalogReader(Protocol):
     def exact(self, actor: ActorContext, reference: PolicySourceReference) -> PolicySourceView: ...
 
@@ -511,20 +521,29 @@ class CurrentPolicyUsageService:
             else None
         )
         progress = None
+        combined = None
         if method.expected_coverage_configuration_fingerprint is not None:
             if self.day_progress is None:
                 raise DomainError(
                     "USAGE_NOT_CONFIGURED", "Current day progress reader is unavailable", 503
                 )
-            progress = self.day_progress.read(
-                actor,
-                CurrentDayCoverageQuery(
-                    node_id=method.node_id,
-                    timezone=compiled.source.spec.timezone,
-                    at=at,
-                    expected_configuration_fingerprint=method.expected_coverage_configuration_fingerprint,
-                ),
-            )
+            if (
+                at > period.start_at
+                and method.coverage_schedule is not None
+                and isinstance(self.period_coverage, PeriodWithProgressReader)
+                and self.period_coverage.progress_reader is self.day_progress
+            ):
+                combined = self.period_coverage
+            else:
+                progress = self.day_progress.read(
+                    actor,
+                    CurrentDayCoverageQuery(
+                        node_id=method.node_id,
+                        timezone=compiled.source.spec.timezone,
+                        at=at,
+                        expected_configuration_fingerprint=method.expected_coverage_configuration_fingerprint,
+                    ),
+                )
         coverage = None
         if method.coverage_schedule is not None and at > period.start_at:
             if self.period_coverage is None:
@@ -562,7 +581,10 @@ class CurrentPolicyUsageService:
                     "Current coverage requires its configured natural week",
                     409,
                 ) from None
-            coverage = self.period_coverage.read(actor, request)
+            if combined is not None:
+                coverage, progress = combined.read_with_progress(actor, request)
+            else:
+                coverage = self.period_coverage.read(actor, request)
         result = assess_current_recorded_usage(
             compiled, before, actor, method, at, evidence, progress, coverage, role_context
         )

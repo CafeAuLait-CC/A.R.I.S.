@@ -17,7 +17,6 @@ from aris.core.contracts import DomainError
 from aris.interfaces.members.own_quota import OwnQuotaSurface
 from aris.interfaces.policy.history import PolicyHistoricalUsage
 from aris.interfaces.policy.portal import PortalPolicyConfig, PortalPolicySurface
-from aris.modules.lyra.current_coverage_progress_service import CurrentDayCoverageService
 from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.quota_evidence_service import HistoricalQuotaEvidenceService
 from aris.modules.nova.current_policy_usage import CurrentPolicyUsageService
@@ -127,8 +126,8 @@ def build_portal_policy(
     reviews = PolicyApprovalReviewService(approvals, config.publication.review)
     publications = PolicyPublicationService(reviews, config.publication, writing_enabled=True)
     usage = IndexedUsageHistoryService(sessions, clock=clock)
-    progress = CurrentDayCoverageService(sessions, clock=clock)
     period = current_period_reader(sessions, clock=clock)
+    progress = period.progress_reader
     enforcement = (
         PolicyEnforcementService(
             publications,
