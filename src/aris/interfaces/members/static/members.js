@@ -2246,18 +2246,65 @@
   function badge([label,tone]) {
     return el('span',label,'status-badge '+tone);
   }
-  function drawGpu(hardware,gpu) {
-    $('gpu-title').textContent=hardware.node_id+' · GPU '+gpu.index;
+  // A live chart is scoped to one open preview, never the usage ledger.
+  function trackUtilization(history,hardware) {
+    const at=Date.parse(hardware.observed_at),node=hardware.node_id;
+    if(hardware.status!=='ONLINE' || hardware.telemetry_status!=='CURRENT' || !Number.isFinite(at)){
+      history.delete(node);return;
+    }
+    const previous=history.get(node),next=new Map();
+    for(const gpu of hardware.gpus){
+      const value=gpu.utilization_percent;
+      if(!Number.isFinite(value) || value<0 || value>100)continue;
+      const old=previous?.get(gpu.index);
+      const points=old?.name===gpu.name?old.points:[];
+      const delta=at-points.at(-1)?.at;
+      if(delta>5000 || delta<0)points.length=0;
+      if(delta===0)points.pop();
+      points.push({at,value});
+      while(points.length>61 || points[0].at<at-60000)points.shift();
+      next.set(gpu.index,{name:gpu.name,points});
+    }
+    history.set(node,next);
+  }
+  function utilizationChart(points){
+    const figure=el('figure',undefined,'gpu-live-plot');
+    const end=points.at(-1).at,start=points[0].at;
+    const duration=Math.max(1,Math.round((end-start)/1000));
+    const caption=el('figcaption');
+    const maximum=Math.max(...points.map(point=>point.value));
+    caption.append(el('strong','最近 '+duration+' 秒利用率'),el('span','峰值 '+percent(maximum),'muted'));
+    const chart=svgElement('svg',{viewBox:'0 0 320 64',preserveAspectRatio:'none',role:'img',
+      'aria-label':'利用率从 '+percent(points[0].value)+' 到 '+percent(points.at(-1).value)+'，峰值 '+percent(maximum)});
+    const path=points.map(({at,value},index)=>(index?'L':'M')+((at-start)*320/(end-start)).toFixed(2)+' '+(62-value*.6).toFixed(2)).join(' ');
+    chart.append(svgElement('path',{d:'M0 2H320 M0 32H320 M0 62H320',stroke:'currentColor',opacity:.15}),
+      svgElement('path',{d:path+' L320 62 H0 Z',fill:'currentColor',opacity:.1}),
+      svgElement('path',{d:path,fill:'none',stroke:'currentColor','stroke-width':2,'stroke-linejoin':'round','vector-effect':'non-scaling-stroke'}));
+    const times=el('div',undefined,'muted');
+    const clock=new Intl.DateTimeFormat('zh-CN',{timeZone:state.session.actor.timezone,timeStyle:'medium'});
+    times.append(el('span',clock.format(start)),el('span',clock.format(end)));
+    figure.append(caption,chart,times);
+    return figure;
+  }
+  function refreshGpuReadout(readout,hardware,gpu,history) {
     const values=el('div',undefined,'overview-metrics gpu-detail-metrics');
     values.append(
       metric('利用率',percent(gpu.utilization_percent),''),
       metric('已用显存',memory(gpu.memory_used_mib,gpu.memory_total_mib,1024),''),
       metric('温度',gpu.temperature_c===null?'—':number.format(gpu.temperature_c)+' °C',''),
     );
-    const detail=$('gpu-detail');
     const summary=el('p',gpu.name,'gpu-detail-name');
     summary.append(badge(gpuStates[gpu.state]));
-    detail.replaceChildren(summary,values,el('p','GPU 采样 '+stamp(hardware.observed_at),'muted small'));
+    readout.replaceChildren(summary,values);
+    const series=history?.get(hardware.node_id)?.get(gpu.index);
+    if(series?.name===gpu.name && series.points.length>=2)readout.append(utilizationChart(series.points));
+    readout.append(el('p','GPU 采样 '+stamp(hardware.observed_at),'muted small'));
+  }
+  function drawGpu(hardware,gpu) {
+    $('gpu-title').textContent=hardware.node_id+' · GPU '+gpu.index;
+    const detail=$('gpu-detail'),readout=el('div',undefined,'gpu-readout');
+    refreshGpuReadout(readout,hardware,gpu,livePreview?.history);
+    detail.replaceChildren(readout);
     const node=hardware.node_id, gpuIndex=gpu.index;
     const current=()=>state.session?.nodes.includes(node) && $('gpu-dialog').open &&
       openGpu?.node===node && openGpu.index===gpuIndex && detail.contains(actions);
@@ -2452,7 +2499,11 @@
     if($('gpu-dialog').open && openGpu) {
       const item=results.find(({hardware})=>hardware.node_id===openGpu.node)?.hardware;
       const gpu=item?.gpus.find(gpu=>gpu.index===openGpu.index);
-      if(gpu && !$('gpu-detail').contains(active))drawGpu(item,gpu);
+      const readout=$('gpu-detail').querySelector('.gpu-readout');
+      if(!gpu){
+        $('gpu-detail').replaceChildren(el('p','暂时无法读取这张 GPU 的状态。','muted'));
+      }else if(!readout)drawGpu(item,gpu);
+      else refreshGpuReadout(readout,item,gpu,livePreview?.history);
     }
   }
   let retentionRead=0;
@@ -2648,9 +2699,11 @@
   }
   function liveHardware(nodes) {
     const byNode=new Map(nodes.map(node=>[node.node_id,node]));
-    renderHardware(overviewSnapshot.map(({hardware})=>({
+    const results=overviewSnapshot.map(({hardware})=>({
       hardware:previewHardware(hardware,byNode.get(hardware.node_id),livePreview.inventory),
-    })),true);
+    }));
+    for(const {hardware} of results)trackUtilization(livePreview.history,hardware);
+    renderHardware(results,true);
   }
   function stopLivePreview(restore=true) {
     const preview=livePreview;
@@ -2728,7 +2781,7 @@
     if(livePreview) {stopLivePreview();return;}
     if(!state.session?.live_preview_available || !overviewSnapshot.length || overviewBusy)return;
     const toggle=$('overview-live-toggle');
-    livePreview={nodeIds:overviewSnapshot.map(result=>result.hardware.node_id),inventory:new Map()};
+    livePreview={nodeIds:overviewSnapshot.map(result=>result.hardware.node_id),inventory:new Map(),history:new Map()};
     toggle.setAttribute('aria-pressed','true');toggle.textContent='关闭实时预览';
     previewStatus('正在连接 Vega 实时预览…');
     liveHardware([]);

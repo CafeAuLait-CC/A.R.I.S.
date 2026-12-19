@@ -25,6 +25,24 @@ for(const layout of layouts){
     assert.equal(offline.disks[0].total_bytes,null);assert.equal(offline.cpu_percent,null);
     assert.equal(offline.gpus[0].state,'unknown');
     assert.equal(project(null).disks.length,0);
+    const history=new Map();
+    const record=(second,value,name='Fixture GPU')=>hooks.trackUtilization(history,{...current,
+      observed_at:new Date(Date.parse(current.observed_at)+second*1000).toISOString(),
+      gpus:[{...current.gpus[0],name,utilization_percent:value}]});
+    const points=()=>history.get('node-a').get(0)?.points;
+    for(let second=0;second<80;second++)record(second,second);
+    assert.equal(points().length,61);assert.equal(points()[0].value,19);
+    record(79,0);assert.equal(points().length,61);assert.equal(points().at(-1).value,0);
+    const display=hooks.systemResources(current,true);
+    hooks.refreshGpuReadout(display,current,current.gpus[0],history);
+    assert.match(contents(display),/最近 60 秒利用率.*峰值 78%/);
+    record(86,5);assert.equal(points().length,1);
+    record(87,10,'replacement');assert.equal(points().length,1);
+    record(88,null);assert.equal(points(),undefined);
+    record(89,25);record(88,0);assert.equal(points().length,1);
+    hooks.trackUtilization(history,offline);assert.equal(history.size,0);
+    hooks.refreshGpuReadout(display,offline,offline.gpus[0],history);
+    assert(!display.querySelector('.gpu-live-plot'));
   }
   for(const mode of ['healthy','partial','denied','stale','wrong-node','recovered']){
     let p,broken=true;
