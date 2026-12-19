@@ -898,6 +898,7 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
   #chat-jump { flex:1 1 6rem; min-width:5rem; }
 }
 #chat-find button { padding:4px 8px; min-width:32px; min-height:34px; border:0; }
+::highlight(aris-chat-term) { background-color:#ffe194; color:#30200a; }
 .model-turn .chat-match { outline:2px solid var(--aris-action); outline-offset:3px; scroll-margin-block:10px; }
 #chat-scroll { min-height:0; flex:1; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable both-edges; padding:14px clamp(10px,3vw,42px); }
 #chat-scroll > * { max-width:760px; margin-inline:auto; }

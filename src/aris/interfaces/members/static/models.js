@@ -769,7 +769,32 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       }
     }
   });
+  // Ranges keep the original markdown, code copy controls and selection intact.
+  const matchPaint='aris-chat-term';
+  function paintMatches(field,term){
+    if(!window.CSS?.highlights || !window.Highlight || !document.createTreeWalker || !term)return null;
+    const text=field.textContent;
+    const pattern=new RegExp(term.replace(/[.*+?^$()|[\]\\]/g,'\\$&'),'giu');
+    const walker=document.createTreeWalker(field,4); // SHOW_TEXT
+    let offset=0,node=walker.nextNode(),match;
+    const ranges=[];
+    while(node && ranges.length<128 && (match=pattern.exec(text))){
+      const end=match.index+match[0].length;
+      while(node && offset+node.length<=match.index){offset+=node.length;node=walker.nextNode();}
+      if(!node)break;
+      const range=document.createRange();
+      range.setStart(node,match.index-offset);
+      while(node && offset+node.length<end){offset+=node.length;node=walker.nextNode();}
+      if(!node)break;
+      range.setEnd(node,end-offset);
+      ranges.push(range);
+    }
+    if(!ranges.length)return null;
+    window.CSS.highlights.set(matchPaint,new window.Highlight(...ranges));
+    return ranges[0];
+  }
   function selectHit(index,move){
+    window.CSS?.highlights?.delete(matchPaint);
     hits[hit]?.classList.toggle('chat-match',false);
     hit=hits.length?(index+hits.length)%hits.length:-1;
     $('chat-find-previous').disabled=$('chat-find-next').disabled=hits.length<2;
@@ -777,7 +802,19 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('chat-find-count').textContent=!findInput.value.trim()?'':hit<0?(findOlder.hidden?'未找到':'本页未找到'):(hit+1)+' / '+hits.length;
     if(hit<0)return;
     hits[hit].classList.toggle('chat-match',true);
-    if(move)hits[hit].scrollIntoView({block:'center',inline:'nearest'});
+    const range=paintMatches(hits[hit],findInput.value.trim());
+    if(!move)return;
+    if(!range || !chatViewport.clientHeight){
+      hits[hit].scrollIntoView({block:'center',inline:'nearest'});return;
+    }
+    const rect=range.getBoundingClientRect();
+    chatViewport.scrollTop+=rect.top-chatViewport.getBoundingClientRect().top-(chatViewport.clientHeight-rect.height)/2;
+    // Reveal matches in wide tables and code without scrolling the whole page.
+    for(let box=range.startContainer.parentElement;box && box!==chatViewport;box=box.parentElement){
+      if(box.scrollWidth<=box.clientWidth)continue;
+      const bounds=box.getBoundingClientRect(),target=range.getBoundingClientRect();
+      if(target.left<bounds.left || target.right>bounds.right)box.scrollLeft+=target.left-bounds.left-16;
+    }
   }
   function findMessages(move){
     const query=findInput.value.trim().toLowerCase();

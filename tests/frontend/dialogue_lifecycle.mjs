@@ -311,7 +311,31 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('chat-find-previous').listeners.click();
   assert.equal($('chat-find-count').textContent,'1 / 2');
   assert(walk($('models-messages')).find(n=>n.textContent===run.prompt).visited);
+  // Simulate one word split between a plain text node and inline markup.
+  window.CSS={highlights:new Map()};
+  window.Highlight=class{constructor(...ranges){this.ranges=ranges;}};
+  document.createTreeWalker=field=>{
+    const parts=[field.textContent.slice(0,2),field.textContent.slice(2)];
+    return {nextNode:()=>parts.shift()};
+  };
+  document.createRange=()=>({
+    setStart(node,offset){this.startContainer=node;this.start=offset;},
+    setEnd(node,offset){this.endContainer=node;this.end=offset;},
+    getBoundingClientRect(){return {top:600,height:18};},
+  });
+  const originalHeight=viewport.clientHeight,originalScroll=viewport.scrollTop;
+  viewport.clientHeight=300;viewport.scrollTop=0;
+  find.value='OlD';find.listeners.input({});
+  const painted=window.CSS.highlights.get('aris-chat-term').ranges;
+  assert.equal(painted.length,1);
+  assert.equal(painted[0].startContainer,'Ol');assert.equal(painted[0].end,1);
+  assert.equal(viewport.scrollTop,600-viewport.getBoundingClientRect().top-141);
+  viewport.clientHeight=originalHeight;viewport.scrollTop=originalScroll;
+  find.value='e';find.listeners.input({});
+  assert.equal(window.CSS.highlights.get('aris-chat-term').ranges.length,2);
   find.value='[';find.listeners.input({});
+  assert.equal(window.CSS.highlights.size,0);
+  delete window.CSS;delete window.Highlight;delete document.createRange;delete document.createTreeWalker;
   assert.equal($('chat-find-count').textContent,'未找到');
   $('chat-find').listeners.keydown({key:'Escape',preventDefault(){}});
   assert($('chat-find').hidden);assert.equal(find.value,'');
