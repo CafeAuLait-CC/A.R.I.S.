@@ -1,10 +1,10 @@
 "use strict";
 window.ARISReportCorrections = ({request,begin,session,held}) => {
-  let context=null, generation=0, timer=null, batchTimer=null, busy=false;
+  let context=null, generation=0, timer=null, commandTimer=null, batchTimer=null, busy=false;
   const text=(tag,value,css)=>{const el=document.createElement(tag);if(value!==undefined)el.textContent=value;if(css)el.className=css;return el;};
   const read=(action,query)=>request('/internal/members/general',{action,query},'POST',null,'application/vnd.aris.report-corrections+json');
   const active=token=>context && token===generation && context.epoch===session().epoch;
-  function clear(){generation++;clearTimeout(timer);clearTimeout(batchTimer);timer=batchTimer=null;context=null;busy=false;}
+  function clear(){generation++;clearTimeout(timer);clearTimeout(commandTimer);clearTimeout(batchTimer);timer=commandTimer=batchTimer=null;context=null;busy=false;}
   function controls(){
     if(!context)return;
     const c=context;
@@ -30,7 +30,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
   }
   function stopBatch(message='已停止后续准备。已提交的核实任务会继续，原报告保持不变。'){
     if(!context?.batch)return;
-    if(context.command?.batch===context.batch){clearTimeout(timer);timer=null;}
+    if(context.command?.batch===context.batch){clearTimeout(commandTimer);commandTimer=null;}
     clearTimeout(batchTimer);batchTimer=null;context.batch=null;context.batchNote.textContent=message;controls();
   }
   function continueBatch(token){
@@ -77,7 +77,9 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
         if(recent?.state==='no_changes')note('所选日核对完成，没有新的资料变化。');
         else if(recent?.state==='failed')note('准备未完成，原报告保持不变。');
         else if(data.works.some(work=>work.state==='ready' && !work.selected))note('核实结果已准备好，可核对并采用。');
-        else if(data.works.some(work=>work.selected))note('已准备好的核实结果均已用于当前周报。');
+        else if(data.shared_candidate_fingerprint)note('共享用量已核对，可查看差异并决定是否采用。');
+        else if(data.shared_review_available)note('已保存共享时段来源，可核对整周用量。');
+        else if(data.works.some(work=>work.selected))note('已准备好的用量补记均已用于当前周报。');
         else note('选择日期核对新增资料。');
       }
     }catch(error){if(active(token)){stopBatch('未能确认最新修订状态，已停止后续准备。');note(errorText(error),true);}}
@@ -289,7 +291,13 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
         note(outcome.result.state==='no_changes'?'这一天没有新的资料变化。':'正在准备核实结果…');await load(token);
       }
       else if(['failed','expired','cancelled'].includes(outcome.state)){context.command=null;throw {code:outcome.code,message:'未能开始准备，请重试。'};}
-      else if(outcome.state==='queued'){clearTimeout(timer);timer=setTimeout(()=>{timer=null;if(active(token))commandProgress(token);},1500);}
+      else if(outcome.state==='queued'){
+        clearTimeout(commandTimer);
+        commandTimer=setTimeout(()=>{
+          commandTimer=null;
+          if(active(token) && context.command===command)commandProgress(token);
+        },1500);
+      }
       else throw new Error('准备请求状态不一致，已停止。');
     }catch(error){if(active(token)){stopBatch('本次准备结果尚未确认，已停止后续日期。已提交任务不会自动取消。');note(errorText(error)+(context.command?' 点击“继续查看准备进度”核对同一请求。':''),true);}}
     finally{if(active(token)){controls();continueBatch(token);}}
@@ -366,7 +374,7 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     }else context.panel.querySelector('summary')?.focus();
     return true;
   }
-  function pause(){stopBatch();clearTimeout(timer);timer=null;if(context){context.paused=true;context.refreshOnResume=true;}}
+  function pause(){stopBatch();clearTimeout(timer);clearTimeout(commandTimer);timer=commandTimer=null;if(context){context.paused=true;context.refreshOnResume=true;}}
   function resume(){
     if(!context?.panel.open || context.panel.isConnected===false || context.panel.closest?.('[hidden]'))return;
     context.paused=false;

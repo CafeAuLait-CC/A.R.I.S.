@@ -58,7 +58,8 @@
     document.querySelectorAll('#members-panel input,#members-panel button,#profile-form input,#profile-form button,#account-password-form input,#account-password-form button').forEach(node=>node.disabled=disabled || node.classList.contains('no-edit'));
     $('review-selected').disabled=state.busy || pending || !state.selected.size;
     $('next-page').hidden=!state.next;
-    $('resume-review').hidden=!state.intent;
+    $('resume-review').hidden=!state.intent || !state.session || $('review-dialog').open;
+    $('resume-review').textContent=state.intent?.awaitingUser?'继续核对':state.intent?.terminal && !state.intent.needsRefresh?'查看保存结果':'查看保存进度';
     $('resume-review').disabled=state.busy;
     $('sign-out').disabled=state.busy || state.accountBusy;
     $('load-browser-logins').disabled=disabled || browserLoginsBusy;
@@ -106,7 +107,7 @@
     overviewSnapshot=[];renderedHardware='';openGpu=null;
     clearTimeout(reviewTimer);reviewTimer=null;
     clearTimeout(invitationTimer);invitationTimer=null;
-    state.epoch++;state.session=null;state.view=null;state.csrf='';state.intent=null;state.rows.clear();state.edits.clear();state.selected.clear();state.page=[];state.next=null;state.busy=false;state.accountBusy=false;state.invitation=null;
+    $('resume-review').hidden=true;state.epoch++;state.session=null;state.view=null;state.csrf='';state.intent=null;state.rows.clear();state.edits.clear();state.selected.clear();state.page=[];state.next=null;state.busy=false;state.accountBusy=false;state.invitation=null;
     $('overview-reservations').hidden=true;
     state.source='registered';state.directoryStatus='';
     $('members-body').replaceChildren();$('review-content').replaceChildren();$('general-data').replaceChildren();$('profile-name').value='';$('profile-email').value='';
@@ -993,6 +994,10 @@
     const known={CONFLICT:'The member directory changed. Reload the selected members before trying again.',PERMISSION_DENIED:'Your permission changed. Sign in with an authorized account.',VALIDATION_ERROR:'Some member details were rejected. Check the entries before trying again.',DEPENDENCY_UNAVAILABLE:'A required service was unavailable.'};
     return 'Changes were not saved. '+(known[code] || 'Please check your entries and try again.')+' Your edits are kept.';
   }
+  function checkingNotice(error) {
+    if($('review-dialog').lang!=='zh-CN')return 'The result is not yet verified. '+error.message+' Checking this same request automatically. You can close this window and use View save progress.';
+    return '还未收到保存结果，正在自动核对。可先关闭窗口，稍后点击「查看保存进度」。';
+  }
   async function advanceReview() {
     const intent=state.intent;if(!intent || intent.busy || intent.awaitingUser)return;
     clearTimeout(reviewTimer);reviewTimer=null;intent.busy=true;intent.proof=null;
@@ -1021,7 +1026,7 @@
           catch(error){reviewView('terminal',error.message || 'Changes saved. Retrying the page update automatically.',true,true);}
         } else if(outcome.state==='failed')reviewView('terminal',failedMessage(outcome.code,intent),true);
         else if(outcome.state==='expired')reviewView('terminal','These changes expired before they could be saved. Your edits are kept.',true);
-        else reviewView('terminal',isSubscription(intent.command)?'已取消，未保存定时查询。':'Changes cancelled. Nothing was saved. Your edits are kept.');
+        else reviewView('terminal',isSubscription(intent.command)?'已取消，未保存定时查询。':$('review-dialog').lang==='zh-CN'?'已取消，未保存更改。':'Changes cancelled. Nothing was saved. Your edits are kept.');
         return;
       }
       if(outcome.state==='queued') {
@@ -1046,7 +1051,7 @@
           await request(path,operation.kind==='confirm'?{proof:operation.proof}:{},'POST',operation.kind==='confirm'?intent.confirmKey:intent.withdrawKey);
         } catch(error) {
           intent.uncertain=true;
-          reviewNotice('The result is not yet verified. '+error.message+' Checking this same request automatically.',true,true);
+          reviewNotice(checkingNotice(error),false,true);
         }
         return;
       }
@@ -1064,7 +1069,7 @@
         reviewView('terminal','Changes were not saved. '+error.message+' Your edits are kept.',true);
       } else {
         intent.uncertain=true;
-        reviewView('checking','The result is not yet verified. '+error.message+' Checking this same request automatically. You can close this window and use View save progress.',true,true);
+        reviewView('checking',checkingNotice(error),false,true);
       }
     } finally {
       intent.busy=false;
@@ -1075,18 +1080,20 @@
     const intent=state.intent;if(!intent || intent.busy || intent.terminal || intent.pendingOperation)return;
     if(kind==='withdraw' && !intent.commandId) {
       intent.awaitingUser=false;intent.terminal=true;
-      reviewView('terminal',isSubscription(intent.command)?'已取消，未保存定时查询。':'Changes cancelled. Nothing was saved. Your edits are kept.');controls();return;
+      reviewView('terminal',isSubscription(intent.command)?'已取消，未保存定时查询。':$('review-dialog').lang==='zh-CN'?'已取消，未保存更改。':'Changes cancelled. Nothing was saved. Your edits are kept.');controls();return;
     }
     intent.awaitingUser=false;intent.pollCount=0;
     if(kind==='confirm') {
       intent.consentSignature=reviewFingerprint(intent.reviewParameters);intent.requestedSave=true;intent.confirmedAt=Date.now();
       if(intent.proof)intent.pendingOperation={kind,proof:intent.proof};
     } else intent.pendingOperation={kind,proof:intent.proof};
-    reviewView(kind==='withdraw'?'cancelling':'saving',kind==='withdraw'?'Cancelling…':'Saving…',false,true);
+    reviewView(kind==='withdraw'?'cancelling':'saving',kind==='withdraw'?'Cancelling…':savingText(intent),false,true);
     advanceReview();
   }
   $('confirm-review').addEventListener('click',()=>operate('confirm'));$('withdraw-review').addEventListener('click',()=>operate('withdraw'));$('close-review').addEventListener('click',()=>$('review-dialog').close());
-  $('resume-review').addEventListener('click',()=>{$('review-dialog').showModal();advanceReview();});
+  $('resume-review').addEventListener('click',()=>{if(!state.intent || !state.session)return;
+    $('review-dialog').showModal();controls();
+    if(!state.intent.terminal || state.intent.needsRefresh)advanceReview();});
   $('review-dialog').addEventListener('close',()=>{
     if(state.intent?.terminal && !state.intent.needsRefresh){
       clearTimeout(reviewTimer);reviewTimer=null;state.intent=null;$('review-content').replaceChildren();

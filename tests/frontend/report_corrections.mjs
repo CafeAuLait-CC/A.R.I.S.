@@ -147,11 +147,16 @@ for(const layout of layouts){
   const actions=summary.querySelectorAll().filter(b=>b.textContent==='核对并采用');
   assert.equal(actions.length,1);actions[0].listeners.click();await settle();
   assert.equal(calls.at(-1).query.work_id,'second','an alternative for the same date can still be selected');
-  shownChoices=[applied];const refreshed=new Element();
+  phase='ready';shownChoices=[applied];const refreshed=new Element();
   workspace.attach({container:refreshed,view,reload(){},openVersion(){}});
   refreshed.children[0].open=true;refreshed.children[0].listeners.toggle();await settle();
   assert(!refreshed.querySelectorAll().some(b=>b.textContent==='核对并采用'));
-  assert(pageText(refreshed).includes('均已用于当前周报'));
+  assert(pageText(refreshed).includes('共享用量已核对'),'a pending shared candidate takes priority over previously adopted day work');
+  assert(!pageText(refreshed).includes('均已用于当前周报'));
+  phase='complete';
+  const adopted=new Element();workspace.attach({container:adopted,view,reload(){},openVersion(){}});
+  adopted.children[0].open=true;adopted.children[0].listeners.toggle();await settle();
+  assert(pageText(adopted).includes('均已用于当前周报'));
   workspace.clear();shownChoices=undefined;
   phase='no_changes';sourcesMissing=false;ranges=[{first_seq:'100',last_seq:'110',cell_count:3}];
   sourcesByDay={'2026-11-21':ranges,'2026-11-22':[]};

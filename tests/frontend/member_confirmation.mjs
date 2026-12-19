@@ -258,6 +258,21 @@ for(const layout of layouts){
     else {assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert.equal(p.$('review-status').textContent,'节点预约权限已保存。');}
     checks++;
   }
+  {
+    const p=await page(layout,{loseSubmit:true,scope:{type:'node',id:'node-a'}});
+    p.hooks.begin('usage.review_shared_week',{day:'2026-11-21'},[],null,{title:'共享用量',lines:[],scope:{type:'node',id:'node-a'}});
+    p.hooks.operate('confirm');await settle();
+    assert.match(p.$('review-status').textContent,/正在自动核对/);
+    assert(!p.$('review-status').classList.contains('error'));
+    p.$('review-dialog').close();p.$('review-dialog').listeners.close[0]();
+    assert(!p.$('resume-review').hidden);
+    await p.tick();p.control.phase='succeeded';await p.tick();
+    assert.equal(p.$('resume-review').textContent,'查看保存结果');
+    const count=p.calls.length;p.$('resume-review').listeners.click[0]();await settle();
+    assert.equal(p.calls.length,count,'opening the receipt does not submit or read again');
+    assert.equal(p.$('review-status').textContent,'共享用量核对结果已保存。');
+    checks++;
+  }
   for(const [command,success] of [
     ['usage.publish_report_correction','报告修订已保存。'],
     ['usage.cancel_report_correction','准备已停止，原报告保持不变。'],

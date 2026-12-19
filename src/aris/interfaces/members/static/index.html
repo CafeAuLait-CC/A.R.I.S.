@@ -12,6 +12,7 @@
 <body>
 <!-- workbench-open -->
 <main>
+  <button id="resume-review" type="button" class="quiet" hidden>查看保存进度</button>
   <div id="workbench-startup" class="workbench-startup">
     <p id="workbench-startup-status" role="status">正在打开实验室工作台…</p>
     <button id="workbench-retry" class="quiet" type="button" hidden>重试</button>
@@ -72,7 +73,7 @@
           </div>
           <div class="table-scroll" tabindex="0" role="region" aria-label="成员表格"><table><thead id="members-head"><tr><th scope="col"><input id="select-visible" type="checkbox" aria-label="选择当前显示的成员"></th></tr></thead><tbody id="members-body"></tbody></table></div>
           <p id="members-empty" class="member-empty muted" role="status" hidden></p>
-          <footer class="page-controls"><span id="member-count" class="muted small" aria-live="polite"></span><button id="resume-review" type="button" class="quiet" hidden>查看保存进度</button><button id="next-page" type="button" class="quiet" hidden>下一页</button></footer>
+          <footer class="page-controls"><span id="member-count" class="muted small" aria-live="polite"></span><button id="next-page" type="button" class="quiet" hidden>下一页</button></footer>
         </section>
       </section>
     </section>

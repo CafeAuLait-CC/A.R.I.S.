@@ -64,7 +64,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-owner-panel').hidden=report.scope==='mine';
     el('weekly-recorded-days').hidden=true;
     el('weekly-coverage').hidden=false;
-    el('weekly-coverage').open=report.scope==='node';
+    el('weekly-coverage').open=false;
     el('weekly-sources-error').hidden=true;
     el('weekly-coverage-days').replaceChildren(...report.days.map(day=>{const row=node('div','','weekly-day');row.append(node('span',day.day.slice(5)),node('span',coverage[day.coverage],'coverage-badge '+day.coverage));return row;}));
     const owners=new Map();
@@ -79,6 +79,10 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-note').textContent=report.total_usage_microseconds===null?'完整用量未知。':'';
     if(rows.some(row=>row.shared_owner_ids?.length))el('weekly-note').textContent+=' 共享时段分别计入每位已核实成员的用量。';
   }
+  function directoryAmount(item){
+    const usage=item.verified_microseconds ?? item.recorded_microseconds;
+    return hours(usage)+' GPU 小时 · '+item.timezone;
+  }
   async function openItem(item,input,ticket,review=null){
     clearRetention();
     const source=item.source || 'recorded',query={node_id:input.node_id,mode:input.mode,id:item.id,source,...(item.version?{version:item.version}:{})};
@@ -88,6 +92,19 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
       throw new Error('未找到与这项整理任务对应的节点周报。');
     }
     if(source==='daily_rollups' && report.view.version)query.version=report.view.version;
+    if(source==='daily_rollups' && !item.version){
+      const entry=directory.get(source+'/'+item.id);
+      if(entry){
+        entry.verified_microseconds=report.view.verified_usage_microseconds;
+        entry.coverage=report.view.coverage;
+        for(const option of el('weekly-list').querySelectorAll('button')){
+          if(option.dataset.report!==item.id || option.dataset.source!==source)continue;
+          const badge=option.querySelector('span');
+          badge.textContent=coverage[entry.coverage];badge.className='coverage-badge '+entry.coverage;
+          option.querySelector('small').textContent=directoryAmount(entry);
+        }
+      }
+    }
     chosen=query;source==='daily_rollups'?renderDaily(report):render(report);
     if(source==='daily_rollups') {
       if(report.view.version?.source==='published' || item.version) {
@@ -99,43 +116,59 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
       el('weekly-detail').append(versions);
       }
       window.arisReportCorrections?.attach({container:el('weekly-detail'),view:report.view,
-        reload:()=>{if(active && chosen?.id===query.id && chosen?.node_id===query.node_id && chosen?.mode===query.mode)return openItem({...item,version:null},input,++version);},
+        reload:async()=>{
+          if(!active || chosen!==query)return;
+          const refresh=++version;
+          await openItem({...item,version:null},input,refresh);
+          if(active && refresh===version)window.arisReportCorrections?.reveal(query.node_id,query.id);
+        },
         openVersion:target=>{if(!isBusy())openItem({...item,version:target},input,++version).catch(error=>message(error.message,true));}});
     }
     for(const button of el('weekly-list').querySelectorAll('button'))button.setAttribute('aria-current',String(button.dataset.report===item.id && button.dataset.source===source));
-    if(source==='daily_rollups')dailyUsagePanel(query,ticket);
+    if(source==='daily_rollups')dailyUsagePanel(query,ticket,!review);
     if(source==='daily_rollups' && query.mode==='node')retentionPanel(query,ticket);
     if(source==='daily_rollups' && openSavedDay) {
-      try {
-        const links=await(await request('weekly/read',{...query,source:'daily_sources'})).json();
-        if(ticket!==version || chosen?.id!==query.id || chosen?.mode!==query.mode)return;
-        if(links.id!==query.id || links.node_id!==query.node_id || links.scope!==query.mode)throw new Error('Day links differ from the selected report');
-        const byDate=new Map(links.days.map(day=>[day.day,day]));
-        el('weekly-coverage-days').replaceChildren(...report.view.days.map(day=>{
-          const row=node('div','','weekly-day daily-linked'),actions=node('span','','weekly-day-actions'),saved=byDate.get(day.day);
-          row.append(node('span',day.day.slice(5)),node('span',coverage[day.coverage],'coverage-badge '+day.coverage));
-          for(const [kind,available,label] of [['intervals',saved?.storage?.intervals_available,'明细'],['daily_summary',saved?.storage?.daily_summary_available,'汇总']])if(available){const button=node('button',label,'secondary');button.type='button';button.title=day.day+' · '+label;button.addEventListener('click',()=>{if(!isBusy())openSavedDay({node_id:query.node_id,mode:query.mode,id:saved.snapshot_id,source:kind});});actions.append(button);}
-          if(!actions.children.length)actions.append(node('small','无日明细','muted'));row.append(actions);return row;
-        }));
-      }catch(error){if(ticket===version && chosen?.id===query.id)el('weekly-sources-error').hidden=false;}
+      const coveragePanel=el('weekly-coverage');
+      let loading=false;
+      coveragePanel.ontoggle=async()=>{
+        if(!coveragePanel.open || loading || ticket!==version || chosen!==query)return;
+        loading=true;
+        el('weekly-sources-error').hidden=true;
+        try {
+          const links=await(await request('weekly/read',{...query,source:'daily_sources'})).json();
+          if(ticket!==version || chosen!==query)return;
+          if(links.id!==query.id || links.node_id!==query.node_id || links.scope!==query.mode)throw new Error('Day links differ from the selected report');
+          const byDate=new Map(links.days.map(day=>[day.day,day]));
+          el('weekly-coverage-days').replaceChildren(...report.view.days.map(day=>{
+            const row=node('div','','weekly-day daily-linked'),actions=node('span','','weekly-day-actions'),saved=byDate.get(day.day);
+            row.append(node('span',day.day.slice(5)),node('span',coverage[day.coverage],'coverage-badge '+day.coverage));
+            for(const [kind,available,label] of [['intervals',saved?.storage?.intervals_available,'明细'],['daily_summary',saved?.storage?.daily_summary_available,'汇总']])if(available){const button=node('button',label,'secondary');button.type='button';button.title=day.day+' · '+label;button.addEventListener('click',()=>{if(!isBusy())openSavedDay({node_id:query.node_id,mode:query.mode,id:saved.snapshot_id,source:kind});});actions.append(button);}
+            if(!actions.children.length)actions.append(node('small','无日明细','muted'));row.append(actions);return row;
+          }));
+          coveragePanel.ontoggle=null;
+        }catch(error){
+          if(ticket===version && chosen===query)el('weekly-sources-error').hidden=false;
+        }finally{loading=false;}
+      };
     }
 
   }
 
-  function clearRetention(){window.arisReportCorrections?.clear();for(const selector of ['.day-retention-panel','.weekly-daily-usage','.report-corrections-panel','.report-versions-panel'])el('weekly-detail').querySelector(selector)?.remove();}
-  function dailyUsagePanel(query,ticket){
+  function clearRetention(){el('weekly-coverage').ontoggle=null;window.arisReportCorrections?.clear();for(const selector of ['.day-retention-panel','.weekly-daily-usage','.report-corrections-panel','.report-versions-panel'])el('weekly-detail').querySelector(selector)?.remove();}
+  function dailyUsagePanel(query,ticket,automatic){
     const panel=node('section','','weekly-daily-usage'),button=node('button','查看每日用量','secondary'),download=node('button','导出每日 CSV','secondary'),actions=node('div','','export-actions'),content=node('div','');button.type='button';download.type='button';download.dataset.export='daily-csv';actions.append(button,download);panel.append(actions,content);el('weekly-trend').append(panel);
     download.addEventListener('click',async()=>{
-      if(isBusy() || ticket!==version)return;lock(true);button.disabled=true;download.disabled=true;
-      try{const blob=await(await request('weekly/csv',{...query,source:'daily_usage'})).blob();if(ticket!==version || chosen?.id!==query.id)return;const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='aris-weekly-daily-usage.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message('已导出已保存日汇总，缺失日保留为空值。');}
+      if(isBusy() || ticket!==version || button.disabled)return;lock(true);button.disabled=true;download.disabled=true;
+      try{const blob=await(await request('weekly/csv',{...query,source:'daily_usage'})).blob();if(ticket!==version || chosen!==query)return;const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='aris-weekly-daily-usage.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message('已导出已保存日汇总，缺失日保留为空值。');}
       catch(error){if(ticket===version)message(error.message,true);}
       finally{if(ticket===version){button.disabled=false;download.disabled=false;lock(false);}}
     });
-    button.addEventListener('click',async()=>{
-      if(isBusy() || ticket!==version)return;lock(true);button.disabled=true;content.replaceChildren(node('p','正在读取日汇总…','muted'));
+    async function readDaily(){
+      if(ticket!==version || button.disabled || chosen!==query)return;
+      button.disabled=true;download.disabled=true;content.replaceChildren(node('p','正在读取日汇总…','muted'));
       try{
         const data=await(await request('weekly/read',{...query,source:'daily_usage'})).json();
-        if(ticket!==version || chosen?.id!==query.id)return;
+        if(ticket!==version || chosen!==query)return;
         if(data.id!==query.id || data.node_id!==query.node_id || data.scope!==query.mode)throw Error('Daily usage differs from selected week');
         const list=node('div','','weekly-daily-bars'),maximum=Math.max(1,...data.days.map(day=>day.verified_usage_microseconds || 0));
         const table=node('table',''),head=node('thead',''),headRow=node('tr',''),body=node('tbody','');for(const title of ['日期','进程驻留','核实短空档','会话占用'])headRow.append(node('th',title));head.append(headRow);table.append(head,body);
@@ -146,10 +179,19 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
           row.append(node('span',day.day.slice(5)),track,node('strong',day.available?hours(day.verified_usage_microseconds):'—'));list.append(row);
           const tr=node('tr','');tr.append(node('td',day.day+' · '+(day.available?coverage[day.coverage]:'汇总不可用')),...['verified_usage_microseconds','verified_retained_gap_microseconds','verified_session_microseconds'].map(key=>node('td',day.available?amount(day[key]):'不可用','number')));body.append(tr);
         }
-        const scroll=node('div','','table-scroll');scroll.append(table);content.replaceChildren(node('p','GPU 小时 · '+data.timezone+' · 按当地日期汇总。缺少数据的日期标为未知。','muted small'),list,scroll);button.textContent='刷新每日用量';
-      }catch(error){if(ticket===version)content.replaceChildren(node('p',error.message,'error'));}
-      finally{if(ticket===version){button.disabled=false;lock(false);}}
-    });
+        const scroll=node('div','','table-scroll');scroll.append(table);
+        const details=node('details','','usage-disclosure');details.append(node('summary','每日驻留、短空档和会话占用'),scroll);
+        content.replaceChildren(node('p','每日用量 · GPU 小时 · '+data.timezone,'muted small'),list,details);
+        button.textContent='刷新每日用量';
+      }catch(error){
+        if(ticket===version && chosen===query){
+          content.replaceChildren(node('p','日汇总暂不可用，周报合计仍可查看。','muted'));
+          button.textContent='重试每日用量';
+        }
+      }finally{if(ticket===version){button.disabled=false;download.disabled=false;}}
+    }
+    button.addEventListener('click',readDaily);
+    if(automatic)void readDaily();
   }
   function retentionPanel(query,ticket){
     const panel=node('details','','day-retention-panel'),heading=node('summary','日明细保留评估'),form=node('form','','retention-preview-form'),label=node('label','保留最近完整自然周'),weeks=node('select',''),button=node('button','评估','secondary'),output=node('div','');
@@ -182,7 +224,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
       if(ticket!==version)return;selectedQuery=input;
       for(const {source,page} of pages){cursor[source]=page.next_cursor;for(const item of page.items)directory.set(source+'/'+item.id,{...item,source});}
       const ordered=[...directory.values()].sort((a,b)=>b.week.localeCompare(a.week) || a.source.localeCompare(b.source) || b.id.localeCompare(a.id));
-      el('weekly-list').replaceChildren(...ordered.map(item=>{const li=node('li',''),button=node('button','');button.type='button';button.dataset.report=item.id;button.dataset.source=item.source;button.setAttribute('aria-current',String(chosen?.id===item.id && chosen?.source===item.source));button.append(node('strong',item.week+' 当周'),node('span',item.coverage?coverage[item.coverage]:'已记录用量','coverage-badge '+(item.coverage || '')),node('small',hours(item.recorded_microseconds)+' GPU 小时 · '+item.timezone));button.addEventListener('click',()=>open(item,input));li.append(button);return li;}));
+      el('weekly-list').replaceChildren(...ordered.map(item=>{const li=node('li',''),button=node('button','');button.type='button';button.dataset.report=item.id;button.dataset.source=item.source;button.setAttribute('aria-current',String(chosen?.id===item.id && chosen?.source===item.source));button.append(node('strong',item.week+' 当周'),node('span',item.coverage?coverage[item.coverage]:'已记录用量','coverage-badge '+(item.coverage || '')),node('small',directoryAmount(item)));button.addEventListener('click',()=>open(item,input));li.append(button);return li;}));
       el('weekly-empty').hidden=ordered.length!==0;el('weekly-more').hidden=!Object.values(cursor).some(Boolean);
       if(review){
         await openItem({id:review.id,source:'daily_rollups'},input,ticket,review);

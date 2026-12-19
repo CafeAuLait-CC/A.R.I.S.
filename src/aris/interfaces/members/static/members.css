@@ -667,3 +667,6 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .model-turn button.chat-copy:hover:not(:disabled) { background:var(--aris-selected); }
 #models-question-form .chat-tools > label:has(select:disabled) { width:fit-content; }
 .chat-tools select:disabled { field-sizing:content; }
+
+#resume-review:not([hidden]) {position:sticky;top:.6rem;z-index:4;display:block;margin:0 0 .6rem auto;
+  color:var(--aris-action);background:var(--aris-surface);font-size:.85rem;}

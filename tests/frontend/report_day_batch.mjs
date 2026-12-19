@@ -60,6 +60,17 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     assert.equal(f.timers.size,0);assert(f.batch.hidden);f.workspace.clear();
   }
   {
+    const f=await fixture({pendingWorks:true});await f.start();await f.tick();
+    f.c.review='queued';await f.tick();
+    assert.equal(f.c.commands.length,2);
+    await f.tick(2000); // a slower previous day refresh must not cancel this command check
+    f.c.review='succeeded';await f.tick(1500);
+    assert.equal(f.c.commands.length,2,'no repeated prepare');
+    assert.match(f.text(),/已提交 2 天/);
+    f.c.pendingWorks=false;await f.tick(2000);
+    assert.equal(f.timers.size,0);f.workspace.clear();
+  }
+  {
     const f=await fixture({review:'queued'});await f.start();await f.tick();
     assert.equal(f.c.commands.length,1);assert.equal(f.batch.textContent,'停止后续准备');
     f.batch.listeners.click();await settle();assert.equal(f.timers.size,0);
