@@ -1,11 +1,16 @@
 "use strict";
-window.ARISMaintenanceCalendar = ({$,request,begin,session,held,localDateInput}) => {
+window.ARISMaintenanceCalendar = ({$,request,begin,session,held}) => {
   let generation=0,context=null,busy=false;
   const dialog=$('maintenance-dialog');
   const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
   const message=(text,error=false)=>{const item=$('maintenance-message');item.textContent=text;item.classList.toggle('error',error);item.setAttribute('role',error?'alert':'status');};
   const active=token=>context && generation===token && context.epoch===session().epoch;
-  const stamp=value=>new Date(value).toLocaleString('zh-CN');
+  const stamp=value=>context.label.format(value);
+  const localDateInput=value=>context.clock.format(new Date(value));
+  function setTime(input,value){
+    input.value=value?localDateInput(value):'';
+    if(value)context.originals.set(input,value);
+  }
   // A shortcut may change the end only. Do not round a stored instant or
   // silently reinterpret a repeated or skipped local time.
   function weekExtension(){
@@ -13,13 +18,13 @@ window.ARISMaintenanceCalendar = ({$,request,begin,session,held,localDateInput})
     if(!snapshot)return null;
     const {start_at,end_at}=snapshot.coverage,now=Date.now();
     if(!(Date.parse(start_at)<=now && now<Date.parse(end_at)))return null;
-    const exact=value=>!(/\.\d*[1-9]/.test(value)) && Date.parse(localDateInput(value))===Date.parse(value);
+    const exact=value=>!(/\.\d*[1-9]/.test(value)) && context.clock.candidates(localDateInput(value)).includes(Date.parse(value));
     if(![snapshot.coverage,...snapshot.windows].every(w=>exact(w.start_at) && exact(w.end_at)))return null;
-    const earlier=new Date(end_at),later=new Date(end_at);
-    later.setDate(earlier.getDate()+7);
-    if(later.getHours()!==earlier.getHours() || later.getMinutes()!==earlier.getMinutes() ||
-       later.getFullYear()>9999 || !exact(later.toISOString()))return null;
-    return later;
+    const wall=new Date(localDateInput(end_at)+'Z');
+    wall.setUTCDate(wall.getUTCDate()+7);
+    if(wall.getUTCFullYear()>9999)return null;
+    const choices=context.clock.candidates(wall.toISOString().slice(0,19));
+    return choices.length===1?new Date(choices[0]):null;
   }
   function extendWeek(){
     if(!context?.data || held() || busy || !session().session?.maintenance_calendar_available ||
@@ -47,7 +52,7 @@ window.ARISMaintenanceCalendar = ({$,request,begin,session,held,localDateInput})
     const row=node('div',undefined,'maintenance-window'),start=node('input'),end=node('input'),remove=node('button','移除','quiet');
     start.type=end.type='datetime-local';start.step=end.step='1';start.required=end.required=true;remove.type='button';
     const a=node('label','维护开始'),b=node('label','维护结束');a.append(start);b.append(end);row.append(a,b,remove);
-    if(window){start.value=localDateInput(window.start_at);end.value=localDateInput(window.end_at);}
+    if(window){setTime(start,window.start_at);setTime(end,window.end_at);}
     const value={row,start,end};context.rows.push(value);remove.addEventListener('click',()=>{context.rows=context.rows.filter(v=>v!==value);row.remove();$('maintenance-reviewed').checked=false;controls();});
     $('maintenance-windows').append(row);controls();
   }
@@ -58,12 +63,13 @@ window.ARISMaintenanceCalendar = ({$,request,begin,session,held,localDateInput})
     });$('maintenance-current').replaceChildren(...items);
     const body=data.devices.map(d=>d.snapshot && JSON.stringify({coverage:d.snapshot.coverage,windows:d.snapshot.windows}));
     const common=body.length && body[0] && body.every(v=>v===body[0])?data.devices[0].snapshot:null;
-    $('maintenance-start').value=common?localDateInput(common.coverage.start_at):'';$('maintenance-end').value=common?localDateInput(common.coverage.end_at):'';
+    setTime($('maintenance-start'),common?.coverage.start_at);
+    setTime($('maintenance-end'),common?.coverage.end_at);
     context.common=common;context.originalStart=$('maintenance-start').value;context.originalEnd=$('maintenance-end').value;
     context.extension=Boolean(weekExtension());
     context.rows=[];$('maintenance-windows').replaceChildren();for(const window of common?.windows || [])addWindow(window);
     $('maintenance-reviewed').checked=false;$('maintenance-form').hidden=false;
-    $('maintenance-timezone').textContent='时间采用浏览器时区 '+Intl.DateTimeFormat().resolvedOptions().timeZone+'。';
+    $('maintenance-timezone').textContent='与预约日历一致 · '+context.zone;
     const history=data.history.map(v=>node('p',stamp(v.published_at)+' · '+v.gpu_count+' 张 GPU','muted small'));
     $('maintenance-history-content').replaceChildren(...history);$('maintenance-history').hidden=!history.length;
     if(!common)message('各 GPU 的范围不同或尚未登记，请明确填写共同的范围和时段。');
@@ -74,7 +80,10 @@ window.ARISMaintenanceCalendar = ({$,request,begin,session,held,localDateInput})
   async function load(){
     if(held() || busy || !session().session?.maintenance_calendar_available)return;
     const id=$('maintenance-node').value;if(!session().session.nodes.includes(id))return;
-    const token=++generation;context={token,epoch:session().epoch,node:id,data:null,rows:[]};busy=true;$('maintenance-form').hidden=true;$('maintenance-current').replaceChildren();$('maintenance-history').hidden=true;message('正在读取维护日历…');controls();
+    const zone=session().session.actor.timezone;
+    const token=++generation;
+    context={token,epoch:session().epoch,node:id,data:null,rows:[],zone,clock:window.arisZonedClock(zone),label:window.arisClockLabel(zone),originals:new WeakMap()};
+    busy=true;$('maintenance-form').hidden=true;$('maintenance-current').replaceChildren();$('maintenance-history').hidden=true;message('正在读取维护日历…');controls();
     try{
       const data=await request('/internal/members/general',{node_id:id},'POST',null,'application/vnd.aris.maintenance-calendar+json');
       if(!active(token))return;
@@ -92,7 +101,15 @@ window.ARISMaintenanceCalendar = ({$,request,begin,session,held,localDateInput})
     dialog.showModal();load();
   }
   function range(a,b){
-    const parse=input=>{const text=input.value.length===16?input.value+':00':input.value;const value=new Date(text);if(!text || !Number.isFinite(value.getTime()) || localDateInput(value)!==text)throw Error('请填写有效的本地日期和时间。');return value.toISOString().replace('.000Z','Z');};
+    const parse=input=>{
+      const original=context.originals.get(input);
+      const text=input.value.length===16?input.value+':00':input.value;
+      if(original && localDateInput(original)===text && /\.\d*[1-9]/.test(original))
+        throw Error('原记录含不足一秒的时间，请明确填写新的整秒时间后再确认。');
+      const value=context.clock.resolve(text,original?Date.parse(original):null);
+      if(value.getUTCFullYear()<1 || value.getUTCFullYear()>9999)throw Error('请选择有效的日期。');
+      return value.toISOString().replace('.000Z','Z');
+    };
     const start_at=parse(a),end_at=parse(b);if(end_at<=start_at)throw Error('结束时间需要晚于开始时间。');return {start_at,end_at};
   }
   function save(event){
@@ -104,7 +121,7 @@ window.ARISMaintenanceCalendar = ({$,request,begin,session,held,localDateInput})
       const windows=context.rows.map(v=>range(v.start,v.end)).sort((a,b)=>a.start_at.localeCompare(b.start_at));
       for(let i=0;i<windows.length;i++)if(windows[i].start_at<coverage.start_at || windows[i].end_at>coverage.end_at || (i && windows[i].start_at<windows[i-1].end_at))throw Error('维护时段需要位于已核对范围内，且互不重叠。');
       const parameters={node_id:context.node,targets:context.data.devices.map(v=>({gpu_uuid:v.gpu_uuid,expected:v.reference})),coverage,windows,confirmed_review:true};
-      const lines=[context.node+' · '+context.data.devices.length+' 张 GPU','已核对：'+stamp(coverage.start_at)+' – '+stamp(coverage.end_at),...windows.map(v=>'维护：'+stamp(v.start_at)+' – '+stamp(v.end_at)),windows.length?'覆盖范围内其他时段无已知维护。':'上述范围内无已知维护。','已有预约保持不变；保存后会显示与维护冲突的已有预约数量。'];
+      const lines=[context.node+' · '+context.data.devices.length+' 张 GPU · '+context.zone,'已核对：'+stamp(coverage.start_at)+' – '+stamp(coverage.end_at),...windows.map(v=>'维护：'+stamp(v.start_at)+' – '+stamp(v.end_at)),windows.length?'覆盖范围内其他时段无已知维护。':'上述范围内无已知维护。','已有预约保持不变；保存后会显示与维护冲突的已有预约数量。'];
       if(context.common && Date.parse(coverage.end_at)>Date.parse(context.common.coverage.end_at))
         lines.splice(1,0,'原截止时间 '+stamp(context.common.coverage.end_at)+' → '+stamp(coverage.end_at));
       dialog.close();begin('maintenance.publish_calendar',parameters,[],null,{title:'确认维护日历',lines,scope:{type:'node',id:context.node},onSaved:async()=>clear()});

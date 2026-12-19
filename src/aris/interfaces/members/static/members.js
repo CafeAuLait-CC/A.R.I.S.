@@ -57,7 +57,7 @@
   window.arisReportCorrections=window.ARISReportCorrections({request,begin,session:()=>state,held});
   const nodeAccess=window.ARISNodeReservationAccess({$,request,begin,session:()=>state,selected:()=>[...state.selected].map(id=>({user_id:state.rows.get(id)?.user})),held:()=>state.directoryBusy || held(),notice});
   const isNodeAccess=command=>command==='identity.manage_node_reservations';
-  const maintenance=window.ARISMaintenanceCalendar({$,request,begin,session:()=>state,held,localDateInput});
+  const maintenance=window.ARISMaintenanceCalendar({$,request,begin,session:()=>state,held});
   const isMaintenance=command=>command==='maintenance.publish_calendar';
   const reservationAdmin=window.ARISReservationAdministration({$,request,begin,session:()=>state,held});
   const reminders=window.ARISPersonalReminders({$,request,begin,session:()=>state,held});
@@ -1675,9 +1675,6 @@
     const time=new Date(reminder.due_at).toLocaleString('zh-CN',{timeZone:zone});
     const lines=[reminder.text,time+' · '+zone];if(repeat)lines.push(window.ARISReminderRuleText(repeat));lines.push(value.operation==='create'?'到期后由 Slack bot 私信本人。':repeat?'停止本组之后的重复提醒。':'取消后不会发送这条提醒。');
     begin(value.command,value.parameters,[],null,{title:value.operation==='create'?(repeat?'确认创建重复提醒':'确认创建提醒'):(repeat?'确认停止重复提醒':'确认取消提醒'),scope:{type:'global',id:'*'},lines,onSaved:()=>reminders.refresh()});
-  }
-  function localDateInput(value) {
-    const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);
   }
   function describeBookingTime(instant){
     return window.arisClockLabel(bookingContext.zone).format(instant);

@@ -19,11 +19,11 @@ for(const layout of layouts){
   const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null,querySelectorAll:()=>[]};
   class Clock extends Date {static now(){return Date.parse('2026-12-18T12:00:00Z');}}
   vm.runInNewContext(layout.workbench,{window,document,Date:Clock,Intl,Option:class extends Element{constructor(text,value){super('option');this.textContent=text;this.value=value;}}});
-  const session={epoch:1,session:{nodes:['node-a'],maintenance_calendar_available:false}};
+  const session={epoch:1,session:{actor:{timezone:Intl.DateTimeFormat().resolvedOptions().timeZone},nodes:['node-a'],maintenance_calendar_available:false}};
   const coverage={start_at:'2026-11-19T00:00:00Z',end_at:'2026-11-26T00:00:00Z'};
   const response=()=>({node_id:'node-a',devices:[{gpu_uuid:'GPU-a',index:0,model:'A6000',reference:{revision:0,fingerprint:'a'.repeat(64)},source:'configuration',snapshot:{gpu_uuid:'GPU-a',coverage,windows:[]}}],history:[]});
   const calls=[],intents=[];let delayed=null,fixture=response;
-  const surface=window.ARISMaintenanceCalendar({$,request:async(...args)=>{calls.push(args);return delayed?new Promise(resolve=>{delayed=resolve;}):fixture();},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,localDateInput});
+  const surface=window.ARISMaintenanceCalendar({$,request:async(...args)=>{calls.push(args);return delayed?new Promise(resolve=>{delayed=resolve;}):fixture();},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false});
   $('maintenance-node').value='node-a';surface.controls();surface.open();assert.equal(calls.length,0);assert($('open-maintenance').hidden);
   session.session.maintenance_calendar_available=true;surface.open();await settle();
   assert.equal(calls.length,1);assert.equal(calls[0][4],'application/vnd.aris.maintenance-calendar+json');
@@ -79,5 +79,31 @@ for(const layout of layouts){
   review.checked=true;$('maintenance-form').listeners.submit({preventDefault(){}});assert.equal(intents.length,2);
   delayed=true;surface.open();await settle();surface.clear();session.epoch++;delayed(response());await settle();
   assert($('maintenance-form').hidden);assert.equal($('maintenance-current').children.length,0,'late reads cannot restore a previous login');
+  delayed=null;session.session.actor.timezone='America/New_York';
+  const openRange=async until=>{
+    fixture=()=>{const d=live();d.devices[0].snapshot={coverage:{start_at:at(-2),end_at:until},windows:[]};return d;};
+    surface.clear();surface.open();await settle();
+  };
+  const submit=()=>{review.checked=true;$('maintenance-form').listeners.submit({preventDefault(){}});};
+  await openRange('2027-03-07T17:00:00Z');
+  assert.equal(end.value,'2027-03-07T12:00:00');
+  assert.match($('maintenance-timezone').textContent,/America\/New_York/);
+  renew.listeners.click();assert.equal(end.value,'2027-03-14T12:00:00');
+  submit();assert.equal(intents.at(-1)[1].coverage.end_at,'2027-03-14T16:00:00Z');
+  assert(intents.at(-1)[4].lines.join(' ').includes('America/New_York'));
+  await openRange('2027-03-07T07:30:00Z');
+  assert(renew.hidden,'same time next Sunday does not exist');
+  end.value='2027-03-14T02:30';submit();assert.equal(intents.length,3);
+  await openRange('2027-10-31T05:30:00Z');
+  assert(renew.hidden,'next occurrence of 01:30 is ambiguous');
+  end.value='2027-11-07T01:30';submit();assert.equal(intents.length,3);
+  assert.match($('maintenance-message').textContent,/两次/);
+  await openRange('2027-11-07T06:30:00Z');
+  assert.equal(end.value,'2027-11-07T01:30:00');
+  end.value='2027-11-07T01:30';submit();assert.equal(intents.length,4);
+  assert.equal(intents.at(-1)[1].coverage.end_at,'2027-11-07T06:30:00Z','retain stored second occurrence');
+  await openRange('2027-11-07T06:30:00.000001Z');
+  submit();assert.equal(intents.length,4,'do not silently truncate');
+
 }
 console.log('Maintenance: admin-only lazy reads, explicit reviewed range, local confirmation, cancellation and stale-login cleanup passed');
