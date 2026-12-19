@@ -35,7 +35,7 @@
   const isMaintenance=command=>command==='maintenance.publish_calendar';
   const reservationAdmin=window.ARISReservationAdministration({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const reminders=window.ARISPersonalReminders({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),localDateInput});
-  const subscriptions=window.ARISReadSubscriptions?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),localDateInput,selection:scheduledWorkflowSelection});
+  const subscriptions=window.ARISReadSubscriptions?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),localDateInput,selection:scheduledWorkflowSelection,openUpdatedTemplate});
   const gpuWatches=window.ARISPersonalGpuWatches?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const isAdminReservation=command=>['reservation.admin_cancel','reservation.admin_release'].includes(command);
   const adminReservationSuccess=intent=>intent.command==='reservation.admin_cancel'?'已取消这笔预约，原记录与历史保留。':'已释放剩余预约时段；不会停止 GPU 程序。';
@@ -1553,6 +1553,31 @@
     });
     return card;
   }
+  function availableTemplates(catalog) {
+    return catalog.workflows.filter(item=>(state.session.reminders_available || !item.manifest.permissions.some(name=>name.startsWith('nova.reminders.'))) && (state.session.reservation_booking?.create_nodes?.length || !item.manifest.permissions.includes('nova.reservations.create_preview')) && (state.session.own_quota_nodes?.length || !item.manifest.permissions.includes('nova.quota.mine')));
+  }
+  async function openUpdatedTemplate(source,active,supported) {
+    const version=workspaceVersion,fields=workspaceFieldsVersion,epoch=state.epoch;
+    const current=()=>active() && state.epoch===epoch && !$('shortcuts-panel').hidden && state.session?.workspace_overview_available;
+    if(!current())return;
+    const catalog=await request('/internal/members/general',{intent:'read_workflow_catalog'},'POST',null,'application/vnd.aris.workspace+json');
+    if(!current() || workspaceVersion!==version || workspaceFieldsVersion!==fields)return;
+    const items=availableTemplates(catalog),matches=items.filter(item=>item.manifest.plugin_id===source.plugin_id);
+    const item=matches[0];
+    if(matches.length!==1 || !supported(item.manifest) || item.fingerprint===source.fingerprint ||
+      item.manifest.parameters.some(p=>['own-reminder','reservation-device'].includes(p.input_type)))return false;
+    // Only select the current catalog entry. Never reuse old parameters or execute a workflow.
+    workspaceVersion++;workspaceCatalog=items;
+    $('workspace-workflow').replaceChildren(...items.map(option=>new Option(option.manifest.name,option.manifest.plugin_id)));
+    $('workspace-workflow').value=source.plugin_id;
+    $('workspace-detail').hidden=false;$('workspace-toggle').setAttribute('aria-expanded','true');$('workspace-toggle-hint').textContent='收起';
+    $('workspace-facts').replaceChildren();$('workspace-facts').setAttribute('aria-busy','false');$('workspace-refresh').disabled=false;
+    $('workspace-parameters').replaceChildren();
+    $('workspace-status').textContent='已打开 '+item.manifest.name+' · '+item.manifest.version+'。请核对新版参数后点击“定时查询”。旧计划保持不变。';
+    await workflowFields();
+    if(current() && workspaceVersion===version+1 && workspaceFieldsVersion===fields+1)$('workspace-workflow').focus();
+    return true;
+  }
   async function refreshPersonalWorkspace({refreshCatalog=false,generateSuggestion=false}={}) {
     if(refreshCatalog)workspaceCatalog=null;
     if(!state.session?.workspace_overview_available || $('workspace-detail').hidden)return;
@@ -1567,7 +1592,7 @@
         const catalog=await request('/internal/members/general',{intent:'read_workflow_catalog'},'POST',null,'application/vnd.aris.workspace+json');
         if(!current())return;
         const preferred=$('workspace-workflow').value;
-        workspaceCatalog=catalog.workflows.filter(item=>(state.session.reminders_available || !item.manifest.permissions.some(name=>name.startsWith('nova.reminders.'))) && (state.session.reservation_booking?.create_nodes?.length || !item.manifest.permissions.includes('nova.reservations.create_preview')) && (state.session.own_quota_nodes?.length || !item.manifest.permissions.includes('nova.quota.mine')));
+        workspaceCatalog=availableTemplates(catalog);
         $('workspace-workflow').replaceChildren(...workspaceCatalog.map(item=>new Option(item.manifest.name,item.manifest.plugin_id)));
         if(workspaceCatalog.some(item=>item.manifest.plugin_id===preferred))$('workspace-workflow').value=preferred;
         else if(workspaceCatalog.some(item=>item.manifest.plugin_id==='plugin.aris.personal_overview'))$('workspace-workflow').value='plugin.aris.personal_overview';

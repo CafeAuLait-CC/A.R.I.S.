@@ -359,6 +359,10 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     value.plugin_id='plugin.custom.'+(kind==='query'?'node_status':kind);value.provided_tools=[value.plugin_id+'.run'];
     editor(value);controls();message('填写名称、标识和默认值；保存前会显示能力和启用范围。');
   }
+  function scheduleImpact(item,enabled){
+    if(!item)return [];
+    return [enabled?'已有定时查询不会自动换版，成员需重新核对安排。':'使用此扩展的定时查询将无法继续。重新启用后，成员仍需核对安排。'];
+  }
   function save(event){
     event.preventDefault();if(!data || busy || held() || !permitted())return;
     resetCheck();
@@ -374,7 +378,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
       const enabled=$('extensions-enabled').checked;
       begin('plugin.save_read_workflow',{manifest_json:raw,expected_revision:selected?.revision || 0,approved_permissions:value.permissions,enabled},new Set(),null,{
         title:selected?.state==='removed'?'重新安装扩展':selected?'更新扩展':'安装扩展',
-        lines:[value.name+' · '+value.version,value.plugin_id,...permissionReview(value,selected?.manifest),...(value.steps?.every(step=>queries.includes(step.id))?['依赖：'+value.steps.map(step=>queryLabels[step.id]+(step.depends_on.length?' 等待 '+step.depends_on.map(id=>queryLabels[id] || id).join('、'):' 独立查询')).join('；'),'预算：最多 '+value.max_calls+' 次查询 / '+value.timeout_seconds+' 秒 / '+value.max_fact_bytes+' 字节。','默认值：'+(value.parameters.filter(param=>param.default!==null && param.default!==undefined).map(param=>param.title+'：'+param.default).join('；') || '使用时填写')]:[]),...fallbackReview(value),enabled?'保存后启用，已登录成员可按本人权限使用。':'保存后停用。',value.permissions.some(item=>item.endsWith('_preview'))?'只准备建议；成员另行核对确认后才会保存提醒或预约，不自动执行。':'只执行声明的只读查询，不加载脚本或修改预约。'],onSaved:()=>saved(value.plugin_id),
+        lines:[value.name+' · '+value.version,value.plugin_id,...permissionReview(value,selected?.manifest),...(value.steps?.every(step=>queries.includes(step.id))?['依赖：'+value.steps.map(step=>queryLabels[step.id]+(step.depends_on.length?' 等待 '+step.depends_on.map(id=>queryLabels[id] || id).join('、'):' 独立查询')).join('；'),'预算：最多 '+value.max_calls+' 次查询 / '+value.timeout_seconds+' 秒 / '+value.max_fact_bytes+' 字节。','默认值：'+(value.parameters.filter(param=>param.default!==null && param.default!==undefined).map(param=>param.title+'：'+param.default).join('；') || '使用时填写')]:[]),...fallbackReview(value),...scheduleImpact(selected,enabled),enabled?'保存后启用，已登录成员可按本人权限使用。':'保存后停用。',value.permissions.some(item=>item.endsWith('_preview'))?'只准备建议；成员另行核对确认后才会保存提醒或预约，不自动执行。':'只执行声明的只读查询，不加载脚本或修改预约。'],onSaved:()=>saved(value.plugin_id),
       });
     }catch(error){message(error instanceof SyntaxError?'JSON 格式有误，请检查清单。':error.message,true);}
   }
@@ -386,7 +390,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     const item=selected;
     begin('plugin.change_read_workflow_state',{plugin_id:item.manifest.plugin_id,expected_revision:item.revision,state:next},new Set(),null,{
       title:{enabled:'启用扩展',disabled:'停用扩展',removed:'移除扩展'}[next],
-      lines:[item.manifest.name+' · '+item.manifest.version,item.manifest.plugin_id,'所需能力：'+permissionText(item.manifest),next==='enabled'?'已登录成员可按本人权限使用。':'停止后续快捷查询；变更记录保留。'],onSaved:()=>saved(item.manifest.plugin_id),
+      lines:[item.manifest.name+' · '+item.manifest.version,item.manifest.plugin_id,'所需能力：'+permissionText(item.manifest),...scheduleImpact(item,next==='enabled'),next==='enabled'?'已登录成员可按本人权限使用。':'停止后续快捷查询；变更记录保留。'],onSaved:()=>saved(item.manifest.plugin_id),
     });
   }
   function restore(item,source){
@@ -398,7 +402,7 @@ window.ARISWorkflowRegistry = ({$,request,begin,session,held,onSaved,renderQuery
     const defaults=manifest.parameters.filter(param=>param.default!==null && param.default!==undefined).map(param=>param.title+'：'+param.default);
     begin('plugin.restore_read_workflow',{plugin_id:manifest.plugin_id,expected_revision:item.revision,source_revision:source.revision,source_fingerprint:source.fingerprint,version,approved_permissions:manifest.permissions,enabled},new Set(),null,{
       title:'恢复扩展历史版本',
-      lines:[manifest.name+' · '+manifest.plugin_id,'从修订 '+source.revision+'（版本 '+manifest.version+'）恢复内容；保存为版本 '+version+'、新修订 '+(item.revision+1)+'。','当前版本 '+item.manifest.version+' 及全部历史记录保留。',...permissionReview(manifest,item.manifest),'步骤：'+manifest.steps.map(step=>step.id+' · '+(capabilities[step.capability] || step.capability)+(step.depends_on.length?'（依赖 '+step.depends_on.join('、')+'）':'')).join('；'),...fallbackReview(manifest),'默认值：'+(defaults.join('；') || '无')+'。预算：最多 '+manifest.max_calls+' 次调用 / '+manifest.timeout_seconds+' 秒。',enabled?'保存后保持启用；成员仍按本人权限使用。':'保存后保持停用，需要时可再明确启用。'],
+      lines:[manifest.name+' · '+manifest.plugin_id,'从修订 '+source.revision+'（版本 '+manifest.version+'）恢复内容；保存为版本 '+version+'、新修订 '+(item.revision+1)+'。','当前版本 '+item.manifest.version+' 及全部历史记录保留。',...permissionReview(manifest,item.manifest),'步骤：'+manifest.steps.map(step=>step.id+' · '+(capabilities[step.capability] || step.capability)+(step.depends_on.length?'（依赖 '+step.depends_on.join('、')+'）':'')).join('；'),...fallbackReview(manifest),...scheduleImpact(item,enabled),'默认值：'+(defaults.join('；') || '无')+'。预算：最多 '+manifest.max_calls+' 次调用 / '+manifest.timeout_seconds+' 秒。',enabled?'保存后保持启用；成员仍按本人权限使用。':'保存后保持停用，需要时可再明确启用。'],
       onSaved:()=>saved(manifest.plugin_id),
     });
   }

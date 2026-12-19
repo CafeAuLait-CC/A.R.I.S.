@@ -27,7 +27,10 @@ for(const layout of layouts){
   const state={epoch:1,session:{scheduled_queries_available:true}},calls=[],intents=[];
   const row={id:'00000000-0000-4000-8000-000000000001',source:{plugin_id:manifest.plugin_id,version:manifest.version,fingerprint:original.fingerprint,revision:0},name:'GPU 状态',parameters:{node_id:'node-a'},repeat:{frequency:'daily',timezone:'UTC',until:null},first_at:new Date().toISOString(),state:'active',version:7,next_due_at:new Date(Date.now()+600000).toISOString(),skipped:0,reason:null,last_result:{state:'ready',scheduled_for:new Date().toISOString(),delivery_state:'delivered',content:{summary:'node-a：未知',context:['查询于今天']}}};
   const page=()=>({subscriptions:[structuredClone(row)],next_before:null});
-  const surface=window.ARISReadSubscriptions({$,request:async(path,payload)=>{
+  const opened=[];
+  const surface=window.ARISReadSubscriptions({$,openUpdatedTemplate:async(source,current,supported)=>{
+    assert(current());assert(supported(manifest));opened.push(source.plugin_id);return true;
+  },request:async(path,payload)=>{
     calls.push(payload);if(delayed)return new Promise(resolve=>{delayed=resolve;});
     if(payload.intent==='read_workflow_subscriptions')return page();
     if(payload.intent==='read_workflow_subscription_results'){
@@ -126,11 +129,18 @@ for(const layout of layouts){
   row.source={...row.source,revision:1,plugin_id:'plugin.fixture.status'};
   row.source_issue='unavailable';await refresh();
   assert(!upgradeButton() && !change() && resultsButton() && cardText().includes('暂不可用'));
+  const openTemplate=()=>walk($('scheduled-query-list')).find(e=>e.textContent==='打开新版模板');
+  assert(!openTemplate());
   row.source_issue='incompatible';await refresh();
   assert(!upgradeButton() && !change() && cardText().includes('选择新版'));
+  const open=openTemplate(),total=intents.length;
+  $('workspace-schedule').listeners.click();$('scheduled-query-close').listeners.click();
+  held=true;await open.listeners.click();held=false;assert.equal(opened.length,0);
+  await open.listeners.click();assert.deepEqual(opened,[row.source.plugin_id]);assert.equal(total,intents.length);
   delete row.source_issue;
   row.upgrade={name:'新版状态',source:{...row.source,revision:2,version:'2.0.0',fingerprint:'b'.repeat(64)}};
   await refresh();assert(upgradeButton() && !change() && !cardText().includes('下次 '));
+  assert(!openTemplate());await open.listeners.click();assert.equal(opened.length,1);
   const previousCount=intents.length;
   upgradeButton().listeners.click();assert($('scheduled-query-name').textContent.includes('新版状态'));
   row.upgrade.source.revision=3;await submit();

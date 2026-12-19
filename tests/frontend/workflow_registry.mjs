@@ -118,6 +118,11 @@ for(const layout of layouts){
   assert.equal(restoration[1].version,'3.0.0');assert.equal(restoration[1].source_revision,1);assert.equal(restoration[1].expected_revision,4);assert.equal(restoration[1].source_fingerprint,past.fingerprint);assert.equal(restoration[1].enabled,true);assert.deepEqual(copy(restoration[1].approved_permissions),advanced.permissions);
   assert(restoration[4].lines.some(line=>line.includes('依赖')));assert(restoration[4].lines.some(line=>line.includes('预算')));assert(restoration[4].lines.some(line=>line.includes('历史记录保留')));
   assert(restoration[4].lines.includes('能力范围与当前版本相同。'));
+  assert(restoration[4].lines.some(line=>line.includes('定时查询不会自动换版')));
+  for(const id of ['extensions-disable','extensions-remove']){
+    $(id).listeners.click();
+    assert(intents.at(-1)[4].lines.some(line=>line.includes('定时查询将无法继续')));
+  }
   response.workflows=[{...copy(past),manifest:{...copy(advanced),version:'3.0.0'},revision:5,state:'disabled',fingerprint:'d'.repeat(64)}];await restoration[4].onSaved();assert($('extensions-current').textContent.includes('修订 5'));
   response.workflows[0].manifest.version='9999.9999.9999';surface.open();await settle();$('extensions-history').open=true;$('extensions-history').listeners.toggle();await settle();
   const exhausted=$('extensions-history-content').children[0].children.find(item=>item.tagName==='button'),beforeExhausted=intents.length;exhausted.listeners.click();assert.equal(intents.length,beforeExhausted);assert($('extensions-message').textContent.includes('上限'));

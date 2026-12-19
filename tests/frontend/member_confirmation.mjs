@@ -66,6 +66,37 @@ for(const layout of layouts){
     else{assert.equal(p.control.command,proposal.command);assert.deepEqual(p.control.parameters,{token:proposal.token});assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert.equal(p.$('review-status').textContent,repeating?'重复提醒已停止。':'提醒已更新。');assert(button.hidden);button.listeners.click[0]();assert.equal(p.control.submitted,1);}
     checks++;
   }
+  for(const mode of ['fresh','removed','stale','same','unsupported','away']){
+    const template=layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.node_status');
+    const manifest={...template,plugin_id:'plugin.custom.changed',name:'新版示例',version:'2.1.0',parameters:[{name:'sample',title:'参数',default:'新默认值',choices:[]}]};
+    const source={plugin_id:manifest.plugin_id,revision:3,fingerprint:'a'.repeat(64)};
+    const item={manifest,fingerprint:mode==='same'?source.fingerprint:'b'.repeat(64)};
+    const seen=[];
+    const p=await page(layout,{overview:async query=>{
+      seen.push(query.intent);
+      return {body:{workflows:mode==='removed'?[]:[item]}};
+    }});
+    p.hooks.state.session.workspace_overview_available=true;
+    p.$('shortcuts-panel').hidden=false;p.$('workspace-detail').hidden=true;
+    p.$('workspace-parameters').append({dataset:{workflowParameter:'sample'},value:'旧参数',matches:()=>true});
+    const next=p.hooks.openUpdatedTemplate(source,()=>true,()=>mode!=='unsupported');
+    if(mode==='stale')p.hooks.state.epoch++;
+    if(mode==='away')p.$('shortcuts-panel').hidden=true;
+    if(mode==='stale')await assert.rejects(next,/session changed/);
+    else await next;
+    assert.deepEqual(seen,['read_workflow_catalog']);
+    assert.equal(p.control.submitted,0);
+    if(mode==='fresh'){
+      assert(!p.$('workspace-detail').hidden);
+      assert.equal(p.$('workspace-workflow').value,manifest.plugin_id);
+      assert.match(p.$('workspace-status').textContent,/2.1.0/);
+      assert.equal(p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]')[0].value,'新默认值');
+    }else{
+      assert(p.$('workspace-detail').hidden);
+      assert.equal(p.$('workspace-parameters').children[0].value,'旧参数');
+    }
+    checks++;
+  }
   for(const period of ['day','week']){
     const p=await page(layout);p.$('workspace-detail').hidden=false;
     const manifest=layout.workflow_manifests.find(item=>item.plugin_id==='plugin.aris.personal_saved_'+period);

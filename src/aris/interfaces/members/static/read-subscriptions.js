@@ -1,5 +1,5 @@
 "use strict";
-window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selection})=>{
+window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selection,openUpdatedTemplate})=>{
   const dialog=$('scheduled-query-dialog'),allowed=new Set(['vega.hardware.general','lyra.usage.mine','nova.reservations.mine','nova.quota.mine']);
   let version=0,busy=false,draft=null,cursor=null,next=null,back=[],buttons=[],available=false;
   const resultsDialog=$('scheduled-query-results-dialog');
@@ -59,7 +59,22 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
         heading.append(node('h3',row.name),node('span',outdated && row.state==='active'?'需重新安排':state(row),'muted small'));card.append(heading);
         const parameters=Object.entries(row.parameters || {}).filter(([name])=>name==='node_id' || name==='period').map(([name,value])=>name==='period'?({today:'今天',week:'本周'}[value] || value):value);
         card.append(node('p',[...parameters,window.ARISReminderRuleText(row.repeat),modeText(row)].join(' · '),'muted small'));
-        if(row.source_issue==='incompatible')card.append(node('p','查询内容已变化。请在快捷查询中选择新版，核对参数后新建计划。','small'));
+        if(row.source_issue==='incompatible'){
+          card.append(node('p','查询内容已变化。选择新版会重置模板参数，核对后可新建计划。','small'));
+          if(openUpdatedTemplate && row.source?.revision>0 && !row.upgrade){
+            const open=node('button','打开新版模板','quiet');open.type='button';buttons.push(open);card.append(open);
+            open.addEventListener('click',async()=>{
+              const current=()=>epoch===session().epoch && available && buttons.includes(open) && !$('scheduled-query-browser').hidden;
+              if(!current() || held() || busy)return;
+              busy=true;controls();message('正在读取新版模板…');
+              try{
+                const shown=await openUpdatedTemplate(row.source,()=>current() && !held(),supported);
+                if(current())message(shown===false?'新版查询暂不支持定时安排或已停用，请刷新列表。':'',shown===false);
+              }catch(error){if(current())message(error.status===401?'登录已过期，请重新登录。':'暂时无法读取新版模板，请重试。',true);}
+              finally{if(current()){busy=false;controls();}}
+            });
+          }
+        }
         else if(row.source_issue || (row.upgrade && !validUpgrade(row)))card.append(node('p','这项查询暂不可用。扩展恢复后请刷新列表。','small'));
         else if(row.upgrade)card.append(node('p',upgradeLabel(row)+' 核对后才能按新版执行。','small'));
         if(!outdated && row.next_due_at)card.append(node('p','下次 '+stamp(row.next_due_at,row.repeat.timezone),'small'));
