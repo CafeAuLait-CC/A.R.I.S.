@@ -129,7 +129,12 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('chat-recent').children[0].listeners.click();await settle();
   assert.equal($('models-question').value,'Unsaved follow up');
   $('models-question').value='';
-  assert.equal(usageLoads,0);assert.equal($('chat-recent').children[0].textContent,summary.title);
+  assert.equal(usageLoads,0);const recent=$('chat-recent').children[0];
+  assert.equal(recent.children[0].textContent,summary.title);
+  assert.equal(recent.children[1].dateTime,summary.updated_at);
+  const toggle=$('chat-sidebar-toggle');
+  toggle.listeners.click();assert.equal(toggle.title,'展开历史对话');
+  toggle.listeners.click();assert.equal(toggle.title,'收起历史对话');
   const resumeDraft=$('chat-resume-draft');
   $('models-new-chat').listeners.click();
   $('models-question').value='Unsent first message';
@@ -279,7 +284,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-question').value='Keep while filtering';const beforeFilterAsks=calls.filter(item=>item.action==='ask').length;
   $('models-history-purpose').value='vega';$('models-search').value='_%';$('models-search-form').listeners.submit({preventDefault(){}});await settle();
   assert.equal(calls.at(-1).purpose,'vega');assert.equal(calls.at(-1).search,'_%');assert.equal($('models-question').value,'Keep while filtering');assert.equal(calls.filter(item=>item.action==='ask').length,beforeFilterAsks);
-  assert($('models-conversation').children.some(item=>item.textContent==='当前对话 · '+summary.title));assert.match($('models-search-note').textContent,/Vega/);
+  assert($('models-conversation').children.some(item=>item.textContent.startsWith('当前对话 · ') && item.textContent.endsWith(summary.title)));assert.match($('models-search-note').textContent,/Vega/);
   await $('models-more-chats').listeners.click();assert.equal(calls.at(-1).purpose,'vega');assert.equal(calls.at(-1).before_id,'cursor-id');
   await surface.open();assert.match($('models-search-note').textContent,/Vega/,'workspace refresh preserves the selected purpose');$('models-question').value='Keep while filtering';
   $('models-history-purpose').value='lyra';$('models-search-form').listeners.submit({preventDefault(){}});await settle();assert.match($('models-search-note').textContent,/Lyra.*：0/);assert.equal($('models-conversation').value,summary.id);

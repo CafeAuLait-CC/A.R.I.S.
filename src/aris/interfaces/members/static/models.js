@@ -206,7 +206,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     ++pollVersion; clearTimeout(timer); timer=null; pollFailures=0; offerResume();
   }
   function clear() {
-    drafts.clear();newDraft=null;restoreButton.hidden=true;selectPane('chat');
+    showHistory(true);drafts.clear();newDraft=null;restoreButton.hidden=true;selectPane('chat');
     $('chat-options').open=false;
     catalog.clear();
     usage.clear();
@@ -289,13 +289,40 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (value.active_run) { run = value.active_run; }
     controls();
   }
+  const historyToggle=$('chat-sidebar-toggle');
+  let historyOpen=true;
+  function showHistory(open){
+    historyOpen=open;
+    historyToggle.title=open?'收起历史对话':'展开历史对话';
+    historyToggle.setAttribute('aria-label',historyToggle.title);
+    historyToggle.setAttribute('aria-expanded',String(open));
+    $('assistant-chat-pane').classList.toggle('history-hidden',!open);
+  }
+  historyToggle.addEventListener('click',()=>{
+    const atEnd=chatViewport.scrollHeight-chatViewport.scrollTop-chatViewport.clientHeight<32;
+    showHistory(!historyOpen);
+    if(atEnd)chatViewport.scrollTop=chatViewport.scrollHeight;
+    latestVisibility();
+  });
   function renderConversationList() {
     const shown = conversation && !conversations.some(item => item.id === conversation.id) ? [conversation, ...conversations] : conversations;
-    $('models-conversation').replaceChildren(new Option('新对话', ''), ...shown.map(item => new Option(((searchQuery || purposeQuery) && !conversations.some(result => result.id === item.id) ? '当前对话 · ' : '') + item.title, item.id)));
+    const date=new Intl.DateTimeFormat('zh-CN',{timeZone:session().session?.actor?.timezone || 'UTC',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+    const rows=shown.map(item=>({item,updated:item.updated_at?date.format(new Date(item.updated_at)):''}));
+    $('models-conversation').replaceChildren(new Option('新对话', ''), ...rows.map(({item,updated}) => {
+      const pinned=(searchQuery || purposeQuery) && !conversations.some(result => result.id === item.id);
+      return new Option((pinned?'当前对话 · ':'')+(updated?updated+' · ':'')+item.title,item.id);
+    }));
     if (conversation) $('models-conversation').value = conversation.id;
-    $('chat-recent').replaceChildren(...shown.map(item=>{
-      const button=element('button',item.title,'chat-link');
+    $('chat-recent').replaceChildren(...rows.map(({item,updated})=>{
+      const button=element('button',undefined,'chat-link');
       button.type='button';button.title=item.title;
+      button.append(element('span',item.title));
+      if(updated){
+        const time=element('time',updated);
+        time.dateTime=item.updated_at;
+        button.append(time);
+        button.title+=' · 更新于 '+updated;
+      }
       button.setAttribute('aria-current',String(item.id===conversation?.id));
       button.disabled=busy || active(run);
       button.addEventListener('click',()=>{if(item.id!==conversation?.id)chooseConversation(item.id);});
