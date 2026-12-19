@@ -24,7 +24,11 @@
   let bookingContext=null, bookingVersion=0, bookingRead=null;
   const state = {session:null, view:null, csrf:"", epoch:0, busy:false, authBusy:false, accountBusy:false, authMode:'login',invitation:null,invitationSendAfter:0,source:"registered", directoryStatus:'', next:null, revision:null, rows:new Map(), page:[], edits:new Map(), selected:new Set(), intent:null};
   const calendar=window.ARISReservationWeek?.({$,request,session:()=>state,openBooking:openCreateBooking,actions:reservationActions});
-  const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
+  const models=window.ARISModels?.({$,request,session:()=>state,reviewReservation:reviewModelReservation,reviewReminder:reviewModelReminder,openReservations:openReservationBrowser,
+    findSlots:node=>{
+      if(state.view!=='models' || !calendar?.focusNode(node,{find:true}))return;
+      void navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
+    },held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const extensions=window.ARISWorkflowRegistry?.({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh)),renderQuery:task=>({'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'lyra.reports.daily.mine':workspaceSavedReport,'lyra.reports.weekly.mine':workspaceSavedReport,'nova.reservations.mine':workspaceReservations,'nova.quota.mine':workspaceQuota,'nova.reminders.mine':workspaceReminders}[task.tool]?.(task.fact || {tool:task.tool,reason:task.state})),onSaved:()=>{resetPersonalWorkspace();$('personal-workspace').hidden=!state.session?.workspace_overview_available;}});
   const ownQuota=window.ARISOwnQuota({$,request,openAlert:(node,current)=>subscriptions?.openQuota(node,current),session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});
   const policyWorkspace=window.ARISPortalPolicyWorkspace({$,request,begin,session:()=>state,held:()=>state.busy || state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))});

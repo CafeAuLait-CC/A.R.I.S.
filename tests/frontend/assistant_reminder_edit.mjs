@@ -47,8 +47,22 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     }
     throw Error('Unexpected action '+body.action);
   };
-  const surface=window.ARISModels({$,request,session:()=>session,reviewReminder:value=>reviews.push(value),held:()=>blocked});
+  const slots=[];
+  const surface=window.ARISModels({$,request,session:()=>session,findSlots:node=>slots.push(node),reviewReminder:value=>reviews.push(value),held:()=>blocked});
   await surface.open();
+  Object.assign(session.session,{reservation_history_available:true,nodes:['node-a','node-b'],reservation_booking:{create_nodes:['node-a','node-c']}});
+  const originalEvidence=run.evidence;
+  run.evidence=['node-a','node-b','node-a','node-c'].map(node_id=>({tool:'vega.hardware.general',read_at:now,facts:{node_id,status:'STALE',gpus:[]}}));
+  await surface.open();surface.present();
+  const slotLinks=()=>walk($('models-messages')).filter(button=>/^找 .* 空档$/.test(button.textContent));
+  assert.deepEqual(slotLinks().map(b=>b.textContent),['找 node-a 空档']);
+  const link=slotLinks()[0];link.isConnected=true;
+  blocked=true;link.listeners.click();blocked=false;
+  session.session.reservation_history_available=false;link.listeners.click();
+  session.session.reservation_history_available=true;assert.deepEqual(slots,[]);
+  link.listeners.click();assert.deepEqual(slots,['node-a']);
+  surface.leave();link.listeners.click();assert.equal(slots.length,1);
+  run.evidence=originalEvidence;await surface.open();surface.present();
   const texts=walk($('models-messages')).map(node=>node.textContent);
   assert(texts.includes('Nova · 修改提醒预览'));
   assert(texts.includes('组合查询 · 2 步'));assert(texts.some(text=>text.includes('Nova · 修改提醒预览 · 已完成')));assert(texts.includes('id 参数来自第 1 步：reminders → [0] → id'));

@@ -1,5 +1,5 @@
 "use strict";
-window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, openReservations, held = () => false }) => {
+window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, openReservations, findSlots, held = () => false }) => {
   const media = 'application/vnd.aris.models+json';
   const endpoint = '/internal/members/general';
   let version = 0, visible = false, busy = false, timer = null, run = null;
@@ -706,6 +706,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       }
       const actions=element('div',undefined,'chat-turn-actions');
       appendCopy(actions,item);
+      appendSlotLinks(actions,item);
       if (item.source_access !== 'restricted' && !item.role_dialogue && item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
         const branchEpoch = session().epoch;
         const options=element('details',undefined,'chat-branch');
@@ -726,6 +727,29 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
   sourceTitles['nova.reminders.replace_preview']='Nova · 修改提醒预览';
   sourceTitles['nova.quota.mine']='Nova · 本人额度';
+  function appendSlotLinks(actions,item) {
+    if(!findSlots || item.state!=='completed' || item.purpose==='chat' || item.source_access==='restricted')return;
+    const epoch=session().epoch, nodes=new Set();
+    const allowed=node=>{
+      const user=session().session;
+      return user?.reservation_history_available && user.nodes?.includes(node) &&
+        user.reservation_booking?.create_nodes?.includes(node);
+    };
+    for(const source of item.evidence || []){
+      if(source.tool!=='vega.hardware.general')continue;
+      const node=source.facts?.node_id;
+      if(!node || !allowed(node) || nodes.has(node))continue;
+      nodes.add(node);
+      const button=element('button','找 '+node+' 空档','quiet chat-copy');
+      button.type='button';
+      button.addEventListener('click',()=>{
+        if(!current(epoch) || !visible || held() || !button.isConnected || sourceRestricted ||
+           !allowed(node) || conversation?.id!==item.conversation_id)return;
+        findSlots(node);
+      });
+      actions.append(button);
+    }
+  }
   function appendSources(node, item) {
     if (!item.evidence?.length || item.purpose === 'chat' || item.source_access === 'restricted') return;
     const sources = element('details', undefined, 'model-sources');

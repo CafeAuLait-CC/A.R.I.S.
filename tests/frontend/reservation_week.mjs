@@ -216,6 +216,13 @@ for (const [monday, midnights, events, expected] of [
   picker.listeners.change[0]();assert.equal(results.children.length,0);
   picker.value='30';picker.listeners.change[0]();assert.equal(results.children.length,2);
   assert($('calendar-slot-paging').hidden,'single start needs no paging');
+  assert(!view.focusNode('other',{find:true}));
+  finder.open=false;
+  assert(view.focusNode('one',{find:true}));assert(finder.open);
+  assert.equal(results.children.length,0);
+  now=Date.parse(bounds[7])-3600000;
+  await view.load();assert.equal(results.children.length,2);
+  assert.equal(picker.value,'60');
   const previous=results.children[0];
   week.truncated=true;await view.load();assert(finder.hidden);previous.listeners.click[0]();assert.equal(opened.length,before);
   week.truncated=false;week.includes_other_bookings=false;await view.load();assert(finder.hidden);
