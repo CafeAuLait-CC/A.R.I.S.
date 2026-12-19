@@ -25,6 +25,17 @@ for(const layout of layouts){
   const session={epoch:1,session:{reminders_available:true}};
   const original={id:'00000000-0000-4000-8000-000000000001',version:7,text:'Original text',due_at:new Date(Date.now()+600000).toISOString(),state:'scheduled',repeat:{series_version:11,rule:{frequency:'weekly',timezone:'Pacific/Auckland',until:null},skipped:0}};
   const response=()=>({page:{reminders:[structuredClone(original)],next_cursor:null,read_at:new Date().toISOString()},delivery_state:'running'});
+  {
+    const quick=window.ARISPersonalReminders({$,request:async()=>response(),begin:()=>assert.fail('no writes'),session:()=>session,held:()=>false});
+    await quick.fromShortcut({...original,version:6});
+    assert.match($('reminder-status').textContent,/重新选择/);
+    assert.equal($('reminder-text').value,'');
+    $('reminders-dialog').close();
+    await quick.fromShortcut(original);
+    assert.equal($('reminder-text').value,original.text);
+    assert.equal($('reminder-repeat').value,'weekly');
+    $('reminders-dialog').close();
+  }
   const calls=[],intents=[];let delayed=null;
   const surface=window.ARISPersonalReminders({$,request:async(...args)=>{calls.push(args);return delayed?new Promise(resolve=>{delayed=resolve;}):response();},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,localDateInput});
   surface.configure(true);$('open-reminders').listeners.click();await settle();

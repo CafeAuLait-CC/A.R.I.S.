@@ -175,7 +175,12 @@ for(const layout of layouts){
     const reads=[];
     const p=await page(layout,{overview:async query=>{
       if(query.intent==='read_workflow_catalog')return {body:{workflows}};
+      if(query.state==='upcoming')return {body:{page:{reminders:[],read_at:new Date().toISOString()}}};
       reads.push(query.request.plugin_id);
+      if(query.request.plugin_id==='plugin.aris.own_reminders')return {body:{
+        state:'completed',read_at:new Date().toISOString(),
+        tasks:[{tool:'nova.reminders.mine',fact:{facts:{reminders:[]}}}],
+      }};
       return {body:{state:'completed',tasks:[],read_at:new Date().toISOString()}};
     }});
     Object.assign(p.hooks.state.session,{workspace_overview_available:true,reminders_available:true,own_quota_nodes:[]});
@@ -190,9 +195,15 @@ for(const layout of layouts){
     await pending.listeners.click[0]();
     assert.equal(p.$('workspace-workflow').value,'plugin.aris.own_reminders');
     assert.equal(reads.at(-1),'plugin.aris.own_reminders');
+    p.hooks.state.view='shortcuts';
+    const create=p.$('workspace-facts').querySelector('button');
+    assert.equal(create.textContent,'新建提醒');
+    await create.listeners.click[0]();await settle();
+    assert(p.$('reminders-dialog').open);p.$('reminders-dialog').close();
     const prior=reads.length;
     more.value='plugin.aris.quick_reminder';await more.listeners.change[0]();
     assert.equal(more.dataset.active,'true');
+    await create.listeners.click[0]();assert(!p.$('reminders-dialog').open);
     assert(p.$('workspace-description').textContent);
     p.hooks.state.epoch++;
     await pending.listeners.click[0]();
@@ -408,7 +419,7 @@ for(const layout of layouts){
     assert(!upcoming.querySelector('.workspace-history').open);
     assert.match(content(bookings(old)),/近期记录中没有.*历史预约（3）.*仅显示最近/);
     const reminder=p.hooks.workspaceReminders({facts:{reminders:[{text:'<script>private reminder</script>',due_at:'2026-12-03T00:00:00Z',state:'scheduled'}],next_cursor:'more'}});
-    assert.match(content(reminder),/等待提醒/);assert.match(content(reminder),/前 20 条/);assert(reminder.children.some(node=>node.textContent==='<script>private reminder</script>'),'reminder content is plain text');
+    assert.match(content(reminder),/等待提醒/);assert.match(content(reminder),/前 20 条/);assert(reminder.querySelector('.reminder-body').textContent==='<script>private reminder</script>' && !reminder.querySelector('script'),'reminder content is plain text');
     assert.match(content(p.hooks.workspaceReminders({facts:{reminders:[],next_cursor:null}})),/当前没有待办提醒/);
     assert.match(content(p.hooks.workspaceReminders({reason:'access_denied'})),/没有此项查看权限/);assert.equal(p.control.submitted,0);checks+=2;
   }

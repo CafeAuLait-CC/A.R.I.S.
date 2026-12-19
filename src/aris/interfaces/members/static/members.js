@@ -152,7 +152,7 @@
         $('workspace-detail').hidden=false;
         void refreshPersonalWorkspace({overviewOnly:true});
       }
-      else if(['plugin.aris.personal_overview','plugin.aris.node_status','plugin.aris.own_quota'].includes(selectedWorkflow()?.manifest.plugin_id)){
+      else if(['plugin.aris.personal_overview','plugin.aris.node_status','plugin.aris.own_quota','plugin.aris.own_reminders'].includes(selectedWorkflow()?.manifest.plugin_id)){
         // Update only the visible, live built-in reads. Never replay a proposal.
         void refreshPersonalWorkspace();
       }
@@ -1080,7 +1080,14 @@
     intent.needsRefresh=true;
     if(isWorkflowBooking(intent.command)){if(intent.policy?.onSaved)await intent.policy.onSaved();intent.needsRefresh=false;intent.successApplied=true;notice(reservationSuccess(intent));return;}
     if(isWorkflow(intent.command)){if(intent.policy?.onSaved)await intent.policy.onSaved();intent.needsRefresh=false;intent.successApplied=true;notice(workflowSuccess(intent));return;}
-    if(isReminder(intent.command)) {if(intent.policy?.onSaved)await intent.policy.onSaved();intent.needsRefresh=false;intent.successApplied=true;notice(reminderSuccess(intent));return;}
+    if(isReminder(intent.command)) {
+      if(intent.policy?.onSaved)await intent.policy.onSaved();
+      intent.needsRefresh=false;intent.successApplied=true;notice(reminderSuccess(intent));
+      if(state.view==='shortcuts' && selectedWorkflow()?.manifest.plugin_id==='plugin.aris.own_reminders'){
+        void refreshPersonalWorkspace();
+      }
+      return;
+    }
     if(isAdminReservation(intent.command)) {
       if(intent.policy?.onSaved)await intent.policy.onSaved();
       intent.needsRefresh=false;intent.successApplied=true;notice(adminReservationSuccess(intent));return;
@@ -1379,17 +1386,31 @@
     if(remember?.(section.facts))workspaceCalendarLink(card,section.facts.node_id,'查看 '+section.facts.node_id+' 预约日历');
     return card;
   }
-  function workspaceReminders(section) {
+  function workspaceReminders(section,current){
     const card=workspaceCard('我的待办提醒');
     if(!section?.facts)return workspaceUnavailable(card,section);
     const facts=section.facts;
-    for(const row of facts.reminders){
-      const time=new Date(row.due_at).toLocaleString('zh-CN',{timeZone:state.session.actor.timezone});
-      const statuses={scheduled:'等待提醒',cancelled:'已取消',expired:'已过期',dispatching:({delivered:'已送达',failed:'未送达',uncertain:'投递待核对'}[row.delivery] || '发送中')};
-      card.append(el('p',row.text,'reminder-body'),el('p',time+' · '+(statuses[row.state] || '状态待核对'),'muted small'));
-      if(row.repeat)card.append(el('p',window.ARISReminderRuleText(row.repeat),'muted small'));
+    const actionable=current && state.session.reminders_available;
+    function action(label,row){
+      const button=el('button',label,'quiet');
+      button.type='button';
+      button.setAttribute('aria-controls','reminders-dialog');
+      button.addEventListener('click',()=>{
+        if(current() && state.view==='shortcuts' && !held())return reminders.fromShortcut(row);
+      });
+      return button;
     }
     if(!facts.reminders.length)card.append(el('p','当前没有待办提醒。','muted small'));
+    if(actionable)card.append(action('新建提醒'));
+    for(const row of facts.reminders){
+      const time=window.arisClockLabel(row.repeat?.rule.timezone || state.session.actor.timezone).format(row.due_at);
+      const statuses={scheduled:'等待提醒',cancelled:'已取消',expired:'已过期',dispatching:({delivered:'已送达',failed:'未送达',uncertain:'投递待核对'}[row.delivery] || '发送中')};
+      const item=el('div',undefined,'workspace-reminder');
+      item.append(el('p',row.text,'reminder-body'),el('p',time+' · '+(statuses[row.state] || '状态待核对'),'muted small'));
+      if(row.repeat)item.append(el('p',window.ARISReminderRuleText(row.repeat),'muted small'));
+      if(actionable && row.state==='scheduled')item.append(action('修改',row));
+      card.append(item);
+    }
     if(facts.next_cursor)card.append(el('p','仅显示前 20 条，完整列表可在“我的提醒”查看。','muted small'));
     return card;
   }
@@ -2196,6 +2217,7 @@
         if(task.tool==='nova.reminders.create_preview')return workspaceReminder(section,proposals.find(p=>p.preview.parameters.id===task.fact?.facts?.parameters?.id),epoch,version,!batch);
         if(['nova.reminders.cancel_preview','nova.reminders.replace_preview'].includes(task.tool))return workspaceReminderChange(section,(data.reminder_change_proposals || []).find(proposal=>proposal.task_id===task.task_id),epoch,version);
         if(task.tool==='nova.reservations.create_preview')return workspaceBooking(section,(data.reservation_proposals || []).find(p=>reviewFingerprint(p.preview)===reviewFingerprint(task.fact?.facts)),epoch,version,parameters.timezone || 'UTC');
+        if(task.tool==='nova.reminders.mine')return workspaceReminders(section,current);
         if(task.tool==='nova.quota.mine')return workspaceQuota(section,rememberQuota);
         if(task.tool==='vega.hardware.general')return workspaceHardware(section,current);
         if(task.tool==='nova.reservations.mine')return workspaceReservations(section,data.read_at);

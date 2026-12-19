@@ -11,6 +11,9 @@ button, input, select { font: inherit; }
 textarea { font:inherit; width:100%; padding:10px; border:1px solid var(--aris-border); border-radius:7px; background:var(--aris-surface); color:var(--aris-text); resize:vertical; }
 .reminder-record { padding:14px 0; border-top:1px solid var(--aris-border); display:grid; gap:8px; }
 .reminder-record button { justify-self:start; }
+.workspace-reminder { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 10px; margin-top:10px; padding-block:10px 0; border-top:1px solid var(--aris-border); }
+.workspace-reminder p { margin:0; grid-column:1; }
+.workspace-reminder button { grid-area:1/2/4; align-self:center; }
 .reminder-body { white-space:pre-wrap; overflow-wrap:anywhere; }
 #reminders-dialog { width:min(680px,calc(100vw - 32px)); }
 button {

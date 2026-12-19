@@ -75,10 +75,27 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
       $('reminder-list').replaceChildren(...(cards.length?cards:[node('p','当前列表没有提醒。','muted')]));
       const status=data.delivery_state==='running'?'':data.delivery_state==='starting' || data.delivery_state==='reconnecting'?' · 投递服务正在连接':' · 投递服务暂不可用';
       message('更新于 '+stamp(data.page.read_at)+status);
+      return data.page.reminders;
     }catch(error){if(current()){$('reminder-list').replaceChildren();message(error.status===401?'请重新登录。':error.status===403?'当前账号暂不能使用个人提醒。':'暂时无法读取提醒，请重试。',true);}}
     finally{if(current()){busy=false;$('reminder-list').setAttribute('aria-busy','false');controls();}}
   }
-  function open(){if(held() || !session().session?.reminders_available)return;resetEditor();cursor=next=null;back=[];$('reminder-filter').value='upcoming';setDue(10);dialog.showModal();load();}
+  function open(){
+    if(dialog.open || held() || !session().session?.reminders_available)return;
+    resetEditor();cursor=next=null;back=[];
+    $('reminder-filter').value='upcoming';setDue(10);dialog.showModal();
+    return load();
+  }
+  async function fromShortcut(expected){
+    if(dialog.open || held() || !session().session?.reminders_available)return;
+    const reading=open(),stamp=version,epoch=session().epoch;
+    if(!expected){$('reminder-text').focus();return;}
+    const rows=await reading;
+    if(!rows || !dialog.open || stamp!==version || epoch!==session().epoch || held())return;
+    const match=rows.find(row=>row.id===expected.id && row.state==='scheduled' &&
+      row.version===expected.version && row.repeat?.series_version===expected.repeat?.series_version);
+    if(!match){message('这条提醒已变化或不在当前列表，请重新选择。',true);return;}
+    edit(match);
+  }
   function fromReservation(label,instant,kind){
     if(dialog.open || held() || !session().session?.reminders_available || !Number.isFinite(instant) ||
         !label?.node_id || !Number.isInteger(label.index))return;
@@ -112,5 +129,5 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
   dialog.addEventListener('close',()=>{version++;busy=false;resetEditor();controls();});
   $('refresh-reminders').addEventListener('click',()=>load());$('reminder-filter').addEventListener('change',()=>{cursor=next=null;back=[];load();});
   $('next-reminders').addEventListener('click',()=>{if(!busy && !held() && next){back.push(cursor);cursor=next;load();}});$('previous-reminders').addEventListener('click',()=>{if(!busy && !held() && back.length){cursor=back.pop();load();}});
-  return {clear,configure,controls,fromReservation,refresh:()=>load(true)};
+  return {clear,configure,controls,fromReservation,fromShortcut,refresh:()=>load(true)};
 };
