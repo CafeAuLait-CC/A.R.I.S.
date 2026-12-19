@@ -126,3 +126,54 @@ def test_pg_service_owns_readonly_repeatable_snapshot(client, monkeypatch):
         )
     )
     assert result.heartbeat.within_threshold == 1 and not result.telemetry.retained_messages
+
+
+def test_internal_gaps_keep_clocks_separate_and_exclude_edges(client, monkeypatch):
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    window = ArrivalWindow(
+        node_id="node-a",
+        start_at=start,
+        end_at=start + timedelta(seconds=600),
+        threshold_seconds=30,
+    )
+
+    def at(seconds):
+        return start + timedelta(seconds=seconds)
+
+    rows = [
+        ("telemetry", at(obs), at(received))
+        for obs, received in ((95, 120), (0, -1), (30, 60), (30, 61), (61, 60), (125, 600))
+    ]
+    rows.append(("heartbeat", at(10), at(15)))
+    monkeypatch.setattr(VegaRepository, "arrival_metadata", lambda *args: rows)
+    report = ArrivalReader(sessionmaker(client.app.state.engine)).read(window)
+    obs = report.telemetry.observation_spacing
+    assert (obs.internal_intervals, obs.over_threshold, obs.excess_ms) == (5, 2, 5000)
+    assert [item.spacing_ms for item in obs.longest_over_threshold] == [34000, 31000]
+    recv = report.telemetry.in_window_receipt_spacing
+    assert (recv.internal_intervals, recv.over_threshold, recv.excess_ms) == (3, 1, 29000)
+    assert recv.longest_over_threshold[0].previous_at == at(61)
+    assert recv.longest_over_threshold[0].next_at == at(120)
+    assert report.heartbeat.observation_spacing.excess_ms is None
+    assert report.heartbeat.in_window_receipt_spacing.internal_intervals == 0
+    assert report.availability == "not_assessed"
+
+
+def test_spacing_retains_five_examples_in_stable_order_and_counts_all_intervals():
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    window = ArrivalWindow(
+        node_id="node-a", start_at=start, end_at=start + timedelta(hours=1), threshold_seconds=30
+    )
+    assert arrival_service._stats(window, []).observation_spacing.excess_ms is None
+    limit = timedelta(seconds=30)
+    step = limit + timedelta(microseconds=1)
+    stats = arrival_service._stats(
+        window, [(start + n * step, start + n * limit) for n in reversed(range(8))]
+    )
+    obs = stats.observation_spacing
+    assert (obs.over_threshold, obs.excess_ms) == (7, 0.007)
+    assert [item.previous_at for item in obs.longest_over_threshold] == [
+        start + n * step for n in range(5)
+    ]
+    assert stats.in_window_receipt_spacing.excess_ms == 0
+    assert stats.in_window_receipt_spacing.longest_over_threshold == ()

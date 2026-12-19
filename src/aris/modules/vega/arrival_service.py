@@ -2,6 +2,8 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from heapq import nlargest
+from itertools import pairwise
 from typing import Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
@@ -30,6 +32,19 @@ class ArrivalWindow(Contract):
         return self
 
 
+class ReportGap(Contract):
+    previous_at: AwareDatetime
+    next_at: AwareDatetime
+    spacing_ms: float
+
+
+class SpacingStats(Contract):
+    internal_intervals: int
+    over_threshold: int
+    excess_ms: float | None
+    longest_over_threshold: tuple[ReportGap, ...]
+
+
 class ArrivalStats(Contract):
     retained_messages: int
     negative_clock_deltas: int
@@ -44,6 +59,8 @@ class ArrivalStats(Contract):
     first_observed_at: AwareDatetime | None
     last_observed_at: AwareDatetime | None
     largest_observation_spacing_ms: float | None
+    observation_spacing: SpacingStats
+    in_window_receipt_spacing: SpacingStats
 
 
 class ArrivalReport(Contract):
@@ -61,8 +78,26 @@ def _ms(span: timedelta) -> float:
     return span // timedelta(microseconds=1) / 1000
 
 
+def _spacing(times: list[datetime], limit: timedelta) -> SpacingStats:
+    """Compare adjacent retained timestamps only, without inventing window edges."""
+    gaps = [(b - a, a, b) for a, b in pairwise(times) if b - a > limit]
+    excess = sum((span - limit for span, _, _ in gaps), timedelta())
+    return SpacingStats(
+        internal_intervals=max(0, len(times) - 1),
+        over_threshold=len(gaps),
+        excess_ms=_ms(excess) if len(times) > 1 else None,
+        longest_over_threshold=tuple(
+            ReportGap(previous_at=a, next_at=b, spacing_ms=_ms(span))
+            for span, a, b in nlargest(5, gaps, key=lambda item: item[0])
+        ),
+    )
+
+
 def _stats(window: ArrivalWindow, pairs: list[tuple[datetime, datetime]]) -> ArrivalStats:
     observations = sorted(obs for obs, _ in pairs)
+    receipts = sorted(
+        received for _, received in pairs if window.start_at <= received < window.end_at
+    )
     deltas = sorted(received - obs for obs, received in pairs if received >= obs)
     limit = timedelta(seconds=window.threshold_seconds)
     within = sum(delta <= limit for delta in deltas)
@@ -82,8 +117,10 @@ def _stats(window: ArrivalWindow, pairs: list[tuple[datetime, datetime]]) -> Arr
         first_observed_at=observations[0] if observations else None,
         last_observed_at=observations[-1] if observations else None,
         largest_observation_spacing_ms=max(
-            (_ms(b - a) for a, b in zip(observations, observations[1:], strict=False)), default=None
+            (_ms(b - a) for a, b in pairwise(observations)), default=None
         ),
+        observation_spacing=_spacing(observations, limit),
+        in_window_receipt_spacing=_spacing(receipts, limit),
     )
 
 

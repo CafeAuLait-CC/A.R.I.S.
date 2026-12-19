@@ -1,4 +1,4 @@
-"""Inspect retained Vega report arrival delays without reading any message bodies."""
+"""Inspect Vega arrival delays and internal gaps among retained reports, without message bodies."""
 
 import argparse
 from datetime import datetime
@@ -16,7 +16,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("node")
     parser.add_argument("--since", required=True)
     parser.add_argument("--until", required=True)
-    parser.add_argument("--threshold-seconds", type=int, required=True)
+    parser.add_argument(
+        "--threshold-seconds",
+        type=int,
+        required=True,
+        help="Compare both arrival delay and adjacent spacing against this limit. "
+        "Receipt spacing excludes receipts outside the observation window. "
+        "Neither spacing nor excess duration measures downtime.",
+    )
     args = parser.parse_args(argv)
     try:
         query = ArrivalWindow(
