@@ -72,6 +72,26 @@ for(const layout of layouts){
   assert(jobs.includes('最早采样') && jobs.includes('最近采样'));
   const link=p.$('retention-jobs').querySelector('a');
   assert.match(link.href,/weekly\?node=node-b&week=2026-11-23&report=fixture-report/);
+  const reviewJobs=['WAITING_SUCCESSOR_CHECKPOINT','WAITING_DAY_LEDGER_REVIEW','WAITING_SHARED_SOURCE_SEAL','WAITING_SHARED_WEEK_REVIEW'].map((reason,index)=>({
+    week:['2026-12-07','2026-11-30','2026-11-23','2026-11-16'][index],
+    report_id:'fixture-'+index,reason,state:'waiting',stage:'verify',
+  }));
+  const actionPage=await page(layout,{overviewOnly:true,overview:async()=>({body:{
+    node_id:'node-a',state:'available',jobs:reviewJobs,read_at:'2026-12-18T19:00:00Z',
+  }})});
+  const ui=actionPage.$;
+  const owner=actionPage.hooks.state.session;
+  Object.assign(owner,{retention_status_available:true,report_correction_nodes:['node-a'],
+    usage_access:{daily_weekly_reports_available:true,nodes:[{node_id:'node-a',node:true}]}});
+  ui('retention-node').value='node-a';ui('retention-detail').hidden=false;
+  await ui('retention-node').listeners.change[0]();
+  const queue=ui('retention-jobs'),allLinks=queue.querySelectorAll('a');
+  assert(contents(queue).includes('待核对的周报（3）') && contents(queue).includes('等待自动整理'));
+  assert.deepEqual(allLinks.map(a=>new URL(a.href).hash.split('&check=')[1]),['ledger','sources','shared',undefined]);
+  assert.deepEqual(allLinks.map(a=>a.textContent),['核对用量补记','核对共享 GPU 来源','核对共享 GPU 用量','查看本周报告修订']);
+  owner.report_correction_nodes=[];
+  await ui('retention-node').listeners.change[0]();
+  assert.equal(queue.querySelectorAll('a').length,0);
   for(const mode of ['active','waiting','failed','invalid']){
     let reads=0;
     const base={total_tasks:2,completed_tasks:0,active_tasks:0,waiting_tasks:0,failed_tasks:0,updated_at:'2026-12-04T12:00:00Z'};

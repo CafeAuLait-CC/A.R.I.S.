@@ -32,7 +32,16 @@ for(const layout of layouts){
   vm.runInContext(monthly,context);vm.runInContext(layout.usage_controller,context);
   const nodes=[{node_id:'node-a',mine:true,node:true},{node_id:'node-b',mine:true,node:false},{node_id:'admin-node',mine:false,node:true},{node_id:'node:&/中',mine:true,node:false}];
   const identity={csrf_token:'fixture',actor:{role:'admin',timezone:'UTC'},usage_access:{actor:{display_name:'Fixture',timezone:'UTC'},nodes,activity_preview_nodes:[],daily_summaries_available:true,weekly_reports_available:true,saved_snapshots_available:true}};
+  identity.usage_access.daily_weekly_reports_available=true;
+  identity.report_correction_nodes=['node-a','node-b'];
   const surface=window.arisUsage;surface.configure(identity,()=>{},()=>{});
+  const route='weekly?node=node-a&week=2026-11-23&report=12345678-1234-1234-1234-123456789012';
+  for(const check of ['sources','ledger','shared']){
+    assert.equal(surface.destination(route+'&check='+check).review?.check,check);
+  }
+  assert.equal(surface.destination(route+'&check=sources&check=ledger').review?.check,undefined);
+  assert.equal(surface.destination(route+'&check=publish').review?.check,undefined);
+  assert.equal(surface.destination(route.replace('node-a','node-b')+'&check=shared').review,null);
   const open=async hash=>surface.present(await surface.prepare(hash));
   await open('monthly');assert.equal(calls.length,1);
   assert.equal($('usage-month').value,'2026-11');

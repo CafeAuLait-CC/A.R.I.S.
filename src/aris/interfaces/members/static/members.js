@@ -297,7 +297,7 @@
         window.scrollTo(0,0);if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
       }
       if(isUsage && tab==='weekly' && destination.review){
-        window.arisReportCorrections.reveal(destination.review.node,destination.review.id);
+        window.arisReportCorrections.reveal(destination.review.node,destination.review.id,destination.review.check);
       }
       controls();
     } catch(error){
@@ -1910,10 +1910,23 @@
       }
     } else node.append(el('p','原包数量暂时无法读取。','muted small'));
     if(!retention.jobs.length){node.append(el('p','暂无已闭合周的整理任务。当前周原始采样继续保留。','muted small'));return;}
-    const list=el('ol',undefined,'retention-list');
+    const reviews=new Map([
+      ['WAITING_DAY_LEDGER_REVIEW',['ledger','核对用量补记']],
+      ['WAITING_SHARED_SOURCE_SEAL',['sources','核对共享 GPU 来源']],
+      ['WAITING_SHARED_WEEK_REVIEW',['shared','核对共享 GPU 用量']],
+    ]);
+    const automatic=new Set(['WAITING_SUCCESSOR_CHECKPOINT','WAITING_SUCCESSOR_CONTEXT','WAITING_EARLIER_WEEK','WAITING_DETAIL_RETENTION_PERIOD']);
+    const canReview=state.session.report_correction_nodes?.includes(nodeId)
+      && state.session.usage_access?.daily_weekly_reports_available
+      && state.session.usage_access.nodes.some(node=>node.node_id===nodeId && node.node);
+    const list=el('ol',undefined,'retention-list'),pending=el('ol',undefined,'retention-list');
     for(const job of retention.jobs){
+      const action=job.state==='waiting' && reviews.get(job.reason);
       const row=el('li'),heading=el('div',undefined,'retention-job-heading');
-      heading.append(el('strong',job.week+' 起自然周'),el('span',states[job.state] || '状态待确认'));
+      let status=states[job.state] || '状态待确认';
+      if(action)status='待管理员核对';
+      else if(job.state==='waiting' && automatic.has(job.reason))status='等待自动整理';
+      heading.append(el('strong',job.week+' 起自然周'),el('span',status));
       row.append(heading,el('p',(stages[job.stage] || '整理进度待确认')+' · 更新于 '+stamp(job.updated_at),'muted small'));
       if(Number.isInteger(job.proof_days_completed) && job.proof_days_completed>=0 && job.proof_days_completed<=7){
         row.append(el('p','日报构建已整理 '+job.proof_days_completed+' / 7 天','muted small'));
@@ -1922,12 +1935,10 @@
         row.append(el('p','到期逐时段明细已整理 '+job.detail_days_retired+' / 7 天，日、周汇总保留。','muted small'));
       }
       if(job.reason)row.append(el('p',reasons[job.reason] || '本次整理尚未完成，原始数据继续保留。','muted small'));
-      if(job.report_id && state.session.report_correction_nodes?.includes(nodeId)
-        && state.session.usage_access?.daily_weekly_reports_available
-        && state.session.usage_access.nodes.some(node=>node.node_id===nodeId && node.node)
-        && job.state!=='completed'){
-        const link=el('a','查看本周报告修订');
+      if(job.report_id && canReview && job.state!=='completed'){
+        const link=el('a',action?action[1]:'查看本周报告修订');
         const params=new URLSearchParams({node:nodeId,week:job.week,report:job.report_id});
+        if(action)params.set('check',action[0]);
         link.href=usageUrl('weekly?'+params).href;
         row.append(link);
       }
@@ -1941,9 +1952,13 @@
         },new Set()));
         row.append(retry);
       }
-      list.append(row);
+      (action?pending:list).append(row);
     }
-    node.append(list);
+    if(pending.children.length){
+      node.append(el('h4','待核对的周报（'+pending.children.length+'）'),pending);
+      if(list.children.length)node.append(el('h4','其他整理进度'));
+    }
+    if(list.children.length)node.append(list);
   }
   $('retention-toggle').addEventListener('click',()=>{
     const open=$('retention-detail').hidden;

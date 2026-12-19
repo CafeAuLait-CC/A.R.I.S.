@@ -338,14 +338,16 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
     const ledgerButton=button('查找补记日期',()=>scanLedger(token)),ledgerNote=text('p','','muted small'),ledgerResults=text('div'),ledgerDiscovery=text('div');
     const batchButton=button('准备这些日期',()=>startBatch(token)),batchNote=text('p','','muted small');batchButton.hidden=true;batchNote.setAttribute('aria-live','polite');
     ledgerButton.disabled=true;ledgerNote.setAttribute('aria-live','polite');
-    ledgerDiscovery.append(text('h4','用量补记'),text('p','找出日报保存后又有用量入账的日期，可逐日或一起准备差异。查找只读；准备不修改当前报告，结果仍需核对并采用。新增采样与共享来源单独核对。','muted small'),ledgerButton,ledgerNote,ledgerResults,batchButton,batchNote);
+    const ledgerHeading=text('h4','用量补记'),sharedHeading=text('h4','共享 GPU 用量');
+    ledgerDiscovery.append(ledgerHeading,text('p','找出日报保存后又有用量入账的日期，可逐日或一起准备差异。查找只读；准备不修改当前报告，结果仍需核对并采用。新增采样与共享来源单独核对。','muted small'),ledgerButton,ledgerNote,ledgerResults,batchButton,batchNote);
     scanButton.disabled=true;
     const discovery=text('div');scanNote.setAttribute('aria-live','polite');
-    discovery.append(text('h4','共享 GPU 来源'),text('p','查找本周仍需保存来源的日期，再分别核对。查找只读取资料，不修改用量。','muted small'),scanButton,scanNote,scanResults);
+    discovery.append(sharedHeading,text('p','先查找并核对共享 GPU 来源，保存后再核对本周用量。查找不会修改报告。','muted small'),scanButton,scanNote,scanResults,sources,shared);
     sources.setAttribute('aria-live','polite');sourceButton.disabled=true;
-    label.append(select);actions.append(label,prepareButton,sourceButton,shared,restoreDay,restore);shared.hidden=true;restore.hidden=true;restoreDay.hidden=true;
-    content.append(current,text('p','仅在新增资料或更正需要影响已保存周报时使用。准备不会修改当前结果。','muted small'),ledgerDiscovery,actions,sources,discovery,noteEl,works,text('h4','发布历史'),history);panel.append(summary,content);container.append(panel);
-    context={panel,view,reload,openVersion,current,select,shared,restore,restoreDay,works,history,note:noteEl,prepareButton,sources,sourceButton,sourcesLoading:false,sourceVersion:0,scanButton,scanNote,scanResults,scanVersion:0,scanning:false,ledgerButton,ledgerNote,ledgerResults,ledgerVersion:0,ledgerScanning:false,ledgerDays:[],ledgerSelected:null,batchButton,batchNote,batch:null,paused:false,refreshOnResume:false,epoch:session().epoch,data:null,selectedDay:null,command:null,readVersion:0};
+    const targets=new Map([['ledger',ledgerHeading],['sources',sharedHeading],['shared',sharedHeading]]);
+    label.append(select);actions.append(label,prepareButton,sourceButton,restoreDay,restore);shared.hidden=true;restore.hidden=true;restoreDay.hidden=true;
+    content.append(current,text('p','仅在新增资料或更正需要影响已保存周报时使用。准备不会修改当前结果。','muted small'),ledgerDiscovery,actions,discovery,noteEl,works,text('h4','发布历史'),history);panel.append(summary,content);container.append(panel);
+    context={panel,view,reload,openVersion,current,select,targets,shared,restore,restoreDay,works,history,note:noteEl,prepareButton,sources,sourceButton,sourcesLoading:false,sourceVersion:0,scanButton,scanNote,scanResults,scanVersion:0,scanning:false,ledgerButton,ledgerNote,ledgerResults,ledgerVersion:0,ledgerScanning:false,ledgerDays:[],ledgerSelected:null,batchButton,batchNote,batch:null,paused:false,refreshOnResume:false,epoch:session().epoch,data:null,selectedDay:null,command:null,readVersion:0};
     select.addEventListener('change',()=>{if(active(token)){resetSources();if(context.ledgerScanning)resetLedger('查找已停止，可重新查找。');context.selectedDay=select.value;controls();restoreDay.hidden=!context.data?.current?.selected_days.includes(select.value);}});
     panel.addEventListener('toggle',()=>{
       if(!active(token))return;
@@ -353,10 +355,15 @@ window.ARISReportCorrections = ({request,begin,session,held}) => {
       else if(panel.open){context.paused=false;if(!context.data)load(token);else resume();}
     });
   }
-  function reveal(node,id){
-    if(!context || context.view.node_id!==node || context.view.original.id!==id)return false;
+  function reveal(node,id,check){
+    if(!context || !active(generation) || !session().session?.report_correction_nodes?.includes(node) || context.view.node_id!==node || context.view.original.id!==id)return false;
     context.panel.open=true;
-    context.panel.querySelector('summary')?.focus();
+    const target=context.targets.get(check);
+    if(target){
+      target.tabIndex=-1;
+      target.focus();
+      target.scrollIntoView?.({block:'center'});
+    }else context.panel.querySelector('summary')?.focus();
     return true;
   }
   function pause(){stopBatch();clearTimeout(timer);timer=null;if(context){context.paused=true;context.refreshOnResume=true;}}

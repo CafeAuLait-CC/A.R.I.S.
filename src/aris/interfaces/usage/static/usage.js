@@ -187,6 +187,8 @@
         && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)){
         monday.setUTCDate(monday.getUTCDate()+6);
         review={node:requestedNode,week,end:monday.toISOString().slice(0,10),id};
+        const checks=params.getAll('check');
+        if(checks.length===1 && ['ledger','sources','shared'].includes(checks[0]))review.check=checks[0];
       }
     }
     const cached=views.get(target);

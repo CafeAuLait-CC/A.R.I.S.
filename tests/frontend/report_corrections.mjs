@@ -54,6 +54,16 @@ for(const layout of layouts){
   assert(!details.open);
   assert.equal(workspace.reveal('node-a','original'),true);
   assert(details.open && details.querySelector('summary').focused);
+  const headers=details.children[1].children.map(child=>child.querySelector('h4')).filter(Boolean);
+  for(const [check,name] of [['ledger','用量补记'],['shared','共享 GPU 用量'],['sources','共享 GPU 用量']]){
+    headers.forEach(el=>el.focused=false);
+    assert(workspace.reveal('node-a','original',check));
+    assert.equal(headers.find(el=>el.focused).textContent,name);
+  }
+  session.session.report_correction_nodes=[];
+  assert.equal(workspace.reveal('node-a','original','ledger'),false);
+  session.session.report_correction_nodes=['node-a'];
+  assert.equal(calls.length,0,'focus must not scan or start a command');
   assert.equal(intents.length,0);
   details.listeners.toggle();await settle();
   assert.equal(calls.length,1);assert.equal(timers.size,1,'only active work schedules another status read');
