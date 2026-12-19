@@ -82,6 +82,29 @@ for(const layout of layouts){
     else{assert.equal(p.control.command,proposal.command);assert.deepEqual(p.control.parameters,{token:proposal.token});assert.equal(p.control.confirmed,1);p.control.phase='succeeded';await p.tick();assert.equal(p.$('review-status').textContent,repeating?'重复提醒已停止。':'提醒已更新。');assert(button.hidden);button.listeners.click[0]();assert.equal(p.control.submitted,1);}
     checks++;
   }
+  {
+    const p=await page(layout,{overview:async query=>{
+      assert.equal(query.intent,'read_workflow');
+      return {body:{state:'completed',tasks:[],read_at:new Date().toISOString()}};
+    }});
+    p.hooks.state.session.workspace_overview_available=true;
+    p.hooks.state.view='profile';
+    p.$('workspace-detail').hidden=false;
+    const selects=id=>{
+      p.hooks.setWorkflowCatalog([{manifest:layout.workflow_manifests.find(m=>m.plugin_id===id),fingerprint:'a'.repeat(64)}]);
+      p.$('workspace-workflow').value=id;
+    };
+    const count=()=>p.calls.filter(call=>call.body?.includes('"read_workflow"')).length;
+    selects('plugin.aris.node_status');
+    p.hooks.displayMember('shortcuts');await settle();
+    assert.equal(count(),1);
+    p.hooks.state.view='shortcuts';p.hooks.displayMember('shortcuts');await settle();
+    assert.equal(count(),1);
+    p.hooks.state.view='profile';selects('plugin.aris.quick_reminder');
+    p.hooks.displayMember('shortcuts');await settle();
+    assert.equal(count(),1,'returning to a proposal never runs it');
+    checks++;
+  }
   for(const mode of ['fresh','removed','stale','same','unsupported','away']){
     const template=layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.node_status');
     const manifest={...template,plugin_id:'plugin.custom.changed',name:'新版示例',version:'2.1.0',parameters:[{name:'sample',title:'参数',default:'新默认值',choices:[]}]};

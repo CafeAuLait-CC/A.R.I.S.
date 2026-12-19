@@ -141,6 +141,11 @@ for (const [monday, midnights, events, expected] of [
   await $('calendar-node').listeners.change[0]();
   $('calendar-create').listeners.click[0]();
   assert.equal(opened.at(-1).gpuIndex,undefined);
+  assert(view.focusDevice('one',2));
+  assert.equal(view.focusNode('other'),false);
+  assert.equal(view.focusNode('one'),true);
+  await view.load();
+  assert.equal(grid.querySelectorAll('.calendar-track').filter(lane=>lane.dataset.selected).length,0);
   assert.equal(view.focusDevice('one',777),true);
   await view.load();
   assert.match($('calendar-status').textContent,/不在当前日历/);

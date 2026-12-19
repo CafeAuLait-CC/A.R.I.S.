@@ -118,13 +118,17 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
     $('calendar-node').replaceChildren(...identity.nodes.map(node => new Option(node, node)));
   }
-  function focusDevice(node, index) {
+  function focusNode(node) {
     const identity = session().session;
-    if (!identity?.reservation_history_available || !identity.nodes.includes(node) ||
-        !Number.isInteger(index) || index < 0) return false;
+    if (!identity?.reservation_history_available || !identity.nodes.includes(node)) return false;
     $('calendar-node').value = node;
     if ($('calendar-node').value !== node) return false;
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
+    preferredGpu = undefined;
+    return true;
+  }
+  function focusDevice(node, index) {
+    if(!Number.isInteger(index) || index<0 || !focusNode(node))return false;
     preferredGpu = index;
     return true;
   }
@@ -482,5 +486,5 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     if (session().session?.reservation_booking?.create_nodes.includes(node)) openBooking(bookingTarget(selection || {node}));
     else load();
   });
-  return {clear, configure, load, focusDevice, leave};
+  return {clear, configure, load, focusNode, focusDevice, leave};
 };

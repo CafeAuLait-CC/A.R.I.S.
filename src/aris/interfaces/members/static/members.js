@@ -130,9 +130,13 @@
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
     if(name==='general' && state.view!==name)void refreshOverview();
-    if(name==='shortcuts' && state.view!==name)void subscriptions?.present();
-    if(name==='shortcuts' && state.view!==name && $('workspace-detail').hidden && state.session?.workspace_overview_available){
-      toggleWorkspace(true);
+    if(name==='shortcuts' && state.view!==name && state.session?.workspace_overview_available){
+      void subscriptions?.present();
+      if($('workspace-detail').hidden)toggleWorkspace(true);
+      else if(['plugin.aris.personal_overview','plugin.aris.node_status','plugin.aris.own_quota'].includes(selectedWorkflow()?.manifest.plugin_id)){
+        // Update only the visible, live built-in reads. Never replay a proposal.
+        void refreshPersonalWorkspace();
+      }
     }
     if(name==='storage' && state.view!==name && state.session?.retention_status_available)toggleRetention(true);
     if(name==='reservations' && state.view!==name){calendar?.load();ownQuota.show();}
@@ -1205,8 +1209,17 @@
     const facts=section.facts;
     card.append(el('strong',gpuHours(facts.recorded_microseconds)+' GPU 小时','workspace-value'));
     card.append(el('p',(facts.period==='today'?'今天':'本周')+' · '+timezoneLabel(facts.timezone),'muted small'));
-    card.append(el('p','本周额度可在预约日历查看。','muted small'));
     const link=el('a','查看使用明细');link.href='/internal/usage/ui#records?'+new URLSearchParams({node:facts.node_id,period:facts.period});card.append(link);
+    if(state.view==='shortcuts' && calendar && state.session?.reservation_history_available && state.session.own_quota_nodes?.includes(facts.node_id)){
+      const epoch=state.epoch,version=workspaceVersion;
+      const quota=el('button','查看本周额度','quiet');
+      quota.type='button';
+      quota.addEventListener('click',()=>{
+        if(state.epoch!==epoch || state.view!=='shortcuts' || version!==workspaceVersion || !calendar.focusNode(facts.node_id))return;
+        void navigate(new URL('/internal/members/ui#reservations',window.location.origin),{push:true,focus:true});
+      });
+      card.append(quota);
+    }
     return card;
   }
   function workspaceSavedReport(section) {
