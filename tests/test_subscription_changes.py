@@ -11,7 +11,7 @@ from aris.core.contracts import DomainError
 from aris.core.notifications.models import NotificationOutbox
 from aris.core.notifications.schemas import NoticeContent, NotificationDeliveryError
 from aris.intelligence.functional import FunctionalReadRuntime, bind_read_tool
-from aris.interfaces.members.general_hardware import GeneralNode
+from aris.interfaces.members.general_hardware import GeneralGpu, GeneralNode
 from aris.modules.reminders.recurrence import RecurrenceRule
 from aris.plugins.subscription_models import ReadSubscriptionRow, ReadSubscriptionRunRow
 from aris.plugins.subscription_schemas import (
@@ -205,3 +205,84 @@ def test_unchanged_history_retires_without_dropping_uncertain_evidence(subscript
         assert db.get(ReadSubscriptionRunRow, str(subscription_run_id(plan.id, 0))) is not None
         assert db.get(ReadSubscriptionRunRow, str(subscription_run_id(plan.id, 1))) is None
     assert all(item.reason == UNCHANGED for item in history(t, plan))
+
+
+def test_idle_only_validates_scope_and_keeps_silent_results(subscriptions):
+    t = subscriptions
+    template = next(
+        m for m in t.service.sources.registry.builtins if m.plugin_id == "plugin.aris.own_reminders"
+    )
+    other = preview(t, manifest=template).request
+    with pytest.raises(DomainError):
+        t.service.preview(actor(t), other.model_copy(update={"notify": "if_idle"}))
+    request = schedule(t, "if_idle")
+
+    def read(_actor, value):
+        return GeneralNode(
+            node_id=value.node_id,
+            status=health,
+            telemetry_status=quality,
+            observed_at=t.s.clock[0],
+            gpus=tuple(
+                GeneralGpu(
+                    index=index,
+                    name="GPU",
+                    state=state,
+                    memory_used_mib=None,
+                    memory_total_mib=None,
+                    utilization_percent=None,
+                    temperature_c=None,
+                )
+                for index, state in enumerate(states)
+            ),
+        )
+
+    t.service.sources.runtime = FunctionalReadRuntime(
+        (bind_read_tool("vega.hardware.general", NodeInput, GeneralNode, read),)
+    )
+    unknown = "GPU_IDLE_UNKNOWN"
+    sent = 0
+    for day, sample in enumerate(
+        [
+            ("OFFLINE", "CURRENT", ["idle"], unknown),
+            ("ONLINE", "STALE", ["idle"], unknown),
+            ("ONLINE", "CURRENT", [], unknown),
+            ("ONLINE", "CURRENT", ["busy", "unknown"], unknown),
+            ("ONLINE", "CURRENT", ["busy", "busy"], "ALL_GPUS_BUSY"),
+            ("ONLINE", "CURRENT", ["busy", "idle"], None),
+            ("ONLINE", "CURRENT", ["busy", "idle"], None),
+            ("ONLINE", "CURRENT", ["busy"] * 8 + ["idle"], None),
+        ]
+    ):
+        health, quality, states, reason = sample
+        tick(t, request, day)
+        assert t.runs.run_once() == "ready"
+        item = history(t, request)[0]
+        assert item.reason == reason
+        notice = t.dispatcher.run_once()
+        if reason is None:
+            sent += 1
+            assert notice.state == "delivered"
+            assert f"GPU {states.index('idle')} 空闲" in item.content.title
+            assert t.transport.sent[-1].target.external_id == "UADMIN"
+        else:
+            assert notice is None and item.delivery_state is None
+            assert "空闲" not in item.content.summary
+        assert len(t.transport.sent) == sent
+
+    row = t.service.read(actor(t), SubscriptionQuery()).subscriptions[0]
+    draft = SubscriptionRescheduleDraft(
+        previous={"id": row.id, "expected_version": row.version},
+        replacement_id=uuid4(),
+        first_at=t.s.clock[0] + timedelta(minutes=5),
+        repeat=RecurrenceRule(frequency="daily", timezone="UTC"),
+    )
+    kept = t.service.preview_reschedule(actor(t), draft)
+    assert kept.request.replacement.notify == "if_idle"
+    assert confirmed(t, kept)["state"] == "succeeded"
+    silent = next(item for item in history(t, request) if item.reason == "ALL_GPUS_BUSY")
+    with t.service.sessions.begin() as db:
+        db.get(ReadSubscriptionRunRow, str(silent.run_id)).reason = None
+    with pytest.raises(DomainError) as bad:
+        history(t, request)
+    assert bad.value.code == "SUBSCRIPTION_UNAVAILABLE"

@@ -26,6 +26,7 @@ from aris.plugins.subscription_schemas import (
     UNCHANGED,
     WAKE_CHANNEL,
     CreateReadSubscription,
+    IdleNotice,
     QuotaMilestone,
     QuotaNotice,
     subscription_notice_id,
@@ -38,6 +39,7 @@ from aris.plugins.subscription_service import (
 )
 from aris.plugins.subscription_summary import (
     has_pending_reminders,
+    idle_notice,
     quota_milestone,
     same_summary,
     subscription_summary,
@@ -323,6 +325,7 @@ class ReadSubscriptionRuns:
         pause: bool = False,
         milestone: QuotaMilestone | None = None,
         pending: bool | None = None,
+        idle: IdleNotice | None = None,
     ) -> str:
         try:
             with self.sessions.begin() as db:
@@ -361,8 +364,17 @@ class ReadSubscriptionRuns:
                         parent.updated_at = now
                         self.record(db, parent, run)
                         return "skipped"
-                    saved: QuotaNotice | NoticeContent
-                    if claim.request.notify == "if_pending":
+                    saved: QuotaNotice | IdleNotice | NoticeContent
+                    if claim.request.notify == "if_idle":
+                        if (
+                            idle is None
+                            or idle.node_id != claim.request.parameters["node_id"]
+                            or idle.content != content
+                        ):
+                            raise DomainError("TOOL_OUTPUT_INVALID", "GPU status required", 503)
+                        reason = idle.silence_reason
+                        saved = idle
+                    elif claim.request.notify == "if_pending":
                         if pending is None:
                             raise DomainError("TOOL_OUTPUT_INVALID", "Pending status required", 503)
                         reason = None if pending else EMPTY_DIGEST
@@ -380,7 +392,7 @@ class ReadSubscriptionRuns:
                     self.release(run, now, reason)
                     run.state, run.read_at = "ready", now
                     run.canonical_result = canonical(saved.model_dump(mode="json"))
-                    run.result_fingerprint = result_digest(content, run.reason, milestone)
+                    run.result_fingerprint = result_digest(content, run.reason, milestone, idle)
                     # Ready occurrences each own a durable event, including silent results.
                     run.notice_event_id = str(subscription_notice_id(claim.run_id))
                     self.record(db, parent, run)
@@ -429,7 +441,11 @@ class ReadSubscriptionRuns:
             )
             pending = None
             milestone = None
-            if claim.request.notify == "if_pending":
+            idle = None
+            if claim.request.notify == "if_idle":
+                idle = idle_notice(result, claim.request.parameters["node_id"], content)
+                content = idle.content
+            elif claim.request.notify == "if_pending":
                 pending = has_pending_reminders(result)
             elif claim.request.notify == "quota_milestones":
                 milestone = quota_milestone(
@@ -441,7 +457,7 @@ class ReadSubscriptionRuns:
                     )
         except DomainError as error:
             return self.finish(claim, None, error.code, pause=error.status in (403, 404, 409, 422))
-        return self.finish(claim, content, milestone=milestone, pending=pending)
+        return self.finish(claim, content, milestone=milestone, pending=pending, idle=idle)
 
     def reconcile_calendar(self) -> str | None:
         """Reflect a Core refusal without bypassing or retrying its authorization decision."""

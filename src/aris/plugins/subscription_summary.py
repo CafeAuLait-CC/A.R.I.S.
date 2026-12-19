@@ -20,7 +20,7 @@ from aris.modules.nova.policy_simulation import ExactGpuSeconds
 from aris.modules.nova.schemas import BLOCKING_STATUSES
 from aris.modules.reminders.schemas import ReminderPage
 from aris.plugins.host import ReadWorkflowResult
-from aris.plugins.subscription_schemas import QuotaMilestone
+from aris.plugins.subscription_schemas import IdleNotice, QuotaMilestone
 
 LABELS = {
     "vega.hardware.general": "GPU 状态",
@@ -106,6 +106,39 @@ def has_pending_reminders(result: ReadWorkflowResult) -> bool:
     if result.state != "completed" or len(result.tasks) != 1:
         raise DomainError("TOOL_OUTPUT_INVALID", "Reminder query did not complete", 503)
     return bool(_pending_page(result.tasks[0]).reminders)
+
+
+def idle_notice(result: ReadWorkflowResult, node_id: str, content: NoticeContent) -> IdleNotice:
+    if result.state != "completed" or len(result.tasks) != 1:
+        raise DomainError("TOOL_OUTPUT_INVALID", "GPU query did not complete", 503)
+    task = result.tasks[0]
+    if task.tool != "vega.hardware.general" or task.state != "available" or task.fact is None:
+        raise DomainError("TOOL_OUTPUT_INVALID", "GPU result unavailable", 503)
+    try:
+        node = GeneralNode.model_validate(task.fact.facts)
+    except ValidationError:
+        raise DomainError("TOOL_OUTPUT_INVALID", "Invalid GPU result", 503) from None
+    if node.node_id != node_id:
+        raise DomainError("PERMISSION_DENIED", "GPU scope changed", 403)
+    indices = {gpu.index for gpu in node.gpus}
+    if len(indices) != len(node.gpus) or any(i < 0 for i in indices):
+        raise DomainError("TOOL_OUTPUT_INVALID", "Invalid GPU indices", 503)
+    if node.status == "ONLINE" and node.telemetry_status == "CURRENT" and node.observed_at:
+        idle = [gpu.index for gpu in node.gpus if gpu.state == "idle"]
+        if idle:
+            # The normal summary may show only the first eight devices.
+            notice = content.model_copy(
+                update={
+                    "title": f"{node_id} · 查询时 GPU {idle[0]} 空闲",
+                    "context": (*content.context, "仅表示采样时的状态，预约前请核对时段。"),
+                }
+            )
+            return IdleNotice(content=notice, node_id=node_id, state="idle")
+        if node.gpus and all(gpu.state == "busy" for gpu in node.gpus):
+            return IdleNotice(content=content, node_id=node_id, state="busy")
+    if not node.observed_at:
+        content = content.model_copy(update={"summary": f"{node_id}：GPU 采样时间未知"})
+    return IdleNotice(content=content, node_id=node_id, state="unknown")
 
 
 def _line(task: ReadTaskResult, read_at: datetime, timezone: str) -> str:

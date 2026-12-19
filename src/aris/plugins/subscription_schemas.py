@@ -18,11 +18,12 @@ SUBSCRIPTION_CAPABILITIES = frozenset(
     {"vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine", "nova.quota.mine"}
 )
 SubscriptionState = Literal["active", "stopped", "paused", "completed"]
-NotificationMode = Literal["always", "on_change", "quota_milestones", "if_pending"]
+NotificationMode = Literal["always", "on_change", "quota_milestones", "if_pending", "if_idle"]
 EMPTY_DIGEST = "NO_PENDING_REMINDERS"
 UNCHANGED = "SUMMARY_UNCHANGED"
 QUOTA_SILENT = frozenset({"QUOTA_BELOW", "QUOTA_UNAVAILABLE", "QUOTA_ALREADY_NOTIFIED"})
-SILENT_RESULTS = QUOTA_SILENT | {UNCHANGED, EMPTY_DIGEST}
+GPU_SILENT = frozenset({"ALL_GPUS_BUSY", "GPU_IDLE_UNKNOWN"})
+SILENT_RESULTS = QUOTA_SILENT | GPU_SILENT | {UNCHANGED, EMPTY_DIGEST}
 RunState = Literal["pending", "running", "retry", "ready", "unavailable", "cancelled", "skipped"]
 
 
@@ -49,6 +50,12 @@ class CreateReadSubscription(AccessContract):
 
     @model_validator(mode="after")
     def bounded_calendar(self) -> "CreateReadSubscription":
+        if self.notify == "if_idle" and (
+            self.source.plugin_id != "plugin.aris.node_status"
+            or self.source.revision != 0
+            or set(self.parameters) != {"node_id"}
+        ):
+            raise ValueError("Idle notifications require the built-in GPU status query")
         if self.notify == "if_pending" and (
             self.source.plugin_id != "plugin.aris.own_reminders"
             or self.source.revision != 0
@@ -151,6 +158,16 @@ class QuotaMilestone(AccessContract):
         elif self.week_start is None or self.week_end is None or self.week_start >= self.week_end:
             raise ValueError("Quota week required")
         return self
+
+
+class IdleNotice(AccessContract):
+    content: NoticeContent
+    node_id: str
+    state: Literal["idle", "busy", "unknown"]
+
+    @property
+    def silence_reason(self) -> str | None:
+        return {"busy": "ALL_GPUS_BUSY", "unknown": "GPU_IDLE_UNKNOWN"}.get(self.state)
 
 
 class QuotaNotice(AccessContract):

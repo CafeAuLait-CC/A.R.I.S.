@@ -28,12 +28,14 @@ from aris.plugins.subscription_repo import ReadSubscriptionRepository
 from aris.plugins.subscription_retention import retire_subscription_history
 from aris.plugins.subscription_schemas import (
     EMPTY_DIGEST,
+    GPU_SILENT,
     PERMISSION,
     QUOTA_SILENT,
     SILENT_RESULTS,
     UNCHANGED,
     WAKE_CHANNEL,
     CreateReadSubscription,
+    IdleNotice,
     QuotaMilestone,
     QuotaNotice,
     RescheduleReadSubscription,
@@ -64,8 +66,13 @@ def digest(value: object) -> str:
 
 
 def result_digest(
-    content: NoticeContent, reason: str | None, milestone: QuotaMilestone | None = None
+    content: NoticeContent,
+    reason: str | None,
+    milestone: QuotaMilestone | None = None,
+    idle: IdleNotice | None = None,
 ) -> str:
+    if idle is not None:
+        return digest({"gpu": idle.model_dump(mode="json"), "reason": reason})
     values = content.model_dump(mode="json")
     if milestone is not None:
         return digest(
@@ -208,11 +215,20 @@ class ReadSubscriptionService:
                 raise ValueError("Subscription execution differs")
             content = None
             milestone = None
+            idle = None
             if row.canonical_result is not None:
                 if len(row.canonical_result.encode()) > 16384:
                     raise ValueError("Oversized subscription result")
-                saved: NoticeContent | QuotaNotice
-                if request.notify == "quota_milestones":
+                saved: NoticeContent | QuotaNotice | IdleNotice
+                if request.notify == "if_idle":
+                    saved = idle = IdleNotice.model_validate_json(row.canonical_result)
+                    if (
+                        idle.node_id != request.parameters["node_id"]
+                        or row.reason != idle.silence_reason
+                    ):
+                        raise ValueError("Invalid GPU notification decision")
+                    content = idle.content
+                elif request.notify == "quota_milestones":
                     saved = QuotaNotice.model_validate_json(row.canonical_result)
                     content, milestone = saved.content, saved.milestone
                     expected_reason = {"below": "QUOTA_BELOW", "unknown": "QUOTA_UNAVAILABLE"}.get(
@@ -231,9 +247,11 @@ class ReadSubscriptionService:
                     saved = content = NoticeContent.model_validate_json(row.canonical_result)
                 if (
                     canonical(saved.model_dump(mode="json")) != row.canonical_result
-                    or result_digest(content, row.reason, milestone) != row.result_fingerprint
+                    or result_digest(content, row.reason, milestone, idle) != row.result_fingerprint
                 ):
                     raise ValueError("Subscription result fingerprint differs")
+            if row.reason in GPU_SILENT and (idle is None or row.state != "ready"):
+                raise ValueError("Invalid silent GPU result")
             if row.reason in QUOTA_SILENT and (milestone is None or row.state != "ready"):
                 raise ValueError("Invalid silent quota result")
             if row.reason == EMPTY_DIGEST and (
