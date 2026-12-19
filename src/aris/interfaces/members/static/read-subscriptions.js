@@ -44,7 +44,9 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,selection,openUpdate
   }
   const firstInput=$('scheduled-query-first'),untilInput=$('scheduled-query-until');
   const cadence=$('scheduled-query-repeat'),preview=$('scheduled-query-preview');
+  const nextWeekday=$('scheduled-query-next-weekday');
   function previewTime(){
+    nextWeekday.hidden=true;
     if(!draft)return null;
     const {timeZone,initial}=draft;
     let first,error='',label='';
@@ -53,24 +55,26 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,selection,openUpdate
     catch(e){error=e.message;}
     if(!error && first.getTime()<Date.now()+60000)error='请选择至少一分钟后的时间。';
     if(!error){
-      const parts=new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',weekday:'short'}).formatToParts(first);
-      const {year,month,day,weekday}=Object.fromEntries(parts.map(part=>[part.type,part.value]));
-      const anchor=year+'-'+month+'-'+day;
+      const anchor=firstInput.value.slice(0,10);
       untilInput.min=anchor;
       if(untilInput.value && untilInput.value<anchor)error='结束日期早于首次查询，请更新日期或清空结束日期。';
-      else if(cadence.value==='weekdays' && ['Sat','Sun'].includes(weekday))error='工作日计划的首次查询须在周一至周五。';
       else{
-        const dayName=new Intl.DateTimeFormat('zh-CN',{timeZone,weekday:'short'}).format(first);
-        const timing=new Intl.DateTimeFormat('zh-CN',{timeZone,hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'shortOffset'}).format(first);
-        const every={daily:'每天',weekdays:'工作日',weekly:'每'+dayName}[cadence.value];
-        label='首次 '+anchor+' '+dayName+'，'+every+' '+timing+' · '+timeZone;
-        if(untilInput.value===anchor)label='仅执行一次 · '+anchor+' '+dayName+' '+timing+' · '+timeZone;
+        const plan=window.arisRecurrencePreview(timeZone,first,cadence.value,untilInput.value);
+        nextWeekday.hidden=!plan.monday;
+        if(plan.monday)error=plan.label;
+        else label=plan.label;
       }
     }
     preview.textContent=error || label;
     preview.classList.toggle('error',Boolean(error));
     return error?null:first;
   }
+  nextWeekday.addEventListener('click',()=>{
+    if(!dialog.open || nextWeekday.hidden || !draft || held() || busy)return;
+    const first=window.arisZonedClock(draft.timeZone).resolve(firstInput.value,draft.initial);
+    const plan=window.arisRecurrencePreview(draft.timeZone,first,cadence.value,untilInput.value);
+    if(plan.monday){firstInput.value=plan.monday;previewTime();}
+  });
   function suggestFirst(monday){
     if(!dialog.open || !draft || held() || busy)return;
     firstInput.value=window.arisZonedClock(draft.timeZone).morning(monday);

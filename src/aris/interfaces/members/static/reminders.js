@@ -10,11 +10,31 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
   function message(value,error=false){$('reminder-status').textContent=value;$('reminder-status').classList.toggle('error',error);}
   const accountZone=()=>session().session?.actor?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const repeatZone=()=>editing?.repeat?.rule.timezone || accountZone();
+  const preview=$('reminder-preview'),weekday=$('reminder-next-weekday');
+  function previewRepeat(){
+    weekday.hidden=true;preview.textContent='';
+    const frequency=$('reminder-repeat').value;
+    preview.hidden=!frequency;
+    if(!frequency)return null;
+    try{
+      const zone=repeatZone(),first=window.arisZonedClock(zone).resolve($('reminder-due').value,initialTime);
+      const plan=window.arisRecurrencePreview(zone,first,frequency,$('reminder-until').value);
+      weekday.hidden=!plan.monday;preview.textContent=plan.label;
+      return plan.monday;
+    }catch(error){preview.textContent=error.message;return null;}
+  }
+  weekday.addEventListener('click',()=>{
+    if(!dialog.open || weekday.hidden || held())return;
+    const monday=previewRepeat();
+    if(!monday)return;
+    initialTime=null;$('reminder-due').value=monday;repeatFields();
+  });
   function repeatFields(){
     const due=$('reminder-due').value;
     $('reminder-until-label').hidden=!$('reminder-repeat').value;
     $('reminder-until').min=due.slice(0,10);
     $('reminder-timezone').textContent='时区 '+repeatZone();
+    previewRepeat();
   }
   let initialTime=null;
   function setInstant(instant){
@@ -114,7 +134,8 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
     $('reminder-editor-title').textContent='预约'+kind+'提醒';
     repeatFields();
   }
-  $('reminder-due').addEventListener('input',()=>{initialTime=null;});
+  $('reminder-due').addEventListener('input',()=>{initialTime=null;repeatFields();});
+  $('reminder-until').addEventListener('input',previewRepeat);
   $('reminder-form').addEventListener('submit',event=>{
     event.preventDefault();if(held() || busy)return;
     try{

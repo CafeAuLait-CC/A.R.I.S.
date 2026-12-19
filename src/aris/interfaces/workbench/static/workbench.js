@@ -46,6 +46,31 @@
     }
     return {format,candidates,resolve,morning};
   };
+  // Work in the plan's calendar, not the browser's timezone. Missing
+  // wall times are skipped, repeated hours produce one occurrence per date.
+  window.arisRecurrencePreview = function(zone,first,frequency,until){
+    const clock=window.arisZonedClock(zone);
+    const stamp=clock.format(first),date=stamp.slice(0,10),time=stamp.slice(10);
+    const next=new Date(date+'T12:00Z');
+    const weekend=()=>[0,6].includes(next.getUTCDay());
+    const move=days=>next.setUTCDate(next.getUTCDate()+days);
+    const day=()=>next.toISOString().slice(0,10);
+    if(frequency==='weekdays' && weekend()){
+      while(weekend())move(1);
+      return {monday:day()+time,label:'工作日计划须从周一至周五开始。'};
+    }
+    if(until && until<date)return {label:'结束日期不能早于首次日期。'};
+    const days=[];
+    for(let i=0;i<15 && days.length<3;i++){
+      const value=day();
+      if(until && value>until)break;
+      if((frequency!=='weekdays' || !weekend()) && clock.candidates(value+time).length){
+        days.push(value.slice(5).replace('-','/')+' 周'+'日一二三四五六'[next.getUTCDay()]);
+      }
+      move(frequency==='weekly'?7:1);
+    }
+    return {label:(days.length===1?'仅执行一次 · ':'近期计划 · ')+days.join('、')+' · '+time.slice(1,time.endsWith(':00')?6:9)};
+  };
   window.arisCalendarRange = function (timezone, preset) {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',

@@ -56,6 +56,14 @@ for(const layout of layouts){
   assert.throws(()=>ny.resolve('2030-11-03T01:30'),/两次/);
   const late=Date.parse('2030-11-03T06:30:00Z');
   assert.equal(ny.resolve('2030-11-03T01:30',late).getTime(),late);
+  const cadence=$('scheduled-query-repeat'),originalCadence=cadence.value;
+  cadence.value='weekdays';first.value='2030-03-09T16:22:30';first.listeners.input();
+  assert(!$('scheduled-query-next-weekday').hidden);
+  $('scheduled-query-next-weekday').listeners.click();
+  assert.equal(first.value,'2030-03-11T16:22:30');
+  assert.match(preview.textContent,/03\/11 周一.*03\/13 周三.*16:22:30/);
+  assert($('scheduled-query-next-weekday').hidden);
+  cadence.value=originalCadence;
   $('scheduled-query-monday').listeners.click();
   assert.equal(new Date(first.value).getDay(),1);assert.equal(new Date(first.value).getHours(),9);
   assert.match(preview.textContent,/周一/);

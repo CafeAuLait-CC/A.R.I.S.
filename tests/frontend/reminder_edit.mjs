@@ -40,6 +40,15 @@ for(const layout of layouts){
   const surface=window.ARISPersonalReminders({$,request:async(...args)=>{calls.push(args);return delayed?new Promise(resolve=>{delayed=resolve;}):response();},begin:(...args)=>intents.push(args),session:()=>session,held:()=>false,localDateInput});
   surface.configure(true);$('open-reminders').listeners.click();await settle();
   assert.equal(calls.length,1);
+  const plan=(date,rule='daily',until='')=>window.arisRecurrencePreview('America/New_York',new Date(date),rule,until).label;
+  assert.match(plan('2030-03-09T07:30:00Z'),/03\/09.*03\/11.*03\/12.*02:30/);
+  assert.match(plan('2030-11-02T05:30:00Z'),/11\/02.*11\/03.*11\/04.*01:30/);
+  assert.match(plan('2030-11-02T05:30:00Z','weekly','2030-11-08'),/仅执行一次/);
+  $('reminder-repeat').value='weekdays';$('reminder-due').value='2030-03-09T13:13';
+  $('reminder-repeat').listeners.change();assert(!$('reminder-next-weekday').hidden);
+  $('reminder-next-weekday').listeners.click();assert.equal($('reminder-due').value,'2030-03-11T13:13:00');
+  assert($('reminder-next-weekday').hidden);
+  $('reminder-repeat').value='';$('reminder-repeat').listeners.change();assert($('reminder-preview').hidden);
   walk($('reminder-list'),'修改')[0].listeners.click();
   assert.equal($('reminder-text').value,'Original text');
   assert($('reminder-timezone').textContent.includes('Pacific/Auckland'));
