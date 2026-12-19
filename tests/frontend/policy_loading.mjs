@@ -35,7 +35,14 @@ for(const layout of layouts){
     throw Error('Unexpected action '+action);
   };
   const workspace=window.ARISPortalPolicyWorkspace({$,request,begin:(command,parameters,ids,node,review)=>intents.push({command,parameters,review}),session:()=>({epoch,session:{}}),held:()=>held});
-  await workspace.open();
+  const clock=Date.now,now=clock();
+  Date.now=()=>now;
+  const initialRead=workspace.present();
+  assert.match($('policy-message').textContent,/正在读取/);
+  assert.equal(workspace.present(),undefined);
+  await initialRead;
+  Date.now=()=>now+59999;
+  await workspace.present();
   assert.deepEqual(calls.map(row=>row.action),['quota_settings'],'Initial load does not read drafts, samples, approvals or trials');
   assert.equal(Object.keys(calls[0].query).length,0);
   assert.equal($('quota-policy-current').hidden,false);
@@ -50,6 +57,10 @@ for(const layout of layouts){
   const first=rows[0].children[0].children[0],second=rows[1].children[0].children[0];
   assert.equal(first.value,'168');assert(second.disabled,'Unlimited input is not a required empty amount');
   first.value='169';
+  Date.now=()=>now+60000;
+  await workspace.present();
+  assert.equal(calls.length,1);
+  assert.equal(first.value,'169');
   const submit=()=>$('quota-policy-form').listeners.submit({preventDefault(){}});
   await submit();
   assert.equal(intents.length,1);assert.equal(intents[0].command,'policy.update_quota_settings');
@@ -61,6 +72,11 @@ for(const layout of layouts){
   $('quota-policy-cancel').listeners.click();assert.equal($('quota-policy-editor').hidden,true);
   assert(!$('quota-policy-current').hidden && !$('quota-policy-history').hidden && !$('policy-refresh').hidden);
   assert.equal(intents.length,1,'Canceling local edits submits nothing');
+  held=true;
+  await workspace.present();
+  assert.equal(calls.filter(c=>c.action==='quota_settings').length,2);
+  assert($('quota-policy-edit').disabled);
+  held=false;workspace.controls();Date.now=clock;
   $('quota-policy-edit').listeners.click();unchanged=true;await submit();unchanged=false;
   assert.equal(intents.length,1);assert.equal($('policy-message').textContent,'规则没有变化。');
   const edited=$('quota-policy-inputs').children[0].children[0].children[0];edited.value='170';preparedError={code:'CONFLICT'};

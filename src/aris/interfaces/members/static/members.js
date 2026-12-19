@@ -141,6 +141,7 @@
   function displayMember(name) {
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
+    if(name==='policy' && state.view!==name)void policyWorkspace.present();
     if(name==='general' && state.view!==name)void refreshOverview();
     if(name==='shortcuts' && state.view!==name && state.session?.workspace_overview_available){
       void subscriptions?.present();
@@ -161,7 +162,7 @@
   function prepareMember(name,device) {
     if(readyViews.has(name))return;
     if(loadingViews.has(name))return loadingViews.get(name);
-    const loadView={general:()=>{},reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>{openingModels=models?.start({preferNew:Boolean(device) || state.view!==null,allowDraft:!device});},extensions:()=>extensions?.open()}[name];
+    const loadView={general:()=>{},reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:()=>{},models:()=>{openingModels=models?.start({preferNew:Boolean(device) || state.view!==null,allowDraft:!device});},extensions:()=>extensions?.open()}[name];
     const epoch=state.epoch;
     const before=name==='policy'?loadingViews.get('members'):null;
     const pending=Promise.resolve(before).then(()=>{
