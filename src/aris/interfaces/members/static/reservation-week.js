@@ -43,7 +43,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const times=Array.from(new Set(slots.flat().map(slot=>slot.label))).sort();
     afterPicker.replaceChildren(new Option('不限',''),...times.filter(t=>t!=='00:00').map(t=>new Option(t,t)));
     afterPicker.value=times.includes(oldTime)?oldTime:'';
-    const choices=slots.flatMap((day,i)=>day.map(slot=>({...slot,date:dates[i]})));
+    const choices=slots.flat();
     const time=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'shortOffset'});
     const formatTime=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
     const localDay=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,month:'numeric',day:'numeric'});
@@ -56,10 +56,25 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       }
     }
     const shortTime=instant=>localDay.format(instant)+' '+formatTime.format(instant);
+    const seconds=new Intl.DateTimeFormat('zh-CN',{...time.resolvedOptions(),second:'2-digit'});
+    const ambiguous=t=>repeated.has(shortTime(Math.floor(t/1800000)*1800000));
     const rangeText=(start,end)=>{
-      if(repeated.has(shortTime(start)) || repeated.has(shortTime(end)))return time.format(start)+' – '+time.format(end);
+      if(start%60000 || end%60000)return seconds.format(start)+' – '+seconds.format(end);
+      if(ambiguous(start) || ambiguous(end))return time.format(start)+' – '+time.format(end);
       return shortTime(start)+' – '+(localDay.format(start)===localDay.format(end)?formatTime.format(end):shortTime(end));
     };
+    // Keep half-hour navigation, but include the next five-minute mark and
+    // the first whole second after each occupied interval. These can be the
+    // only starts that fit between two non-grid bookings.
+    function candidateStarts(range,length){
+      const starts=new Set(choices.map(slot=>slot.instant));
+      starts.add(Math.ceil(range.earliest/300000)*300000);
+      for(const booking of week.bookings)starts.add(Math.ceil(Date.parse(booking.end_at)/1000)*1000);
+      const day=dates.indexOf(dayPicker.value);
+      return [...starts].filter(t=>Number.isFinite(t) && t>=range.earliest && t<=range.latest && t+length<=bounds[7] &&
+        (!dayPicker.value || (day>=0 && t>=bounds[day] && t<bounds[day+1])) &&
+        (!afterPicker.value || formatTime.format(t)>=afterPicker.value)).sort((a,b)=>a-b);
+    }
     const note=$('calendar-slot-note');
     let revision=0,anchor;
     const showSuggestions=(direction=0,expired=false)=>{
@@ -73,13 +88,11 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       const length=duration*60000;
       const choicesByGpu=new Map(),starts=new Set();
       if(range && week.includes_other_bookings && !week.truncated && length<=session().session.reservation_booking.max_duration_seconds*1000){
-        const filtered=choices.filter(slot=>(!dayPicker.value || slot.date===dayPicker.value) &&
-          (!afterPicker.value || slot.label>=afterPicker.value) && slot.instant>=range.earliest &&
-          slot.instant<=range.latest && slot.instant+length<=bounds[7]);
+        const filtered=candidateStarts(range,length);
         for(const gpu of week.gpu_indices){
           const booked=week.bookings.filter(b=>b.gpu_index===gpu)
             .map(b=>[Date.parse(b.start_at),Date.parse(b.end_at)]);
-          const free=filtered.map(slot=>slot.instant).filter(t=>!booked.some(([a,b])=>a<t+length && b>t));
+          const free=filtered.filter(t=>!booked.some(([a,b])=>a<t+length && b>t));
           choicesByGpu.set(gpu,free);
           for(const t of free)starts.add(t);
         }
@@ -101,7 +114,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       candidates.sort((a,b)=>Number(b.gpu===preferredGpu)-Number(a.gpu===preferredGpu) || a.start-b.start || a.gpu-b.gpu);
       for(const {gpu,start,end} of candidates){
         const button=element('button','GPU '+gpu+' · '+rangeText(start,end));
-        button.type='button';button.className=gpu===preferredGpu?'':'quiet';button.title=time.format(start)+' – '+time.format(end);
+        button.type='button';button.className=gpu===preferredGpu?'':'quiet';button.title=seconds.format(start)+' – '+seconds.format(end);
         button.addEventListener('click',()=>{
           if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions)return;
           const valid=bookingWindow(node,start,end);

@@ -199,6 +199,26 @@ for (const [monday, midnights, events, expected] of [
     assert.equal(results.children.length,0,'do not invent time on the next week');
     after.value='';day.value='';after.listeners.change[0]();
   }
+  {
+    const previous=now;
+    now=Date.parse(bounds[7])-12*3600000+2*60000;
+    const firstStart=now+8*60000+21000;
+    const firstEnd=firstStart+15*60000;
+    const interval=(a,b)=>({start_at:new Date(a).toISOString(),end_at:new Date(b).toISOString(),gpu_index:2});
+    week.bookings.push(interval(now-60000,firstStart),interval(firstEnd,now+3600000));
+    picker.value='15';picker.listeners.change[0]();
+    assert.match(results.children[0].textContent,/12:05 – 12:20/);
+    assert.match(results.children[1].textContent,/12:10:21.*12:25:21/);
+    results.children[1].listeners.click[0]();
+    const candidate=opened.pop();
+    assert.equal(candidate.start,firstStart);assert.equal(candidate.end,firstEnd);
+    assert.equal(candidate.gpuIndex,2);assert(candidate.checkAvailability);
+    picker.value='30';picker.listeners.change[0]();
+    results.children[1].listeners.click[0]();
+    assert.equal(opened.pop().start,now+3600000,'longer duration skips the short gap');
+    week.bookings.splice(-2);
+    now=previous;picker.value='60';picker.listeners.change[0]();
+  }
   const before=opened.length,stale=results.children[0];
   results.children[1].listeners.click[0]();
   const plan=opened.pop();
