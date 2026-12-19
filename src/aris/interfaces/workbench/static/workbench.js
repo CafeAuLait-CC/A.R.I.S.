@@ -25,12 +25,33 @@
   const account = $('account');
   const links = document.querySelectorAll('#workbench-nav [data-view]');
 
+  const phone = window.matchMedia?.('(max-width: 625px)');
+  let compact = false;
   function showMenu(open) {
-    menu.setAttribute('aria-expanded', String(open));
-    rail.classList.toggle('is-open', open);
+    const drawer = Boolean(phone?.matches);
+    const expanded = drawer ? open : !compact;
+    menu.title = expanded ? '收起主导航' : '展开主导航';
+    menu.setAttribute('aria-label', menu.title);
+    menu.setAttribute('aria-expanded', String(expanded));
+    rail.classList.toggle('is-open', drawer && open);
+    rail.classList.toggle('compact-nav', !drawer && compact);
+    for (const link of links) link.title = expanded || drawer ? '' : link.textContent.trim();
   }
-
-  menu.addEventListener('click', () => showMenu(!rail.classList.contains('is-open')));
+  phone?.addEventListener('change', () => showMenu(false));
+  menu.addEventListener('click', () => {
+    if (phone?.matches) {
+      showMenu(!rail.classList.contains('is-open'));
+      return;
+    }
+    const chat = $('chat-scroll');
+    const atEnd = chat?.clientHeight && chat.scrollHeight - chat.scrollTop - chat.clientHeight < 32;
+    compact = !compact;
+    showMenu(false);
+    if (atEnd) chat.scrollTop = chat.scrollHeight;
+  });
+  document.addEventListener('pointerdown', event => {
+    if (rail.classList.contains('is-open') && !rail.contains(event.target) && !menu.contains(event.target)) showMenu(false);
+  });
   $('workbench-nav').addEventListener('click', event => {
     if (event.target.closest('a') && rail.classList.contains('is-open')) {
       showMenu(false);
@@ -53,6 +74,7 @@
 
   window.arisWorkbench = {
     session(actor) {
+      if (!actor) compact = false;
       showMenu(false);
       account.open = false;
       rail.hidden = top.hidden = !actor;

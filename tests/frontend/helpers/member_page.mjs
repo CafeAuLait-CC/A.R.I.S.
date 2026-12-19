@@ -76,6 +76,7 @@ export async function page(layout,options={}) {
   const document={documentElement:{dataset:{cancelPath:layout.cancel}},getElementById:id=>elements.get(id),createElement:tag=>new Element(tag),createElementNS:(_namespace,tag)=>new Element(tag),activeElement:null,querySelectorAll:selector=>selector==="#members-body tr"?elements.get("members-body").children:[],addEventListener(){}};
   const location=new URL('https://testserver'+(layout.account==='/account'?'/':'/internal/members/ui')+'#profile');
   const window={location,history:{pushState(_data,_unused,url){location.href=url.href;}},addEventListener(){}};
+  if(options.phone)window.matchMedia=()=>options.phone;
   if(options.usage) {
     elements.set('usage-module',new Element());
     elements.get('usage-module').hidden=true;

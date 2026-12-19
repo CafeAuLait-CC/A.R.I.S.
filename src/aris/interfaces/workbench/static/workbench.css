@@ -128,7 +128,22 @@
   background: var(--aris-surface);
   border-bottom: 1px solid var(--aris-border);
 }
-.workbench-menu { display: none; }
+@media (width > 625px) {
+  .workbench-top .workbench-menu {
+    display: inline-grid; place-items: center; flex: none;
+    width: 36px; height: 36px; margin-inline: -8px -5px; padding: 0;
+    border: none; background: transparent; color: var(--aris-muted);
+  }
+  .workbench-top .workbench-menu:hover:not(:disabled) { background: var(--aris-selected); color: var(--aris-action-hover); }
+  .workbench:has(.workbench-rail.compact-nav:not([hidden])) { grid-template-columns: 68px minmax(0, 1fr); }
+  .workbench .workbench-rail.compact-nav { padding-inline: 10px; scrollbar-width: thin; }
+  .compact-nav .aris-brand { display: flex; justify-content: center; padding: 0; }
+  .compact-nav .aris-brand span + span, .compact-nav .workbench-nav-group p {
+    position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .compact-nav .workbench-nav-group a { justify-content: center; gap: 0; font-size: 0; min-height: 44px; }
+  .compact-nav .workbench-nav-group + .workbench-nav-group { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--aris-border); }
+}
 .workbench-startup {
   min-height: 55dvh;
   display: flex;

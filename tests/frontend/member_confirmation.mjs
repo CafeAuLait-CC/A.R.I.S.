@@ -537,9 +537,17 @@ for(const layout of layouts){
       configure(){},destination:()=>({view:'records',ready:loaded}),
       prepare:()=>waiting,present(){loaded=true;return 'records';},close(){},clear(){},
     };
-    const p=await page(layout,{usage});
+    const phone={matches:false,addEventListener(event,handler){this[event]=handler;}};
+    const p=await page(layout,{usage,phone});
     const shell=p.$('workbench-rail'), profile=p.$('profile-panel');
     assert.equal(profile.hidden,false);
+    const menu=p.$('workbench-menu'),toggle=()=>menu.listeners.click[0]();
+    const chat=p.$('chat-scroll');chat.clientHeight=200;chat.scrollTop=790;chat.scrollHeight=1000;
+    toggle();assert(shell.classList.contains('compact-nav'));assert.equal(menu.title,'展开主导航');assert.equal(chat.scrollTop,1000);
+    chat.scrollTop=200;toggle();assert.equal(chat.scrollTop,200);assert(!shell.classList.contains('compact-nav'));
+    toggle();phone.matches=true;phone.change();assert(!shell.classList.contains('compact-nav'));
+    toggle();assert(shell.classList.contains('is-open'));
+    phone.matches=false;phone.change();assert(!shell.classList.contains('is-open'));assert(shell.classList.contains('compact-nav'));
     const profileUrl=new URL(p.location), path=layout.account==='/account'?'/usage':'/internal/usage/ui';
     const switchView=p.hooks.navigate(new URL(path,p.location),{push:true});
     await settle();
@@ -553,7 +561,7 @@ for(const layout of layouts){
     assert.equal(p.$('usage-module').hidden,false);
     assert.equal(p.location.pathname,path);
     await p.hooks.navigate(profileUrl,{push:true});
-    assert.equal(p.$('workbench-rail'),shell);
+    assert.equal(p.$('workbench-rail'),shell);assert(shell.classList.contains('compact-nav'));
     assert.equal(profile.hidden,false);
     await p.hooks.navigate(new URL(path,p.location),{push:true});
     assert(p.$('workbench-loading').hidden,'returning to a loaded module avoids another loading view');
