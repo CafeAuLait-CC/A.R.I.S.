@@ -23,7 +23,7 @@ class Element {
   addEventListener(name,callback){this.listeners[name]=callback;}
   setAttribute(){}
   getBoundingClientRect(){return {top:0,bottom:0,height:0};}
-  focus(){}
+  focus(options){this.focusCount=(this.focusCount||0)+1;this.preventScroll=options?.preventScroll;}
   scrollIntoView(){this.visited=true;}
   showModal(){this.open=true;}
   close(){this.open=false;}
@@ -286,6 +286,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   await $('models-search-prompts').listeners.change();
   await $('chat-recent').children.find(node=>node.dataset.thread===summary.id).listeners.click();
   assert.equal($('chat-find-input').value,'Old');
+  assert.equal($('chat-find-input').preventScroll,true);
   assert.equal($('chat-find-count').textContent,'1 / 1');
   assert.equal($('models-question').value,'Draft while running');
   $('chat-find-close').listeners.click();
@@ -364,6 +365,15 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(priorRead.aborted && !signals.at(-1).aborted);
   lateThread({conversation:{...summary,id:'other-thread'},runs:[],can_continue:false,purpose:'vega'});await settle();
   assert.equal($('models-conversation').value,summary.id);
+  const composer=$('models-question');
+  assert.equal(composer.preventScroll,true);
+  const focused=composer.focusCount;
+  window.matchMedia=()=>({matches:true});
+  await $('chat-recent').children.find(child=>child.tagName==='button').listeners.click();
+  assert.equal(composer.focusCount,focused,'touch does not summon the keyboard');
+  delete window.matchMedia;
+  await $('chat-recent').children.find(child=>child.tagName==='button').listeners.click();
+  assert.equal(composer.focusCount,focused+1);
   assert.equal($('models-question').value,'Unsaved follow up');
   olderAvailable=false;
   $('chat-find-toggle').listeners.click();

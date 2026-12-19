@@ -1348,16 +1348,22 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     void conversationUsage.refreshVisible();
   }
   async function openHistoryResult(id){
-    const term=searchedPrompts && searchQuery, token=searchVersion;
+    const origin=document.activeElement,term=searchedPrompts && searchQuery,token=searchVersion;
     const item=term && conversations.find(row=>row.id===id);
     if(selecting || id!==conversation?.id)await chooseConversation(id);
-    if(!item || token!==searchVersion || !visible || conversation?.id!==id || sourceRestricted ||
-       item.title.toLowerCase().includes(term.toLowerCase()))return;
+    if(token!==searchVersion || !visible || pane!=='chat' || conversation?.id!==id || sourceRestricted || selecting || busy)return;
+    const desktop=!window.matchMedia?.('(pointer: coarse), (max-width: 760px)').matches;
+    const focusHere=desktop && (document.activeElement===origin || document.activeElement===document.body);
+    if(!item || item.title.toLowerCase().includes(term.toLowerCase())){
+      if(focusHere && canContinue && !active(run) && !question.disabled)question.focus({preventScroll:true});
+      return;
+    }
     ++findVersion;
     searchThread=id;findBar.hidden=false;findToggle.setAttribute('aria-expanded','true');
     findInput.value=term;questionIndex();findMessages(true);
     const prompt=hits.findLastIndex(field=>field.dataset.messageKey.endsWith('-q'));
     if(prompt>=0 && prompt!==hit)selectHit(prompt,true);
+    if(focusHere)findInput.focus({preventScroll:true});
   }
   async function chooseConversation(id, older = false) {
     if ((busy && !selecting) || active(run) || (selecting && (older || selecting.id===id)))return;
