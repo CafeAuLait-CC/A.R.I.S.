@@ -6,6 +6,10 @@
   let csrf = '', token = '', session = null, current = null, selection = null;
   let busy = false, epoch = 0, drillParent = null, activeTab = null, staging = false;
   let pendingMessage = null, preparedForm = null;
+  let needsActivity=false;
+  function cancelActivity(){
+    if(embedded && activity.active && activity.cancel())needsActivity=true;
+  }
   let detailRequest=null, needsDetails=false;
   let weeklyRequest=null, needsWeekly=false, beforeReview=null;
   function weeklyPending(value){
@@ -63,7 +67,9 @@
     const view=views.get(activeTab);
     if(view && (error || !value))view.message=error?[value,error]:null;
     $('message').textContent = value; $('message').hidden = !value; $('message').classList.toggle('error', error);}
-  function lock(value) {busy = value; ['usage-format','trend-back','query','export','previous','next','node','mode','range','start','end','owner','tab-records','tab-saved','saved-more','saved-report','saved-csv','saved-summary-report','saved-summary-csv','open-combined-weekly','tab-weekly','weekly-more','weekly-report','weekly-csv','combined-week-date','combined-week-query','combined-week-html','combined-week-csv','tab-monthly','usage-month','tab-group','group-report','group-csv','tab-activity'].forEach(id => $(id).disabled = value);group.setBusy(value);activity.setBusy(value);monthly.setBusy(value);if(!value)$('node').disabled=group.active; if(!value && current){$('previous').disabled = current.offset === 0; $('next').disabled = !current.has_more;}
+  function lock(value) {busy = value; ['usage-format','trend-back','query','export','previous','next','node','mode','range','start','end','owner','tab-records','tab-saved','saved-more','saved-report','saved-csv','saved-summary-report','saved-summary-csv','open-combined-weekly','tab-weekly','weekly-more','weekly-report','weekly-csv','combined-week-date','combined-week-query','combined-week-html','combined-week-csv','tab-monthly','usage-month','tab-group','group-report','group-csv','tab-activity'].forEach(id => $(id).disabled = value);group.setBusy(value);activity.setBusy(value);monthly.setBusy(value);if(!value)$('node').disabled=group.active;
+    else if(embedded && activity.active && activity.reading)$('node').disabled=false;
+     if(!value && current){$('previous').disabled = current.offset === 0; $('next').disabled = !current.has_more;}
     reportPeriodControls();releaseWaiters();
   }
   function releaseWaiters() {
@@ -278,6 +284,10 @@
       message(...(views.get(tab)?.message || ['']));
     }
     if(tab==='monthly')monthly.revealDay();
+    if(embedded && session && tab==='activity' && needsActivity){
+      needsActivity=false;
+      void activity.load();
+    }
     if(tab==='weekly' && needsWeekly && !weeklyRequest)void autoWeekly(false,linkedDay);
     if(embedded && session && tab==='records' && needsDetails && !detailRequest){
       void load(0,false,true);
@@ -336,7 +346,7 @@
     };
   }
   async function prepare(hash, stillCurrent=()=>true) {
-    cancelDetails();cancelWeekly();
+    cancelDetails();cancelWeekly();cancelActivity();
     while(busy || staging)await new Promise(resolve=>waiting.push(resolve));
     if(!session || !stillCurrent())return 'records';
     const {target,archiveNode,allowed,review,personalLink,detail,weekLink,monthLink,matchesMonth,matchesDay}=destination(hash);
@@ -395,6 +405,12 @@
     if(!possible)values.mode=enabled.some(node=>node.mine)?'mine':'node';
     preparedForm=review || monthLink?{...base,values,owner:''}:{...base,values};
     if(cached && !changeNode && !review && !changeMonth && matchesDay())return target;
+    if(embedded && target==='activity'){
+      if(changeNode)activity.reset();
+      needsActivity=true;
+      views.set(target,{form:preparedForm,message:null});
+      return target;
+    }
     if(embedded && target==='weekly' && !review){
       needsWeekly=true;
       views.set(target,{form:preparedForm,message:null});
@@ -517,7 +533,7 @@
     modes();dates();
   }
   function clearConnection() {
-    cancelDetails();cancelWeekly();needsWeekly=false;needsDetails=false;
+    cancelDetails();cancelWeekly();cancelActivity();needsActivity=false;needsWeekly=false;needsDetails=false;
     epoch++;token='';csrf='';session=null;portalActor=null;correctionNodes=[];current=null;selection=null;activeTab=null;staging=false;pendingMessage=null;preparedForm=null;beforeReview=null;views.clear();
     clearDrill();$('export-dialog').close();monthly.active=false;monthly.reset();
     saved.active=false;saved.reset();weekly.active=false;weekly.reset();weekly.configureCombined(false);group.active=false;group.reset();activity.active=false;activity.reset();
@@ -553,8 +569,9 @@
   }
   function updateActivityFilters() {
     if(!activity.active)return;
-    activity.reset();
+    cancelActivity();needsActivity=false;activity.reset();
     if($('tab-activity').hidden)chooseTab('records');
+    else if(embedded)void activity.load();
   }
   function changedDetailFilters(editingDates=false){
     if(!embedded || busy || staging || !session)return;
@@ -632,7 +649,7 @@
       prepare,
       destination,
       present,
-      close(){ cancelDetails();cancelWeekly();$('export-dialog').close();window.arisReportCorrections?.pause(); },
+      close(){ cancelDetails();cancelWeekly();cancelActivity();$('export-dialog').close();window.arisReportCorrections?.pause(); },
       clear:clearConnection,
     };
   } else {

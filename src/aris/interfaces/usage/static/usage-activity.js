@@ -1,5 +1,6 @@
 "use strict";
 window.createActivityUsage = ({el:$, request, lock, message, isBusy, selection, timezone}) => {
+  let reading=null;
   let active=false, report=null, offset=0, generation=0, windowEnd=null, historyCeiling=null;
   const size=32;
   let historyCursor=null,historyLoaded=false,historyCount=0;
@@ -121,10 +122,33 @@ window.createActivityUsage = ({el:$, request, lock, message, isBusy, selection, 
     const targets=new Map();value.groups.forEach(group=>{if(!targets.has(group.gpu_uuid))targets.set(group.gpu_uuid,group);});$('activity-gpu').replaceChildren(new Option('全部 GPU',''),...[...targets.values()].map(group=>new Option(`${group.index===null?'GPU':`GPU ${group.index}`} · ${group.model || group.gpu_uuid}`,group.gpu_uuid)));
     $('activity-rule').textContent=`采样间隔超过 ${value.rule.max_gap_seconds} 秒分段。诊断规则 ${value.rule.source_ref} · ${value.rule_fingerprint}`;$('activity-fingerprint').textContent=`原结果 ${value.source_result_fingerprint} · 归档上界 ${value.source_ceiling_fingerprint}`;$('activity-gaps').replaceChildren(...value.gaps.map(gap=>text('li',`采样间隔：seq ${gap.before.seq} (${stamp(gap.before.observed_at)}) → ${gap.after.seq} (${stamp(gap.after.observed_at)})`)));rows();
   }
-  async function load(){if(isBusy() || !active)return;reset(true);const current=generation,input={node_id:selection(),max_messages:Number($('activity-limit').value),through_seq:windowEnd};lock(true);message('正在读取 GPU 采样…');try{const result=await(await request('activity/query',input)).json();if(current!==generation || !active)return;report=result;if(windowEnd===null || historyCeiling===null)historyCeiling=result.highest_committed_seq;render();message('');}catch(error){if(current===generation){message(error.message,true);$('activity-data').hidden=true;}}finally{if(current===generation)lock(false);}}
+  function cancel(){
+    if(!reading)return false;
+    reading.abort();reading=null;
+    reset(true);lock(false);message('');
+    return true;
+  }
+  async function load(){
+    if(isBusy() || !active)return;
+    reset(true);
+    const current=generation,input={node_id:selection(),max_messages:Number($('activity-limit').value),through_seq:windowEnd};
+    reading=new AbortController();
+    lock(true);message('正在读取 GPU 采样…');
+    try{
+      const result=await(await request('activity/query',input,'application/json',reading)).json();
+      if(current!==generation || !active)return;
+      report=result;
+      if(windowEnd===null || historyCeiling===null)historyCeiling=result.highest_committed_seq;
+      render();message('');
+    }catch(error){
+      if(current===generation){message(error.message,true);$('activity-data').hidden=true;}
+    }finally{
+      if(current===generation){reading=null;lock(false);}
+    }
+  }
   $('activity-older').addEventListener('click',()=>{if(isBusy() || !report || BigInt(report.requested_after_seq)<=retainedFloor())return;windowEnd=report.requested_after_seq;load();});
   $('activity-newer').addEventListener('click',()=>{if(isBusy() || !report || !historyCeiling)return;const next=BigInt(report.selected_through_seq)+BigInt($('activity-limit').value);windowEnd=String(next>BigInt(historyCeiling)?BigInt(historyCeiling):next);load();});
   $('activity-latest').addEventListener('click',()=>{if(isBusy())return;windowEnd=null;historyCeiling=null;load();});
-  $('activity-gpu').addEventListener('change',()=>{offset=0;rows();});$('activity-limit').addEventListener('change',()=>{reset();message('每段数量已改变，点击查询返回最新原包窗口。');});$('activity-previous').addEventListener('click',()=>{offset=Math.max(0,offset-size);rows();});$('activity-next').addEventListener('click',()=>{offset+=size;rows();});
-  return {get active(){return active;},set active(value){active=value;},reset,load,setBusy(value){navigation(value);hardware.setBusy(value);['activity-limit','activity-gpu','activity-previous','activity-next','reporting-history-refresh','reporting-history-older','sampling-history-refresh','sampling-history-older','presence-history-refresh','presence-history-older'].forEach(id=>$(id).disabled=value);if(!value)rows();}};
+  $('activity-gpu').addEventListener('change',()=>{offset=0;rows();});$('activity-limit').addEventListener('change',()=>{if(!active || isBusy())return;reset();void load();});$('activity-previous').addEventListener('click',()=>{offset=Math.max(0,offset-size);rows();});$('activity-next').addEventListener('click',()=>{offset+=size;rows();});
+  return {get active(){return active;},set active(value){active=value;},reset,load,cancel,get reading(){return Boolean(reading);},setBusy(value){navigation(value);hardware.setBusy(value);['activity-limit','activity-gpu','activity-previous','activity-next','reporting-history-refresh','reporting-history-older','sampling-history-refresh','sampling-history-older','presence-history-refresh','presence-history-older'].forEach(id=>$(id).disabled=value);if(!value)rows();}};
 };

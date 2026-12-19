@@ -21,6 +21,8 @@ for(const layout of layouts){
   $('mode').replaceChildren(new Choice('我的用量','mine'),new Choice('节点用量','node'));
   const stub=()=>({active:false,load:async()=>{},reset(){},setBusy(){},configure(){},configureCombined(){},refreshNodes(){}});
   const calls=[],window={arisCalendarRange:()=>['2026-11-16','2026-11-22'],createSavedUsage:stub,createWeeklyUsage:stub,createGroupUsage:stub,createActivityUsage:stub};
+  const archiveReads=[];
+  window.createActivityUsage=({selection})=>({...stub(),cancel:()=>false,load(){archiveReads.push(selection());}});
   const weeklyReads=[];
   let deferWeekly=false;
   window.createWeeklyUsage=({request,selection})=>({
@@ -218,6 +220,15 @@ for(const layout of layouts){
   await open('weekly');assert.equal(weeklyReads.length,3);
   weeklyReads[1].resolve({ok:true});weeklyReads[2].resolve({ok:true});await settle();
   assert(!$('query').disabled && !$('weekly-results').inert);
+  surface.clear();
+  identity.usage_access.activity_preview_nodes=['node-a','admin-node'];
+  surface.configure(identity,()=>{},()=>{});
+  const history=await surface.prepare('activity');
+  assert.equal(archiveReads.length,0);
+  surface.present(history);
+  assert.deepEqual(archiveReads,['node-a']);
+  $('node').value='admin-node';$('node').listeners.change[0]();
+  assert.deepEqual(archiveReads,['node-a','admin-node']);
   surface.clear();
 }
 console.log('Saved day links: exact personal node/month/day, calendar validation, cached day changes, missing days, superseded routing, cleared views and logout passed');

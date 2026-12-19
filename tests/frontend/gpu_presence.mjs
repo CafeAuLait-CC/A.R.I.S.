@@ -13,12 +13,12 @@ const settle=async()=>{for(let i=0;i<4;i++)await new Promise(setImmediate);};
 for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const elements=new Map([...layout.usage_html.matchAll(/\bid="([^"]+)"/g)].map(value=>[value[1],new Element()]));
   const $=id=>elements.get(id),window={},document={createElement:tag=>new Element(tag),getElementById:()=>null};
-  vm.runInNewContext(layout.usage_source,{window,document,Intl,Date,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}}});
+  vm.runInNewContext(layout.usage_source,{window,document,Intl,Date,AbortController,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}}});
   window.createHardwarePreview=()=>({reset(){},render(){},filter(){},setBusy(){}});
   let busy=false,node='node-a',deferred=null,failure=false;const calls=[],messages=[];
   const item={gpu_uuid:'original-device',index:1,previous_present_at:'2026-12-04T00:00:00Z',first_missing_at:'2026-12-04T00:00:15Z',last_missing_at:'2026-12-04T00:00:30Z',independent_missing:2,outcome:'recovered',recovered_at:'2026-12-04T00:00:45Z',observation_lost_at:null};
   let result={node_id:node,tracking_started:true,last_confirmed_at:'2026-12-04T00:00:45Z',items:[item],next_before_seq:'9',next_before_gpu_uuid:'original-device',read_at:'2026-12-04T00:01:00Z'};
-  const surface=window.createActivityUsage({el:$,request:async(path,input)=>{calls.push({path,input});if(failure)throw new Error('Permission denied');if(deferred)return new Promise(resolve=>{deferred=resolve;});return {json:async()=>structuredClone(result)};},lock:value=>{busy=value;},message:(...values)=>messages.push(values),isBusy:()=>busy,selection:()=>node,timezone:()=> 'UTC'});
+  const surface=window.createActivityUsage({el:$,request:async(path,input,accept,controller)=>{calls.push({path,input,controller});if(failure)throw new Error('Permission denied');if(deferred)return new Promise(resolve=>{deferred=resolve;});return {json:async()=>structuredClone(result)};},lock:value=>{busy=value;},message:(...values)=>messages.push(values),isBusy:()=>busy,selection:()=>node,timezone:()=> 'UTC'});
   surface.active=true;surface.reset();assert.equal(calls.length,0,'normal page opening never queries presence history');
   $('presence-history').open=true;$('presence-history').listeners.toggle();await settle();
   assert.equal(calls.length,1);assert.equal(calls[0].path,'activity/query');assert.equal(calls[0].input.view,'gpu_presence_history');
@@ -52,5 +52,16 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert($('activity-retention').hidden && $('activity-quality').hidden);
   assert(!$('activity-empty').hidden);
   surface.reset();assert.equal($('activity-sequences').textContent,'');
+  deferred=true;const previous=surface.load();await settle();
+  const last=calls.at(-1);
+  assert(surface.reading && busy);
+  assert(surface.cancel());assert(last.controller.signal.aborted);
+  assert(!busy && !surface.reading);
+  const late=deferred;deferred=null;
+  $('activity-limit').value='256';$('activity-limit').listeners.change();await settle();
+  assert.equal(calls.at(-1).input.max_messages,256);
+  assert.equal(calls.at(-1).input.through_seq,null);
+  late({json:async()=>({...result,node_id:'old-node'})});await previous;
+  assert.equal($('activity-title').textContent,node+' · 进程状态');
 }
 console.log('GPU presence: lazy authorized-history reads, complete simultaneous-card cursors, unknown continuity, inactive pages and cleared-session replies passed');
