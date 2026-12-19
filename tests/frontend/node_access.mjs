@@ -31,6 +31,9 @@ for(const layout of layouts){
   assert.equal(intents.length,1);assert.equal(intents[0][0],'identity.manage_node_reservations');
   assert.deepEqual(JSON.parse(JSON.stringify(intents[0][1].changes)),[{user_id:'member-a',node_ids:['node-a','node-b'],expected_fingerprint:'b'.repeat(64)}]);
   assert.equal(intents[0][4].scope.type,'global');assert(!intents[0][4].lines.some(line=>line.includes('other-role')));
+  intents[0][4].returnToForm();assert($('node-access-dialog').open);
+  assert(own.checked && inherited.checked && inherited.disabled);assert.equal(calls.length,1);
+  surface.clear();intents[0][4].returnToForm();assert(!$('node-access-dialog').open);
   surface.clear();delayed=true;surface.open();await settle();surface.clear();session.epoch++;
   delayed(response());await settle();assert.equal($('node-access-body').children.length,0,'a late reply cannot repopulate a cleared session');
 }

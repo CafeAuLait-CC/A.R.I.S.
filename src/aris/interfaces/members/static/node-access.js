@@ -58,8 +58,15 @@ window.ARISNodeReservationAccess = ({$,request,begin,session,selected,held,notic
     }
     if(!changes.length){message('尚未更改节点权限。');return;}
     const parameters={expected_revision:context.data.revision,policy_fingerprint:context.data.policy_fingerprint,changes};
+    const token=generation;
+    const returnToForm=()=>{
+      if(!active(token) || busy || held() || dialog.open || !session().session?.node_reservation_access_available)return;
+      const ids=new Set(selected().map(member=>member.user_id));
+      if(ids.size!==context.data.members.length || context.data.members.some(member=>!ids.has(member.user_id)))return;
+      controls();dialog.showModal();
+    };
     dialog.close();
-    begin('identity.manage_node_reservations',parameters,[],null,{title:'确认节点预约权限',lines:[...lines,'撤销将阻止该节点上的新建和延长预约；已有预约保留，本人仍可查看、取消或释放。'],scope:{type:'global',id:'*'}});
+    begin('identity.manage_node_reservations',parameters,[],null,{title:'确认节点预约权限',lines:[...lines,'撤销将阻止该节点上的新建和延长预约；已有预约保留，本人仍可查看、取消或释放。'],scope:{type:'global',id:'*'},returnToForm});
   }
   $('manage-node-access').addEventListener('click',open);$('node-access-form').addEventListener('submit',save);
   for(const id of ['close-node-access','cancel-node-access'])$(id).addEventListener('click',clear);

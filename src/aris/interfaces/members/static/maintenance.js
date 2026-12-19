@@ -139,14 +139,14 @@ window.ARISMaintenanceCalendar = ({$,request,begin,session,held}) => {
       if(context.common && Date.parse(coverage.end_at)>Date.parse(context.common.coverage.end_at))
         lines.splice(1,0,'原截止时间 '+stamp(context.common.coverage.end_at)+' → '+stamp(coverage.end_at));
       const {token,node:id}=context;
-      const returnToCalendar=()=>{
+      const returnToForm=()=>{
         if(!active(token) || held() || busy || dialog.open || $('maintenance-node').value!==id ||
            !session().session?.maintenance_calendar_available)return;
         $('maintenance-reviewed').checked=false;
         message('修改已保留在表单中，尚未保存。');
         controls();dialog.showModal();
       };
-      dialog.close();begin('maintenance.publish_calendar',parameters,[],null,{title:'确认维护日历',lines,scope:{type:'node',id},returnToCalendar,onSaved:async()=>clear()});
+      dialog.close();begin('maintenance.publish_calendar',parameters,[],null,{title:'确认维护日历',lines,scope:{type:'node',id},returnToForm,onSaved:async()=>clear()});
     }catch(error){message(error.message,true);}
   }
   $('open-maintenance').addEventListener('click',open);$('maintenance-node').addEventListener('change',load);$('maintenance-form').addEventListener('submit',save);$('add-maintenance-window').addEventListener('click',()=>{addWindow();$('maintenance-reviewed').checked=false;});

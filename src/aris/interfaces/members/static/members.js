@@ -1019,12 +1019,18 @@
     'plugin.create_read_subscription':'创建定时查询','plugin.reschedule_read_subscription':'修改定时查询',
     'plugin.stop_read_subscription':'停止定时查询',
   };
+  const hasAdminForm=command=>isMaintenance(command) || isAdminReservation(command) || isNodeAccess(command);
   function canReturnToDraft(intent){
     if(!intent || intent.busy || !intent.awaitingUser || intent.commandId || intent.requestedSave || intent.pendingOperation)return false;
     const localBooking=Boolean(bookingLabels[intent.command]);
-    return localBooking || isMaintenance(intent.command) || Boolean(reminderLabels[intent.command] || identityLabels[intent.command]);
+    return localBooking || hasAdminForm(intent.command) || Boolean(reminderLabels[intent.command] || identityLabels[intent.command]);
   }
   function reviewButtons(command){
+    if(isNodeAccess(command) || isAdminReservation(command)){
+      $('confirm-review').textContent=isNodeAccess(command)?'确认修改权限':command==='reservation.admin_cancel'?'确认取消预约':'确认释放预约';
+      $('withdraw-review').textContent=isNodeAccess(command)?'返回修改':'保留预约';
+      return;
+    }
     if(isMaintenance(command)){
       $('confirm-review').textContent='确认保存维护日历';
       $('withdraw-review').textContent='返回修改';
@@ -1412,12 +1418,12 @@
   $('review-dialog').addEventListener('close',()=>{
     if($('review-dialog').open)return;
     const intent=state.intent;
-    const returnToCalendar=canReturnToDraft(intent) && isMaintenance(intent.command) ? intent.policy?.returnToCalendar : null;
+    const returnToForm=canReturnToDraft(intent) && hasAdminForm(intent.command) ? intent.policy?.returnToForm : null;
     if(canReturnToDraft(intent) || (intent?.terminal && !intent.needsRefresh)){
       clearTimeout(reviewTimer);reviewTimer=null;state.intent=null;$('review-content').replaceChildren();
     }
     controls();
-    returnToCalendar?.();
+    returnToForm?.();
   });
 
   function overviewMessage(value,error=false) {

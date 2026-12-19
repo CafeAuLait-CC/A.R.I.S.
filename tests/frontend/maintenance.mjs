@@ -64,10 +64,10 @@ for(const layout of layouts){
   assert.equal(Date.parse(parameters.windows[0].start_at),Date.parse(downtime.start_at));
   assert.equal(Date.parse(parameters.windows[0].end_at),Date.parse(downtime.end_at));
   assert(reviewCard.lines.some(line=>line.includes('原截止时间')));
-  reviewCard.returnToCalendar();assert($('maintenance-dialog').open);
+  reviewCard.returnToForm();assert($('maintenance-dialog').open);
   assert(!review.checked);assert.equal(end.value,localDateInput(at(9)));
   assert.equal(calls.length,previousCalls);
-  surface.clear();reviewCard.returnToCalendar();assert(!$('maintenance-dialog').open);
+  surface.clear();reviewCard.returnToForm();assert(!$('maintenance-dialog').open);
   surface.clear();surface.open();await settle();review.checked=true;end.value=localDateInput(at(3));
   $('maintenance-form').listeners.input({target:end});assert(renew.hidden);assert(!review.checked);
   renew.listeners.click();assert.equal(end.value,localDateInput(at(3)),'manual edits take priority');
