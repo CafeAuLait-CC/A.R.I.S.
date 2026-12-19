@@ -208,7 +208,30 @@ for (const [monday, midnights, events, expected] of [
     picker.value='60';picker.listeners.change[0]();
     results.children[0].listeners.click[0]();
     assert.equal(opened.pop().start,Date.parse(bounds[7])-14.5*3600000);
+    const minutes=$('calendar-slot-minutes'),clock=$('calendar-slot-clock');
+    after.value='custom';after.listeners.change[0]();
+    assert(!clock.hidden && !results.children.length);
+    clock.value='09:17';clock.listeners.input[0]();
+    assert.match(results.children[0].textContent,/09:17 – 10:17/);
+    const obsolete=results.children[0];
+    picker.value='custom';picker.listeners.change[0]();
+    assert(!minutes.hidden && !results.children.length);
+    for(const value of ['0','1.5','121','-1']){
+      minutes.value=value;minutes.listeners.input[0]();assert.equal(results.children.length,0);
+    }
+    obsolete.listeners.click[0]();assert.equal(opened.length,count);
+    minutes.value='47';minutes.listeners.input[0]();
+    assert.match(results.children[0].textContent,/09:17 – 10:04/);
+    results.children[0].listeners.click[0]();
+    const chosen=opened.pop();assert.equal(chosen.end-chosen.start,47*60000);
+    assert.equal(chosen.start,Date.parse(bounds[7])-(14*60+43)*60000);
+    if(monday==='2026-03-02'){
+      clock.value='02:12';clock.listeners.input[0]();
+      assert.equal(results.children.length,0);assert.match($('calendar-slot-note').textContent,/时钟调整/);
+    }
+    picker.value='60';picker.listeners.change[0]();
     after.value='02:00';after.listeners.change[0]();
+    assert(minutes.hidden && clock.hidden);
     assert.match(results.children[0].textContent,monday==='2026-10-26'?/02:00 – 03:00/:/03:00 – 04:00/);
     after.value='23:30';after.listeners.change[0]();
     assert.equal(results.children.length,0,'do not invent time on the next week');

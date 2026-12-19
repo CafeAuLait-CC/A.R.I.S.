@@ -587,6 +587,8 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 .slot-options { margin:8px 0; }
 .slot-options label { display:flex; flex-direction:row; gap:6px; align-items:center; font-size:inherit; color:var(--aris-muted); }
 #calendar-suggestions { flex-basis:100%; }
+.slot-options input { width:auto; min-height:34px; font-size:inherit; padding:5px 8px; font-variant-numeric:tabular-nums; }
+#calendar-slot-minutes { width:7em; }
 .slot-options select { width:auto; min-height:34px; padding:5px 28px 5px 9px; font-size:inherit; }
 .slot-paging:not([hidden]) { display:flex; gap:5px; margin-inline-start:auto; }
 .slot-paging button, #calendar-suggestions button { font-size:.84rem; min-height:34px; padding:6px 10px; font-variant-numeric:tabular-nums; }

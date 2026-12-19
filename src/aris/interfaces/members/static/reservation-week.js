@@ -44,6 +44,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   let cancelRange, stopClock, suggest, clearSuggestion, search;
   const finder=$('calendar-finder'),lengthPicker=$('calendar-length'),results=$('calendar-suggestions');
   const dayPicker=$('calendar-slot-day'),afterPicker=$('calendar-slot-after');
+  const customClock=$('calendar-slot-clock'),customMinutes=$('calendar-slot-minutes');
   const paging=$('calendar-slot-paging'),earlier=$('calendar-earlier'),later=$('calendar-later');
   earlier.addEventListener('click',()=>suggest?.(-1));
   later.addEventListener('click',()=>suggest?.(1));
@@ -55,6 +56,12 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   }
   finder.addEventListener('toggle',()=>{if(finder.open)suggest?.();else clearSuggestion?.();});
   for(const picker of [lengthPicker,dayPicker,afterPicker])picker.addEventListener('change',()=>suggest?.());
+  for(const input of [customClock,customMinutes])input.addEventListener('input',()=>suggest?.());
+  function resetFilters(){
+    dayPicker.value='';afterPicker.value='';lengthPicker.value='';
+    customClock.value='';customMinutes.value='';
+    customClock.hidden=customMinutes.hidden=true;
+  }
   function configureFinder(week,bounds,slots,stamp,preview){
     const node=week.node_id,rules=session().session?.reservation_booking;
     if(!week.includes_other_bookings || week.truncated || !week.gpu_indices.length ||
@@ -67,9 +74,12 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     if(!lengths.length)return;
     const initial=hint?.initial;
     if(hint)hint.initial=false;
+    const custom=!initial && lengthPicker.value==='custom';
     const old=initial?hint.minutes:Number(lengthPicker.value);
+    customMinutes.max=String(Math.floor(rules.max_duration_seconds/60));
     lengthPicker.replaceChildren(...lengths.map(minutes=>new Option(minutes%60?minutes+' 分钟':minutes/60+' 小时',String(minutes))));
-    lengthPicker.value=String(lengths.includes(old)?old:lengths.includes(60)?60:lengths[0]);
+    lengthPicker.append(new Option('自定义分钟','custom'));
+    lengthPicker.value=custom?'custom':String(lengths.includes(old)?old:lengths.includes(60)?60:lengths[0]);
     const dayLabel=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,weekday:'short',month:'numeric',day:'numeric'});
     const dates=slots.map((_,i)=>atDay(week.monday,(dayIndex??0)+i));
     const hintDay=hint?.from!=null && dates.find((_,i)=>hint.from>=bounds[i] && hint.from<bounds[i+1]);
@@ -79,7 +89,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     dayPicker.replaceChildren(...(dayIndex===null?[new Option('任意一天','')]:[]),...days.map(day=>new Option(dayLabel.format(bounds[dates.indexOf(day)]),day)));
     dayPicker.value=dayIndex!==null?dates[0]:days.includes(oldDay)?oldDay:'';
     const times=Array.from(new Set(slots.flat().map(slot=>slot.label))).sort();
-    afterPicker.replaceChildren(new Option('不限',''),...times.filter(t=>t!=='00:00').map(t=>new Option(t,t)));
+    afterPicker.replaceChildren(new Option('不限',''),new Option('指定时间','custom'),...times.filter(t=>t!=='00:00').map(t=>new Option(t,t)));
 
     const choices=slots.flat(),weekEnd=Date.parse(week.day_boundaries[7]);
     const time=window.arisClockLabel(week.timezone,{year:false,seconds:false});
@@ -96,7 +106,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const shortTime=instant=>localDay.format(instant)+' '+formatTime.format(instant);
     const seconds=window.arisClockLabel(week.timezone,{year:false});
     if(hintDay)afterPicker.append(new Option(seconds.format(hint.from)+' 起','requested'));
-    afterPicker.value=(hintDay && oldTime==='requested') || times.includes(oldTime)?oldTime:'';
+    afterPicker.value=oldTime==='custom' || (hintDay && oldTime==='requested') || times.includes(oldTime)?oldTime:'';
     const ambiguous=t=>repeated.has(shortTime(Math.floor(t/1800000)*1800000));
     const rangeText=(start,end)=>{
       if(start%60000 || end%60000)return seconds.format(start)+' – '+seconds.format(end);
@@ -106,32 +116,55 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     // Keep half-hour navigation, but include the next five-minute mark and
     // the first whole second after each occupied interval. These can be the
     // only starts that fit between two non-grid bookings.
-    function candidateStarts(range,length){
+    const clock=window.arisZonedClock(week.timezone);
+    function candidateStarts(range,length,after){
       const starts=new Set(choices.map(slot=>slot.instant));
       starts.add(Math.ceil(range.earliest/300000)*300000);
       for(const booking of week.bookings)starts.add(Math.ceil(Date.parse(booking.end_at)/1000)*1000);
       const requested=hintDay && afterPicker.value==='requested';
       if(requested)starts.add(hint.from);
+      if(afterPicker.value==='custom'){
+        for(const date of dates){
+          if(dayPicker.value && dayPicker.value!==date)continue;
+          for(const instant of clock.candidates(date+'T'+after))starts.add(instant);
+        }
+      }
       const day=dates.indexOf(dayPicker.value);
       return [...starts].filter(t=>Number.isFinite(t) && t>=range.earliest && t<=range.latest && t+length<=weekEnd &&
         (!dayPicker.value || (day>=0 && t>=bounds[day] && t<bounds[day+1])) &&
-        (requested ? t>=hint.from : !afterPicker.value || formatTime.format(t)>=afterPicker.value)).sort((a,b)=>a-b);
+        (requested ? t>=hint.from : !after || formatTime.format(t)>=after)).sort((a,b)=>a-b);
     }
     const note=$('calendar-slot-note');
     let revision=0,anchor;
     const showSuggestions=(direction=0,expired=false)=>{
       if(stamp!==generation || !finder.open)return;
       clearSuggestion?.();clearSuggestion=null;
-      const duration=Number(lengthPicker.value),token=++revision;
+      const token=++revision;
+      customClock.hidden=afterPicker.value!=='custom';
+      customMinutes.hidden=lengthPicker.value!=='custom';
+      const duration=Number(customMinutes.hidden?lengthPicker.value:customMinutes.value);
+      const after=customClock.hidden?afterPicker.value:customClock.value;
       results.replaceChildren();
       paging.hidden=true;
       note.textContent='';
-      if(!lengths.includes(duration))return;
+      const badTime=!customClock.hidden && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(after);
+      const badDuration=customMinutes.hidden?!lengths.includes(duration):
+        !Number.isInteger(duration) || duration<1 || duration>Number(customMinutes.max);
+      customClock.setAttribute('aria-invalid',String(badTime));
+      customMinutes.setAttribute('aria-invalid',String(badDuration));
+      if(badTime || badDuration){
+        note.textContent=badTime?'请选择最早开始时间。':'请输入 1 至 '+customMinutes.max+' 之间的整数分钟。';
+        return;
+      }
+      if(!customClock.hidden && dayPicker.value && !clock.candidates(dayPicker.value+'T'+after).length){
+        note.textContent='这一天因时钟调整没有该时间，请更换开始时间。';
+        return;
+      }
       const range=bookingWindow(node,bounds[0],bounds.at(-1));
       const length=duration*60000;
       const choicesByGpu=new Map(),starts=new Set();
       if(range && week.includes_other_bookings && !week.truncated && length<=session().session.reservation_booking.max_duration_seconds*1000){
-        const filtered=candidateStarts(range,length);
+        const filtered=candidateStarts(range,length,after);
         for(const gpu of week.gpu_indices){
           const booked=week.bookings.filter(b=>b.gpu_index===gpu)
             .map(b=>[Date.parse(b.start_at),Date.parse(b.end_at)]);
@@ -194,7 +227,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   function clear() {
     leave();
     preferredGpu = undefined;
-    dayPicker.value='';afterPicker.value='';lengthPicker.value='';
+    resetFilters();
     visibleWeek = null;dayIndex=null;lastDay=null;closeJump();jump.value='';
     $('calendar-create').hidden = true;
     $('calendar-create').disabled = true;
@@ -244,7 +277,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         }
         search={node,monday,minutes,from:future?from:null,initial:true};
       }
-      dayPicker.value='';afterPicker.value='';lengthPicker.value='';
+      resetFilters();
       finder.open=true;
     }
     return true;

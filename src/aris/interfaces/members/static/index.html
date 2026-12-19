@@ -394,14 +394,16 @@
         <div class="slot-options">
           <label>开始日期<select id="calendar-slot-day"></select></label>
           <label>最早开始<select id="calendar-slot-after"></select></label>
+          <input id="calendar-slot-clock" type="time" step="60" aria-label="自定义最早开始时间" aria-describedby="calendar-slot-note" hidden>
           <label>时长<select id="calendar-length" aria-label="查找空档的时长"></select></label>
+          <input id="calendar-slot-minutes" type="number" min="1" step="1" inputmode="numeric" placeholder="分钟" aria-label="自定义时长（分钟）" aria-describedby="calendar-slot-note" hidden>
           <div class="slot-paging" id="calendar-slot-paging" hidden>
             <button type="button" class="quiet" id="calendar-earlier" aria-controls="calendar-suggestions">更早</button>
             <button type="button" class="quiet" id="calendar-later" aria-controls="calendar-suggestions">更晚</button>
           </div>
           <div id="calendar-suggestions" aria-live="polite"></div>
         </div>
-        <p class="muted small" id="calendar-slot-note"></p>
+        <p class="muted small" id="calendar-slot-note" role="status"></p>
       </details>
       <div id="calendar-days" class="calendar-days" role="region" tabindex="0" aria-label="一周预约时间表"></div>
       <div id="calendar-selection" class="calendar-selection" aria-live="polite"></div></div>
