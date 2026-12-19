@@ -228,7 +228,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     editId = null; proposed = null; pendingAsk = null; branchDraft = null; recent = []; clearTimer(); chatgpt.clear();
     sourceRestricted=false; conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
     ++searchVersion; clearTimeout(searchDelay); searchDelay=null;
-    $('chat-search').open=false;
+    searchPanel(false);filterPanel(false);
     searchQuery = ''; purposeQuery = ''; conversationCursor = null; $('models-search').value = ''; $('models-history-purpose').value = ''; closeRename(); closeEnding(); resetLimits();
     $('models-purpose').value = 'resources';
     renderConversationList(); renderThread();
@@ -341,9 +341,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       return button;
     }));
     $('models-more-chats').hidden = !moreChats;
+    updateFilterButtons();
     $('models-search-note').hidden = !searchQuery && !purposeQuery;
     const purposeLabel={resources:'资源助手',chat:'通用对话',vega:'Vega',lyra:'Lyra',nova:'Nova'}[purposeQuery];
-    $('models-search-note').textContent = searchQuery || purposeQuery ? [purposeLabel,searchQuery?'标题包含“'+searchQuery+'”':null].filter(Boolean).join(' · ')+'：'+conversations.length+(moreChats?'（可继续加载）':'')+'。当前打开的对话和未发送问题会保留。' : '';
+    $('models-search-note').textContent = searchQuery || purposeQuery ? [purposeLabel,searchQuery?'标题包含“'+searchQuery+'”':null].filter(Boolean).join(' · ')+'：'+conversations.length+(moreChats?' 条以上':' 条') : '';
   }
   function closeRename() {
     renameDraft = null; $('models-rename-form').hidden = true; $('models-title-input').value = '';
@@ -391,12 +392,32 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (!conversations.some(item => item.id === value.id)) conversations.unshift(value);
     else conversations = conversations.map(item => item.id === value.id ? value : item);
   }
+  function searchPanel(open){
+    $('chat-search').dataset.open=String(open);
+    $('chat-search-toggle').setAttribute('aria-expanded',String(open));
+    $('chat-search-toggle').textContent=open?'收起':'搜索';
+    if(open)$('models-search').focus();
+  }
+  function filterPanel(open){
+    $('models-history-purpose').hidden=!open;
+    $('chat-filter-toggle').setAttribute('aria-expanded',String(open));
+    if(open)$('models-history-purpose').focus();
+  }
+  function updateFilterButtons(){
+    const purpose=$('models-history-purpose').value;
+    $('chat-filter-toggle').dataset.active=String(Boolean(purpose));
+    $('models-search-clear').hidden=!(searchQuery || purposeQuery || purpose || $('models-search').value.trim());
+  }
+  $('chat-search-toggle').addEventListener('click',()=>searchPanel($('chat-search').dataset.open!=='true'));
+  $('chat-filter-toggle').addEventListener('click',()=>filterPanel($('models-history-purpose').hidden));
   function queueSearch(event){
+    updateFilterButtons();
     clearTimeout(searchDelay);++searchVersion;
     if(event.isComposing || !visible)return;
     searchDelay=setTimeout(findConversations,300);
   }
   async function findConversations() {
+    updateFilterButtons();
     clearTimeout(searchDelay);
     const token=++searchVersion, epoch=session().epoch;
     if(!current(epoch))return;
@@ -1096,7 +1117,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   $('models-search').addEventListener('input',queueSearch);
   $('models-history-purpose').addEventListener('change',findConversations);
   $('models-search-form').addEventListener('submit', event => { event.preventDefault(); findConversations(); });
-  $('models-search-clear').addEventListener('click', () => { if (!busy && !active(run)) { $('models-search').value = ''; $('models-history-purpose').value = ''; findConversations(); } });
+  $('models-search-clear').addEventListener('click', () => { if (!busy && !active(run)) { $('models-search').value = ''; $('models-history-purpose').value = ''; filterPanel(false); findConversations(); } });
   $('models-rename').addEventListener('click', () => {
     if (busy || active(run) || !conversation || held()) return;
     renameDraft = {conversation_id:conversation.id,expected_version:conversation.version,expected_title:conversation.title};

@@ -175,9 +175,18 @@
           </div>
           <button type="button" id="chat-resume-draft" class="quiet" hidden>继续草稿</button>
           <div class="chat-mobile-picker"><label for="models-conversation">本人对话<select id="models-conversation"><option value="">新对话</option></select></label></div>
-          <details class="chat-search" id="chat-search"><summary>搜索对话</summary>
-        <form id="models-search-form" class="model-conversation-search"><label for="models-search"><input aria-label="按标题查找" id="models-search" type="search" maxlength="80" placeholder="按标题查找"></label><label for="models-history-purpose"><select aria-label="筛选对话用途" id="models-history-purpose"><option value="">全部用途</option><option value="resources">资源助手</option><option value="chat">通用对话</option><option value="vega">Vega</option><option value="lyra">Lyra</option><option value="nova">Nova</option></select></label><button id="models-search-submit" type="submit" class="quiet">查找</button><button id="models-search-clear" type="button" class="quiet">重置</button></form>
-          </details>
+          <button type="button" id="chat-search-toggle" class="quiet" aria-expanded="false" aria-controls="chat-search">搜索</button>
+          <div class="chat-search" id="chat-search" data-open="false">
+            <form id="models-search-form" role="search" aria-label="查找历史对话">
+              <input aria-label="按标题查找" id="models-search" type="search" maxlength="80" autocomplete="off" placeholder="搜索对话标题">
+              <button id="chat-filter-toggle" type="button" class="quiet" aria-expanded="false" aria-controls="models-history-purpose" aria-label="筛选对话用途" title="筛选对话用途">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" width="18" height="18" aria-hidden="true"><path d="M2 6h5m4 0h7M2 14h9m4 0h3"/><circle cx="9" cy="6" r="2"/><circle cx="13" cy="14" r="2"/></svg>
+              </button>
+              <select aria-label="筛选对话用途" id="models-history-purpose" hidden><option value="">全部用途</option><option value="resources">资源助手</option><option value="chat">通用对话</option><option value="vega">Vega</option><option value="lyra">Lyra</option><option value="nova">Nova</option></select>
+              <button id="models-search-submit" type="submit" hidden>查找</button>
+            </form>
+          </div>
+          <button id="models-search-clear" type="button" class="quiet" hidden>清除筛选</button>
         <p id="models-search-note" class="muted small" role="status" hidden></p>
           <div id="chat-recent" aria-label="最近对话"></div>
           <button id="models-more-chats" type="button" class="quiet" hidden>更多对话</button>
