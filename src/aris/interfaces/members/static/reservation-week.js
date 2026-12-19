@@ -12,20 +12,21 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     return node;
   };
 
-  let cancelRange, stopClock, suggest;
+  let cancelRange, stopClock, suggest, clearSuggestion;
   const finder=$('calendar-finder'),lengthPicker=$('calendar-length'),results=$('calendar-suggestions');
   const dayPicker=$('calendar-slot-day'),afterPicker=$('calendar-slot-after');
   const paging=$('calendar-slot-paging'),earlier=$('calendar-earlier'),later=$('calendar-later');
   earlier.addEventListener('click',()=>suggest?.(-1));
   later.addEventListener('click',()=>suggest?.(1));
   function resetFinder(){
+    clearSuggestion?.();clearSuggestion=null;
     paging.hidden=true;
     suggest=null;finder.hidden=true;results.replaceChildren();
     $('calendar-slot-note').textContent='';
   }
-  finder.addEventListener('toggle',()=>{if(finder.open)suggest?.();});
+  finder.addEventListener('toggle',()=>{if(finder.open)suggest?.();else clearSuggestion?.();});
   for(const picker of [lengthPicker,dayPicker,afterPicker])picker.addEventListener('change',()=>suggest?.());
-  function configureFinder(week,bounds,slots,stamp){
+  function configureFinder(week,bounds,slots,stamp,preview){
     const node=week.node_id,rules=session().session?.reservation_booking;
     if(!week.includes_other_bookings || week.truncated || !week.gpu_indices.length ||
        !bookingWindow(node,bounds[0],bounds[7]))return;
@@ -79,6 +80,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     let revision=0,anchor;
     const showSuggestions=(direction=0,expired=false)=>{
       if(stamp!==generation || !finder.open)return;
+      clearSuggestion?.();clearSuggestion=null;
       const duration=Number(lengthPicker.value),token=++revision;
       results.replaceChildren();
       paging.hidden=true;
@@ -115,11 +117,23 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       for(const {gpu,start,end} of candidates){
         const button=element('button','GPU '+gpu+' · '+rangeText(start,end));
         button.type='button';button.className=gpu===preferredGpu?'':'quiet';button.title=seconds.format(start)+' – '+seconds.format(end);
+        let hide;
+        const highlight=()=>{
+          if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions)return;
+          clearSuggestion?.();
+          hide=clearSuggestion=preview(gpu,start,end);
+        };
+        const unhighlight=()=>{if(hide && hide===clearSuggestion){hide();clearSuggestion=null;}};
+        button.addEventListener('mouseenter',highlight);
+        button.addEventListener('focus',highlight);
+        button.addEventListener('mouseleave',unhighlight);
+        button.addEventListener('blur',unhighlight);
         button.addEventListener('click',()=>{
           if(stamp!==generation || token!==revision || !finder.open || suggest!==showSuggestions)return;
           const valid=bookingWindow(node,start,end);
           if(valid?.earliest!==start || week.truncated || !week.includes_other_bookings ||
              length>session().session.reservation_booking.max_duration_seconds*1000){suggest(0,true);return;}
+          unhighlight();
           openBooking({...valid,start,end,gpuIndex:gpu,checkAvailability:true});
         });
         results.append(button);
@@ -271,6 +285,20 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     axis.append(ticks); sheet.append(axis);
     const weekdays = ['周一','周二','周三','周四','周五','周六','周日'];
     const markers=[];
+    function preview(gpu,start,end){
+      const pieces=[];
+      for(const [i,{byGpu}] of markers.entries()){
+        if(bounds[i]>=end || bounds[i+1]<=start)continue;
+        for(const part of intervals(start,end,slots[i])){
+          const piece=block('div','calendar-candidate');
+          piece.setAttribute('aria-hidden','true');
+          position(piece,part.top,part.bottom-part.top);
+          byGpu.get(gpu).append(piece);
+          pieces.push(piece);
+        }
+      }
+      return ()=>{for(const piece of pieces)piece.remove();};
+    }
     let selected;
     weekdays.forEach((name, index) => {
       const col = block('section','calendar-day'), date = atDay(monday, index);
@@ -455,7 +483,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         }
       }
       const nowLine=block('div','calendar-now');
-      nowLine.hidden=true;lanes.append(nowLine);markers.push({title,nowLine,lanes,updateDate});
+      nowLine.hidden=true;lanes.append(nowLine);markers.push({title,nowLine,lanes,byGpu,updateDate});
       head.append(headers); col.append(head, lanes); sheet.append(col);
     });
     days.replaceChildren(sheet);
@@ -503,7 +531,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       if(windowKey!==finderWindow){
         finderWindow=windowKey;
         resetFinder();
-        configureFinder(week,bounds,slots,stamp);
+        configureFinder(week,bounds,slots,stamp,preview);
       }
       labelNow.hidden=!active;
       $('calendar-outside').hidden=!shaded;

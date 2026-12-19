@@ -554,6 +554,8 @@ button.calendar-clock-label { position:absolute; top:5px; left:3px; right:3px; m
 button.calendar-clock-label:hover:not(:disabled) { color:#922f19; background:#fbe4db; }
 .calendar-clock-label[hidden],.calendar-now[hidden] { display:none; }
 @media (pointer:coarse) { .calendar-days { --half-hour:1.9rem; } }
+.calendar-candidate { position:absolute; inset-inline:1px; min-height:2px; box-sizing:border-box; pointer-events:none; border:1px dashed var(--aris-action); background:color-mix(in srgb,var(--aris-action) 16%,transparent); }
+#calendar-suggestions button:is(:focus-visible,:hover) { box-shadow:0 0 0 2px var(--aris-action); }
 .calendar-slot-hover {position:absolute;inset-inline:0;pointer-events:none;background:#e0f1f0;box-shadow:inset 0 0 0 1px #87b7bc;}
 .calendar-can-create {cursor:crosshair;user-select:none;}
 .calendar-dragging .calendar-slot-hover {display:grid;place-content:center;text-align:center;line-height:1.1;white-space:normal;font-size:.7rem;font-weight:600;color:#07535b;background:#caebe8;box-shadow:inset 0 0 0 1px #137984;}

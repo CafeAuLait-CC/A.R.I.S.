@@ -5,6 +5,8 @@ import {Element} from './helpers/member_page.mjs';
 
 class GridElement extends Element {
   style = {setProperty(name, value) { this[name] = value; }};
+  append(...items){super.append(...items);for(const item of items)if(item instanceof GridElement)item.parent=this;}
+  remove(){if(this.parent)this.parent.children=this.parent.children.filter(item=>item!==this);}
   get lastElementChild() { return this.children.at(-1); }
   getBoundingClientRect() { return {left:0,right:50,top:0,height:this.height}; }
   setPointerCapture(id) { this.captured=id; }
@@ -173,6 +175,14 @@ for (const [monday, midnights, events, expected] of [
   finder.open=true;finder.listeners.toggle[0]();
   assert.equal(results.children.length,2);
   assert.match(results.children[0].textContent,/GPU 0.* – /);
+  results.children[0].listeners.mouseenter[0]();
+  const previews=()=>grid.querySelectorAll('.calendar-candidate');
+  assert.equal(previews().length,monday==='2026-10-26'?1:2,'preview splits only over missing rows');
+  assert(previews().every(piece=>piece.parent.dataset.gpuIndex===0));
+  results.children[1].listeners.focus[0]();results.children[0].listeners.mouseleave[0]();
+  assert.equal(previews().length,1);
+  assert.equal(previews()[0].parent.dataset.gpuIndex,2);
+  results.children[1].listeners.blur[0]();assert.equal(previews().length,0);
   if(monday==='2026-10-26')assert.match(results.children[0].textContent,/GMT.*GMT/);
   assert.match(results.children[1].textContent,/GPU 2/);
   {
@@ -208,8 +218,11 @@ for (const [monday, midnights, events, expected] of [
     week.bookings.push(interval(now-60000,firstStart),interval(firstEnd,now+3600000));
     picker.value='15';picker.listeners.change[0]();
     assert.match(results.children[0].textContent,/12:05 – 12:20/);
+    results.children[1].listeners.mouseenter[0]();
+    assert(Math.abs(parseFloat(previews()[0].style.height)*count/100-.5)<1e-6);
     assert.match(results.children[1].textContent,/12:10:21.*12:25:21/);
     results.children[1].listeners.click[0]();
+    assert.equal(previews().length,0);
     const candidate=opened.pop();
     assert.equal(candidate.start,firstStart);assert.equal(candidate.end,firstEnd);
     assert.equal(candidate.gpuIndex,2);assert(candidate.checkAvailability);
