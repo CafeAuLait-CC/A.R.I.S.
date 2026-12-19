@@ -88,6 +88,15 @@ for(const layout of layouts){
   assert(panel.renderInto(compact,uncertain));
   assert.match(content(compact.children[0]),/已核实使用 < 0.001 .*预计剩余 166.2 – 168 GPU 小时/);
   assert.match(compact.children[0].children.at(-1).title,/166.237 – 168/);
+  const idle={...uncertain,recorded_balance:{...uncertain.recorded_balance,
+    minimum_used_gpu_seconds:{numerator:0,denominator:1},
+    remaining_upper_bound_gpu_seconds:{numerator:604800,denominator:1}}};
+  assert(panel.renderInto(compact,idle));
+  assert.match(content(compact.children[0]),/已核实使用 0 .*节点部分时段待核实，差额未计入已用量/);
+  const weighted={...value,recorded_balance:{...value.recorded_balance,
+    model_weight_basis:'minimum_session_weight',captured_uncertainty_gpu_microseconds:0}};
+  assert(panel.renderInto(compact,weighted));
+  assert.match(content(compact.children[0]),/权重计时/);
   const exactBound={numerator:18,denominator:5};
   const sample={...value,recorded_balance:{...value.recorded_balance,
     remaining_upper_bound_gpu_seconds:exactBound,captured_remaining_lower_bound_gpu_seconds:exactBound}};
@@ -98,6 +107,7 @@ for(const layout of layouts){
   sample.recorded_balance.captured_remaining_lower_bound_gpu_seconds=null;
   assert(panel.renderInto(compact,sample));
   assert.match(content(compact.children[0]),/最多剩余 0.001 GPU 小时/);
+  assert.match(content(compact.children[0]),/实际剩余可能更少/);
   assert.doesNotMatch(output,/采样|版本|node-a/);
   $('calendar-node').value='denied';await $('calendar-node').listeners.change();
   assert($('own-quota-panel').hidden);

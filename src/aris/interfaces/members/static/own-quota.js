@@ -150,8 +150,13 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const estimate=text('span',remaining,'quota-balance');
     if(precise && precise!==remaining)estimate.title=precise;
     if(upper>0 && (lower===null || upper>lower)){
-      const note=text('small',balance.captured_uncertainty_gpu_microseconds>0?'部分时段待核实':'按已核实用量估算','muted');
-      note.title='上限只扣除已核实的用量。尚未确认的时段可能使实际剩余更少。';
+      const uncertain=balance.captured_uncertainty_gpu_microseconds>0;
+      const reason=lower===null?'实际剩余可能更少':uncertain
+        ? '节点部分时段待核实，差额未计入已用量'
+        : balance.model_weight_basis==='minimum_session_weight'?'不同型号的 GPU 按不同权重计时':'按已核实用量估算';
+      const note=text('small',reason,'muted');
+      note.title=lower===null?'目前只能按已核实用量估算上限。':
+        '较大值只扣除已核实用量，较小值按可能的最高用量估算。';
       estimate.append(note);
     }
     target.append(estimate);
