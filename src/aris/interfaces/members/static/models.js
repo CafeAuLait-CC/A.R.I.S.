@@ -30,7 +30,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (css) node.className = css;
     return node;
   };
-  let draftNotice=false;
+  let draftNotice=false, initialDraft=false;
   function message(text, error = false, working = false) {
     draftNotice=false;
     $('models-message').textContent = text;
@@ -193,8 +193,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-explanation-pair-field').hidden = !$('models-explanation').checked;
     $('models-explanation-pair').disabled = busy || active(run) || Boolean(conversation || branchDraft) || !$('models-explanation').checked;
     const drafting=active(run) && conversation && canContinue && !sourceRestricted;
-    question.disabled = busy || (active(run) && !drafting) || !canContinue || Boolean(branchDraft?.changeModel && pendingAsk);
-    question.placeholder=drafting?'可以先写下一条，回答结束后再发送':'发消息给 Aris';
+    question.disabled = (busy && !initialDraft) || (active(run) && !drafting) || !canContinue || Boolean(branchDraft?.changeModel && pendingAsk);
+    question.placeholder=initialDraft?'可以先写问题，模型就绪后再发送':drafting?'可以先写下一条，回答结束后再发送':'发消息给 Aris';
     for (const id of ['models-conversation', 'models-new-chat', 'models-more-chats', 'models-older-turns']) $(id).disabled = busy || active(run);
     for (const id of ['models-search', 'models-history-purpose', 'models-search-submit', 'models-search-clear', 'models-title-input', 'models-rename-save', 'models-rename-cancel']) $(id).disabled = busy || active(run);
     $('models-rename').disabled = busy || active(run) || !conversation || held();
@@ -218,7 +218,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     ++pollVersion; clearTimeout(timer); timer=null; pollFailures=0; offerResume();
   }
   function clear() {
-    showHistory(true);drafts.clear();newDraft=null;restoreButton.hidden=true;selectPane('chat');
+    initialDraft=false;showHistory(true);drafts.clear();newDraft=null;restoreButton.hidden=true;selectPane('chat');
     $('chat-options').open=false;
     catalog.clear();
     usage.clear();
@@ -915,18 +915,31 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
   }
   async function refreshUsage() { if(pane==='usage')await usage.refresh(); }
-  async function open({preferNew=false}={}) {
+  async function open({preferNew=false,allowDraft=false}={}) {
     const epoch = session().epoch, token = ++version;
-    clearTimer();busy = true; controls();
+    clearTimer();busy = true;
+    initialDraft=preferNew && allowDraft && !connections.length && !conversation && !run && !pendingAsk && !branchDraft && !newDraft && !question.value;
+    if(initialDraft){
+      $('chat-start').hidden=false;
+      $('chat-greeting').textContent='想了解什么？';
+      $('chat-examples').hidden=true;
+      $('chat-connect').hidden=true;
+    }
+    controls();
     message('正在读取模型连接…', false, true);
     try {
       const value = await call({ action: 'connections' });
       if (!current(epoch) || token !== version) return;
       const composing=!conversation && !run && !branchDraft && Boolean(question.value.trim());
       const original=composing && connections.find(item=>item.id===$('models-connection').value);
-      if(original && value.active_run)rememberDraft();
+      const fromStartup=initialDraft;
+      initialDraft=false;
+      if(composing && value.active_run){
+        rememberDraft();
+        question.value='';
+      }
       renderConnections(value);
-      const needsModel=composing && !value.active_run && (!original || !sameConnection(original));
+      const needsModel=composing && !fromStartup && !value.active_run && (!original || !sameConnection(original));
       if(needsModel)requireModelChoice();
       const selected = value.active_run?.conversation_id || conversation?.id || (!preferNew && !branchDraft && !composing ? conversations[0]?.id : null);
       if (selected) await loadConversation(selected);
@@ -935,7 +948,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       else renderThread();
       if(pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
       if (current(epoch) && token === version) message(needsModel?'请为草稿重新选择模型。':active(run) ? '正在思考…' : '', needsModel, active(run));
-    } finally { if (current(epoch) && token === version) { busy = false; controls(); } }
+    } finally { if (current(epoch) && token === version) { initialDraft=false; busy = false; controls(); } }
   }
   function renderRun() {
     if (!run) return;

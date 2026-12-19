@@ -37,7 +37,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',state:'completed',purpose:'chat',created_at:summary.updated_at};
   const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
   let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
-  let restricted=false, offline=false, runErrors=0, deferredRun=null;
+  let serverRun=null, restricted=false, offline=false, runErrors=0, deferredRun=null;
   const request=async(path,body)=>{
     calls.push(body);
     if(offline)throw Error('offline');
@@ -49,7 +49,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     }
     if(body.action==='cancel'){run.state='cancelled';return structuredClone(run);}
     if(body.action==='conversations')return delaySearch?new Promise(resolve=>{delaySearch=resolve;}):{items:body.purpose==='lyra'?[]:[{...structuredClone(summary),id:'filtered-chat'}],before:body.purpose==='vega'&&!body.before?'2026-12-01T00:00:00Z':null,before_id:body.purpose==='vega'&&!body.before?'cursor-id':null};
-    if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:null,can_manage_shared:false};
+    if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:serverRun,can_manage_shared:false};
     if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:run.purpose,source_access:restricted?'restricted':undefined};
     if(body.action==='close_conversation'){
       if(delayedClose)return new Promise(resolve=>{delayedClose=resolve;});
@@ -71,7 +71,14 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-purpose').value='chat';
   surface.present();
   session.session.nodes=['node-a'];
-  await surface.start({preferNew:true});
+  const opening=surface.start({preferNew:true,allowDraft:true});
+  assert(!$('models-question').disabled && $('models-send').disabled);
+  $('models-question').value='Question before the model list arrived';
+  await $('models-question-form').listeners.submit({preventDefault(){}});
+  await opening;
+  assert.equal($('models-question').value,'Question before the model list arrived');
+  assert.equal($('models-connection').value,'model');
+  $('models-question').value='';$('models-question').listeners.input();
   assert.deepEqual(calls.map(c=>c.action),['connections']);
   surface.suggestDevice({node:'node-b',gpuIndex:0});
   assert.equal($('models-question').value,'');
@@ -91,6 +98,16 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-question').value='';$('models-question').listeners.input();
   assert(!$('chat-example-calendar').disabled);
   $('models-purpose').value='chat';$('models-purpose').listeners.change();
+  surface.clear();surface.present();
+  serverRun={...run,state:'running'};
+  const rejoin=surface.start({preferNew:true,allowDraft:true});
+  $('models-question').value='Separate from the active conversation';
+  await rejoin;
+  assert.equal($('models-question').value,'');assert(!$('chat-resume-draft').hidden);
+  $('chat-resume-draft').listeners.click();
+  assert.equal($('models-question').value,'Separate from the active conversation');
+  assert.equal($('models-connection').value,'','no connection was selected at draft time');
+  serverRun=null;surface.clear();surface.present();$('models-purpose').value='chat';
   offline=true;await surface.start();assert(!$('models-resume').hidden);
   offline=false;run.state='running';runErrors=3;
   $('models-resume').listeners.click();await settle();
