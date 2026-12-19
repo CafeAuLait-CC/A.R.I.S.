@@ -35,6 +35,7 @@ from aris.plugins.subscription_schemas import (
 )
 from tests.test_member_portal_api import login, perform, post
 from tests.test_member_portal_core import MEMBER_TOKEN, members
+from tests.test_member_reservation_changes import seed as seed_reservations
 from tests.test_notifications import LIMITS, FixtureTransport
 from tests.test_personal_reminders import CONTEXT, execution, reminders
 from tests.test_personal_reminders import create as create_reminder
@@ -80,7 +81,7 @@ def preview(state, *, manifest=None, member=False, finite=False):
             version=manifest.version,
             fingerprint=manifest.fingerprint,
             parameters={}
-            if manifest.plugin_id == "plugin.aris.own_reminders"
+            if manifest.plugin_id in ("plugin.aris.own_reminders", "plugin.aris.own_agenda")
             else {"node_id": "node-a"},
         ),
         first_at=first,
@@ -730,3 +731,58 @@ def test_pending_only_requires_own_items_and_keeps_private_history(subscriptions
         assert plan.last_result.reason == "NO_PENDING_REMINDERS"
         assert "暂无待办" in plan.last_result.content.summary
         assert plan.last_result.delivery_state is None
+
+
+@pytest.mark.parametrize("upcoming", [False, True])
+def test_agenda_notifications_are_opt_in_scoped_and_do_not_copy_purpose(subscriptions, upcoming):
+    t = subscriptions
+    manifest = next(
+        m for m in t.service.sources.registry.builtins if m.plugin_id == "plugin.aris.own_agenda"
+    )
+    with pytest.raises(DomainError):
+        preview(t, manifest=manifest)
+    seed_reservations(t.s.manager, t.s.admin, t.s.member)
+    if not upcoming:
+        t.s.clock[0] += timedelta(days=1)
+    other = preview(t).request
+    with pytest.raises(DomainError):
+        t.service.preview(actor(t), other.model_copy(update={"notify": "if_upcoming"}))
+    draft = preview(t, manifest=manifest, finite=True).request
+    value = t.service.preview(
+        actor(t),
+        SubscriptionDraft(
+            id=draft.id,
+            workflow=draft.workflow,
+            first_at=draft.first_at,
+            repeat=draft.repeat,
+            notify="if_upcoming",
+        ),
+    )
+    with TestClient(t.app) as client:
+        login(client)
+        saved = perform(
+            client,
+            t.graph,
+            value.command,
+            value.request.model_dump(mode="json"),
+            "agenda-" + uuid4().hex,
+        )
+        assert saved["outcome"]["state"] == "succeeded"
+    due(t, value.request)
+    assert t.runs.run_once() == "ready"
+    plan = t.service.read(actor(t), SubscriptionQuery(state="history")).subscriptions[0]
+    assert plan.notify == "if_upcoming"
+    result = plan.last_result
+    assert count(t, NotificationOutbox) == int(upcoming)
+    assert "Portal test" not in plan.model_dump_json()
+    assert "fixture-gpu" not in plan.model_dump_json()
+    if upcoming:
+        assert result.reason is None
+        assert result.content.summary.count("已预约") == 2
+        assert result.content.summary.count("进行中") == 1
+        assert t.dispatcher.run_once().state == "delivered"
+        assert t.transport.sent[0].target.external_id == "UADMIN"
+    else:
+        assert result.reason == "NO_UPCOMING_RESERVATIONS"
+        assert result.delivery_state is None
+        assert "没有进行中" in result.content.summary

@@ -108,6 +108,71 @@ def has_pending_reminders(result: ReadWorkflowResult) -> bool:
     return bool(_pending_page(result.tasks[0]).reminders)
 
 
+def agenda_summary(
+    name: str, result: ReadWorkflowResult, timezone: str
+) -> tuple[NoticeContent, bool]:
+    """Use the same filtered owner page for both the private notice and silence decision."""
+    if (
+        result.plugin_id != "plugin.aris.own_agenda"
+        or result.state != "completed"
+        or len(result.tasks) != 1
+    ):
+        raise DomainError("TOOL_OUTPUT_INVALID", "Agenda did not complete", 503)
+    task = result.tasks[0]
+    if task.tool != "nova.reservations.mine" or task.state != "available" or task.fact is None:
+        raise DomainError("TOOL_OUTPUT_INVALID", "Agenda unavailable", 503)
+    try:
+        page = LabeledMinePage.model_validate(task.fact.facts)
+    except ValidationError:
+        raise DomainError("TOOL_OUTPUT_INVALID", "Invalid agenda", 503) from None
+    rows = page.page.reservations
+    more = page.page.next_cursor is not None
+    states = {
+        "pending": "待确认",
+        "confirmed": "已预约",
+        "active": "进行中",
+        "reclaiming": "回收处理中",
+    }
+    if (
+        len(rows) > 10
+        or (more and len(rows) != 10)
+        or any(
+            row.status not in states or row.start_at >= row.end_at or row.end_at <= result.read_at
+            for row in rows
+        )
+        or len({row.id for row in rows}) != len(rows)
+        or list(rows) != sorted(rows, key=lambda r: (r.start_at, str(r.id)))
+    ):
+        raise DomainError("TOOL_OUTPUT_INVALID", "Inconsistent agenda", 503)
+    zone = ZoneInfo(timezone)
+    labels = {item.gpu_uuid: item for item in page.labels}
+    lines = []
+    for row in rows[:3]:
+        gpu = labels.get(row.gpu_uuid)
+        resource = f"{gpu.node_id} GPU {gpu.index}" if gpu else "设备名称暂不可用"
+        start = row.start_at.astimezone(zone)
+        end = row.end_at.astimezone(zone)
+        fmt = "%m/%d %H:%M:%S" if start.second or end.second else "%m/%d %H:%M"
+        if start.utcoffset() != end.utcoffset() or start.fold or end.fold:
+            fmt += " %z"
+        state = (
+            "进行中"
+            if row.status == "confirmed" and row.start_at <= result.read_at
+            else states[row.status]
+        )
+        lines.append(f"{resource} · {start.strftime(fmt)} – {end.strftime(fmt)} · {state}")
+    if len(rows) > 3:
+        lines.append(
+            ("另有至少 " if more else "另有 ") + str(len(rows) - 3) + " 笔，请在日历中查看。"
+        )
+    stamp = result.read_at.astimezone(zone).strftime("%Y/%m/%d %H:%M")
+    return NoticeContent(
+        title=name,
+        summary="\n".join(lines) if lines else "目前没有进行中或即将开始的预约。",
+        context=(f"查询于 {stamp} · {timezone}",),
+    ), bool(rows)
+
+
 def idle_notice(result: ReadWorkflowResult, node_id: str, content: NoticeContent) -> IdleNotice:
     if result.state != "completed" or len(result.tasks) != 1:
         raise DomainError("TOOL_OUTPUT_INVALID", "GPU query did not complete", 503)

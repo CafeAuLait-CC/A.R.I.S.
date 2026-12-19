@@ -22,6 +22,7 @@ from aris.plugins.subscription_models import ReadSubscriptionRow, ReadSubscripti
 from aris.plugins.subscription_repo import ReadSubscriptionRepository
 from aris.plugins.subscription_retention import retire_subscription_history
 from aris.plugins.subscription_schemas import (
+    EMPTY_AGENDA,
     EMPTY_DIGEST,
     UNCHANGED,
     WAKE_CHANNEL,
@@ -38,6 +39,7 @@ from aris.plugins.subscription_service import (
     result_digest,
 )
 from aris.plugins.subscription_summary import (
+    agenda_summary,
     has_pending_reminders,
     idle_notice,
     quota_milestone,
@@ -374,10 +376,13 @@ class ReadSubscriptionRuns:
                             raise DomainError("TOOL_OUTPUT_INVALID", "GPU status required", 503)
                         reason = idle.silence_reason
                         saved = idle
-                    elif claim.request.notify == "if_pending":
+                    elif claim.request.notify in ("if_pending", "if_upcoming"):
                         if pending is None:
                             raise DomainError("TOOL_OUTPUT_INVALID", "Pending status required", 503)
-                        reason = None if pending else EMPTY_DIGEST
+                        empty = (
+                            EMPTY_AGENDA if claim.request.notify == "if_upcoming" else EMPTY_DIGEST
+                        )
+                        reason = None if pending else empty
                         saved = content
                     elif claim.request.notify == "quota_milestones":
                         if milestone is None:
@@ -436,10 +441,15 @@ class ReadSubscriptionRuns:
                 return self.finish(claim, None, "READ_INTERRUPTED")
             if result.state == "unavailable":
                 return self.finish(claim, None, "READ_DEPENDENCY_UNAVAILABLE")
-            content = subscription_summary(
-                claim.manifest.name, result, self.service.now(), claim.request.repeat.timezone
-            )
             pending = None
+            if claim.manifest.plugin_id == "plugin.aris.own_agenda":
+                content, pending = agenda_summary(
+                    claim.manifest.name, result, claim.request.repeat.timezone
+                )
+            else:
+                content = subscription_summary(
+                    claim.manifest.name, result, self.service.now(), claim.request.repeat.timezone
+                )
             milestone = None
             idle = None
             if claim.request.notify == "if_idle":

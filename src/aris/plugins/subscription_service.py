@@ -27,6 +27,7 @@ from aris.plugins.subscription_models import ReadSubscriptionRow, ReadSubscripti
 from aris.plugins.subscription_repo import ReadSubscriptionRepository
 from aris.plugins.subscription_retention import retire_subscription_history
 from aris.plugins.subscription_schemas import (
+    EMPTY_AGENDA,
     EMPTY_DIGEST,
     GPU_SILENT,
     PERMISSION,
@@ -80,7 +81,9 @@ def result_digest(
         )
     # Bind an intentional no-send decision without rewriting existing delivery evidence.
     return digest(
-        {"content": values, "reason": reason} if reason in (UNCHANGED, EMPTY_DIGEST) else values
+        {"content": values, "reason": reason}
+        if reason in (UNCHANGED, EMPTY_DIGEST, EMPTY_AGENDA)
+        else values
     )
 
 
@@ -254,6 +257,10 @@ class ReadSubscriptionService:
                 raise ValueError("Invalid silent GPU result")
             if row.reason in QUOTA_SILENT and (milestone is None or row.state != "ready"):
                 raise ValueError("Invalid silent quota result")
+            if row.reason == EMPTY_AGENDA and (
+                request.notify != "if_upcoming" or row.state != "ready"
+            ):
+                raise ValueError("Invalid empty agenda result")
             if row.reason == EMPTY_DIGEST and (
                 request.notify != "if_pending" or row.state != "ready"
             ):

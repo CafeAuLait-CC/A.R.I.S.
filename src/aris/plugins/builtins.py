@@ -166,6 +166,27 @@ def built_in_manifests() -> tuple[ReadWorkflowManifest, ...]:
                 "max_calls": 1,
             }
         ),
+        ReadWorkflowManifest.model_validate(
+            {
+                "plugin_id": "plugin.aris.own_agenda",
+                "name": "我的预约日程",
+                "description": "按开始时间查看本人当前和未来的预约，最多 10 笔。",
+                "version": "1.0.0",
+                "permissions": ["nova.reservations.mine"],
+                "provided_tools": ["plugin.aris.own_agenda.run"],
+                "steps": [
+                    {
+                        **reservations,
+                        "arguments": {
+                            "limit": {"source": "constant", "value": 10},
+                            "upcoming_only": {"source": "constant", "value": True},
+                            "by_start": {"source": "constant", "value": True},
+                        },
+                    }
+                ],
+                "max_calls": 1,
+            }
+        ),
         conference_bundle_manifest(),
         *reminder_change_manifests(),
         recurring_reminder_manifest(),

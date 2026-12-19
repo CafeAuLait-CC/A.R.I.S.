@@ -18,12 +18,15 @@ SUBSCRIPTION_CAPABILITIES = frozenset(
     {"vega.hardware.general", "lyra.usage.mine", "nova.reservations.mine", "nova.quota.mine"}
 )
 SubscriptionState = Literal["active", "stopped", "paused", "completed"]
-NotificationMode = Literal["always", "on_change", "quota_milestones", "if_pending", "if_idle"]
+NotificationMode = Literal[
+    "always", "on_change", "quota_milestones", "if_pending", "if_idle", "if_upcoming"
+]
+EMPTY_AGENDA = "NO_UPCOMING_RESERVATIONS"
 EMPTY_DIGEST = "NO_PENDING_REMINDERS"
 UNCHANGED = "SUMMARY_UNCHANGED"
 QUOTA_SILENT = frozenset({"QUOTA_BELOW", "QUOTA_UNAVAILABLE", "QUOTA_ALREADY_NOTIFIED"})
 GPU_SILENT = frozenset({"ALL_GPUS_BUSY", "GPU_IDLE_UNKNOWN"})
-SILENT_RESULTS = QUOTA_SILENT | GPU_SILENT | {UNCHANGED, EMPTY_DIGEST}
+SILENT_RESULTS = QUOTA_SILENT | GPU_SILENT | {UNCHANGED, EMPTY_DIGEST, EMPTY_AGENDA}
 RunState = Literal["pending", "running", "retry", "ready", "unavailable", "cancelled", "skipped"]
 
 
@@ -56,6 +59,12 @@ class CreateReadSubscription(AccessContract):
             or set(self.parameters) != {"node_id"}
         ):
             raise ValueError("Idle notifications require the built-in GPU status query")
+        if self.notify == "if_upcoming" and (
+            self.source.plugin_id != "plugin.aris.own_agenda"
+            or self.source.revision != 0
+            or self.parameters
+        ):
+            raise ValueError("Agenda notifications require the built-in personal agenda query")
         if self.notify == "if_pending" and (
             self.source.plugin_id != "plugin.aris.own_reminders"
             or self.source.revision != 0
