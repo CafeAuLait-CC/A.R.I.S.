@@ -962,6 +962,11 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
   .chat-mobile-picker label { font-size:0; gap:0; min-width:0; }
   .chat-mobile-picker select { width:100%; }
   #chat-recent { display:none; }
+  .chat-sidebar:has(#chat-search[data-open=true]) { max-height:42dvh; }
+  #chat-search[data-open=true] ~ #chat-recent[data-ready=true] { display:grid; flex:1 0 100%; }
+  #chat-recent [data-pinned] { display:none; }
+  #chat-recent .chat-link { min-height:42px; }
+  #chat-recent .chat-link > span { white-space:normal; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
   #chat-search-toggle { display:block; }
   .chat-search[data-open=false] { display:none; }
   .chat-sidebar .chat-search, .chat-sidebar #models-history[open] { flex:1 0 100%; }
