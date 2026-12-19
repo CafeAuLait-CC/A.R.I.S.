@@ -1702,13 +1702,19 @@
     $('booking-timezone').textContent='日历和预约时间均为'+timezoneLabel(zone)+(maximum?' · 最多同时预约 '+maximum+' 张 GPU':'');
     $('booking-dialog').showModal();bookingControls();
   }
+  function defaultStart(now,rules,earliest,latest){
+    const preferred=Math.max(earliest,now+Math.max(rules.min_notice_seconds+60,600)*1000);
+    const rounded=Math.ceil(preferred/300000)*300000;
+    return rounded<=latest ? rounded : Math.min(latest,Math.ceil(preferred/60000)*60000);
+  }
   async function openCreateBooking(selection=null) {
     if(!state.session?.reservation_booking?.create_nodes.length)return;
     prepareBookingDialog('create');const epoch=state.epoch,version=++bookingVersion;
     const current=()=>epoch===state.epoch && version===bookingVersion && $('booking-dialog').open;
-    const rules=state.session.reservation_booking,now=Date.now(),preferred=Math.ceil((now+Math.max(rules.min_notice_seconds+60,600)*1000)/60000)*60000;
-    const earliest=Math.ceil((now+rules.min_notice_seconds*1000)/1000)*1000,latest=Math.floor((now+rules.max_advance_seconds*1000)/1000)*1000;
-    const start=new Date(Math.max(earliest,selection?.earliest ?? earliest,Math.min(selection?.start ?? preferred,latest,selection?.latest ?? latest)));
+    const rules=state.session.reservation_booking,now=Date.now();
+    const earliest=Math.max(Math.ceil((now+rules.min_notice_seconds*1000)/1000)*1000,selection?.earliest ?? 0);
+    const latest=Math.min(Math.floor((now+rules.max_advance_seconds*1000)/1000)*1000,selection?.latest ?? Infinity);
+    const start=new Date(Math.max(earliest,Math.min(selection?.start ?? defaultStart(now,rules,earliest,latest),latest)));
     const repeat=selection?.repeat;
     const end=new Date(Math.min(start.getTime()+rules.max_duration_seconds*1000,selection?.end ?? start.getTime()+(repeat?.duration ?? 3600000)));
     bookingContext.followDuration=end-start;
@@ -1800,6 +1806,7 @@
   });
   function offerOtherDevices(values,current){
     const target=$('booking-target');
+    alternatives.setAttribute('aria-label','换卡检查相同时段');
     for(const label of bookingContext.labels.values()){
       if(label.node_id!==values.label.node_id || label.gpu_uuid===values.label.gpu_uuid)continue;
       const button=el('button','改查 GPU '+label.index,'quiet');
@@ -1814,6 +1821,34 @@
       alternatives.append(button);alternatives.hidden=false;
     }
   }
+  function policyHint(result,values,current){
+    const rules=result.rules_snapshot || state.session.reservation_booking;
+    if(result.reason==='WINDOW_TOO_LONG'){
+      return '单次最多预约 '+reservationDuration(rules.max_duration_seconds)+'，请缩短时长。';
+    }
+    const now=Date.parse(result.generated_at) || Date.now();
+    const latest=now+rules.max_advance_seconds*1000;
+    if(result.reason==='TOO_FAR_AHEAD')return '目前最晚可选 '+describeBookingTime(new Date(latest))+' 开始。';
+    if(result.reason!=='NOTICE_TOO_SHORT')return '这个时段不符合当前预约规则。';
+    const start=defaultStart(now,rules,now+rules.min_notice_seconds*1000,Math.floor(latest/1000)*1000);
+    const duration=values.end-values.start;
+    if(start>values.start && start>now+rules.min_notice_seconds*1000 && duration<=rules.max_duration_seconds*1000){
+      const shift=el('button','改到 '+describeBookingTime(new Date(start))+' 并重新检查','quiet');
+      shift.type='button';
+      shift.addEventListener('click',()=>{
+        if(!current() || bookingRead || !alternatives.contains(shift) ||
+           $('booking-target').value!==values.label.gpu_uuid)return;
+        setBookingTime('start',start);setBookingTime('end',start+duration);
+        bookingContext.followDuration=duration;
+        bookingRangeEdited();
+        $('booking-start').focus();
+        return checkBooking();
+      });
+      alternatives.setAttribute('aria-label','调整预约开始时间');
+      alternatives.append(shift);alternatives.hidden=false;
+    }
+    return rules.min_notice_seconds?'请至少提前 '+reservationDuration(rules.min_notice_seconds)+' 预约。':'开始时间已过，请选择稍后的时段。';
+  }
   async function checkBooking(){
     let values;try {values=bookingRange();}catch(error){$('booking-message').textContent=error.message;return;}
     clearAlternatives();bookingContext.read=new AbortController();
@@ -1824,9 +1859,9 @@
       if(current()){
         const {code,reason}=result.facts;
         if(code==='CONFLICT' || code==='NOT_FOUND')offerOtherDevices(values,current);
-        $('booking-message').textContent=code==='NOT_EVALUATED' && ['MAINTENANCE_NOT_COVERED','MAINTENANCE_UNCONFIGURED'].includes(reason)
+        $('booking-message').textContent=code==='POLICY_REJECTED'?policyHint(result.facts,values,current):code==='NOT_EVALUATED' && ['MAINTENANCE_NOT_COVERED','MAINTENANCE_UNCONFIGURED'].includes(reason)
           ? '所选时段的维护安排尚未核对。请换个时段或联系管理员更新维护日历。'
-          : {AVAILABLE:'当前可预约；保存时会再次核对。',CONFLICT:'所选时段已有预约或维护安排。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',NOT_FOUND:'所选设备已不可用。'}[code] || '暂时无法确认这个时段。';
+          : {AVAILABLE:'当前可预约；保存时会再次核对。',CONFLICT:'所选时段已有预约或维护安排。',STALE_DATA:'设备状态尚未确认，请稍后再试。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',NOT_FOUND:'所选设备已不可用。'}[code] || '暂时无法确认这个时段。';
       }
     } catch(error){if(current())$('booking-message').textContent='暂时无法检查时段，请稍后重试。';}
     finally {if(current()){bookingRead=null;bookingContext.read=null;bookingControls();}}
@@ -2235,7 +2270,7 @@
     try{new Intl.DateTimeFormat('zh-CN',{timeZone:zone});}catch{zone='UTC';}
     const start=new Date(booking.parameters.start_at).toLocaleString('zh-CN',{timeZone:zone}),end=new Date(booking.parameters.end_at).toLocaleString('zh-CN',{timeZone:zone});
     card.append(el('p',label?label.node_id+' · GPU '+label.index+' · '+label.model:'设备尚未确认'),el('p',start+' – '+end+' · '+zone),el('p','用途：'+booking.parameters.purpose));
-    const messages={AVAILABLE:'时段预检通过；保存时仍会检查权限、额度、并发和维护。',CONFLICT:'所选时段存在预约或维护冲突。',STALE_DATA:'设备状态尚未确认，请稍后重试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_EVALUATED:'当前无法核对这个时段。',NOT_FOUND:'当前设备已不可用。'};
+    const messages={AVAILABLE:'时段预检通过；保存时仍会检查权限、额度、并发和维护。',CONFLICT:'所选时段存在预约或维护冲突。',STALE_DATA:'设备状态尚未确认，请稍后重试。',NOT_EVALUATED:'当前无法核对这个时段。',NOT_FOUND:'当前设备已不可用。'};
     card.append(el('p',messages[booking.assessment.code] || '当前无法核对这个时段。','muted small'));
     if(!proposal || !label)return card;
     const button=el('button','核对并创建预约','quiet');button.type='button';card.append(button);
