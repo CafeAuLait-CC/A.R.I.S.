@@ -157,6 +157,20 @@ for (const [monday, midnights, events, expected] of [
   assert.match(results.children[0].textContent,/GPU 0.* – /);
   if(monday==='2026-10-26')assert.match(results.children[0].textContent,/GMT.*GMT/);
   assert.match(results.children[1].textContent,/GPU 2/);
+  {
+    const day=$('calendar-slot-day'),after=$('calendar-slot-after');
+    day.value=monday==='2026-10-26'?'2026-11-01':'2026-03-08';
+    day.listeners.change[0]();
+    after.value='09:30';after.listeners.change[0]();
+    assert.match(results.children[0].textContent,/09:30 – 10:30/);
+    results.children[0].listeners.click[0]();
+    assert.equal(opened.pop().start,Date.parse(bounds[7])-14.5*3600000);
+    after.value='02:00';after.listeners.change[0]();
+    assert.match(results.children[0].textContent,monday==='2026-10-26'?/02:00 – 03:00/:/03:00 – 04:00/);
+    after.value='23:30';after.listeners.change[0]();
+    assert.equal(results.children.length,0,'do not invent time on the next week');
+    after.value='';day.value='';after.listeners.change[0]();
+  }
   const before=opened.length,stale=results.children[0];
   results.children[1].listeners.click[0]();
   const plan=opened.pop();
