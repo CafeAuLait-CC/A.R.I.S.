@@ -132,6 +132,36 @@ for(const layout of layouts){
     assert.equal(count(),1,'returning to a proposal never runs it');
     checks++;
   }
+  {
+    const workflows=['node_status','personal_overview','own_reminders','quick_reminder','own_quota']
+      .map((name,i)=>({manifest:layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.'+name),fingerprint:String(i).repeat(64)}));
+    const reads=[];
+    const p=await page(layout,{overview:async query=>{
+      if(query.intent==='read_workflow_catalog')return {body:{workflows}};
+      reads.push(query.request.plugin_id);
+      return {body:{state:'completed',tasks:[],read_at:new Date().toISOString()}};
+    }});
+    Object.assign(p.hooks.state.session,{workspace_overview_available:true,reminders_available:true,own_quota_nodes:[]});
+    p.$('workspace-detail').hidden=false;
+    await p.hooks.refreshPersonalWorkspace();
+    const row=p.$('workspace-access');
+    assert(!row.hidden);
+    assert.deepEqual(row.querySelectorAll('button').map(node=>node.textContent),['个人概览','GPU 状态','待办提醒']);
+    const more=row.querySelector('select');
+    assert.equal(more.children.length,2);
+    const pending=row.querySelectorAll('button').at(-1);
+    await pending.listeners.click[0]();
+    assert.equal(p.$('workspace-workflow').value,'plugin.aris.own_reminders');
+    assert.equal(reads.at(-1),'plugin.aris.own_reminders');
+    const prior=reads.length;
+    more.value='plugin.aris.quick_reminder';await more.listeners.change[0]();
+    assert.equal(more.dataset.active,'true');
+    assert(p.$('workspace-description').textContent);
+    p.hooks.state.epoch++;
+    await pending.listeners.click[0]();
+    assert.equal(reads.length,prior,'action selection and stale shortcuts cannot run workflows');
+    assert.equal(p.control.submitted,0);checks++;
+  }
   for(const mode of ['fresh','removed','stale','same','unsupported','away']){
     const template=layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.node_status');
     const manifest={...template,plugin_id:'plugin.custom.changed',name:'新版示例',version:'2.1.0',parameters:[{name:'sample',title:'参数',default:'新默认值',choices:[]}]};

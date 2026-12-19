@@ -305,6 +305,18 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 .retention-list { list-style: none; padding: 0; margin: 12px 0 0; }
 .retention-list > li { padding: 12px 0; border-top: 1px solid var(--aris-border); }
 .retention-job-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
+#workspace-access {display:none;}
+@media (min-width:761px) {
+  #workspace-access:not([hidden]) {display:flex; align-items:center; flex-wrap:wrap; gap:0 1rem; border-bottom:1px solid var(--aris-border); margin:0 0 1rem;}
+  #workspace-access:not([hidden]) + form .workspace-catalog {display:none;}
+  #workspace-access button.quiet, #workspace-access select {
+    background-color:transparent; color:var(--aris-muted); font-size:.875rem; font-weight:600;
+    border:0; border-radius:0; border-bottom:3px solid transparent; min-height:42px; padding:.45rem .2rem;
+  }
+  #workspace-access select {width:auto; max-width:100%; margin-left:auto; padding-right:1.4rem;}
+  #workspace-access button.quiet:hover, #workspace-access select:hover {color:var(--aris-action);}
+  #workspace-access button[aria-pressed=true], #workspace-access select[data-active=true] {color:var(--aris-action);border-bottom-color:var(--aris-action);}
+}
 .workspace-filters { display: flex; flex-wrap:wrap; align-items:end; gap:12px; }
 .workspace-filters > label { max-width:100%; }
 .workspace-filters :is(input,select) { width:100%; min-width:0; }

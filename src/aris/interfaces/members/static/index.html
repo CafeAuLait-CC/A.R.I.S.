@@ -305,8 +305,9 @@
       <header class="workbench-page-heading"><h1>快捷查询</h1><button id="shortcuts-reminders" class="quiet" type="button" aria-controls="reminders-dialog" hidden>我的提醒</button></header>
       <section id="personal-workspace" class="personal-workspace" aria-label="立即查询" hidden>
         <div id="workspace-detail" hidden>
+          <div id="workspace-access" role="group" aria-label="常用查询" hidden></div>
           <form id="workspace-filters" class="workspace-filters">
-            <label for="workspace-workflow">查询内容<select id="workspace-workflow"></select></label>
+            <label class="workspace-catalog" for="workspace-workflow">查询内容<select id="workspace-workflow"></select></label>
             <div id="workspace-parameters" class="workflow-parameters"></div>
             <button id="workspace-refresh" type="submit" class="secondary">查询</button>
             <button id="workspace-schedule" type="button" class="quiet" hidden>设为定时查询</button>
