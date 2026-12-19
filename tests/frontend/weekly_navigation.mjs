@@ -7,8 +7,12 @@ const script=fs.readFileSync(new URL('../../src/aris/interfaces/usage/static/usa
 const values=new Map(), calls=[], messages=[], reveals=[];
 const el=id=>{if(!values.has(id))values.set(id,new Element());return values.get(id);};
 class Item extends Element {
-  remove(){this.removed=true;}
+  remove(){
+    for(const parent of values.values())parent.children=parent.children.filter(child=>child!==this);
+  }
+  setAttribute(key,v){this[key]=v;}
 }
+el('weekly-detail').append(el('weekly-trend'));
 const document={createElement:t=>new Item(t),createElementNS:(_,t)=>new Item(t)};
 let current,resolveDaily,locked=false,amount=3,fail=false,planReply,plans=false;
 const window={arisReportCorrections:{
@@ -23,6 +27,9 @@ const request=async(path,q)=>{
   if(path==='weekly/query')return {json:async()=>({items:[{id,week,timezone,coverage:'partial',recorded_microseconds:3600000000}]})};
   if(q.source==='daily_sources')return {json:async()=>data};
   if(q.source==='daily_usage'){
+    data.days=Array.from({length:7},(_,i)=>({day:'2026-12-'+String(7+i).padStart(2,'0'),available:i!==2,
+      verified_usage_microseconds:i===0?32000000:0,verified_retained_gap_microseconds:null,
+      verified_session_microseconds:null,coverage:'partial'}));
     if(fail)throw Error('unavailable');
     return new Promise(resolve=>{resolveDaily=()=>resolve({json:async()=>data});});
   }
@@ -46,12 +53,29 @@ assert(!calls.includes('daily_sources'));
 el('weekly-coverage').open=true;await el('weekly-coverage').ontoggle();
 assert.equal(calls.filter(value=>value==='daily_sources').length,1);
 assert.equal(el('weekly-coverage').ontoggle,null);
+resolveDaily();await settle();
+const graph=el('weekly-trend').querySelector('.weekly-daily-bars');
+assert(graph);
+assert.match(graph.querySelector('.week-unit').textContent,/GPU 秒.*斜纹/);
+const bars=graph.querySelectorAll('rect');
+assert.equal(bars.length,6,'no fake zero for a missing day');
+assert.equal(bars[0].height,'80');
+assert.equal(bars[1].height,'0');
+const dateButtons=graph.querySelectorAll('button');
+dateButtons[0].listeners.click[0]();
+assert.equal(dateButtons[0]['aria-pressed'],'true');
+assert(graph.querySelector('.week-focus').children.some(child=>child.textContent==='进程驻留 32 秒'));
+dateButtons[1].listeners.click[0]();
+assert.equal(dateButtons[0]['aria-pressed'],'false');
+assert.equal(dateButtons[1]['aria-pressed'],'true');
+assert.equal(calls.filter(value=>value==='daily_usage').length,1);
+await current.reload();await settle();
 const late=resolveDaily;
 amount=5;fail=true;
 await current.reload();await settle();
 assert.equal(summary.textContent,'5 GPU 小时 · UTC');
 assert.equal(el('weekly-total').textContent,'5');
-assert.deepEqual(reveals,[[node_id,id]]);
+assert.deepEqual(reveals,[[node_id,id],[node_id,id]]);
 assert(el('weekly-trend').querySelectorAll('button').some(button=>button.textContent==='重试每日用量'));
 late();await settle();
 assert(!el('weekly-trend').querySelector('.weekly-daily-bars'),'late chart must stay discarded');

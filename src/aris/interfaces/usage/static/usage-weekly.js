@@ -5,6 +5,69 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
   const node=(tag,value,className)=>{const item=document.createElement(tag);item.textContent=value;if(className)item.className=className;return item;};
   const hours=value=>(value/3600000000).toLocaleString('zh-CN',{maximumFractionDigits:3});
   const format=(value,zone)=>new Intl.DateTimeFormat('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(value));
+  function shortAmount(value){
+    if(value==null)return '未评估';
+    if(value===0)return '0 秒';
+    if(value<1000000)return '不足 1 秒';
+    if(value<60000000)return (value/1000000).toLocaleString('zh-CN',{maximumFractionDigits:1})+' 秒';
+    if(value<3600000000)return (value/60000000).toLocaleString('zh-CN',{maximumFractionDigits:1})+' 分钟';
+    return hours(value)+' GPU 小时';
+  }
+  function plotWeek(days,interactive){
+    const chart=node('div','','weekly-daily-bars'),axis=node('div','','week-scale');
+    const peak=Math.max(0,...days.map(day=>day.available?day.verified_usage_microseconds:0));
+    const [unit,label]=peak>0 && peak<60000000?[1000000,'秒']:peak>0 && peak<3600000000?[60000000,'分钟']:[3600000000,'小时'];
+    const maximum=peak/unit;
+    const ceiling=[1,2,4,6,8,12,18,24,30,40,60,80,120,160,200,240].find(value=>value>=maximum) || Math.ceil(maximum/100)*100;
+    const number=value=>value.toLocaleString('zh-CN',{maximumFractionDigits:2});
+    const summary=node('div','','week-focus');
+    summary.setAttribute('aria-live','polite');
+    const plot=node('div','','week-plot');
+    axis.append(...[ceiling,ceiling/2,0].map(mark=>node('span',number(mark))));
+    plot.append(axis);
+    const controls=[];
+    for(const day of days){
+      const column=node(interactive && day.available?'button':'div','','week-column');
+      const date=new Date(day.day+'T12:00:00Z');
+      const weekday='周'+'日一二三四五六'[date.getUTCDay()];
+      const value=day.verified_usage_microseconds;
+      const track=node('span','','week-track');
+      const title=day.day+' '+weekday+' · '+(day.available?shortAmount(value):'日汇总不可用');
+      column.title=title;
+      column.setAttribute('aria-label',title);
+      if(day.available){
+        const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),bar=document.createElementNS(ns,'rect');
+        const height=value/unit/ceiling*100;
+        svg.setAttribute('viewBox','0 0 100 100');
+        svg.setAttribute('preserveAspectRatio','none');
+        svg.setAttribute('aria-hidden','true');
+        bar.setAttribute('width','100');bar.setAttribute('height',String(height));bar.setAttribute('y',String(100-height));
+        svg.append(bar);track.append(svg);
+        if(interactive){
+          column.type='button';controls.push(column);
+          column.setAttribute('aria-pressed','false');
+          column.addEventListener('click',()=>{
+            for(const other of controls)other.setAttribute('aria-pressed',String(other===column));
+            summary.replaceChildren(node('strong',day.day.slice(5)+' '+weekday),
+              node('span','进程驻留 '+shortAmount(value)),
+              node('span','核实短空档 '+shortAmount(day.verified_retained_gap_microseconds)),
+              node('span','会话占用 '+shortAmount(day.verified_session_microseconds)),
+              node('span',coverage[day.coverage] || ''));
+          });
+        }
+      }else track.classList.add('week-no-data');
+      const amount=!day.available?'—':value>0 && value/unit<.01?'<0.01':number(value/unit);
+      column.append(node('strong',amount),track,node('span',weekday),node('small',day.day.slice(5).replace('-','/')));
+      plot.append(column);
+    }
+    const missing=days.some(day=>!day.available);
+    chart.append(node('p','每日用量 · GPU '+label+(missing?'　斜纹表示没有日汇总':''),'week-unit'),plot);
+    if(interactive && controls.length){
+      summary.textContent='选择日期，查看当天的驻留和会话占用';
+      chart.append(summary);
+    }
+    return chart;
+  }
   function reset(){clearRetention();el('weekly-directory').hidden=true;version++;cursor={recorded:null,daily_rollups:null};selectedQuery=null;chosen=null;directory.clear();for(const id of ['weekly-title','weekly-period','weekly-total','weekly-gpus','weekly-generated','weekly-session'])el(id).textContent='';el('weekly-session').hidden=true;el('weekly-list').replaceChildren();el('weekly-days').replaceChildren();el('weekly-owners').replaceChildren();el('weekly-plan-list').replaceChildren();el('weekly-plans').hidden=true;el('weekly-detail').hidden=true;el('weekly-more').hidden=true;el('weekly-empty').hidden=true;}
   function renderPlans(page){
     if(page && !page.items.length){el('weekly-plans').hidden=true;return;}
@@ -44,12 +107,9 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-period').textContent=`${format(history.start_at,history.timezone)} 至 ${format(history.end_at,history.timezone)} · ${history.timezone}`;
     el('weekly-total').textContent=hours(history.recorded_microseconds);el('weekly-gpus').textContent=history.gpu_count;
     el('weekly-generated').textContent=`生成于 ${format(report.created_at,history.timezone)}`;
-    const maximum=Math.max(1,...history.days.map(day=>day.recorded_microseconds));
-    el('weekly-days').replaceChildren(...history.days.map(day=>{
-      const row=node('div','','weekly-day'),track=node('div','','weekly-day-track'),ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),rect=document.createElementNS(ns,'rect');
-      svg.setAttribute('viewBox','0 0 100 8');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');rect.setAttribute('width',String(day.recorded_microseconds/maximum*100));rect.setAttribute('height','8');svg.append(rect);track.append(svg);
-      row.append(node('span',day.date.slice(5)),track,node('strong',hours(day.recorded_microseconds)));return row;
-    }));
+    el('weekly-days').replaceChildren(plotWeek(history.days.map(day=>({
+      day:day.date,available:true,verified_usage_microseconds:day.recorded_microseconds
+    })),false));
     el('weekly-owners').replaceChildren(...(history.owners.length ? history.owners.map(owner=>{
       const row=node('div','','owner-row');row.append(node('span',report.labels[owner.owner_id] || 'Unknown','owner-name'),node('span',`${hours(owner.recorded_microseconds)} GPU 小时`,'owner-value'));return row;
     }):[node('p','这个时段没有已记录用量；不代表 GPU 未被使用。','muted')]));
@@ -61,7 +121,10 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     el('weekly-status').textContent=coverage[report.coverage];el('weekly-status').className='coverage-badge '+report.coverage;
     el('weekly-total').textContent=hours(report.verified_usage_microseconds);el('weekly-gpus').textContent=new Set(rows.map(row=>row.gpu_uuid)).size;
     el('weekly-total-label').textContent=report.scope==='node'?'已核实节点占用':'已核实个人用量';
-    el('weekly-total-note').textContent=report.scope==='node'?'GPU 小时 · 同卡同时段只计一次':'GPU 小时';
+    const used=report.verified_usage_microseconds;
+    el('weekly-total-note').textContent='GPU 小时'+(used>0 && used<3600000000?' · '+shortAmount(used):'')+
+      (report.scope==='node'?' · 同卡同时段只计一次':'');
+    if(used>0 && hours(used)==='0')el('weekly-total').textContent='<0.001';
     el('weekly-owner-panel').hidden=report.scope==='mine';
     el('weekly-recorded-days').hidden=true;
     el('weekly-coverage').hidden=false;
@@ -171,18 +234,15 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
         const data=await(await request('weekly/read',{...query,source:'daily_usage'})).json();
         if(ticket!==version || chosen!==query)return;
         if(data.id!==query.id || data.node_id!==query.node_id || data.scope!==query.mode)throw Error('Daily usage differs from selected week');
-        const list=node('div','','weekly-daily-bars'),maximum=Math.max(1,...data.days.map(day=>day.verified_usage_microseconds || 0));
+        const list=plotWeek(data.days,true);
         const table=node('table',''),head=node('thead',''),headRow=node('tr',''),body=node('tbody','');for(const title of ['日期','进程驻留','核实短空档','会话占用'])headRow.append(node('th',title));head.append(headRow);table.append(head,body);
         const amount=value=>value===null?'未评估':hours(value);
         for(const day of data.days){
-          const row=node('div','','weekly-day'),track=node('div','','weekly-day-track');
-          if(day.available){const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),bar=document.createElementNS(ns,'rect');svg.setAttribute('viewBox','0 0 100 8');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');bar.setAttribute('width',String(day.verified_usage_microseconds/maximum*100));bar.setAttribute('height','8');svg.append(bar);track.append(svg);}else{track.classList.add('weekly-missing-day');track.append(node('small','日汇总不可用','muted'));}
-          row.append(node('span',day.day.slice(5)),track,node('strong',day.available?hours(day.verified_usage_microseconds):'—'));list.append(row);
           const tr=node('tr','');tr.append(node('td',day.day+' · '+(day.available?coverage[day.coverage]:'汇总不可用')),...['verified_usage_microseconds','verified_retained_gap_microseconds','verified_session_microseconds'].map(key=>node('td',day.available?amount(day[key]):'不可用','number')));body.append(tr);
         }
         const scroll=node('div','','table-scroll');scroll.append(table);
         const details=node('details','','usage-disclosure');details.append(node('summary','每日驻留、短空档和会话占用'),scroll);
-        content.replaceChildren(node('p','每日用量 · GPU 小时 · '+data.timezone,'muted small'),list,details);
+        content.replaceChildren(list,details);
         button.textContent='刷新每日用量';
       }catch(error){
         if(ticket===version && chosen===query){
