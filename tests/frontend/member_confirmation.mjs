@@ -348,8 +348,10 @@ for(const layout of layouts){
     const parameters=p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]');
     parameters.find(input=>input.dataset.workflowParameter==='node_id').value='node-a';
     assert.equal(parameters.find(input=>input.dataset.workflowParameter===period).value,expected[0]);
-    const controls=p.$('workspace-period').querySelectorAll('button');
+    const [previous,next,...controls]=p.$('workspace-period').querySelectorAll('button');
     assert.equal(controls.length,2);assert.equal(reads.length,0);
+    assert.equal(next.disabled,true);
+    await next.listeners.click[0]();assert.equal(reads.length,0);
     for(const [index,control] of controls.entries()){
       await control.listeners.click[0]();
       assert.equal(reads.length,index+1);
@@ -359,9 +361,20 @@ for(const layout of layouts){
     await p.$('workspace-filters').listeners.submit[0]({preventDefault(){}});
     assert.equal(reads.length,3);assert.equal(reads[2].intent,'read_workflow');
     assert.equal(reads[2].request.fingerprint,'a'.repeat(64));
+    assert(!next.disabled);
+    await next.listeners.click[0]();assert.equal(reads[3].request.parameters[period],expected[0]);
+    assert(next.disabled);
+    await previous.listeners.click[0]();assert.equal(reads[4].request.parameters[period],expected[1]);
+    const date=parameters.find(input=>input.dataset.workflowParameter===period);
+    if(period==='week'){
+      date.value='2026-01-04';date.oninput();assert.equal(date.value,'2026-01-04');
+      date.listeners.change[0]();assert.equal(date.value,'2025-12-29');
+      date.value='2026-02-30';date.listeners.change[0]();assert.equal(date.value,'2026-02-30');
+    }
     await p.hooks.workflowFields();
     await controls[0].listeners.click[0]();
-    assert.equal(reads.length,3);
+    await previous.listeners.click[0]();
+    assert.equal(reads.length,5);
     checks++;
   }
   for(const period of ['day','week']){

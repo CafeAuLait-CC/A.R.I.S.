@@ -2027,34 +2027,61 @@
     if(!input)return;
     const zone=state.session.actor.timezone;
     const last=()=>weekly?window.arisCalendarRange(zone,'previous_week')[0]:window.arisCalendarRange(zone,'seven')[1];
-    const period=back=>{
-      const day=new Date(last()+'T12:00:00Z');
-      day.setUTCDate(day.getUTCDate()-back*(weekly?7:1));
-      return day.toISOString().slice(0,10);
+    const calendarDate=value=>{
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return;
+      const date=new Date(value+'T12:00:00Z');
+      if(date.toJSON()?.slice(0,10)===value && date.getUTCFullYear()>=1)return date;
     };
-    const buttons=(weekly?['上周','上上周']:['昨天','前天']).map((label,back)=>{
+    const shift=(value,steps)=>{
+      const date=calendarDate(value);
+      if(!date)return '';
+      date.setUTCDate(date.getUTCDate()+steps*(weekly?7:1));
+      return date.getUTCFullYear()>=1 && date.getUTCFullYear()<=9999?date.toISOString().slice(0,10):'';
+    };
+    function periodButton(label,resolve){
       const button=el('button',label,'quiet');
       button.type='button';
       button.addEventListener('click',()=>{
         if(epoch!==state.epoch || version!==workspaceFieldsVersion || $('workspace-detail').hidden ||
            !state.session?.workspace_overview_available || selectedWorkflow()!==selected)return;
-        input.value=period(back);
+        const date=resolve();
+        if(!date || date>last())return;
+        input.value=date;
         reflect();
         return refreshPersonalWorkspace();
       });
       return button;
-    });
+    }
+    const presets=(weekly?['上周','上上周']:['昨天','前天']).map((label,back)=>
+      periodButton(label,()=>shift(last(),-back)));
+    const previous=periodButton(weekly?'前一周':'前一天',()=>shift(input.value,-1));
+    const next=periodButton(weekly?'后一周':'后一天',()=>shift(input.value,1));
     function reflect(){
-      buttons.forEach((button,back)=>{
-        const value=period(back);
+      const latest=last();
+      presets.forEach((button,back)=>{
+        const value=shift(latest,-back);
         button.title=value+(weekly?' 当周':'');
         button.setAttribute('aria-pressed',String(input.value===value));
       });
+      for(const [button,steps] of [[previous,-1],[next,1]]){
+        const target=shift(input.value,steps);
+        button.disabled=!target || target>latest;
+        button.title=button.disabled?'':target;
+      }
     }
     if(!input.value)input.value=last();
     input.oninput=reflect;
+    if(weekly)input.addEventListener('change',()=>{
+      // A committed date identifies its calendar week. Do not rewrite a partially typed date.
+      const picked=calendarDate(input.value);
+      if(!picked)return;
+      picked.setUTCDate(picked.getUTCDate()-(picked.getUTCDay()+6)%7);
+      if(picked.getUTCFullYear()<1)return;
+      input.value=picked.toISOString().slice(0,10);
+      reflect();
+    });
     reflect();panel.hidden=false;
-    panel.append(...buttons,el('span',timezoneLabel(zone)+(weekly?' · 每周从周一开始':''),'muted small'));
+    panel.append(previous,next,...presets,el('span',timezoneLabel(zone)+(weekly?' · 选择任意一天查看所在周':''),'muted small'));
   }
   async function workflowFields() {
     stopFieldRead();
@@ -2074,7 +2101,8 @@
     const devices=[],reminderChoices=[];
     for(const parameter of selected?.manifest.parameters || []) {
       const device=parameter.input_type==='reservation-device',reminderChoice=parameter.input_type==='own-reminder';
-      const label=el('label',parameter.title), input=document.createElement(device || reminderChoice || parameter.choices.length || parameter.name==='node_id'?'select':'input');
+      const weekDate=id==='plugin.aris.personal_saved_week' && parameter.name==='week' && parameter.input_type==='date';
+      const label=el('label',weekDate?'选择报告周':parameter.title), input=document.createElement(device || reminderChoice || parameter.choices.length || parameter.name==='node_id'?'select':'input');
       if(parameter.input_type==='datetime-local')label.classList.add('workflow-datetime');
       input.id='workflow-parameter-'+parameter.name;label.htmlFor=input.id;input.dataset.workflowParameter=parameter.name;
       input.required=parameter.default===null;
