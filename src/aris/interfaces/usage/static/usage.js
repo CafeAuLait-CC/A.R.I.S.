@@ -27,6 +27,19 @@
     message('');
   }
   let replacePeriod=null;
+  function syncRecords(){
+    if(!replacePeriod || !embedded || staging || activeTab!=='records')return;
+    const node=$('node').value,day=$('start').value,range=$('range').value;
+    const allowed=$('mode').value==='mine' && session.nodes.some(row=>row.node_id===node && row.mine);
+    const today=detailRange('today')[0];
+    let params=null;
+    if(allowed && day===$('end').value && day>=detailRange('previous_week')[0] && day<=today){
+      params=day===today?{node,period:'today'}:{node,period:'day',day,zone:session.actor.timezone};
+    }else if(allowed && range==='week' && day===detailRange('week')[0] && $('end').value===today){
+      params={node,period:'week'};
+    }
+    replacePeriod(params?'records?'+new URLSearchParams(params):'records');
+  }
   function syncWeek(day=null){
     if(!replacePeriod || beforeReview)return;
     const week=shiftReportPeriod(0),node=$('node').value,scope=$('mode').value;
@@ -87,20 +100,27 @@
     return response;
   }
   function detailRange(preset) {
+    if(preset==='yesterday'){
+      const yesterday=window.arisCalendarRange(session.actor.timezone,'seven')[1];
+      return [yesterday,yesterday];
+    }
     if(preset!=='today')return window.arisCalendarRange(session.actor.timezone,preset);
     const today=window.arisCalendarRange(session.actor.timezone,'week')[1];
     return [today,today];
   }
   function dates() {
     const preset=$('range').value;
+    if(preset!=='custom'){
+      const [start,end]=detailRange(preset);
+      $('start').value=start;
+      $('end').value=end;
+    }
     dateFields();
-    if(preset==='custom')return;
-    const [start,end]=detailRange(preset);
-    $('start').value=start;
-    $('end').value=end;
   }
   function shiftReportPeriod(step){
-    if(!session || !embedded || (!monthly.active && !weekly.active))return null;
+    const day=activeTab==='records' && $('start').value===$('end').value &&
+      ['today','yesterday','custom'].includes($('range').value);
+    if(!session || !embedded || (!monthly.active && !weekly.active && !day))return null;
     const month=monthly.active;
     const base=month?$('usage-month').value+'-01':$('start').value;
     const date=new Date(base+'T00:00:00Z');
@@ -109,6 +129,10 @@
     if(month){
       date.setUTCMonth(date.getUTCMonth()+step);
       return date.getUTCFullYear()>=1970 && date.getUTCFullYear()<=9998?{month:iso().slice(0,7)}:null;
+    }
+    if(day){
+      date.setUTCDate(date.getUTCDate()+step);
+      return date.getUTCFullYear()>=1970 && date.getUTCFullYear()<=9998?{start:iso(),end:iso()}:null;
     }
     if(date.getUTCDay()!==1)return null;
     date.setUTCDate(date.getUTCDate()+6);
@@ -124,16 +148,24 @@
     group.hidden=!shiftReportPeriod(0);
     if(group.hidden)return;
     const back=$('report-period-back'),forward=$('report-period-forward');
-    back.textContent=monthly.active?'‹ 上个月':'‹ 前一周';
-    forward.textContent=monthly.active?'下个月 ›':'后一周 ›';
+    const day=activeTab==='records';
+    back.textContent=day?'‹ 前一天':monthly.active?'‹ 上个月':'‹ 前一周';
+    forward.textContent=day?'后一天 ›':monthly.active?'下个月 ›':'后一周 ›';
     const today=window.arisCalendarRange(session.actor.timezone,'week')[1];
     const after=shiftReportPeriod(1);
     back.disabled=busy || !shiftReportPeriod(-1);
-    forward.disabled=busy || !after || (after.month?after.month>today.slice(0,7):after.end>=today);
+    forward.disabled=busy || !after || (after.month?after.month>today.slice(0,7):day?after.end>today:after.end>=today);
   }
   function moveReport(step){
     const next=shiftReportPeriod(step);
     if(!next || busy || staging || $(step>0?'report-period-forward':'report-period-back').disabled)return;
+    if(activeTab==='records'){
+      $('start').value=next.start;$('end').value=next.end;
+      $('range').value=next.start===detailRange('today')[0]?'today':
+        next.start===detailRange('yesterday')[0]?'yesterday':'custom';
+      dateFields();
+      return load(0,false,true);
+    }
     if(next.month)$('usage-month').value=next.month;
     else {
       $('start').value=next.start;$('end').value=next.end;
@@ -179,7 +211,7 @@
   $('trend-back').addEventListener('click',async()=>{
     if(busy || !drillParent)return;const parent=drillParent,previous=selection,operation=epoch;
     restoreForm(parent.selection,parent.start,parent.end,parent.ownerName);selection=structuredClone(parent.selection);
-    const restored=await load(parent.offset,true);if(operation!==epoch)return;if(restored){clearDrill();$('query').focus();}else selection=previous;
+    const restored=await load(parent.offset,true);if(operation!==epoch)return;if(restored){clearDrill();syncRecords();$('query').focus();}else selection=previous;
   });
   function drawTrend(report) {
     const ns = 'http://www.w3.org/2000/svg'; const svg = document.createElementNS(ns,'svg'); const width=720, height=173, left=34, right=8, top=10, bottom=29, plot=height-top-bottom, maximum=Math.max(1,...report.days.map(day => day.recorded_microseconds/3600000000)); svg.setAttribute('viewBox',`0 0 ${width} ${height}`); svg.setAttribute('role','group');
@@ -401,7 +433,7 @@
       needsDetails=Boolean(detail);
       return target;
     }
-    if(!cached && target==='weekly' && ['today','week'].includes(values.range)){
+    if(!cached && target==='weekly' && ['today','yesterday','week'].includes(values.range)){
       values.range='previous_week';
       [values.start,values.end]=window.arisCalendarRange(session.actor.timezone,values.range);
     }
@@ -489,6 +521,7 @@
     if(!fixed && ((!staging && (!$('start').reportValidity() || !$('end').reportValidity())) || !filter('start') || !filter('end') || filter('start')>filter('end'))){
       message('请检查起止日期。',true);return false;
     }
+    if(!fixed)syncRecords();
     const operation=epoch;
     const controller=automatic?new AbortController():null;
     needsDetails=false;
@@ -602,6 +635,7 @@
       if(weekly.active)void autoWeekly();else void report.load();return;
     }
     if(activeTab!=='records')return;
+    reportPeriodControls();
     cancelDetails();
     clearDrill();current=null;selection=null;$('results').hidden=true;
     if($('range').value==='custom'){
