@@ -148,6 +148,7 @@
     $('resume-review').hidden=true;state.epoch++;state.session=null;state.view=null;state.csrf='';state.intent=null;state.rows.clear();state.edits.clear();state.selected.clear();state.page=[];state.next=null;state.directoryBusy=false;state.accountBusy=false;state.invitation=null;
     $('overview-reservations').hidden=true;
     state.source='registered';state.directoryStatus='';$('member-activation').value='';$('active-only').checked=true;
+    $('profile-zone').replaceChildren();$('profile-zone').value='';$('profile-zone-hint').textContent='';
     $('profile-login').textContent='';$('account-password-form').hidden=true;$('account-edit').setAttribute('aria-expanded','false');
     $('members-body').replaceChildren();$('review-content').replaceChildren();$('general-data').replaceChildren();$('profile-name').value='';$('profile-email').value='';
     ['login-password','invitation-code','invitation-password','invitation-confirm','current-password','account-password','account-confirm','account-username'].forEach(id=>$(id).value='');
@@ -258,6 +259,7 @@
     profileRevision=state.revision=session.actor.directory_revision;
     archiveNodes=session.actor.role==='admin'?session.usage_access?.activity_preview_nodes || []:[];
     $('profile-name').value=session.actor.display_name;$('profile-email').value=session.actor.email || '';
+    resetProfileZone();
     accountFields();
     ownQuota.configure(session.own_quota_nodes || []);
     reminders.configure(session.reminders_available);
@@ -374,6 +376,7 @@
         $('workspace-refresh').disabled=false;
         $('workspace-status').textContent='';
       }
+      if(route.module==='profile')previewProfileZone();
       if(!isUsage)usage?.close();
       const view=isUsage?usage.present(tab):displayMember(route.module,quotaRead,weekRead);
       if($('usage-module'))$('usage-module').hidden=!isUsage;
@@ -1062,10 +1065,46 @@
     begin('identity.manage_members',{expected_revision:state.revision,reason:AUDIT_REASON,changes:values},selected);
   }
   $('review-selected').addEventListener('click',()=>{try{reviewMemberChanges(state.selected,changes(state.selected));}catch(error){notice(error.message,true);}});
+  function resetProfileZone(){
+    const zone=state.session.actor.timezone,local=Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const labels=new Map([['America/Vancouver','温哥华'],['America/Toronto','多伦多'],['America/New_York','纽约'],
+      ['America/Los_Angeles','洛杉矶'],['Asia/Shanghai','上海'],['Asia/Tokyo','东京'],['Europe/London','伦敦']]);
+    const select=$('profile-zone');
+    const zones=new Set([zone,local,'UTC',...labels.keys()]);
+    select.replaceChildren(...Array.from(zones).filter(Boolean).map(value=>{
+      const label=labels.has(value)?labels.get(value)+' · '+value:value;
+      return new Option(label+(value===local?'（本机）':''),value);
+    }));
+    select.value=zone;
+    previewProfileZone();
+  }
+  function previewProfileZone(){
+    const zone=$('profile-zone').value,actor=state.session?.actor;
+    if(!actor || !zone)return;
+    let example;
+    try{
+      example=new Intl.DateTimeFormat('zh-CN',{timeZone:zone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'shortOffset'}).format(new Date());
+    }catch{
+      $('profile-zone-hint').textContent='当前浏览器无法预览此时区。';return;
+    }
+    $('profile-zone-hint').textContent='时间预览 · '+example+'。'+(zone===actor.timezone?'预约日历和新提醒使用此时区。':'保存后将重新加载工作台，已有预约的实际时间不变。');
+  }
+  // Populate the full database only on intent to edit, keeping other views light.
+  function moreProfileZones(){
+    const select=$('profile-zone');
+    if(select.children.length>12 || !Intl.supportedValuesOf)return;
+    const shown=new Set(Array.from(select.children,item=>item.value));
+    select.append(...Intl.supportedValuesOf('timeZone').filter(zone=>!shown.has(zone)).map(zone=>new Option(zone,zone)));
+  }
+  $('profile-zone').addEventListener('pointerdown',moreProfileZones);
+  $('profile-zone').addEventListener('focus',moreProfileZones);
+  $('profile-zone').addEventListener('change',()=>{previewProfileZone();profileControls();});
   function profileControls(locked=state.accountBusy || Boolean(state.intent && (!state.intent.terminal || state.intent.needsRefresh))){
     const actor=state.session?.actor,name=$('profile-name').value.trim(),email=$('profile-email').value.trim();
-    const changed=Boolean(actor && (name!==actor.display_name || email!==(actor.email || '')));
-    $('profile-save').disabled=locked || !changed || !name;
+    const zone=$('profile-zone');
+    zone.disabled=locked;
+    const changed=Boolean(actor && (name!==actor.display_name || email!==(actor.email || '') || zone.value!==actor.timezone));
+    $('profile-save').disabled=locked || !changed || !name || !zone.value;
     $('profile-undo').hidden=!changed;
     $('profile-undo').disabled=locked;
   }
@@ -1074,12 +1113,15 @@
     if(!state.session || $('profile-undo').disabled)return;
     $('profile-name').value=state.session.actor.display_name;
     $('profile-email').value=state.session.actor.email || '';
-    profileControls();$('profile-name').focus();
+    resetProfileZone();profileControls();$('profile-name').focus();
   });
   $('profile-form').addEventListener('submit',event=>{
     event.preventDefault();profileControls();
     if($('profile-save').disabled)return;
-    begin('identity.edit_own_profile',{expected_revision:profileRevision,profile:{display_name:$('profile-name').value.trim(),timezone:state.session.actor.timezone,email:$('profile-email').value.trim() || null}},new Set());
+    if($('profile-zone').value!==state.session.actor.timezone && (state.edits.size || state.selected.size)){
+      notice('更改时区前，请先保存或还原成员修改并取消批量选择。',true);return;
+    }
+    begin('identity.edit_own_profile',{expected_revision:profileRevision,profile:{display_name:$('profile-name').value.trim(),timezone:$('profile-zone').value,email:$('profile-email').value.trim() || null}},new Set());
   });
   function reviewView(phase,message,error=false,working=false) {
     $('review-dialog').classList.toggle('preparing',phase==='preparing');
@@ -1128,7 +1170,10 @@
     } else if(intent.command==='lyra.retry_week_retention') {
       content.append(el('h3','重试数据整理'),el('p',parameters.node_id+' · '+parameters.week+' 起自然周'),el('p','从已保存的进度继续；所有来源与保留条件会重新检查。'));
     } else if(intent.command==='identity.edit_own_profile') {
-      content.append(el('h3','个人资料'),el('p','显示名称  '+parameters.profile.display_name),el('p','邮箱  '+(parameters.profile.email || '未填写')));
+      content.append(el('h3','个人资料'),el('p','显示名称  '+parameters.profile.display_name),el('p','邮箱  '+(parameters.profile.email || '未填写')),el('p','账号时区  '+parameters.profile.timezone));
+      if(parameters.profile.timezone!==state.session.actor.timezone){
+        content.append(el('p','时区将从 '+state.session.actor.timezone+' 切换至 '+parameters.profile.timezone+'。已有预约的实际时间不变。工作台会重新加载，请先保存其他页面的修改。','muted'));
+      }
     } else {
       const groups=new Map();
       for(const change of parameters.changes) {
@@ -1218,6 +1263,7 @@
     rememberSession(next);profileRevision=next.actor.directory_revision;
     configureWorkspace(state.session.actor);
     $('profile-name').value=state.session.actor.display_name;$('profile-email').value=state.session.actor.email || '';
+    resetProfileZone();
     accountFields();
     if(state.session.actor.role==='admin') {
       if(intent.command==='identity.edit_own_profile' && state.view!=='members' &&

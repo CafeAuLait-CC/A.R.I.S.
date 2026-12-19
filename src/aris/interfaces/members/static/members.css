@@ -203,6 +203,8 @@ button.gpu-row:hover:not(:disabled) { background: var(--aris-selected); }
 .profile-credentials p { margin:5px 0 0; }
 #account-edit { flex-shrink:0; }
 .profile-card [role="status"]:empty { margin:0; }
+#profile-zone { min-width:0; width:100%; }
+#profile-zone-hint { align-self:end; margin:0; line-height:1.55; overflow-wrap:anywhere; }
 #profile-form .dialog-actions { justify-content:flex-start; }
 #profile-form:not(:focus-within) #profile-save:disabled { opacity:.55; }
 .members-heading { display: flex; align-items: end; justify-content: space-between; gap: 12px; margin-bottom: 20px; }

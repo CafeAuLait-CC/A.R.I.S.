@@ -39,6 +39,37 @@ for(const layout of layouts){
     assert.equal(control.submitted,0);checks++;
   }
   {
+    const {hooks,$,control,tick}=await page(layout,{role:'member'});
+    const zone=$('profile-zone'),change=value=>{zone.value=value;zone.listeners.change[0]();};
+    assert.equal(zone.value,'UTC');
+    assert(zone.children.length<=12);
+    zone.listeners.focus[0]();zone.listeners.pointerdown[0]();
+    const values=zone.children.map(item=>item.value);
+    assert.equal(values.length,new Set(values).size);
+    assert(values.includes('America/Vancouver') && values.includes('Europe/Paris'));
+    change('America/Vancouver');
+    assert.match($('profile-zone-hint').textContent,/时间预览.*重新加载/);
+    assert(!$('profile-save').disabled);
+    $('profile-undo').listeners.click[0]();
+    assert.equal(zone.value,'UTC');assert($('profile-save').disabled);
+    change('America/Vancouver');
+    hooks.state.selected.add('fixture');
+    const submit=()=>$('profile-form').listeners.submit[0]({preventDefault(){}});
+    submit();assert(!hooks.state.intent);assert.match($('notice').textContent,/批量选择/);
+    hooks.state.selected.clear();submit();
+    assert.equal(hooks.state.intent.parameters.profile.timezone,'America/Vancouver');
+    assert.equal(hooks.state.session.actor.timezone,'UTC');
+    assert($('review-content').children.some(row=>row.textContent.includes('从 UTC 切换至 America/Vancouver')));
+    assert.equal(control.submitted,0);
+    hooks.operate('confirm');await settle();
+    assert.equal(control.submitted,1);assert.equal(control.confirmed,1);
+    control.sessionZone='America/Vancouver';control.phase='succeeded';await tick();
+    assert.equal(hooks.state.session.actor.timezone,control.sessionZone);
+    assert.equal(hooks.state.view,'profile');assert(!hooks.state.intent);
+    assert.equal(zone.value,control.sessionZone);assert($('profile-save').disabled);
+    assert(!$('review-dialog').open);
+  }
+  {
     const opened=[];
     const {hooks,$}=await page(layout,{watch:id=>opened.push(id)});
     hooks.state.session={...hooks.state.session,gpu_watch_nodes:['node-a']};
