@@ -498,8 +498,14 @@ def test_confirmed_shared_publication_is_scoped_versioned_and_reversible(
             report(member, "node", version)
         assert denied.value.code == "PERMISSION_DENIED"
         days = reader.daily_usage_in_transaction(
-            db, member, s.period.id, node_id="node-a", mode="mine"
+            db, member, s.period.id, node_id="node-a", mode="mine", include_gpus=True
         )
+        assert sum(days.days[2].gpu_microseconds.values()) == 15_000_000
+        assert "gpu_microseconds" not in days.model_dump_json()
+        device_days = reader.daily_usage_in_transaction(
+            db, s.actor, s.period.id, node_id="node-a", mode="node", include_gpus=True
+        )
+        assert sum(device_days.days[2].gpu_microseconds.values()) == 12_000_000
         own_day = selected_personal_day(
             reader, db, member, "node-a", s.proof.original_cells[0].start_at.date()
         )

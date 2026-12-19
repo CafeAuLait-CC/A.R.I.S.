@@ -1348,12 +1348,30 @@ def test_daily_weekly_exports_read_the_saved_report_and_respect_member_scope(
                     day["available"] and day["verified_usage_microseconds"] == 0
                     for day in daily.json()["days"]
                 )
+                assert "devices" not in daily.json()
+                usage_payload["include_gpus"] = True
+                personal = client.post(
+                    "/internal/usage/weekly/read", headers=regular, json=usage_payload
+                )
+                assert personal.status_code == 200, personal.text
+                assert personal.json()["devices"] == {
+                    day["day"]: [] for day in daily.json()["days"]
+                }
+                assert owner not in personal.text and member not in personal.text
                 node_days = client.post(
                     "/internal/usage/weekly/read",
                     headers=admin,
                     json={**usage_payload, "mode": "node"},
                 )
                 assert node_days.status_code == 200, node_days.text
+                assert "gpu_microseconds" not in node_days.text
+                for entry in node_days.json()["days"]:
+                    cards = node_days.json()["devices"][entry["day"]]
+                    assert (
+                        sum(card["microseconds"] for card in cards)
+                        == entry["verified_usage_microseconds"]
+                    )
+                    assert all(set(card) == {"index", "microseconds"} for card in cards)
                 assert (
                     sum(day["verified_usage_microseconds"] for day in node_days.json()["days"])
                     == result["report"]["verified_usage_microseconds"]

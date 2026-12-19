@@ -71,6 +71,8 @@ class WeeklyDayRetentionPreview(DayRetentionPreview):
 
 
 class WeeklyDailyUsageItem(AccessContract):
+    # Device identities are resolved to node-local labels by the presenter only.
+    gpu_microseconds: dict[str, int] = Field(default_factory=dict, exclude=True, repr=False)
     day: date
     snapshot_id: UUID
     available: bool
@@ -403,6 +405,7 @@ class CoverageScheduleReader:
         node_id: str,
         mode: Literal["mine", "node"],
         version: ReportVersionRead | None = None,
+        include_gpus: bool = False,
     ) -> WeeklyDailyUsage:
         result = self._published_report(session, actor, id, node_id=node_id, mode=mode)
         selected = select_report(session, result, now=self.clock(), version=version)
@@ -430,11 +433,19 @@ class CoverageScheduleReader:
                     "CONFLICT", "Daily usage differs from its saved week reference", 409
                 )
             updated = shared.get(source.day)
-            added = (
-                updated.verified_delta(actor.actor_id if mode == "mine" else None) if updated else 0
+            credits = (
+                updated.verified_credits(actor.actor_id if mode == "mine" else None)
+                if updated
+                else ()
             )
+            added = sum(row.microseconds for row in credits)
+            gpu_times: dict[str, int] = defaultdict(int)
+            if include_gpus and value is not None:
+                for row in (*value.durations, *credits):
+                    gpu_times[row.gpu_uuid] += row.microseconds
             days.append(
                 WeeklyDailyUsageItem(
+                    gpu_microseconds=gpu_times,
                     day=source.day,
                     snapshot_id=source.snapshot_id,
                     available=value is not None,

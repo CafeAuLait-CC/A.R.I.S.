@@ -111,11 +111,49 @@ class WeeklyDayRetentionRead(AccessContract):
 
 
 class WeeklyDailyUsageRead(AccessContract):
+    include_gpus: bool = Field(default=False, strict=True)
     version: ReportVersionRead | None = None
     source: Literal["daily_usage"]
     node_id: str = Field(min_length=1, max_length=128)
     mode: Literal["mine", "node"] = "mine"
     id: UUID
+
+
+class DailyGpuTime(AccessContract):
+    index: int | None
+    microseconds: int = Field(ge=0)
+
+
+class WeeklyDeviceUsage(WeeklyDailyUsage):
+    devices: dict[date, tuple[DailyGpuTime, ...]]
+
+
+def _device_usage(
+    surface: UsageHistorySurface, session: Session, usage: WeeklyDailyUsage
+) -> WeeklyDeviceUsage:
+    uuids = sorted({gpu for day in usage.days for gpu in day.gpu_microseconds})
+    indices: dict[str, int] = {}
+    if surface.gpu_labels is not None:
+        for offset in range(0, len(uuids), 100):
+            indices.update(
+                {
+                    label.gpu_uuid: label.index
+                    for label in surface.gpu_labels.labels_in_transaction(
+                        session, GpuLabelQuery(gpu_uuids=tuple(uuids[offset : offset + 100]))
+                    )
+                    if label.node_id == usage.node_id
+                }
+            )
+    devices = {}
+    for day in usage.days:
+        if not day.available:
+            continue
+        devices[day.day] = tuple(
+            DailyGpuTime(index=indices.get(gpu), microseconds=amount)
+            for gpu, amount in sorted(day.gpu_microseconds.items(), key=lambda item: -item[1])
+            if amount
+        )
+    return WeeklyDeviceUsage(**usage.model_dump(), devices=devices)
 
 
 WeeklyReportRead = RootModel[
@@ -333,7 +371,10 @@ def weekly_usage(
                         node_id=query.node_id,
                         mode=query.mode,
                         version=query.version,
+                        include_gpus=query.include_gpus and output == "json",
                     )
+                    if query.include_gpus and output == "json":
+                        links = _device_usage(surface, session, links)
                 else:
                     links = surface.coverage_plans.daily_sources_in_transaction(
                         session,

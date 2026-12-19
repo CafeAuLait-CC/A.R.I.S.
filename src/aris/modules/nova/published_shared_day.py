@@ -34,12 +34,15 @@ class PublishedSharedDay(AccessContract):
             raise ValueError("A shared-day transfer credits one distinct set of residents")
         return self
 
-    def verified_delta(self, owner: UUID | None) -> int:
-        return sum(
-            row.microseconds
+    def verified_credits(self, owner: UUID | None) -> tuple[CoverageDuration, ...]:
+        return tuple(
+            row
             for row in self.transfers
             if (row.state == "recorded" if owner is None else owner in row.credited_owner_ids)
         )
+
+    def verified_delta(self, owner: UUID | None) -> int:
+        return sum(row.microseconds for row in self.verified_credits(owner))
 
     def corrected_summary(self, base: SavedDailySummary) -> SavedDailySummary:
         if (base.snapshot_id, base.snapshot_fingerprint, base.source_summary_fingerprint) != (
