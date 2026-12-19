@@ -508,7 +508,12 @@
   <p id="scheduled-query-name"></p>
   <form id="scheduled-query-form">
     <label for="scheduled-query-first">首次查询时间<input id="scheduled-query-first" type="datetime-local" step="1" required></label>
+    <div class="reminder-presets" role="group" aria-label="选择首次查询时间">
+      <button class="quiet" type="button" id="scheduled-query-tomorrow">明早 9 点</button>
+      <button class="quiet" type="button" id="scheduled-query-monday">下周一 9 点</button>
+    </div>
     <div class="profile-fields"><label for="scheduled-query-repeat">重复<select id="scheduled-query-repeat"><option value="daily">每天</option><option value="weekdays">每周一至周五</option><option value="weekly">每周</option></select></label><label for="scheduled-query-until">结束日期（可选）<input id="scheduled-query-until" type="date"></label></div>
+    <p id="scheduled-query-preview" class="small" role="status"></p>
     <label for="scheduled-query-notify">Slack 私信<select id="scheduled-query-notify" aria-describedby="scheduled-query-notify-note"><option value="always">每次查询后通知</option><option value="on_change">仅摘要变化时通知</option></select></label>
     <p id="scheduled-query-notify-note" class="muted small" hidden>首次发送。以后与上一次定时查询的摘要对比，忽略查询时间。未变化的结果仍可在这里查看。</p>
     <p id="scheduled-query-timezone" class="muted small"></p>

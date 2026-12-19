@@ -23,10 +23,50 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   function notifyNote(){
     $('scheduled-query-notify-note').hidden=$('scheduled-query-notify').value!=='on_change';
   }
+  const firstInput=$('scheduled-query-first'),untilInput=$('scheduled-query-until');
+  const cadence=$('scheduled-query-repeat'),preview=$('scheduled-query-preview');
+  function previewTime(){
+    const entered=firstInput.value;
+    const value=entered.length===16?entered+':00':entered,first=new Date(value);
+    const timeZone=draft?.previous?.repeat.timezone || zone();
+    let error='',label='';
+    untilInput.min='';
+    if(!Number.isFinite(first.getTime()) || localDateInput(first)!==value || first.getTime()<Date.now()+60000){
+      error='请选择有效且至少一分钟后的本地时间。';
+    }else{
+      const parts=new Intl.DateTimeFormat('en-US',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',weekday:'short'}).formatToParts(first);
+      const {year,month,day,weekday}=Object.fromEntries(parts.map(part=>[part.type,part.value]));
+      const anchor=year+'-'+month+'-'+day;
+      untilInput.min=anchor;
+      if(untilInput.value && untilInput.value<anchor)error='结束日期早于首次查询，请更新日期或清空结束日期。';
+      else if(cadence.value==='weekdays' && ['Sat','Sun'].includes(weekday))error='工作日计划的首次查询须在周一至周五。';
+      else{
+        const dayName=new Intl.DateTimeFormat('zh-CN',{timeZone,weekday:'short'}).format(first);
+        const timing=new Intl.DateTimeFormat('zh-CN',{timeZone,hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'shortOffset'}).format(first);
+        const every={daily:'每天',weekdays:'工作日',weekly:'每'+dayName}[cadence.value];
+        label='首次 '+anchor+' '+dayName+'，'+every+' '+timing+' · '+timeZone;
+        if(untilInput.value===anchor)label='仅执行一次 · '+anchor+' '+dayName+' '+timing+' · '+timeZone;
+      }
+    }
+    preview.textContent=error || label;
+    preview.classList.toggle('error',Boolean(error));
+    return error?null:first;
+  }
+  function suggestFirst(monday){
+    if(!dialog.open || !draft || held() || busy)return;
+    const date=new Date();
+    date.setDate(date.getDate()+(monday?8-(date.getDay() || 7):1));date.setHours(9,0,0,0);
+    firstInput.value=localDateInput(date);previewTime();
+  }
+  $('scheduled-query-tomorrow').addEventListener('click',()=>suggestFirst(false));
+  $('scheduled-query-monday').addEventListener('click',()=>suggestFirst(true));
+  for(const field of [firstInput,cadence,untilInput])field.addEventListener('input',()=>{
+    $('scheduled-query-editor-status').textContent='';previewTime();
+  });
   $('scheduled-query-notify').addEventListener('change',notifyNote);
   function controls(){
     $('workspace-schedule').hidden=!available || !supported(selection()?.manifest);
-    for(const id of ['workspace-schedule','scheduled-query-filter','scheduled-query-refresh','scheduled-query-first','scheduled-query-repeat','scheduled-query-until','scheduled-query-notify','scheduled-query-save'])$(id).disabled=busy || held();
+    for(const id of ['workspace-schedule','scheduled-query-filter','scheduled-query-refresh','scheduled-query-monday','scheduled-query-tomorrow','scheduled-query-first','scheduled-query-repeat','scheduled-query-until','scheduled-query-notify','scheduled-query-save'])$(id).disabled=busy || held();
     $('scheduled-query-pages').hidden=!back.length && !next;
     $('scheduled-query-results-pages').hidden=!resultBack.length && resultNext===null;
     $('scheduled-query-previous').disabled=busy || held() || !back.length;
@@ -146,8 +186,8 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     if(selected.error){message(selected.error,true);$('scheduled-query-browser').hidden=false;return;}
     draft=structuredClone(selected);$('scheduled-query-form').reset();$('scheduled-query-name').textContent=draft.manifest.name;$('scheduled-query-editor-title').textContent='安排定时查询';
     $('scheduled-query-notify').value='always';notifyNote();
-    $('scheduled-query-first').value=localDateInput(new Date(Date.now()+5*60000));$('scheduled-query-timezone').textContent='时间采用浏览器时区 '+zone()+'。通知仅发给本人，不调用模型。';
-    $('scheduled-query-editor-status').textContent='';dialog.showModal();controls();
+    $('scheduled-query-first').value=localDateInput(new Date(Math.ceil(Date.now()/60000)*60000+5*60000));$('scheduled-query-timezone').textContent='时间采用浏览器时区 '+zone()+'。通知仅发给本人，不调用模型。';
+    $('scheduled-query-editor-status').textContent='';previewTime();dialog.showModal();controls();
   }
   function edit(row){
     if(held() || busy || !available || !['active','paused','stopped','completed'].includes(row.state))return;
@@ -158,12 +198,12 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
     const next=row.next_due_at && Date.parse(row.next_due_at)>Date.now()+60000?new Date(row.next_due_at):new Date(Date.now()+5*60000);
     $('scheduled-query-first').value=localDateInput(next);$('scheduled-query-repeat').value=row.repeat.frequency;$('scheduled-query-until').value=row.repeat.until || '';
     $('scheduled-query-timezone').textContent='首次时间采用浏览器时区 '+zone()+'；重复安排和结束日期保持 '+row.repeat.timezone+'。原查询内容保持，已保存结果保留。';
-    $('scheduled-query-editor-status').textContent='';dialog.showModal();controls();
+    $('scheduled-query-editor-status').textContent='';previewTime();dialog.showModal();controls();
   }
   async function save(event){
     event.preventDefault();if(held() || busy || !draft || !dialog.open)return;
-    const entered=$('scheduled-query-first').value,value=entered.length===16?entered+':00':entered,first=new Date(value),frequency=$('scheduled-query-repeat').value,until=$('scheduled-query-until').value;
-    if(!Number.isFinite(first.getTime()) || localDateInput(first)!==value || first.getTime()<Date.now()+60000){$('scheduled-query-editor-status').textContent='请选择有效且至少一分钟后的本地时间。';return;}
+    const first=previewTime(),frequency=cadence.value,until=untilInput.value;
+    if(!first)return;
     const notify=$('scheduled-query-notify').value;
     const captured=structuredClone(draft),epoch=session().epoch,token=++version,current=()=>epoch===session().epoch && token===version && dialog.open && available;
     busy=true;controls();$('scheduled-query-editor-status').textContent='正在核对安排…';
@@ -194,7 +234,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,localDateInput,selec
   $('scheduled-query-results-refresh').addEventListener('click',()=>loadResults());
   $('scheduled-query-results-next').addEventListener('click',()=>{if(!resultsBusy && !held() && resultNext!==null){resultBack.push(resultCursor);resultCursor=resultNext;loadResults();}});
   $('scheduled-query-results-previous').addEventListener('click',()=>{if(!resultsBusy && !held() && resultBack.length){resultCursor=resultBack.pop();loadResults();}});
-  dialog.addEventListener('close',()=>{draft=null;version++;busy=false;controls();});
+  dialog.addEventListener('close',()=>{if(dialog.open)return;draft=null;preview.textContent='';untilInput.min='';version++;busy=false;controls();});
   $('scheduled-query-form').addEventListener('submit',save);
   function present(){
     if(!available || busy || held())return;
