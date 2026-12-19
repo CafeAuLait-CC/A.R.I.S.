@@ -444,6 +444,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-model-change-confirm').checked = false;
     $('models-max-turns').value = ''; $('models-max-tokens').value = ''; $('models-max-cost').value = ''; $('models-accept-until').value = ''; $('models-dialogue-settings').open = false;
   }
+  const chatZone=()=>session().session?.actor?.timezone || 'UTC';
   function requestedLimits() {
     const count = $('models-explanation').checked ? '1' : $('models-max-turns').value, until = $('models-accept-until').value, tokens = Number($('models-max-tokens').value || 0);
     if (!Number.isInteger(tokens) || tokens < 0 || tokens > 1000000000000) throw Error('累计 Token 阈值须为 0 至 1,000,000,000,000 的整数；0 表示不限。');
@@ -456,7 +457,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (tokens) value.max_tokens = tokens;
     if (Number(cost)) value.max_cost_usd = cost;
     if (until) {
-      const deadline = new Date(until).getTime(), distance = deadline - Date.now();
+      const deadline=window.arisZonedClock(chatZone()).resolve(until).getTime(),distance=deadline-Date.now();
       if (!Number.isFinite(deadline) || distance < 60000 || distance > 30*86400000) throw Error('截止时间须在 1 分钟至 30 天后。');
       value.accept_until = new Date(deadline).toISOString();
     }
@@ -684,6 +685,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('chat-examples').hidden=!available || !prompts.length;
     examples.forEach((button,i)=>{button.hidden=!prompts[i];button.textContent=prompts[i] || '';});
     $('models-thread').hidden = !conversation;
+    $('models-deadline-zone').textContent=chatZone()==='America/Vancouver'?'温哥华时间':chatZone();
     $('models-thread-title').textContent = conversation?.title || '';
     $('models-thread-title').title=conversation?.title || '';
     $('models-older-turns').hidden = !olderTurn;
@@ -712,7 +714,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-conversation-note').hidden=!(sourceRestricted || endText || branchDraft || !canContinue || explanation || (!conversation && focused));
     const limits = conversation?.limits;
     $('models-dialogue-note').hidden = !limits;
-    $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(Number(limits.max_cost_usd || 0) ? ' · 已记录费用阈值 '+limits.max_cost_usd+' USD' : '')+(limits.accept_until ? ' · 提问截止 '+sourceTime(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
+    $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(Number(limits.max_cost_usd || 0) ? ' · 已记录费用阈值 '+limits.max_cost_usd+' USD' : '')+(limits.accept_until ? ' · 提问截止 '+window.arisClockLabel(chatZone()).format(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
     $('models-messages').replaceChildren(...turns.map(item => {
       const node = element('article', undefined, 'model-turn');
       const prompt=element('div',item.prompt,'model-prompt');

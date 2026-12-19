@@ -361,9 +361,17 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert.equal(switched.connection_id,'other');assert.equal(switched.confirm_model_change,true);assert.equal(switched.expected_connection_version,5);
   assert.equal(switched.parent_conversation_id,'conversation');assert.equal(switched.parent_turn,1);assert.equal(switched.purpose,'chat');
   $('models-new-chat').listeners.click();assert(!$('models-model-change-confirm').checked);assert($('models-model-change').hidden);switchModel.listeners.click();assert($('models-model-change').hidden,'A stale switch button cannot prepare a branch in another view');
+  session.session.actor.timezone='Asia/Tokyo';
+  $('models-new-chat').listeners.click();
+  assert.equal($('models-deadline-zone').textContent,'Asia/Tokyo');
+  const deadline=new Date(Math.floor(Date.now()/60000)*60000+48*3600000);
+  $('models-accept-until').value=window.arisZonedClock('Asia/Tokyo').format(deadline).slice(0,16);
   $('models-connection').value='model';$('models-question').value='One final question';$('models-max-turns').value='1';
   await $('models-question-form').listeners.submit({preventDefault(){}});
   const sent=calls.findLast(call=>call.action==='ask');assert.equal(sent.request.dialogue_limits.max_turns,1);
+  assert.equal(sent.request.dialogue_limits.accept_until,deadline.toISOString());
+  assert.match($('models-dialogue-note').textContent,/GMT\+9/);
+  session.session.actor.timezone='UTC';
   assert(!('conversation_id' in sent.request));assert.match($('models-conversation-note').textContent,/问题上限/);assert($('models-send').disabled);
   $('models-new-chat').listeners.click();assert.equal($('models-max-turns').value,'');assert.equal($('models-accept-until').value,'');
   $('models-connection').value='model';$('models-question').value='Token threshold question';$('models-max-tokens').value='-1';
