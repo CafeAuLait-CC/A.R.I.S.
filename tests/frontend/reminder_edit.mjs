@@ -100,8 +100,18 @@ for(const layout of layouts){
   $('close-reminders').listeners.click();original.state='scheduled';
   delete session.session.actor;
   delayed=true;$('shortcuts-reminders').listeners.click();await settle();
-  assert(!$('reminder-text').disabled && $('save-reminder').disabled);
+  assert(!$('reminder-text').disabled && !$('save-reminder').disabled);
+  const readsBefore=calls.length;
+  const reviewsBefore=intents.length;
+  $('reminder-form').listeners.submit({preventDefault(){}});
+  assert.match($('reminder-editor-error').textContent,/提醒内容/);
   $('reminder-text').value='Draft';$('reminder-tomorrow').listeners.click();
+  assert($('reminder-editor-error').hidden);
+  $('reminder-form').listeners.submit({preventDefault(){}});
+  assert.equal(intents.length,reviewsBefore+1);
+  assert.equal(intents.at(-1)[0],'reminder.create_own');
+  assert.equal(intents.at(-1)[1].text,'Draft');
+  assert.equal(calls.length,readsBefore);
   const tomorrow=new Date();tomorrow.setDate(tomorrow.getDate()+1);tomorrow.setHours(9,0,0,0);
   assert.equal($('reminder-due').value,localDateInput(tomorrow));
   delayed({...response(),page:{...response().page,next_cursor:'more'}});delayed=null;await settle();
@@ -111,6 +121,15 @@ for(const layout of layouts){
   assert.equal($('reminder-due').value,localDateInput(tomorrow));assert($('reminder-pages').hidden);
   delayed=true;$('refresh-reminders').listeners.click();await settle();surface.clear();session.epoch++;delayed(response());await settle();
   assert($('shortcuts-reminders').hidden);
+  delayed=true;
+  const readExisting=surface.fromShortcut(original);
+  assert($('save-reminder').disabled,'do not create when waiting for an edit');
+  $('reminder-form').listeners.submit({preventDefault(){}});
+  assert.equal(intents.length,reviewsBefore+1);
+  delayed(response());await readExisting;
+  assert(!$('save-reminder').disabled);
+  assert.equal($('reminder-text').value,original.text);
+  surface.clear();
   assert(!$('reminders-dialog').open);assert.equal($('reminder-list').children.length,0);assert.equal($('reminder-text').value,'');
 }
 console.log('Reminder editing: immediate local review, cancellation, exact old versions, retained calendar zone, saved reset and stale-login cleanup passed');
