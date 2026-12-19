@@ -591,6 +591,7 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 #calendar-finder summary { width:fit-content; color:var(--aris-action); font-weight:600; cursor:pointer; padding:4px 0; }
 .slot-options,#calendar-suggestions { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
 .slot-options { margin:8px 0; }
+#calendar-suggestions:not(:empty) { flex-basis:100%; }
 .slot-options label { display:flex; flex-direction:row; gap:6px; align-items:center; font-size:inherit; color:var(--aris-muted); }
 #calendar-suggestions { flex-basis:100%; }
 .slot-options input { width:auto; min-height:34px; font-size:inherit; padding:5px 8px; font-variant-numeric:tabular-nums; }

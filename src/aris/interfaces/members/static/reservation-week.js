@@ -43,6 +43,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
 
   let cancelRange, stopClock, suggest, clearSuggestion, search;
   const finder=$('calendar-finder'),lengthPicker=$('calendar-length'),results=$('calendar-suggestions');
+  const devicePicker=$('calendar-slot-device');
   const dayPicker=$('calendar-slot-day'),afterPicker=$('calendar-slot-after');
   const customClock=$('calendar-slot-clock'),customMinutes=$('calendar-slot-minutes');
   const paging=$('calendar-slot-paging'),earlier=$('calendar-earlier'),later=$('calendar-later');
@@ -55,10 +56,10 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     $('calendar-slot-note').textContent='';
   }
   finder.addEventListener('toggle',()=>{if(finder.open)suggest?.();else clearSuggestion?.();});
-  for(const picker of [lengthPicker,dayPicker,afterPicker])picker.addEventListener('change',()=>suggest?.());
+  for(const picker of [lengthPicker,dayPicker,afterPicker,devicePicker])picker.addEventListener('change',()=>suggest?.());
   for(const input of [customClock,customMinutes])input.addEventListener('input',()=>suggest?.());
   function resetFilters(){
-    dayPicker.value='';afterPicker.value='';lengthPicker.value='';
+    devicePicker.value='';dayPicker.value='';afterPicker.value='';lengthPicker.value='';
     customClock.value='';customMinutes.value='';
     customClock.hidden=customMinutes.hidden=true;
   }
@@ -73,6 +74,14 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     }
     if(!lengths.length)return;
     const initial=hint?.initial;
+    const indices=week.gpu_indices;
+    const devices=new Map([['','任意 GPU']]);
+    for(const gpu of indices)devices.set('gpu-'+gpu,'GPU '+gpu);
+    for(let n=2;n<=indices.length;n++)devices.set('count-'+n,'至少 '+n+' 张同一时段');
+    const device=initial?'':devicePicker.value;
+    devicePicker.replaceChildren(...Array.from(devices,([key,label])=>new Option(label,key)));
+    devicePicker.value=devices.has(device)?device:'';
+    $('calendar-device-label').hidden=indices.length<2;
     if(hint)hint.initial=false;
     const custom=!initial && lengthPicker.value==='custom';
     const old=initial?hint.minutes:Number(lengthPicker.value);
@@ -162,20 +171,27 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       }
       const range=bookingWindow(node,bounds[0],bounds.at(-1));
       const length=duration*60000;
-      const choicesByGpu=new Map(),starts=new Set();
+      const target=devicePicker.value;
+      if(!devices.has(target)){note.textContent='请重新选择设备。';return;}
+      const simultaneous=target.startsWith('count-')?Number(target.slice(6)):1;
+      const choicesByGpu=new Map(),counts=new Map();
       if(range && week.includes_other_bookings && !week.truncated && length<=session().session.reservation_booking.max_duration_seconds*1000){
         const filtered=candidateStarts(range,length,after);
-        for(const gpu of week.gpu_indices){
+        for(const gpu of indices){
+          if(target.startsWith('gpu-') && target!=='gpu-'+gpu)continue;
           const booked=week.bookings.filter(b=>b.gpu_index===gpu)
             .map(b=>[Date.parse(b.start_at),Date.parse(b.end_at)]);
           const free=filtered.filter(t=>!booked.some(([a,b])=>a<t+length && b>t));
           choicesByGpu.set(gpu,free);
-          for(const t of free)starts.add(t);
+          for(const t of free)counts.set(t,(counts.get(t) || 0)+1);
         }
       }
-      if(!starts.size){note.textContent='所选时间内没有合适的空档。请调整日期、最早开始时间或时长。';return;}
+      const ordered=Array.from(counts.keys()).filter(t=>counts.get(t)>=simultaneous).sort((a,b)=>a-b);
+      if(!ordered.length){
+        note.textContent=simultaneous>1?'没有 '+simultaneous+' 张 GPU 同时满足所选时长。请调整日期或时长。':'所选时间内没有合适的空档。请调整设备、日期或时长。';
+        return;
+      }
       // Page by actual starts, including both instances of a repeated local hour.
-      const ordered=[...starts].sort((a,b)=>a-b);
       if(direction>0)anchor=ordered.find(t=>t>anchor) ?? ordered.at(-1);
       else if(direction<0)anchor=ordered.findLast(t=>t<anchor) ?? ordered[0];
       else anchor=ordered[0];
@@ -184,7 +200,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       paging.hidden=ordered.length<2;
       const candidates=[];
       for(const [gpu,free] of choicesByGpu){
-        const start=free.find(t=>t>=anchor);
+        // A concurrent match must cover the entire same interval on each listed card.
+        const start=free.find(t=>simultaneous>1?t===anchor:t>=anchor);
         if(start!==undefined)candidates.push({gpu,start,end:start+length});
       }
       candidates.sort((a,b)=>Number(b.gpu===preferredGpu)-Number(a.gpu===preferredGpu) || a.start-b.start || a.gpu-b.gpu);
@@ -212,7 +229,9 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         });
         results.append(button);
       }
-      note.textContent=(expired?'原时段已过，请重新选择。':'')+'每张卡显示一个可选时段，选中后核对维护和预约冲突。';
+      const help=simultaneous>1?'这些 GPU 在同一时段没有预约。每次只能选择一张，仍需核对维护、并发和额度。':
+        target?'点击时段核对维护和预约冲突。':'每张卡显示一个可选时段，选中后核对维护和预约冲突。';
+      note.textContent=(expired?'原时段已过，请重新选择。':'')+help;
     };
     suggest=showSuggestions;
     finder.hidden=false;
@@ -279,7 +298,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     $('calendar-node').value = node;
     if ($('calendar-node').value !== node) return false;
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
-    preferredGpu = undefined;dayIndex=null;lastDay=null;
+    preferredGpu = undefined;dayIndex=null;lastDay=null;devicePicker.value='';
     search=undefined;
     if(find){
       resetFinder();
@@ -746,7 +765,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     lastDay=null;if(dayIndex!==null)dayIndex=todayIndex();
     return load();
   });
-  $('calendar-node').addEventListener('change',() => {preferredGpu = undefined; return load();});
+  $('calendar-node').addEventListener('change',() => {preferredGpu = undefined; devicePicker.value=''; return load();});
   $('calendar-refresh').addEventListener('click',load);
   $('calendar-create').addEventListener('click', () => {
     const identity=session().session;
