@@ -92,20 +92,40 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(drafts.size>=20)drafts.delete(drafts.keys().next().value);
     drafts.set(conversation.id,question.value);
   }
-  function appendCopy(node,item){
-    if(!item.answer || item.state!=='completed' || item.source_access==='restricted' ||
-       !window.navigator?.clipboard?.writeText)return;
-    const copy=element('button','复制回答','quiet chat-copy');
-    copy.type='button';
+  function copyButton(label,readText,codeBlock=false){
+    const copy=element('button',undefined,'quiet '+(codeBlock?'chat-copy-code':'chat-copy')),epoch=session().epoch;
+    let reset;
+    copy.type='button';copy.setAttribute('aria-live','polite');
+    function show(text){
+      if(codeBlock){copy.dataset.label=text;copy.setAttribute('aria-label',text);}
+      else copy.textContent=text;
+    }
+    show(label);
     copy.addEventListener('click',async()=>{
-      if(!copy.isConnected || sourceRestricted)return;
+      if(!current(epoch) || !visible || !copy.isConnected || sourceRestricted || copy.disabled)return;
+      clearTimeout(reset);copy.disabled=true;
       try{
-        await window.navigator.clipboard.writeText(item.answer);
-        copy.textContent='已复制';
-      }catch{copy.textContent='请手动选择文字复制';}
-      setTimeout(()=>{copy.textContent='复制回答';},2200);
+        await window.navigator.clipboard.writeText(readText());
+        show('已复制');
+      }catch{show('请手动选择文字复制');}
+      finally{copy.disabled=false;reset=setTimeout(()=>show(label),2200);}
     });
-    node.append(copy);
+    return copy;
+  }
+  function allowCopy(item){
+    return item.answer && item.state==='completed' && item.source_access!=='restricted' &&
+      !sourceRestricted && window.navigator?.clipboard?.writeText;
+  }
+  function codeTools(answer,item){
+    if(!allowCopy(item))return;
+    for(const code of answer.querySelectorAll?.('pre > code') || []){
+      if(!code.textContent.trim())continue;
+      const tools=element('div',undefined,'chat-code-tools');
+      const language=/^language-([a-z0-9_+#.-]{1,24})$/i.exec(code.className);
+      tools.dataset.language=language?.[1] || '代码';
+      tools.append(copyButton('复制代码',()=>code.textContent,true));
+      code.parentElement.before(tools);
+    }
   }
   function appendReuse(node,item){
     if(!canContinue || sourceRestricted || item.source_access==='restricted' || item.role_dialogue ||
@@ -705,7 +725,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         recover.addEventListener('click', () => recoverQuestion(item, epoch)); node.append(recover);
       }
       const actions=element('div',undefined,'chat-turn-actions');
-      appendCopy(actions,item);
+      if(allowCopy(item)){
+        codeTools(answer,item);
+        actions.append(copyButton('复制回答',()=>item.answer));
+      }
       appendSlotLinks(actions,item);
       if (item.source_access !== 'restricted' && !item.role_dialogue && item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
         const branchEpoch = session().epoch;
@@ -1065,6 +1088,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (run.conversation_id) acceptTurn(run);
     if (run.answer_html !== undefined) $('models-answer-text').innerHTML = run.answer_html;
     else $('models-answer-text').textContent = run.answer || '';
+    if(!$('models-answer').hidden)codeTools($('models-answer-text'),run);
     if (active(run)) message('正在思考…', false, true);
     else if (run.state === 'completed') message('');
     else if (run.state === 'cancelled') message('已停止回答。');

@@ -5,6 +5,19 @@ import {randomUUID} from 'node:crypto';
 
 class Element {
   constructor(tag='div'){this.tagName=tag;this.children=[];this.listeners={};this.dataset={};this.value='';this.hidden=false;this.disabled=false;this.textContent='';this.classList={toggle(){}};}
+  get innerHTML(){return this.markup;}
+  set innerHTML(html){
+    this.markup=html;
+    if(html!=='<pre><code>fixture</code></pre>')return;
+    this.textContent='Kept answer';
+    const parentElement={before:node=>this.append(node)};
+    this.querySelectorAll=selector=>{
+      assert.equal(selector,'pre > code');
+      return [{parentElement,textContent:'  print("<&>")\n',className:'language-python'},
+        {parentElement,textContent:'next',className:'language-X" onclick'},
+        {parentElement,textContent:'  ',className:''}];
+    };
+  }
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=nodes;}
   addEventListener(name,callback){this.listeners[name]=callback;}
@@ -34,7 +47,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   window.ARISChatGPT=()=>({clear(){},render(){},present(){},leave(){}});
   const session={epoch:1,session:{actor:{user_id:'owner',timezone:'UTC'}}},calls=[];
   let summary={id:'conversation',title:'Saved dialogue',connection_id:'model',version:1,updated_at:new Date().toISOString()},canContinue=true;
-  const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',state:'completed',purpose:'chat',created_at:summary.updated_at};
+  const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',answer_html:'<pre><code>fixture</code></pre>',state:'completed',purpose:'chat',created_at:summary.updated_at};
   const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
   let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
   let delayThread=null;
@@ -178,6 +191,17 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const copy=walk($('models-messages')).find(node=>node.textContent==='复制回答');
   copy.isConnected=true;await copy.listeners.click();
   assert.deepEqual(copied,['Kept answer']);assert.match(copy.textContent,/手动/);
+  const tools=walk($('models-messages')).filter(n=>n.dataset.language);
+  assert.deepEqual(tools.map(n=>n.dataset.language),['python','代码']);
+  const block=tools[0].children[0];
+  assert.equal(block.textContent,'');assert.equal(block.dataset.label,'复制代码');
+  await block.listeners.click();assert.equal(copied.length,1);
+  block.isConnected=true;await block.listeners.click();assert.match(block.dataset.label,/手动/);
+  const writer=window.navigator.clipboard.writeText;
+  window.navigator.clipboard.writeText=async text=>copied.push(text);
+  await block.listeners.click();assert.equal(block.dataset.label,'已复制');
+  assert.deepEqual(copied.slice(1),Array(2).fill('  print("<&>")\n'));
+  window.navigator.clipboard.writeText=writer;
   $('models-question').value='Unsaved follow up';
   $('models-new-chat').listeners.click();assert($('chat-find').hidden);assert.equal(find.value,'');
   assert.equal($('models-question').value,'');

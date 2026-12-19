@@ -779,6 +779,12 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 @media (hover:hover) and (pointer:fine) {
   .model-turn:not(:hover,:focus-within) button.chat-reuse:not(:focus) { opacity:0; }
 }
+.chat-code-tools { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-top:1rem; padding:3px .65rem; background:var(--aris-selected); border-radius:6px 6px 0 0; }
+.chat-code-tools::before { content:attr(data-language); font: .78rem ui-monospace,monospace; color:var(--aris-muted); }
+.chat-code-tools button.chat-copy-code { padding:4px 7px; min-height:30px; background:transparent; border:0; color:var(--aris-action); font-size:.8rem; }
+.chat-copy-code::before { content:attr(data-label); }
+.chat-copy-code:hover::before { text-decoration:underline; }
+:is(#models-answer-text, .model-answer-text) .chat-code-tools + pre { margin-top:0; border-radius:0 0 6px 6px; line-height:1.5; }
 .model-turn button.chat-copy { min-height:32px; font-size:.8rem; background:transparent; color:var(--aris-muted); border:0; padding:4px 6px; margin:6px 6px 0 -4px; }
 .model-turn button.chat-copy:hover:not(:disabled) { background:var(--aris-selected); }
 #models-question-form .chat-tools > label:has(select:disabled) { width:fit-content; }
