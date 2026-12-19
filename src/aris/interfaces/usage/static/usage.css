@@ -223,3 +223,15 @@
 
 .report-period-actions {display:flex;align-items:center;gap:8px;}
 .report-period-actions .text-button {padding:3px 6px;font-size:.84rem;min-height:30px;white-space:nowrap;}
+
+.chart-grid:has(.trend-panel[hidden]), .chart-grid:has(.day-timeline) {grid-template-columns:minmax(0,1fr);}
+.trend-panel.day-timeline {min-height:0;}
+.day-timeline #trend {height:auto;display:grid;gap:8px;margin-top:.7rem;font-size:.8rem;font-variant-numeric:tabular-nums;}
+.day-axis {display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 0;margin-left:4rem;color:var(--muted);font-size:.75rem;}
+.day-axis span {width:max-content;transform:translateX(-50%);}
+.day-axis span:first-child {transform:none;}
+.day-axis span:last-child {transform:translateX(-100%);}
+.day-lane {display:grid;grid-template-columns:4rem minmax(0,1fr);align-items:center;}
+.day-timeline #trend svg {display:block;height:12px;overflow:hidden;background:repeating-linear-gradient(to right,var(--aris-border) 0 1px,transparent 1px 25%),var(--aris-canvas);}
+.day-lane rect {fill:var(--aris-action);stroke:var(--aris-action);stroke-width:1px;}
+.day-timeline #trend-note:empty {display:none;}

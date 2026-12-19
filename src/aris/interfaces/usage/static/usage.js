@@ -213,6 +213,48 @@
     restoreForm(parent.selection,parent.start,parent.end,parent.ownerName);selection=structuredClone(parent.selection);
     const restored=await load(parent.offset,true);if(operation!==epoch)return;if(restored){clearDrill();syncRecords();$('query').focus();}else selection=previous;
   });
+  function drawPersonalDay(report,rows){
+    // Only draw complete sets. Omitted pages must never look like idle hours.
+    const start=Date.parse(report.start_at),end=Date.parse(report.end_at);
+    if(!(end>start) || current.has_more || current.offset!==0 || current.interval_count!==rows.length || !rows.length)return false;
+    const lanes=new Map(),indices=current.gpu_indices || {};
+    for(const row of rows){
+      const from=Date.parse(row.start_at),to=Date.parse(row.end_at);
+      const index=indices[row.gpu_uuid];
+      if(!Number.isSafeInteger(index) || index<0 || !(start<=from && from<to && to<=end))return false;
+      if(!lanes.has(index))lanes.set(index,{id:row.gpu_uuid,ranges:[]});
+      const lane=lanes.get(index);
+      if(lane.id!==row.gpu_uuid)return false;
+      lane.ranges.push({from,to});
+    }
+    const time=new Intl.DateTimeFormat('zh-CN',{timeZone:report.timezone,hourCycle:'h23',hour:'2-digit',minute:'2-digit'});
+    const ns='http://www.w3.org/2000/svg',chart=$('trend');
+    const axis=text('div','','day-axis');
+    const ticks=Array.from({length:5},(_,i)=>time.format(start+(end-start)*i/4));
+    if(ticks[4]==='00:00' && ticks[0]==='00:00' && end-start>3600000)ticks[4]='24:00';
+    axis.append(...ticks.map(t=>text('span',t)));
+    chart.replaceChildren(axis);
+    for(const index of [...lanes.keys()].sort((a,b)=>a-b)){
+      const line=text('div','','day-lane'),track=document.createElementNS(ns,'svg');
+      track.setAttribute('aria-hidden','true');
+      line.append(text('strong','GPU '+index),track);
+      for(const {from,to} of lanes.get(index).ranges){
+        const bar=document.createElementNS(ns,'rect'),title=document.createElementNS(ns,'title');
+        bar.setAttribute('x',100*(from-start)/(end-start)+'%');
+        bar.setAttribute('width',100*(to-from)/(end-start)+'%');
+        bar.setAttribute('height','100%');
+        title.textContent='GPU '+index+' · '+time.format(from)+' – '+time.format(to);
+        bar.append(title);track.append(bar);
+      }
+      chart.append(line);
+    }
+    chart.setAttribute('aria-label','各张 GPU 的使用时段，具体起止时间见下表');
+    $('trend-title').textContent='使用时段';
+    $('trend-unit').textContent=report.days[0].date;
+    $('trend-note').textContent=rows.some(row=>row.interruption_count || row.gap_microseconds)
+      ?'色条表示每条记录的起止范围，含短间隔。计入的时长见下表。':'';
+    return true;
+  }
   function drawTrend(report) {
     const ns = 'http://www.w3.org/2000/svg'; const svg = document.createElementNS(ns,'svg'); const width=720, height=173, left=34, right=8, top=10, bottom=29, plot=height-top-bottom, maximum=Math.max(1,...report.days.map(day => day.recorded_microseconds/3600000000)); svg.setAttribute('viewBox',`0 0 ${width} ${height}`); svg.setAttribute('role','group');
     function el(type, attrs, content) {const item=document.createElementNS(ns,type); Object.entries(attrs).forEach(([key,val])=>item.setAttribute(key,String(val))); if(content !== undefined) item.textContent=content; svg.append(item); return item;}
@@ -224,12 +266,22 @@
   function render() {
     const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; if(!staging)$('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count;$('records-title').textContent=continuous?'连续使用记录':'逐段记录';
     const empty=count===0 && report.recorded_microseconds===0;
-    $('daily-charts').hidden=empty;
+    const single=report.days.length===1;
+    const personal=selection.mode==='mine';
+    const timeline=single && personal && continuous && !empty && drawPersonalDay(report,rows);
+    const panel=$('trend').closest('section');
+    panel.hidden=empty || (single && !timeline);
+    panel.classList.toggle('day-timeline',Boolean(timeline));
+    $('daily-charts').hidden=empty || (panel.hidden && personal);
     $('record-table').hidden=count===0;
     $('record-pages').hidden=!current.has_more && current.offset===0;
-    if(empty){
-      $('trend').replaceChildren();$('trend').removeAttribute('aria-label');$('trend-note').textContent='';
-    }else drawTrend(report);
+    if(!timeline){
+      $('trend-title').textContent='每日用量';
+      $('trend-unit').textContent='GPU 小时';
+      if(panel.hidden){
+        $('trend').replaceChildren();$('trend').removeAttribute('aria-label');$('trend-note').textContent='';
+      }else drawTrend(report);
+    }
     $('results').dataset.scope=selection.mode;
     $('owner-summary').closest('section').hidden=selection.mode==='mine';
     const occupancy=current.session_occupancy;

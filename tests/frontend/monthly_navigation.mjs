@@ -43,11 +43,11 @@ for(const layout of layouts){
     if(path.endsWith('/usage/query')){
       const log=calls.at(-1);log.signal=request.signal;
       return new Promise(resolve=>{
-        log.success=(amount=0)=>resolve({ok:true,json:async()=>({
+        log.success=(amount=0,extra={})=>resolve({ok:true,json:async()=>({
           report:{node_id:query.node_id,timezone:'UTC',start_at:'2026-11-22T00:00:00Z',end_at:'2026-11-22T14:00:00Z',
             gpu_count:amount?1:0,days:[{date:'2026-11-22',recorded_microseconds:amount}],recorded_microseconds:amount,owners:[]},
-          labels:{},presentation:'continuous',offset:0,has_more:false,interval_count:amount?1:0,
-          intervals:amount?[{start_at:'2026-11-22T04:00Z',end_at:'2026-11-22T05:00Z',gpu_uuid:'fixture',recorded_microseconds:amount}]:[],
+          labels:{},gpu_indices:{fixture:2},presentation:'continuous',offset:0,has_more:false,interval_count:amount?1:0,
+          intervals:amount?[{start_at:'2026-11-22T04:00Z',end_at:'2026-11-22T05:00Z',gpu_uuid:'fixture',recorded_microseconds:amount}]:[],...extra,
         })});
         log.fail=()=>resolve({ok:false,status:503,json:async()=>({error:{code:'UNAVAILABLE'}})});});
     }
@@ -194,11 +194,16 @@ for(const layout of layouts){
   $('report-period-forward').listeners.click[0]();await settle();
   assert.equal(calls.at(-1).query.node_id,'node-b');assert.equal($('range').value,'today');
   assert.equal(links.at(-1),'records?node=node-b&period=today');
-  calls.at(-1).success();await settle();assert($('report-period-forward').disabled);
+  calls.at(-1).success(3600000000);await settle();assert($('report-period-forward').disabled);
+  assert.equal($('trend-title').textContent,'使用时段');
+  assert.equal($('trend').querySelector('strong').textContent,'GPU 2');
+  assert.equal($('trend').querySelector('title').textContent,'GPU 2 · 04:00 – 05:00');
   surface.present(await surface.prepare('records?node=node-a&period=week'));await settle();
   const week=calls.at(-1);assert.equal(week.query.node_id,'node-a');assert($('report-period-actions').hidden);
   assert.notEqual(week.query.window.start_date,week.query.window.end_date);
-  week.success(3600000000);await settle();
+  week.success(3600000000,{report:{node_id:'node-a',timezone:'UTC',start_at:'2026-11-16T00:00Z',end_at:'2026-11-22T14:00Z',
+    gpu_count:1,days:[{date:'2026-11-16',recorded_microseconds:0},{date:'2026-11-22',recorded_microseconds:3600000000}],recorded_microseconds:3600000000,owners:[]}});await settle();
+  assert.equal($('trend-title').textContent,'每日用量');
   assert(!$('results').hidden && $('empty').hidden && !$('daily-charts').hidden && !$('record-table').hidden);
   assert($('record-pages').hidden && $('records').children.length===1);
   const sameDay='records?node=node-b&period=day&day=2026-11-20&zone=UTC';
@@ -206,7 +211,8 @@ for(const layout of layouts){
   const onDay=calls.at(-1);
   assert.equal(onDay.query.mode,'mine');assert.equal(onDay.query.node_id,'node-b');
   assert.equal(onDay.query.window.start_date,'2026-11-20');assert.equal(onDay.query.window.end_date,'2026-11-20');
-  onDay.success();await settle();
+  onDay.success(3600000000,{has_more:true,interval_count:80});await settle();
+  assert($('daily-charts').hidden && !$('record-table').hidden && !$('record-pages').hidden,'partial detail pages never draw a full timeline');
   for(const link of [sameDay+'&day=2026-11-21',sameDay+'&zone=UTC',sameDay.replace('UTC','America%2FVancouver'),
     ...['2026-02-30','2026-11-22','2026-11-15'].map(day=>sameDay.replace('2026-11-20',day)),
     'records?node=admin-node&period=week','records?node=node-a&node=node-b&period=week','records?node=node-b&period=invalid']){
