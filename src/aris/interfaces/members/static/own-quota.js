@@ -5,9 +5,19 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
   const hours=value=>value===null || value===undefined?'尚未评估':(Number(value)/3600).toLocaleString('zh-CN',{maximumFractionDigits:3})+' GPU 小时';
   const moment=value=>new Date(value).toLocaleString('zh-CN');
   function status(value,error=false){$('own-quota-status').textContent=value;$('own-quota-status').classList.toggle('error',error);}
-  function controls(){for(const id of ['own-quota-node','own-quota-refresh'])$(id).disabled=busy || held();}
-  function clear(){version++;nodes=[];busy=false;$('own-quota-panel').hidden=true;$('own-quota-detail').hidden=true;$('own-quota-toggle').setAttribute('aria-expanded','false');$('own-quota-hint').textContent='展开查看';$('own-quota-node').replaceChildren();$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');status('');controls();}
-  function configure(values){clear();nodes=[...new Set(values)];$('own-quota-panel').hidden=!nodes.length;$('own-quota-node').replaceChildren(...nodes.map(value=>new Option(value,value)));}
+  let visible=false;
+  const picker=()=>$('calendar-body').hidden?$('own-quota-node'):$('calendar-node');
+  function controls(){$('own-quota-refresh').disabled=busy || held();}
+  function leave(){
+    visible=false;version++;busy=false;
+    $('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');
+    status('');controls();
+  }
+  function clear(){leave();nodes=[];$('own-quota-panel').hidden=true;$('own-quota-node').replaceChildren();}
+  function configure(values){
+    clear();nodes=[...new Set(values)];
+    $('own-quota-node').replaceChildren(...nodes.map(value=>new Option(value,value)));
+  }
   function valid(token,epoch){return token===version && epoch===session().epoch && Boolean(session().session);}
   function render(value,target=$('own-quota-result')){
     target.replaceChildren();
@@ -35,21 +45,68 @@ window.ARISOwnQuota = ({ $, request, session, held }) => {
     if(unlimited)card.append(text('p','本节点没有周用量上限。预约仍需通过权限、维护、冲突和并发等检查；使用统计独立记录。','muted small'));
     else if(!balance)card.append(text('p','已记录部分不代表完整实际用量或可预约结论。','muted small'));target.append(card);
   }
-  async function load(){
-    if(held() || !nodes.length)return;
-    const node=$('own-quota-node').value;if(!nodes.includes(node))return;
-    const token=++version,epoch=session().epoch;busy=true;controls();$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','true');status('正在核对…');
-    try{const value=await request('/internal/members/general',{node_id:node},'POST',null,'application/vnd.aris.own-quota+json');if(!valid(token,epoch))return;if(value.node_id!==node || value.owner_id!==session().session.actor.user_id)throw new Error('返回的本人用量范围不一致。');render(value);status('核对于 '+moment(value.assessed_at));}
-    catch(error){if(valid(token,epoch)){$('own-quota-result').replaceChildren();status(error.status===403?'当前账号没有此节点的本人用量权限。':error.status===401?'请重新登录。':'暂时无法读取本人额度，请重试。',true);}}
-    finally{if(valid(token,epoch)){busy=false;$('own-quota-result').setAttribute('aria-busy','false');controls();}}
+  function summary(value){
+    const target=$('own-quota-result');
+    target.replaceChildren();
+    if(value.state==='not_selected'){target.append(text('span','暂无额度策略'));return;}
+    const balance=value.recorded_balance;
+    const seconds=x=>x==null?null:Number(x.numerator)/Number(x.denominator);
+    const used=seconds(balance?.minimum_used_gpu_seconds??value.recorded_weighted_gpu_seconds);
+    const upper=seconds(balance?.remaining_upper_bound_gpu_seconds);
+    const lower=seconds(balance?.captured_remaining_lower_bound_gpu_seconds);
+    const ceiling=value.limit?.gpu_seconds;
+    const unlimited=value.limit?.kind==='unlimited';
+    const label=balance?'已核实使用':'已记录用量';
+    target.append(text('span',value.node_id+(value.mode==='enforced'?'':' · 试运行'),'muted'),
+      text('strong',label+' '+hours(used)),text('span',unlimited?'不限额':'额度 '+hours(ceiling)));
+    if(!unlimited && used!==null && ceiling>0){
+      const bar=document.createElement('progress');
+      bar.max=ceiling;bar.value=Math.min(used,ceiling);
+      bar.setAttribute('aria-label','本周额度已用比例');
+      target.append(bar);
+    }
+    if(unlimited)return;
+    const bound=(n,round)=>round(n/3.6)/1000;
+    let remaining='剩余额度待核实';
+    if(upper===0)remaining='本周额度已用完';
+    else if(upper!==null){
+      const high=bound(upper,Math.ceil);
+      const low=lower===null?null:bound(lower,Math.floor);
+      remaining=(low===null?'最多剩余 ':low===high?'预计剩余 ':'预计剩余 '+low+' – ')+high+' GPU 小时';
+    }
+    target.append(text('span',remaining,'quota-balance'));
   }
-  function open(){if(!nodes.length)return;$('own-quota-detail').hidden=false;$('own-quota-toggle').setAttribute('aria-expanded','true');$('own-quota-hint').textContent='收起';load();}
-  $('own-quota-toggle').addEventListener('click',()=>{if($('own-quota-detail').hidden)open();else{version++;busy=false;$('own-quota-detail').hidden=true;$('own-quota-toggle').setAttribute('aria-expanded','false');$('own-quota-hint').textContent='展开查看';$('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');controls();}});
-  $('own-quota-filters').addEventListener('submit',event=>{event.preventDefault();load();});
+  async function load(){
+    if(!visible)return;
+    const node=picker().value,token=++version,epoch=session().epoch;
+    const allowed=nodes.includes(node);
+    $('own-quota-panel').hidden=!allowed && $('own-quota-picker').hidden;
+    busy=allowed;controls();
+    $('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy',String(busy));
+    status(allowed?'正在读取额度…':'');
+    if(!allowed)return;
+    try{
+      const value=await request('/internal/members/general',{node_id:node},'POST',null,'application/vnd.aris.own-quota+json');
+      if(!valid(token,epoch))return;
+      if(value.node_id!==node || value.owner_id!==session().session.actor.user_id)throw new Error('额度范围不一致');
+      summary(value);status('');
+    }catch(error){
+      if(valid(token,epoch))status(error.status===403?'没有此节点的额度查看权限。':error.status===401?'请重新登录。':'暂时无法读取额度，请重试。',true);
+    }finally{
+      if(valid(token,epoch)){busy=false;$('own-quota-result').setAttribute('aria-busy','false');controls();}
+    }
+  }
+  function show(){
+    if(!nodes.length)return;
+    visible=true;$('own-quota-picker').hidden=!$('calendar-body').hidden;
+    return load();
+  }
+  $('own-quota-refresh').addEventListener('click',load);
   $('own-quota-node').addEventListener('change',load);
+  $('calendar-node').addEventListener('change',load);
   function renderInto(target,value){
     if(!session().session || value.owner_id!==session().session.actor.user_id || !nodes.includes(value.node_id))return false;
     render(value,target);return true;
   }
-  return {clear,configure,controls,renderInto};
+  return {clear,configure,controls,show,leave,renderInto};
 };

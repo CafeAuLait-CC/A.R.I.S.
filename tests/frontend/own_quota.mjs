@@ -19,24 +19,46 @@ for(const layout of layouts){
   const window={};
   vm.runInNewContext(layout.workbench,{window,document,structuredClone,Date,Option:function(label,value){const node=new Element();node.textContent=label;node.value=value;return node;}});
   let value={node_id:'node-a',owner_id:'owner',state:'unlimited',mode:'enforced',source_version:2,quota_role:'fixture-role',assessed_at:'2026-11-29T06:00:00Z',period:{start_at:'2026-11-23T07:00:00Z',end_at:'2026-11-30T07:00:00Z'},limit:{kind:'unlimited'},recorded_weighted_gpu_seconds:null,recorded_balance:null};
-  const panel=window.ARISOwnQuota({$,request:async()=>value,session:()=>({epoch:1,session:{actor:{user_id:'owner'}}}),held:()=>false});
-  panel.configure(['node-a']);$('own-quota-node').value='node-a';
-  $('own-quota-toggle').listeners.click();await settle();
+  let calls=0, deferred=null;
+  const panel=window.ARISOwnQuota({$,request:async()=>{calls++;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner'}}}),held:()=>false});
+  panel.configure(['node-a','node-b']);$('calendar-node').value='node-a';
+  assert.equal(calls,0);
+  await panel.show();assert.equal(calls,1);
+  assert($('own-quota-picker').hidden);assert(!$('own-quota-panel').hidden);
   let output=content($('own-quota-result'));
-  assert.match(output,/当前周额度 不限额/);
-  assert.match(output,/剩余额度 不限额/);
+  assert.match(output,/不限额/);
   assert.match(output,/已记录用量 尚未评估/,'Unlimited quota does not fabricate zero actual usage');
-  assert.match(output,/权限、维护、冲突和并发/);
-  assert.match(output,/适用角色例外：fixture-role/);
+  const detail=new Element();assert(panel.renderInto(detail,value));
+  assert.match(content(detail),/权限、维护、冲突和并发/);
+  assert.match(content(detail),/适用角色例外：fixture-role/);
   value={...value,state:'recorded_below_limit',limit:{kind:'limited',gpu_seconds:604800},recorded_weighted_gpu_seconds:{numerator:3600,denominator:1}};
-  $('own-quota-node').listeners.change();await settle();
+  $('own-quota-refresh').listeners.click();await settle();
   output=content($('own-quota-result'));
   assert.match(output,/已记录用量 1 GPU 小时/);
-  assert.match(output,/当前周额度 168 GPU 小时/);
-  assert.match(output,/完整剩余额度 尚未评估/);
+  assert.match(output,/额度 168 GPU 小时/);
+  assert.match(output,/剩余额度待核实/);
   assert.doesNotMatch(output,/不限额/,'Finite policies keep their own balance semantics');
   const shared=new Element();assert(panel.renderInto(shared,value));assert.match(content(shared),/完整剩余额度 尚未评估/);
   const foreign=new Element();assert(!panel.renderInto(foreign,{...value,owner_id:'other'}));assert.equal(foreign.children.length,0);assert(!panel.renderInto(foreign,{...value,node_id:'node-other'}));
+  let finish;
+  deferred=new Promise(resolve=>{finish=resolve;});
+  const stale=$('own-quota-refresh').listeners.click();deferred=null;
+  value={...value,node_id:'node-b',recorded_balance:{
+    minimum_used_gpu_seconds:{numerator:7200,denominator:1},
+    remaining_upper_bound_gpu_seconds:{numerator:597600,denominator:1},
+    captured_remaining_lower_bound_gpu_seconds:{numerator:594000,denominator:1}}};
+  $('calendar-node').value='node-b';await $('calendar-node').listeners.change();
+  finish({...value,node_id:'node-a'});await stale;
+  output=content($('own-quota-result'));
+  assert.match(output,/node-b 已核实使用 2 GPU 小时/);
+  assert.match(output,/预计剩余 165 – 166 GPU 小时/);
+  assert.doesNotMatch(output,/采样|版本|node-a/);
+  $('calendar-node').value='denied';await $('calendar-node').listeners.change();
+  assert($('own-quota-panel').hidden);
+  panel.leave();const before=calls;
+  $('calendar-node').value='node-b';await $('calendar-node').listeners.change();assert.equal(before,calls);
+  $('calendar-body').hidden=true;$('own-quota-node').value='node-b';
+  await panel.show();assert(!$('own-quota-picker').hidden);assert.match(content($('own-quota-result')),/node-b/);
   panel.clear();assert.equal($('own-quota-result').children.length,0);
   assert(!panel.renderInto(foreign,value),'a cleared scope cannot render a stale workflow quota');
 }

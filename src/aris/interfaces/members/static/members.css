@@ -564,3 +564,17 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 #scheduled-query-results-list h3 { font-size:1rem; }
 #scheduled-query-form { display:grid; gap:16px; margin-top:16px; }
 #scheduled-query-save { justify-self:start; }
+
+.calendar-quota, #own-quota-result { display:flex; align-items:center; flex-wrap:wrap; gap:7px 16px; font-size:.875rem; font-variant-numeric:tabular-nums; }
+.calendar-quota { padding:10px 0; border-block:1px solid var(--aris-border); margin-bottom:14px; }
+#quota-heading { font-size:.94rem; }
+#quota-heading span { font-size:.81rem; font-weight:400; }
+#own-quota-result:empty, #own-quota-status:empty { display:none; }
+#own-quota-result progress { width:clamp(80px,10vw,150px); height:9px; accent-color:var(--aris-action); }
+#own-quota-refresh { font-size:.81rem; padding:4px 8px; min-height:30px; margin-left:auto; }
+.quota-balance { color:var(--aris-action-hover); }
+@media (max-width:760px) {
+  .calendar-quota { gap:6px 10px; }
+  #own-quota-result { order:2; width:100%; gap:4px 10px; font-size:.82rem; }
+  #own-quota-status { order:3; }
+}

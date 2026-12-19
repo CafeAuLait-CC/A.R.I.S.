@@ -126,7 +126,7 @@
   function displayMember(name) {
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
-    if(name==='reservations' && state.view!==name)calendar?.load();
+    if(name==='reservations' && state.view!==name){calendar?.load();ownQuota.show();}
     return name;
   }
   function prepareMember(name) {
@@ -276,6 +276,7 @@
       const initial=state.view===null;
       const old=state.view;
       if(old!==route.module || displayedUrl!==url.href)notice('');
+      if(old==='reservations' && route.module!=='reservations')ownQuota.leave();
       if(old==='general' && route.module!=='general')stopLivePreview();
       if(!isUsage)usage?.close();
       const view=isUsage?usage.present(tab):displayMember(route.module);

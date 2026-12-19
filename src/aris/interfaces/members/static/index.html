@@ -258,6 +258,13 @@
       <header class="workbench-page-heading overview-heading"><h1 id="reservations-title">预约日历</h1><div class="overview-actions">
           <button id="overview-reservations" class="quiet" type="button" aria-controls="reservation-dialog" hidden>我的预约</button>
       </div></header>
+      <section id="own-quota-panel" class="calendar-quota" aria-labelledby="quota-heading" hidden>
+        <h2 id="quota-heading">我的额度 <span class="muted">本周</span></h2>
+        <label id="own-quota-picker" hidden>节点<select id="own-quota-node"></select></label>
+        <div id="own-quota-result" aria-busy="false" aria-live="polite"></div>
+        <span id="own-quota-status" class="muted small" role="status"></span>
+        <button id="own-quota-refresh" type="button" class="quiet">刷新额度</button>
+      </section>
       <div id="calendar-body"><div class="calendar-toolbar"><label>节点<select id="calendar-node"></select></label>
         <h2 id="calendar-caption"></h2>
         <button id="calendar-create" type="button" hidden>新建预约</button>
@@ -274,20 +281,6 @@
           <button id="open-maintenance" class="quiet" type="button" aria-controls="maintenance-dialog" hidden>维护日历</button>
           <button id="open-reservation-admin" class="quiet" type="button" aria-controls="reservation-admin-dialog" hidden>管理预约</button>
       </div>
-      <section id="own-quota-panel" class="panel personal-workspace" hidden>
-        <button id="own-quota-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="own-quota-detail">
-          <span>我的额度</span><span id="own-quota-hint" class="muted small">展开查看</span>
-        </button>
-        <div id="own-quota-detail" hidden>
-          <p class="muted small">查看本人当前自然周的已记录用量和策略额度。预约是否可用以提交时的核对结果为准。</p>
-          <form id="own-quota-filters" class="workspace-filters">
-            <label for="own-quota-node">节点<select id="own-quota-node" required></select></label>
-            <button id="own-quota-refresh" class="secondary" type="submit">核对当前周</button>
-          </form>
-          <p id="own-quota-status" class="muted small" role="status" aria-live="polite"></p>
-          <div id="own-quota-result" class="workspace-facts" aria-busy="false"></div>
-        </div>
-      </section>
     </section>
     <section id="general-panel" aria-labelledby="general-title" hidden>
       <header class="workbench-page-heading overview-heading">
