@@ -1,5 +1,18 @@
 "use strict";
 (() => {
+  // Some zh-CN formats concatenate the offset and hour, e.g. GMT-704:56.
+  window.arisClockLabel = function(timeZone,{year=true,seconds=true}={}){
+    const formatter=new Intl.DateTimeFormat('zh-CN',{timeZone,month:'numeric',day:'numeric',
+      ...(year?{year:'numeric'}:{}),hour:'2-digit',minute:'2-digit',hourCycle:'h23',
+      ...(seconds?{second:'2-digit'}:{}),timeZoneName:'shortOffset'});
+    return {format(value){
+      const parts=formatter.formatToParts(new Date(value));
+      const get=name=>parts.find(p=>p.type===name)?.value;
+      const date=(year?['year','month','day']:['month','day']).map(get).join('/');
+      const time=(seconds?['hour','minute','second']:['hour','minute']).map(get).join(':');
+      return date+' '+time+' ('+get('timeZoneName')+')';
+    }};
+  };
   // datetime-local carries wall time only. Round-trip each plausible offset.
   window.arisZonedClock = function(timeZone) {
     const formatter=new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',

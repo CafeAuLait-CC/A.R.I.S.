@@ -56,6 +56,7 @@ for(const layout of layouts){
   surface.fromReservation({node_id:'node-a',index:0},start,'开始');await settle();
   assert.equal($('reminder-due').value,new Date(start-600000+345*60000).toISOString().slice(0,19));
   assert.match($('reminder-text').value,/node-a · GPU 0/);
+  assert.match($('reminder-text').value,/\d\d:\d\d:\d\d \(GMT\+5:45\)/);
   assert(!$('reminder-booking-note').hidden);
   walk($('reminder-list'),'修改')[0].listeners.click();assert.match($('reminder-text').value,/node-a · GPU 0/);
   assert.equal(intents.length,previous);

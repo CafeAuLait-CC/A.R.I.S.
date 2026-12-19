@@ -6,7 +6,7 @@ window.ARISReminderRuleText=repeat=>{
 window.ARISPersonalReminders=({$,request,begin,session,held})=>{
   const dialog=$('reminders-dialog');let version=0,busy=false,cursor=null,next=null,back=[],buttons=[],editing=null;
   const node=(tag,value,css)=>{const e=document.createElement(tag);if(value!==undefined)e.textContent=value;if(css)e.className=css;return e;};
-  const stamp=(value,zone)=>new Date(value).toLocaleString('zh-CN',{timeZone:zone || accountZone(),timeZoneName:'shortOffset'});
+  const stamp=(value,zone)=>window.arisClockLabel(zone || accountZone()).format(value);
   function message(value,error=false){$('reminder-status').textContent=value;$('reminder-status').classList.toggle('error',error);}
   const accountZone=()=>session().session?.actor?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
   const repeatZone=()=>editing?.repeat?.rule.timezone || accountZone();
@@ -91,7 +91,7 @@ window.ARISPersonalReminders=({$,request,begin,session,held})=>{
     open();
     setInstant(due);
     const zone=accountZone();
-    const when=new Date(instant).toLocaleString('zh-CN',{timeZone:zone,timeZoneName:'shortOffset'});
+    const when=stamp(instant,zone);
     $('reminder-text').value=label.node_id+' · GPU '+label.index+' 的预约'+kind+'时间为 '+when+'。';
     $('reminder-booking-note').hidden=false;
     $('reminder-editor-title').textContent='预约'+kind+'提醒';

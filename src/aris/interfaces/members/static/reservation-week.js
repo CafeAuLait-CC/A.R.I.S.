@@ -52,7 +52,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     afterPicker.replaceChildren(new Option('不限',''),...times.filter(t=>t!=='00:00').map(t=>new Option(t,t)));
 
     const choices=slots.flat();
-    const time=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'shortOffset'});
+    const time=window.arisClockLabel(week.timezone,{year:false,seconds:false});
     const formatTime=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
     const localDay=new Intl.DateTimeFormat('zh-CN',{timeZone:week.timezone,month:'numeric',day:'numeric'});
     const repeated=new Set();
@@ -64,7 +64,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       }
     }
     const shortTime=instant=>localDay.format(instant)+' '+formatTime.format(instant);
-    const seconds=new Intl.DateTimeFormat('zh-CN',{...time.resolvedOptions(),second:'2-digit'});
+    const seconds=window.arisClockLabel(week.timezone,{year:false});
     if(hintDay)afterPicker.append(new Option(seconds.format(hint.from)+' 起','requested'));
     afterPicker.value=(hintDay && oldTime==='requested') || times.includes(oldTime)?oldTime:'';
     const ambiguous=t=>repeated.has(shortTime(Math.floor(t/1800000)*1800000));
@@ -265,7 +265,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const days = $('calendar-days'), status = $('calendar-status'), legend = $('calendar-legend');
     const selectionText = $('calendar-selection');
     const clock = new Intl.DateTimeFormat('zh-CN', {timeZone:zone, hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
-    const fullTime = new Intl.DateTimeFormat('zh-CN', {timeZone:zone, month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23', timeZoneName:'shortOffset'});
+    const fullTime = window.arisClockLabel(zone,{year:false,seconds:false});
     const currentDay = bounds.findIndex((start, i) => start <= Date.now() && Date.now() < bounds[i + 1]);
     const text = [zone==='America/Vancouver'?'温哥华时间':zone];
     if(!week.includes_other_bookings)text.push('仅本人预约');

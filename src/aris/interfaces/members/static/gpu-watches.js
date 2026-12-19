@@ -26,7 +26,7 @@ window.ARISPersonalGpuWatches=({$,request,begin,session,held})=>{
   }
   const node=(tag,text,css)=>{const item=document.createElement(tag);if(text!==undefined)item.textContent=text;if(css)item.className=css;return item;};
   const allowed=()=>session().session?.gpu_watch_nodes || [];
-  const stamp=value=>new Date(value).toLocaleString('zh-CN',{timeZone:zone(),timeZoneName:'shortOffset'});
+  const stamp=value=>window.arisClockLabel(zone()).format(value);
   const message=(value,error=false)=>{$('gpu-watch-status').textContent=value;$('gpu-watch-status').classList.toggle('error',error);};
   function controls(){
     const locked=held() || !allowed().length;

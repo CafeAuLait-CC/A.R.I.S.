@@ -1394,7 +1394,7 @@
     const date=new Date(value);return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);
   }
   function describeBookingTime(instant){
-    return new Date(instant).toLocaleString('zh-CN',{timeZone:bookingContext.zone,timeZoneName:'shortOffset'});
+    return window.arisClockLabel(bookingContext.zone).format(instant);
   }
   function setBookingTime(key,instant) {
     const field=$('booking-'+key);

@@ -10,7 +10,7 @@ window.ARISReadSubscriptions=({$,request,begin,session,held,selection,openUpdate
     draft.initial=initial;
     firstInput.value=window.arisZonedClock(timeZone).format(initial);
   }
-  const stamp=(value,tz)=>new Date(value).toLocaleString('zh-CN',{timeZone:tz});
+  const stamp=(value,tz)=>window.arisClockLabel(tz).format(value);
   const message=(text,error=false)=>{$('scheduled-query-status').textContent=text;$('scheduled-query-status').classList.toggle('error',error);};
   const supported=manifest=>Boolean(manifest?.permissions?.length && manifest.permissions.every(cap=>allowed.has(cap)) && manifest.steps?.every(step=>(!step.run_when || step.run_when==='all_available') && Object.values(step.arguments || {}).every(arg=>arg.source!=='task_result')));
   const call=payload=>request('/internal/members/general',payload,'POST',null,'application/vnd.aris.workspace+json');

@@ -14,6 +14,7 @@ class GridElement extends Element {
   releasePointerCapture() { this.captured=null; }
 }
 
+const shell=fs.readFileSync(new URL('../../src/aris/interfaces/workbench/static/workbench.js',import.meta.url),'utf8');
 const source = fs.readFileSync(new URL('../../src/aris/interfaces/members/static/reservation-week.js', import.meta.url), 'utf8');
 // Toronto has both a skipped and a repeated hour. Exercise the shipped
 // renderer so calendar labels, clipped event geometry and detail agree.
@@ -32,6 +33,9 @@ for (const [monday, midnights, events, expected] of [
   let now = Date.parse(monday + 'T00:00Z');
   class Clock extends Date {static now() {return now;}}
   const keyEvents=new Map();
+  vm.runInNewContext(shell,{window,document:{getElementById:()=>null},Intl,Date:Clock});
+  window.arisCalendarRange=()=>[monday];
+  assert.equal(window.arisClockLabel('Asia/Kathmandu').format('2026-01-10T00:30:00Z'),'2026/1/10 06:15:00 (GMT+5:45)');
   vm.runInNewContext(source, {window, document:{createElement: tag => new GridElement(tag),addEventListener:(k,f)=>keyEvents.set(k,f),removeEventListener:k=>keyEvents.delete(k)}, Intl, Date:Clock, Option:GridElement});
   const dayMs = 86400000, day = Date.parse(monday + 'T00:00Z');
   const bounds = midnights.map((hour, i) => new Date(day + dayMs * i + hour * 3600000).toISOString());
