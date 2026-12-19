@@ -2,14 +2,15 @@
 window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
   const read=(action,query={})=>request('/internal/members/general',{action,query},'POST',null,'application/vnd.aris.policy+json');
   const text=(tag,value,css)=>{const el=document.createElement(tag);el.textContent=value;if(css)el.className=css;return el;};
-  const moment=value=>new Date(value).toLocaleString('zh-CN');
+  const moment=value=>window.arisClockLabel(session().session?.actor?.timezone || 'UTC').format(value);
   const amount=limit=>limit.kind==='unlimited'?'不限额':(limit.gpu_seconds/3600).toLocaleString('zh-CN',{maximumFractionDigits:6})+' GPU 小时';
   let data=null,generation=0,busy=false,editing=false,historyLoaded=false,nextHistory=null,inputs=[];
   const valid=(stamp,epoch)=>stamp===generation && epoch===session().epoch && Boolean(session().session);
   function message(value,error=false){$('policy-message').textContent=value;$('policy-message').hidden=!value;$('policy-message').classList.toggle('error',error);}
   function controls(){
     const blocked=busy || held();
-    $('policy-refresh').disabled=blocked;
+    $('policy-refresh').disabled=blocked || editing;
+    $('policy-refresh').hidden=editing;
     $('quota-policy-edit').hidden=!data?.can_edit || editing;
     $('quota-policy-edit').disabled=blocked;
     for(const el of document.querySelectorAll('#quota-policy-form input,#quota-policy-form button'))el.disabled=blocked || !editing;
@@ -25,8 +26,8 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
   function failure(error){return {PERMISSION_DENIED:'当前账号没有修改配额规则的权限。',CONFLICT:'规则已有更新，请取消修改并刷新后重新核对。',DEPENDENCY_UNAVAILABLE:'当前规则暂时无法读取，请稍后重试。',POLICY_NOT_READY:'当前尚未启用配额策略。',POLICY_NOT_SUPPORTED:'当前规则暂不支持这个修改。'}[error.code] || error.message || '暂时无法保存，请重试。';}
   function render(){
     $('quota-policy-limits').replaceChildren();
-    for(const row of data.source.spec.quota.node_limits){const tr=text('tr','');tr.append(text('th',row.node_id),text('td',amount(row.limit)));$('quota-policy-limits').append(tr);}
-    const rule=data.source.spec.reservation,rows=[['周期','周一开始的自然周 · '+data.source.spec.timezone],['最长预约',rule.max_duration_seconds/3600+' 小时'],['至少提前',rule.min_notice_seconds/60+' 分钟'],['最远提前',rule.max_advance_seconds/86400+' 天'],['同时预约',rule.max_concurrent_gpus+' 张 GPU（所有节点合计）']];
+    for(const row of data.source.spec.quota.node_limits){const tr=text('tr',''),node=text('th',row.node_id);node.setAttribute('scope','row');tr.append(node,text('td',amount(row.limit)));$('quota-policy-limits').append(tr);}
+    const rule=data.source.spec.reservation,rows=[['周期',data.source.spec.timezone==='America/Vancouver'?'温哥华时间每周一重置':'每周一重置 · '+data.source.spec.timezone],['最长预约',rule.max_duration_seconds/3600+' 小时'],['至少提前',rule.min_notice_seconds/60+' 分钟'],['最远提前',rule.max_advance_seconds/86400+' 天'],['同时预约',rule.max_concurrent_gpus+' 张 GPU（所有节点合计）']];
     $('quota-policy-rules').replaceChildren();for(const [key,value] of rows)$('quota-policy-rules').append(text('dt',key),text('dd',value));
     $('quota-policy-updated').textContent='更新于 '+moment(data.changed_at);
     const roles=data.source.spec.role_overrides || [];$('quota-policy-extra').hidden=!roles.length;
@@ -43,7 +44,7 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
     try{
       const current=await read('quota_settings');if(!valid(stamp,epoch))return;
       data=current;historyLoaded=false;nextHistory=null;$('quota-policy-history-list').replaceChildren();$('quota-policy-history').open=false;$('quota-policy-history-more').hidden=true;message('');render();
-    }catch(error){if(valid(stamp,epoch)){if(error.status===401 || error.status===403)clear();else{data=null;$('quota-policy-current').hidden=true;$('quota-policy-editor').hidden=true;}message(failure(error),true);}if(afterSave)throw error;}
+    }catch(error){if(valid(stamp,epoch)){clear();message(failure(error),true);}if(afterSave)throw error;}
     finally{if(valid(stamp,epoch)){busy=false;controls();}}
   }
   function edit(){
@@ -57,9 +58,14 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
     $('quota-policy-inputs').replaceChildren(...inputs.map(row=>row.group));
     const rule=data.source.spec.reservation;
     $('quota-policy-duration').value=String(rule.max_duration_seconds/3600);$('quota-policy-notice').value=String(rule.min_notice_seconds/60);$('quota-policy-advance').value=String(rule.max_advance_seconds/86400);$('quota-policy-concurrent').value=String(rule.max_concurrent_gpus);
-    editing=true;$('quota-policy-editor').hidden=false;message('');controls();inputs[0]?.value.focus();
+    editing=true;$('quota-policy-current').hidden=true;$('quota-policy-history').hidden=true;
+    $('quota-policy-editor').hidden=false;message('');controls();
+    const first=inputs[0];if(first)(first.unlimited.checked?first.unlimited:first.value).focus();
   }
-  function cancel(){if(busy || held())return;editing=false;inputs=[];$('quota-policy-editor').hidden=true;$('quota-policy-inputs').replaceChildren();message('');controls();}
+  function cancel(){
+    if(!editing || busy || held())return;
+    $('quota-policy-inputs').replaceChildren();message('');render();$('quota-policy-edit').focus();
+  }
   function number(input,scale,minimum,maximum,label){
     const value=Number(input.value),scaled=value*scale,integer=Math.round(scaled);
     if(!input.value.trim() || !Number.isFinite(value) || !Number.isSafeInteger(integer) || Math.abs(integer-scaled)>0.000001 || integer<minimum || integer>maximum)throw Error(label+'超出范围或精度无效。');

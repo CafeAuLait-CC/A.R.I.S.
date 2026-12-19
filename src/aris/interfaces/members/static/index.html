@@ -79,20 +79,24 @@
       </section>
     </section>
     <section id="policy-panel" aria-labelledby="policy-title" hidden>
-      <header class="workbench-page-heading members-heading"><div><h1 id="policy-title">配额策略</h1><p>查看当前规则；修改后确认保存即可生效。</p></div><div class="dialog-actions"><button id="policy-refresh" class="quiet" type="button">刷新</button><button id="quota-policy-edit" type="button" hidden>修改规则</button></div></header>
+      <header class="workbench-page-heading members-heading"><h1 id="policy-title">配额策略</h1><div class="dialog-actions"><button id="policy-refresh" class="quiet" type="button">刷新</button><button id="quota-policy-edit" type="button" hidden>修改规则</button></div></header>
       <p id="policy-message" class="notice" role="status" aria-live="polite" hidden></p>
       <section id="quota-policy-current" class="quota-policy-current" hidden>
         <div class="quota-policy-heading"><h2>当前规则</h2><p id="quota-policy-updated" class="muted small"></p></div>
-        <div class="table-scroll"><table class="quota-policy-table"><thead><tr><th scope="col">节点</th><th scope="col">每人每周额度</th></tr></thead><tbody id="quota-policy-limits"></tbody></table></div>
-        <dl id="quota-policy-rules" class="quota-policy-rules"></dl>
-        <p id="quota-policy-extra" class="muted small" hidden></p>
-        <p class="muted small">按实际使用计时，包含已核实的短空档。预约时长不预扣；本周额度用满，仍可预约下一周。</p>
+        <div class="policy-summary">
+          <div class="policy-amounts"><h3>每人每周额度</h3>
+            <div class="table-scroll"><table class="quota-policy-table"><thead><tr><th scope="col">节点</th><th scope="col">GPU 小时</th></tr></thead><tbody id="quota-policy-limits"></tbody></table></div>
+            <p id="quota-policy-extra" class="muted small" hidden></p>
+          </div>
+          <div class="policy-booking"><h3>预约限制</h3><dl id="quota-policy-rules" class="quota-policy-rules"></dl></div>
+        </div>
+        <p class="muted small policy-counting">按实际使用计时，包含已核实的短空档。预约时不预扣额度，本周用满仍可预约下周。</p>
       </section>
       <section id="quota-policy-editor" class="quota-policy-editor" hidden aria-labelledby="quota-policy-editor-title">
         <h2 id="quota-policy-editor-title">修改规则</h2>
         <form id="quota-policy-form" autocomplete="off">
           <div id="quota-policy-inputs" class="quota-policy-inputs"></div>
-          <details class="quota-policy-reservation"><summary>预约限制</summary><div class="quota-policy-inputs">
+          <details class="quota-policy-reservation" open><summary>预约限制</summary><div class="quota-policy-inputs">
             <label>最长预约时长（小时）<input id="quota-policy-duration" type="number" min="0" max="8784" step="any" required></label>
             <label>最少提前（分钟）<input id="quota-policy-notice" type="number" min="0" max="527040" step="any" required></label>
             <label>最远提前（天）<input id="quota-policy-advance" type="number" min="0" max="366" step="any" required></label>

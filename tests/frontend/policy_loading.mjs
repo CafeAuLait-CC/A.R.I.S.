@@ -23,6 +23,7 @@ for(const layout of layouts){
   const calls=[],intents=[];
   const request=async(path,{action,query})=>{
     calls.push({action,query});
+    if(action==='quota_settings' && !snapshot)throw Error('无法读取');
     if(action==='quota_settings')return structuredClone(snapshot);
     if(action==='prepare_quota_settings'){
       if(preparedError)throw preparedError;
@@ -45,6 +46,7 @@ for(const layout of layouts){
   $('quota-policy-edit').listeners.click();
   const rows=$('quota-policy-inputs').children;
   assert.equal($('quota-policy-editor').hidden,false);
+  assert($('quota-policy-current').hidden && $('quota-policy-history').hidden && $('policy-refresh').hidden);
   const first=rows[0].children[0].children[0],second=rows[1].children[0].children[0];
   assert.equal(first.value,'168');assert(second.disabled,'Unlimited input is not a required empty amount');
   first.value='169';
@@ -57,6 +59,7 @@ for(const layout of layouts){
   assert.equal($('quota-policy-limits').children[0].children[1].textContent,'168 GPU 小时','Preparing a confirmation does not pretend the policy changed');
   assert.equal($('quota-policy-editor').hidden,false,'Closing the confirmation can return to the same edit');
   $('quota-policy-cancel').listeners.click();assert.equal($('quota-policy-editor').hidden,true);
+  assert(!$('quota-policy-current').hidden && !$('quota-policy-history').hidden && !$('policy-refresh').hidden);
   assert.equal(intents.length,1,'Canceling local edits submits nothing');
   $('quota-policy-edit').listeners.click();unchanged=true;await submit();unchanged=false;
   assert.equal(intents.length,1);assert.equal($('policy-message').textContent,'规则没有变化。');
@@ -76,6 +79,12 @@ for(const layout of layouts){
   const pendingEdit=$('quota-policy-inputs').children[0].children[0].children[0];pendingEdit.value='171';defer={};
   const pending=submit();await settle();epoch++;workspace.clear();defer.resolve();await pending;defer=null;
   assert.equal(intents.length,1,'A response after sign-out cannot open a confirmation');assert.equal($('quota-policy-current').hidden,true);
+  await workspace.open();$('quota-policy-edit').listeners.click();
+  const prior=snapshot;snapshot=null;
+  await assert.rejects(workspace.saved({command:'policy.update_quota_settings'}));
+  assert(!$('policy-refresh').hidden && !$('policy-refresh').disabled);
+  assert($('quota-policy-editor').hidden && $('quota-policy-history').hidden);
+  snapshot=prior;
   snapshot.can_edit=false;await workspace.open();assert.equal($('quota-policy-edit').hidden,true);assert.equal($('quota-policy-history').hidden,true);
   $('quota-policy-edit').listeners.click();assert.equal($('quota-policy-editor').hidden,true,'A view-only account cannot enter edit through an old handler');
   held=true;await workspace.open();held=false;
