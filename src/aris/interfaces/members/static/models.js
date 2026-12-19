@@ -52,6 +52,25 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(mode==='open')void start();
     else if(active(run)){message('正在读取原回答…',false,true);schedule(0);}
   });
+  // Keep only the selected conversation identifier in the history entry.
+  // The server still verifies ownership and current source permissions on reload.
+  const threadId=value=>typeof value==='string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value);
+  function historyThread(){
+    try{
+      if(window.location?.hash!=='#models')return;
+      const saved=window.history.state?.arisThread;
+      if(saved?.owner && saved.owner===session().session?.actor.user_id &&
+         (saved.id===null || threadId(saved.id)))return saved.id;
+    }catch{ /* A disabled History API must not block chat. */ }
+  }
+  function rememberThread(id){
+    if(!visible || window.location?.hash!=='#models' || (id!==null && !threadId(id)))return;
+    const owner=session().session?.actor.user_id;
+    if(!owner || historyThread()===id)return;
+    try{
+      window.history.replaceState({...window.history.state,arisThread:{owner,id}},'');
+    }catch{ /* Selection is still usable in this page. */ }
+  }
   // Never persist prompts or move them to another conversation or login.
   const drafts=new Map();
   const newDrafts=[];
@@ -516,7 +535,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function newChat() {
     stopSelecting();
     if (busy || active(run)) return;
-    rememberDraft();closeRename(); closeEnding(); resetLimits();
+    rememberDraft();rememberThread(null);closeRename(); closeEnding(); resetLimits();
     clearTimer(); sourceRestricted=false; conversation = null; turns = []; olderTurn = null; canContinue = true; run = null; pendingAsk = null; branchDraft = null; renderModelChoices();
     $('models-question').value = ''; $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
     renderConversationList(); renderThread(); message(''); controls(); $('chat-options').open=false;question.focus();
@@ -1124,6 +1143,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     conversation = conversation?.id === value.conversation_id ? {...conversation, version:Math.max(conversation.version,value.turn_index)} : {id:value.conversation_id,connection_id:value.connection_id,title:[...value.prompt].slice(0,96).join(''),version:value.turn_index,updated_at:value.created_at};
     turns = [...turns.filter(item => item.id !== value.id), value].sort((a,b) => a.turn_index-b.turn_index);
     keepConversation(conversation);
+    rememberThread(conversation.id);
     $('models-connection').value = value.connection_id;
     $('models-purpose').value = value.purpose;
     renderConversationList(); renderThread();
@@ -1142,6 +1162,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(sourceRestricted){drafts.delete(id);question.value='';}
     else if(!keepDraft)question.value=drafts.get(id)?.text || '';
     drafts.delete(id);
+    rememberThread(conversation.id);
     $('models-connection').value = conversation.connection_id;
     $('models-answer').hidden = true; renderConversationList(); renderThread();
     if (run) renderRun(); controls(); schedule();
@@ -1208,10 +1229,21 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       renderConnections(value);
       const needsModel=composing && !fromStartup && !value.active_run && (!original || !sameConnection(original));
       if(needsModel)requireModelChoice();
-      const selected = value.active_run?.conversation_id || conversation?.id || (!preferNew && !branchDraft && !composing ? conversations[0]?.id : null);
-      if (selected) await loadConversation(selected);
+      const resume=!preferNew && !branchDraft && !composing && !run && !conversation ? historyThread() : undefined;
+      const selected = value.active_run?.conversation_id || conversation?.id ||
+        (resume!==undefined ? resume : !preferNew && !branchDraft && !composing ? conversations[0]?.id : null);
+      if(selected){
+        try{await loadConversation(selected,false,()=>token===version);}
+        catch(error){
+          if(!current(epoch) || token!==version)return;
+          if(selected!==resume || value.active_run || ![403,404].includes(error.status))throw error;
+          rememberThread(null);
+          renderThread();message('上次查看的对话已不可用，请选择其他对话。',true);
+          return;
+        }
+      }
       else if (active(run)) {renderRun();schedule();}
-      else if (!preferNew && !run && !branchDraft && !composing && recent.length) await readHistory(recent[0].id, true);
+      else if (resume!==null && !preferNew && !run && !branchDraft && !composing && recent.length) await readHistory(recent[0].id, true);
       else renderThread();
       if(pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
       if (current(epoch) && token === version) message(needsModel?'请为草稿重新选择模型。':active(run) ? '正在思考…' : '', needsModel, active(run));

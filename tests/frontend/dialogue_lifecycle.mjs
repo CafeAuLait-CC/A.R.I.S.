@@ -50,7 +50,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',answer_html:'<pre><code>fixture</code></pre>',state:'completed',purpose:'chat',created_at:summary.updated_at};
   const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
   let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
-  let delayThread=null;
+  let delayThread=null,missingThread=null;
   let serverRun=null, restricted=false, offline=false, runErrors=0, deferredRun=null;
   const request=async(path,body)=>{
     calls.push(body);
@@ -64,6 +64,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     if(body.action==='cancel'){run.state='cancelled';return structuredClone(run);}
     if(body.action==='conversations')return delaySearch?new Promise(resolve=>{delaySearch=resolve;}):{items:body.purpose==='lyra'?[]:[{...structuredClone(summary),id:'filtered-chat'}],before:body.purpose==='vega'&&!body.before?'2026-12-01T00:00:00Z':null,before_id:body.purpose==='vega'&&!body.before?'cursor-id':null};
     if(body.action==='connections')return {connections:structuredClone(modelConnections),conversations:[summary],conversations_more:false,recent_runs:[],active_run:serverRun,can_manage_shared:false};
+    if(body.action==='conversation' && body.conversation_id===missingThread)throw Object.assign(Error('Unavailable'),{status:404});
     if(body.action==='conversation' && delayThread)return new Promise(resolve=>{delayThread=resolve;});
     if(body.action==='conversation')return {conversation:structuredClone(summary),runs:[structuredClone(run)],before_turn:null,can_continue:canContinue,purpose:run.purpose,source_access:restricted?'restricted':undefined};
     if(body.action==='close_conversation'){
@@ -83,6 +84,35 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     throw Error('Unexpected action '+body.action);
   };
   const surface=window.ARISModels({$,request,session:()=>session});
+  {
+    const id='acaccc11-aaaa-421b-8ac8-bc880002bb77';
+    window.location={hash:'#models'};
+    window.history={state:{key:42,arisThread:{owner:'owner',id}},replaceState(data){this.state=structuredClone(data);}};
+    surface.present();
+    const old=summary.id;
+    summary.id=run.conversation_id=id;
+    await surface.start();
+    assert.equal(calls.at(-1).conversation_id,id);
+    $('models-new-chat').listeners.click();
+    assert.deepEqual(window.history.state,{key:42,arisThread:{owner:'owner',id:null}});
+    surface.clear();surface.present();await surface.start();
+    assert.equal(calls.at(-1).action,'connections','a blank chat stays blank on reload');
+    $('chat-recent').children.find(node=>node.tagName==='button').listeners.click();await settle();
+    assert.deepEqual(window.history.state,{key:42,arisThread:{owner:'owner',id}});
+    summary.id=run.conversation_id=old;
+    missingThread=id;
+    surface.clear();surface.present();await surface.start();
+    assert.equal(calls.at(-1).conversation_id,id,'restore even if latest conversation differs');
+    assert.match($('models-message').textContent,/上次查看的对话已不可用/);
+    assert.equal(window.history.state.arisThread.id,null);
+    assert($('models-thread').hidden);
+    missingThread=null;
+    window.history.state.arisThread={owner:'someone-else',id};
+    surface.clear();surface.present();await surface.start();
+    assert.equal(calls.at(-1).conversation_id,old,'do not follow another login’s selection');
+    delete window.location;delete window.history;
+    surface.clear();calls.length=0;
+  }
   $('models-purpose').value='chat';
   surface.present();
   session.session.nodes=['node-a'];
