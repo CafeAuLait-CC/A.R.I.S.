@@ -473,6 +473,7 @@
   <p class="muted small">到期后由 Slack bot 私信本人。可设为单次、每天、工作日或每周提醒；首次最多提前 366 天。离线恢复后最多补发 24 小时内的一次提醒。</p>
   <form id="reminder-form">
     <h3 id="reminder-editor-title">新建提醒</h3>
+    <p id="reminder-booking-note" class="muted small" hidden>这是独立提醒。更改、取消或释放预约后，请另行调整提醒。</p>
     <label for="reminder-due">提醒时间<input id="reminder-due" type="datetime-local" step="1" required></label>
     <div class="reminder-presets" role="group" aria-label="快捷设置提醒时间">
       <button class="quiet" type="button" id="reminder-in-10">10 分钟后</button>

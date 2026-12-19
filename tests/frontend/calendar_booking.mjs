@@ -63,6 +63,11 @@ try {
     const actions=p.hooks.reservationActions(row,device,'Local times');
     assert.deepEqual(Array.from(actions.children,b=>b.dataset.reservationAction),['cancel','extend']);
     const active={...row,start_at:Clock.now()-1000};
+    p.hooks.state.session.reminders_available=true;
+    assert.equal(p.hooks.reservationActions(row,device,'').children.at(-1).textContent,'开始提醒');
+    assert.equal(p.hooks.reservationActions(active,device,'').children.at(-1).textContent,'结束提醒');
+    assert(!p.hooks.reservationActions({...row,status:'cancelled'},device,'').children.length);
+    p.hooks.state.session.reminders_available=false;
     assert.equal(p.hooks.reservationActions(active,device,'').children[0].dataset.reservationAction,'release');
     assert.equal(p.hooks.reservationActions({...active,end_at:Clock.now()},device,'').children.length,0);
     p.hooks.reservationActions(row,device,'',()=>false).children[0].listeners.click[0]();

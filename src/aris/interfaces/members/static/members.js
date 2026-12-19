@@ -1493,6 +1493,15 @@
       const button=el('button','延长预约','quiet');button.type='button';button.dataset.reservationAction='extend';button.addEventListener('click',()=>valid() && openExtendBooking(row,label));
       actions.append(button);
     }
+    if(label && state.session.reminders_available && ['confirmed','active'].includes(row.status) && end>=now+120000){
+      const upcoming=row.status==='confirmed' && start>=now+120000;
+      const kind=upcoming?'开始':'结束',instant=upcoming?start:end,epoch=state.epoch;
+      const button=el('button',kind+'提醒','quiet');button.type='button';
+      button.addEventListener('click',()=>{
+        if(epoch===state.epoch && valid())reminders.fromReservation(label,instant,kind);
+      });
+      actions.append(button);
+    }
     return actions;
   }
   async function loadReservationPage() {
