@@ -30,7 +30,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (css) node.className = css;
     return node;
   };
+  let draftNotice=false;
   function message(text, error = false, working = false) {
+    draftNotice=false;
     $('models-message').textContent = text;
     $('models-message').hidden = !text;
     $('models-message').classList.toggle('error', error);
@@ -89,7 +91,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         question.value=item.prompt;
         message('已放入输入框，发送时会作为新的追问。');
       }
-      question.focus();
+      draftNotice=true;question.focus();
     });
     node.append(reuse);
   }
@@ -115,6 +117,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     });
   }
   const question=$('models-question');
+  question.addEventListener('input',()=>{if(draftNotice)message('');});
   question.addEventListener('keydown',event=>{
     if(event.key!=='Enter' || event.isComposing || event.keyCode===229 || event.shiftKey ||
        event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.defaultPrevented)return;

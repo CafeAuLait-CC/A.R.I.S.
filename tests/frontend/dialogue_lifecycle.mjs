@@ -117,7 +117,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert($('chat-find').hidden);assert.equal(find.value,'');
   $('chat-find-toggle').listeners.click();find.value='Old';find.listeners.input({});
   reuse.listeners.click();assert.equal($('models-question').value,'Draft while running');
-  $('models-question').value='';reuse.listeners.click();
+  $('models-question').value='';$('models-question').listeners.input();assert($('models-message').hidden);reuse.listeners.click();
   assert.equal($('models-question').value,run.prompt);assert.equal(beforeReuse,calls.length);
   assert(walk($('models-messages')).some(n=>n.tagName==='details' && !n.open && n.children[0].textContent==='分支对话'));
   const copy=walk($('models-messages')).find(node=>node.textContent==='复制回答');

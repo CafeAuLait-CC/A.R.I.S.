@@ -528,6 +528,12 @@ button.calendar-day-label:hover {text-decoration:underline;}
 .calendar-day:nth-last-child(-n+2) .calendar-track {background-color:#f8fafb;}
 .calendar-gpu-label[data-selected] {color:#075f66;font-weight:700;background:#d6efef;}
 .calendar-day .calendar-track[data-selected] {background-color:#f0faf9;}
+.calendar-lanes { position:relative; }
+.calendar-now { position:absolute; inset-inline:0; pointer-events:none; z-index:1; border-top:2px solid #c04631; }
+.calendar-now::before { content:""; position:absolute; top:-1px; left:0; width:7px; height:7px; background:#c04631; transform:translate(-40%,-50%); border-radius:50%; }
+.calendar-clock-label { position:absolute; inset-inline:2px; display:block; text-align:center; transform:translateY(-50%); padding:2px; background:#ad3927; color:white; border-radius:3px; font-size:.68rem; line-height:1.2; }
+.calendar-clock-label[hidden],.calendar-now[hidden] { display:none; }
+@media (pointer:coarse) { .calendar-days { --half-hour:1.9rem; } }
 .calendar-slot-hover {position:absolute;inset-inline:0;pointer-events:none;background:#e0f1f0;box-shadow:inset 0 0 0 1px #87b7bc;}
 .calendar-can-create {cursor:crosshair;user-select:none;}
 .calendar-dragging .calendar-slot-hover {display:grid;place-content:center;text-align:center;line-height:1.1;white-space:normal;font-size:.7rem;font-weight:600;color:#07535b;background:#caebe8;box-shadow:inset 0 0 0 1px #137984;}

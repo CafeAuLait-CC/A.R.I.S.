@@ -12,10 +12,14 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     return node;
   };
 
-  let cancelRange;
-  function clear() {
+  let cancelRange, stopClock;
+  function leave() {
     cancelRange?.();
+    stopClock?.();
     generation++;
+  }
+  function clear() {
+    leave();
     preferredGpu = undefined;
     visibleWeek = null;
     $('calendar-create').hidden = true;
@@ -114,6 +118,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     };
     const sheet = block('div','calendar-sheet');
     const {reference, days: slots} = weekScale(bounds, clock);
+    $('calendar-create-hint').textContent=window.matchMedia?.('(pointer: coarse)').matches
+      ? '轻点空档选择半小时，在表单中调整时长' : '双击空档预约半小时，或在同一列拖选多个时段';
     $('calendar-create-hint').hidden = !bookingWindow(node, bounds[0], bounds[7]) || week.truncated;
     sheet.style.setProperty('--gpu-count', tracks.length);
     sheet.style.setProperty('--slot-count', reference.length);
@@ -130,8 +136,10 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       position(tick, i); ticks.append(tick);
     }
     ticks.append(block('span','calendar-tick last','24:00'));
+    const labelNow=block('span','calendar-clock-label');labelNow.hidden=true;ticks.append(labelNow);
     axis.append(ticks); sheet.append(axis);
     const weekdays = ['周一','周二','周三','周四','周五','周六','周日'];
+    const markers=[];
     let selected;
     weekdays.forEach((name, index) => {
       const col = block('section','calendar-day'), date = atDay(monday, index);
@@ -250,6 +258,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
           hover.hidden = true; lane.classList.toggle('calendar-can-create',false); lane.title = '';
         });
         lane.addEventListener('dblclick',e => {
+          if(e.sourceCapabilities?.firesTouchEvents)return;
           const empty = highlight(e);
           if (!empty) return;
           e.preventDefault();
@@ -270,7 +279,11 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
             const delta = Math.max(rect.top - e.clientY, e.clientY - rect.bottom, 0);
             if (delta < distance) { closest = button; distance = delta; }
           }
-          closest?.click();
+          if(closest){closest.click();return;}
+          if(e.pointerType==='touch' || e.pointerType==='pen' || e.sourceCapabilities?.firesTouchEvents){
+            const empty=emptySlot(e);
+            if(empty)openBooking(empty.selection);
+          }
         });
         lanes.append(lane); byGpu.set(gpu, lane);
       }
@@ -305,10 +318,46 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
           lane.append(event);
         }
       }
+      const nowLine=block('div','calendar-now');
+      nowLine.hidden=true;lanes.append(nowLine);markers.push({title,nowLine});
       head.append(headers); col.append(head, lanes); sheet.append(col);
     });
     days.replaceChildren(sheet);
+    // Time is local to the displayed week. Moving the marker never reads the network.
+    let timer;
+    const paintTime=(center=false)=>{
+      if(timer!==undefined)window.clearTimeout(timer);
+      if(stamp!==generation || document.hidden)return;
+      const now=Date.now();
+      let active=false;
+      for(const [index,{title,nowLine}] of markers.entries()){
+        const slot=slots[index].find(s=>s.instant<=now && now<s.end);
+        nowLine.hidden=!slot;
+        if(!slot){title.removeAttribute?.('aria-current');continue;}
+        title.setAttribute('aria-current','date');
+        active=true;
+        const row=slot.row+(now-slot.instant)/(slot.end-slot.instant);
+        position(nowLine,row);
+        nowLine.setAttribute('aria-hidden','true');
+        labelNow.textContent=clock.format(now);labelNow.setAttribute('aria-label','现在 '+labelNow.textContent);
+        position(labelNow,row);
+        if(center && days.clientHeight && ticks.offsetHeight){
+          days.scrollTop=Math.max(0,row*ticks.offsetHeight/reference.length-days.clientHeight*.32);
+        }
+      }
+      labelNow.hidden=!active;
+      if(active && window.setTimeout)timer=window.setTimeout(()=>paintTime(),60000-now%60000);
+    };
+    const repaint=()=>paintTime();
+    document.addEventListener('visibilitychange',repaint);
+    stopClock=()=>{
+      if(timer!==undefined)window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange',repaint);
+      stopClock=null;
+    };
+    paintTime(true);
     // Keep the active day within reach on narrow screens, without scrolling the whole page.
+    if(currentDay<0)days.scrollTop=0;
     if (currentDay >= 0 && days.scrollWidth > days.clientWidth) {
       const column = sheet.children[currentDay + 1];
       days.scrollLeft = Math.max(0, column.offsetLeft - axis.offsetWidth - Math.max(0,
@@ -317,7 +366,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   }
 
   async function load() {
-    cancelRange?.();
+    cancelRange?.();stopClock?.();
     const identity = session().session;
     if (!identity?.reservation_history_available || !monday) return;
     const stamp = ++generation;
@@ -360,5 +409,5 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     if (session().session?.reservation_booking?.create_nodes.includes(node)) openBooking(bookingTarget(selection || {node}));
     else load();
   });
-  return {clear, configure, load, focusDevice};
+  return {clear, configure, load, focusDevice, leave};
 };

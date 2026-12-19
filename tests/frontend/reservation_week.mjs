@@ -25,7 +25,8 @@ for (const [monday, midnights, events, expected] of [
     return nodes.get(id);
   };
   $('calendar-legend').append(new GridElement(),new GridElement());
-  const window = {arisCalendarRange: () => [monday]};
+  const times=new Map();
+  const window = {arisCalendarRange: () => [monday],setTimeout(fn,delay){times.set(fn,delay);return fn;},clearTimeout(fn){times.delete(fn);}};
   let now = Date.parse(monday + 'T00:00Z');
   class Clock extends Date {static now() {return now;}}
   const keyEvents=new Map();
@@ -84,6 +85,9 @@ for (const [monday, midnights, events, expected] of [
     pointer(track,'pointerup',last,extra);
     assert(!keyEvents.has('keydown'));assert(!track.hasPointerCapture(1));
   };
+  pointer(lane,'click',8,{pointerType:'touch'});
+  assert.equal(opened.length,2);assert.equal(opened.pop().gpuIndex,0);
+  pointer(lane,'click',8);assert.equal(opened.length,1,'mouse single click must not create a draft');
   drag(lane,11,8);
   assert.equal(opened.length,2);assert.equal(opened.pop().end-opened[0].end, (monday==='2026-03-02'?6:8)*1800000);
   drag(lane,8,10);assert.equal(opened.length,2);
@@ -109,9 +113,19 @@ for (const [monday, midnights, events, expected] of [
   assert.equal(managed.length,1,'detached buttons cannot reopen a previous selection');
   week.bookings[0].mine=false;
   view.configure(identity);$('calendar-node').value='one';await view.load();
+  const line=grid.querySelector('.calendar-now');
+  assert(!line.hidden);assert.equal(times.size,1);
+  assert.equal(grid.querySelector('.calendar-clock-label').textContent,'00:00');
+  now=Date.parse(bounds[6])+3.25*1800000;
+  keyEvents.get('visibilitychange')();
+  assert(line.hidden);
+  assert.equal(grid.querySelectorAll('.calendar-now').filter(n=>!n.hidden).length,1);
+  assert.equal(fraction(grid.querySelectorAll('.calendar-now')[6].style.top),3);
+  assert.equal(times.size,1);
+  now=Date.parse(bounds[0]);
   grid.querySelector('.calendar-event').listeners.click[0]();
   assert.equal(managed.length,1,'other bookings never offer actions');
-  view.clear();
+  view.clear();assert.equal(times.size,0);assert(!keyEvents.has('visibilitychange'));
   lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'discarded week cannot open a stale draft');
   assert.equal(view.focusDevice('other',0),false);
   assert.equal(view.focusDevice('one',2),true);

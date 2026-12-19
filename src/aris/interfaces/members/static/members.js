@@ -285,7 +285,7 @@
       const initial=state.view===null;
       const old=state.view;
       if(old!==route.module || displayedUrl!==url.href)notice('');
-      if(old==='reservations' && route.module!=='reservations')ownQuota.leave();
+      if(old==='reservations' && route.module!=='reservations'){calendar?.leave();ownQuota.leave();}
       if(old==='general' && route.module!=='general')stopLivePreview();
       if(!isUsage)usage?.close();
       const view=isUsage?usage.present(tab):displayMember(route.module);
