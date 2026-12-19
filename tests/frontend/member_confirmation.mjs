@@ -180,6 +180,7 @@ for(const layout of layouts){
     await p.hooks.workflowFields();
     const parameters=p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]');
     parameters.find(input=>input.dataset.workflowParameter==='node_id').value='node-a';
+    assert.equal(parameters.find(input=>input.dataset.workflowParameter===period).value,expected[0]);
     const controls=p.$('workspace-period').querySelectorAll('button');
     assert.equal(controls.length,2);assert.equal(reads.length,0);
     for(const [index,control] of controls.entries()){
@@ -191,7 +192,8 @@ for(const layout of layouts){
     await p.$('workspace-filters').listeners.submit[0]({preventDefault(){}});
     assert.equal(reads.length,3);assert.equal(reads[2].intent,'read_workflow');
     assert.equal(reads[2].request.fingerprint,'a'.repeat(64));
-    p.$('workspace-toggle').listeners.click[0]();await controls[0].listeners.click[0]();
+    await p.hooks.workflowFields();
+    await controls[0].listeners.click[0]();
     assert.equal(reads.length,3);
     checks++;
   }
@@ -202,7 +204,7 @@ for(const layout of layouts){
     p.hooks.setWorkflowCatalog([{manifest,fingerprint:'f'.repeat(64)}]);p.$('workspace-workflow').value=manifest.plugin_id;
     const before=p.calls.length;await p.hooks.workflowFields();
     const field=p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]').find(input=>input.dataset.workflowParameter===period);
-    assert.equal(field.type,'date');assert.equal(field.value,'');assert(field.required);field.value='2026-11-16';assert.equal(field.value,'2026-11-16');
+    assert.equal(field.type,'date');assert.match(field.value,/^\d{4}-\d{2}-\d{2}$/);assert(field.required);field.value='2026-11-16';assert.equal(field.value,'2026-11-16');
     assert.equal(p.calls.length,before,'choosing a calendar date does not send queries');assert.equal(p.control.submitted,0);
     p.hooks.state.session.workspace_overview_available=true;p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]').find(input=>input.dataset.workflowParameter==='node_id').value='node-a';field.value='2026-02-30';await p.hooks.refreshPersonalWorkspace();assert.match(p.$('workspace-status').textContent,/有效日期/);assert.equal(p.calls.length,before);if(period==='week'){field.value='2026-11-17';await p.hooks.refreshPersonalWorkspace();assert.match(p.$('workspace-status').textContent,/周一/);assert.equal(p.calls.length,before);}field.value='2026-11-16';
     const content=node=>[node.textContent,...node.children.map(content)].join(' '),tool='lyra.reports.'+(period==='day'?'daily':'weekly')+'.mine';
@@ -221,6 +223,32 @@ for(const layout of layouts){
     assert.match(content(p.hooks.workspaceSavedReport({tool,facts:{...facts,state:'not_saved',report:null}})),/不代表用量为零/);
     assert.match(content(p.hooks.workspaceSavedReport({tool,reason:'access_denied'})),/没有此项查看权限/);
     assert.equal(p.control.submitted,0);checks+=4;
+  }
+  {
+    const reads=[];
+    const p=await page(layout,{overview:body=>new Promise(resolve=>reads.push({body,resolve}))});
+    p.hooks.state.session.workspace_overview_available=true;
+    p.$('workspace-detail').hidden=false;
+    const ids=['plugin.aris.own_reminders','plugin.aris.delay_reminder'];
+    p.hooks.setWorkflowCatalog(ids.map((id,index)=>({
+      manifest:layout.workflow_manifests.find(item=>item.plugin_id===id),fingerprint:String(index).repeat(64)
+    })));
+    const menu=p.$('workspace-workflow'),refresh=p.$('workspace-refresh');
+    menu.value=ids[0];
+    const first=menu.listeners.change[0]();await settle();
+    menu.value=ids[1];
+    const second=menu.listeners.change[0]();await settle();
+    assert.deepEqual(reads.map(r=>r.body.request.plugin_id),[ids[0],ids[0]]);
+    reads[0].resolve({body:{state:'completed',read_at:new Date().toISOString(),tasks:[]}});
+    await first;
+    assert(refresh.disabled);
+    assert.equal(p.$('workspace-status').textContent,'');
+    assert.equal(p.$('workspace-facts').children.length,0);
+    reads[1].resolve({body:{tasks:[{tool:'nova.reminders.mine',state:'available',fact:{facts:{reminders:[],next_cursor:null}}}]}});
+    await second;
+    assert.match(p.$('workspace-status').textContent,/没有可修改/);
+    assert.equal(refresh.disabled,false);
+    assert.equal(p.control.submitted,0);checks++;
   }
   for(const action of ['available','empty','stale']){
     const values=action==='empty'?[]:[{id:'own-reminder',text:'<b>Own pending reminder</b>',due_at:'2099-02-01T09:00:00Z',state:'scheduled'},{id:'old-reminder',text:'Old cancelled reminder',due_at:'2099-02-01T09:00:00Z',state:'cancelled'}];

@@ -303,16 +303,13 @@
     </section>
       <section id="shortcuts-panel" hidden>
       <header class="workbench-page-heading"><h1>快捷查询</h1><button id="shortcuts-reminders" class="quiet" type="button" aria-controls="reminders-dialog" hidden>我的提醒</button></header>
-      <section id="personal-workspace" class="panel personal-workspace" hidden>
-        <button id="workspace-toggle" class="workspace-toggle" type="button" aria-expanded="false" aria-controls="workspace-detail">
-          <span>查询模板</span><span id="workspace-toggle-hint" class="muted small">展开查看</span>
-        </button>
+      <section id="personal-workspace" class="personal-workspace" aria-label="立即查询" hidden>
         <div id="workspace-detail" hidden>
           <form id="workspace-filters" class="workspace-filters">
             <label for="workspace-workflow">查询内容<select id="workspace-workflow"></select></label>
             <div id="workspace-parameters" class="workflow-parameters"></div>
             <button id="workspace-refresh" type="submit" class="secondary">查询</button>
-            <button id="workspace-schedule" type="button" class="quiet" hidden>定时查询</button>
+            <button id="workspace-schedule" type="button" class="quiet" hidden>设为定时查询</button>
           </form>
           <div id="workspace-period" class="workspace-period" role="group" aria-label="常用日期" hidden></div>
           <p id="workspace-description" class="muted small"></p>

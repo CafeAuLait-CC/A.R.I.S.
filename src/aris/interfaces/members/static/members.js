@@ -138,7 +138,10 @@
     if(name==='general' && state.view!==name)void refreshOverview();
     if(name==='shortcuts' && state.view!==name && state.session?.workspace_overview_available){
       void subscriptions?.present();
-      if($('workspace-detail').hidden)toggleWorkspace(true);
+      if($('workspace-detail').hidden){
+        $('workspace-detail').hidden=false;
+        void refreshPersonalWorkspace({overviewOnly:true});
+      }
       else if(['plugin.aris.personal_overview','plugin.aris.node_status','plugin.aris.own_quota'].includes(selectedWorkflow()?.manifest.plugin_id)){
         // Update only the visible, live built-in reads. Never replay a proposal.
         void refreshPersonalWorkspace();
@@ -1211,8 +1214,6 @@
     resetReservationBrowser();
     workspaceVersion++;workspaceFieldsVersion++;
     $('personal-workspace').hidden=true;
-    $('workspace-toggle').setAttribute('aria-expanded','false');
-    $('workspace-toggle-hint').textContent='展开查看';
     $('workspace-detail').hidden=true;
     workspaceCatalog=null;
     $('workspace-period').hidden=true;$('workspace-period').replaceChildren();
@@ -1819,6 +1820,7 @@
         button.setAttribute('aria-pressed',String(input.value===value));
       });
     }
+    if(!input.value)input.value=last();
     input.oninput=reflect;
     reflect();panel.hidden=false;
     panel.append(...buttons,el('span',timezoneLabel(zone)+(weekly?' · 每周从周一开始':''),'muted small'));
@@ -1991,7 +1993,7 @@
     workspaceVersion++;workspaceCatalog=items;
     $('workspace-workflow').replaceChildren(...items.map(option=>new Option(option.manifest.name,option.manifest.plugin_id)));
     $('workspace-workflow').value=source.plugin_id;
-    $('workspace-detail').hidden=false;$('workspace-toggle').setAttribute('aria-expanded','true');$('workspace-toggle-hint').textContent='收起';
+    $('workspace-detail').hidden=false;
     $('workspace-facts').replaceChildren();$('workspace-facts').setAttribute('aria-busy','false');$('workspace-refresh').disabled=false;
     $('workspace-parameters').replaceChildren();
     $('workspace-status').textContent='已打开 '+item.manifest.name+' · '+item.manifest.version+'。请核对新版参数后点击“定时查询”。旧计划保持不变。';
@@ -2044,7 +2046,7 @@
       });
       if(batch)cards.push(workspaceReminderBatch(proposals,epoch,version));
       $('workspace-facts').replaceChildren(...cards);
-      $('workspace-status').textContent=selected.manifest.name+' · 更新于 '+new Date(data.read_at).toLocaleTimeString('zh-CN')+(data.state==='completed'?'':' · 部分查询暂不可用');
+      $('workspace-status').textContent=selected.manifest.name+' · 更新于 '+new Date(data.read_at).toLocaleTimeString('zh-CN',{timeZone:state.session.actor.timezone})+(data.state==='completed'?'':' · 部分查询暂不可用');
     } catch(error) {
       if(current()) {
         if(error.status===409){workspaceCatalog=null;$('workspace-status').textContent='快捷查询已更新，请再次查询以读取新版本。';}
@@ -2055,24 +2057,28 @@
       if(current()){$('workspace-facts').setAttribute('aria-busy','false');$('workspace-refresh').disabled=false;}
     }
   }
-  function toggleWorkspace(open){
-    $('workspace-detail').hidden=!open;
-    $('workspace-toggle').setAttribute('aria-expanded',String(open));
-    $('workspace-toggle-hint').textContent=open?'收起':'展开查看';
-    if(open){
-      reportPeriods(selectedWorkflow(),state.epoch,workspaceFieldsVersion);
-      refreshPersonalWorkspace({overviewOnly:true});
-    }
-    else {workspaceVersion++;workspaceFieldsVersion++;$('workspace-refresh').disabled=false;$('workspace-facts').setAttribute('aria-busy','false');}
-  }
-  $('workspace-toggle').addEventListener('click',()=>toggleWorkspace($('workspace-detail').hidden));
   $('workspace-filters').addEventListener('submit',event=>{
     event.preventDefault();
     const selected=selectedWorkflow();
     const readOnly=selected?.manifest.permissions.every(name=>!name.endsWith('_preview'));
     return refreshPersonalWorkspace({refreshCatalog:!readOnly,generateSuggestion:true});
   });
-  $('workspace-workflow').addEventListener('change',async()=>{if(await workflowFields())refreshPersonalWorkspace();});
+  async function switchWorkflow(){
+    const epoch=state.epoch,version=++workspaceVersion;
+    const current=()=>state.epoch===epoch && workspaceVersion===version && !$('workspace-detail').hidden;
+    if(!current())return;
+    // A previous read cannot repaint the new form while it is loading its choices.
+    $('workspace-facts').replaceChildren();
+    $('workspace-facts').setAttribute('aria-busy','false');
+    $('workspace-refresh').disabled=true;
+    $('workspace-status').textContent='';
+    try{
+      if(await workflowFields() && current())return await refreshPersonalWorkspace();
+    }finally{
+      if(current())$('workspace-refresh').disabled=false;
+    }
+  }
+  $('workspace-workflow').addEventListener('change',switchWorkflow);
   $('workspace-parameters').addEventListener('change',refreshPersonalWorkspace);
   const svgNs='http://www.w3.org/2000/svg';
   const iconPaths={

@@ -289,7 +289,7 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
   .member-directory th:last-child, .member-directory td:last-child { position: sticky; right: 0; box-shadow: -1px 0 var(--aris-border); }
   .member-directory td:last-child { background: var(--aris-surface); }
 }
-.personal-workspace { margin-block: 16px; padding: 16px 20px; }
+.personal-workspace { margin-block: 16px 28px; }
 .retention-jobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 20px; }
 .retention-node { min-width: 0; }
 .retention-node h3 { font-size: 1rem; margin: 10px 0; }
@@ -305,10 +305,12 @@ dialog.drawer { width: min(580px, 100%); height: 100dvh; max-height: 100dvh; mar
 .retention-list { list-style: none; padding: 0; margin: 12px 0 0; }
 .retention-list > li { padding: 12px 0; border-top: 1px solid var(--aris-border); }
 .retention-job-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
-.workspace-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 0; border: 0; background: transparent; color: var(--aris-text); text-align: left; }
-.workspace-toggle:hover:not(:disabled) { background: var(--aris-canvas); }
-.workspace-toggle > span:first-child { font-size: 1rem; font-weight: 650; }
-.workspace-filters { display: flex; align-items: end; gap: 12px; margin-top: 16px; }
+.workspace-filters { display: flex; flex-wrap:wrap; align-items:end; gap:12px; }
+.workspace-filters > label { max-width:100%; }
+.workspace-filters :is(input,select) { width:100%; min-width:0; }
+.workspace-filters .workflow-parameters:empty { display:none; }
+.workspace-facts:not(:empty) { border-top:1px solid var(--aris-border); margin-top:14px; padding-top:10px; }
+#workspace-status:empty,#workspace-description:empty { display:none; }
 .workspace-filters label { min-width: 130px; }
 .workflow-parameters { display:flex; align-items:end; gap:12px; flex-wrap:wrap; min-width:0; }
 .workflow-parameters label { flex:1; }
@@ -386,7 +388,7 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 @media (max-width: 625px) { .policy-toolbar { flex-wrap: wrap; gap: 12px; padding: 16px; }.policy-layout .panel { padding: 16px; }.policy-toolbar label { width: 100%; }#policy-panel .quick-grid,#policy-panel .quick-quotas { grid-template-columns: minmax(0,1fr); }.policy-versions { grid-template-columns: repeat(2,minmax(0,1fr)); }.policy-rules { grid-template-columns: minmax(100px,.7fr) minmax(0,1fr); } }
 @media (max-width: 800px) { .workspace-facts { grid-template-columns: minmax(0, 1fr); gap: 8px; } }
 @media (max-width: 625px) {
-  .workspace-filters { flex-wrap: wrap; }
+  .workflow-parameters { flex-basis:100%; }
   .workspace-filters label { flex: 1; min-width: 110px; }
   .workflow-parameters label.workflow-datetime { flex-basis: 100%; }
   .login-panel { grid-template-columns: minmax(0, 1fr); }
