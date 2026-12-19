@@ -136,6 +136,24 @@ for(const layout of layouts){
     assert($('results').hidden && !$('query').disabled);
     assert.match($('message').textContent,/链接不可用/);
   }
+  surface.clear();surface.configure(identity,()=>{},()=>{});
+  await open('monthly');
+  assert(!$('report-period-actions').hidden);
+  assert($('report-period-forward').disabled);
+  await $('report-period-back').listeners.click[0]();
+  assert.equal(calls.at(-1).query.month,'2026-10-01');assert(!$('report-period-forward').disabled);
+  $('usage-month').value='2026-01';$('usage-month').listeners.change[0]();await settle();
+  assert.equal(calls.at(-1).query.month,'2026-01-01');
+  $('node').value='node-b';$('node').listeners.change[0]();await settle();
+  assert.equal(calls.at(-1).query.node_id,'node-b');
+  await $('report-period-back').listeners.click[0]();
+  assert.equal(calls.at(-1).query.month,'2025-12-01');
+  await open('weekly');
+  await $('report-period-back').listeners.click[0]();
+  assert.equal($('start').value,'2026-11-09');assert.equal($('end').value,'2026-11-15');
+  $('end').value='2026-11-14';$('end').listeners.change[0]();
+  assert($('report-period-actions').hidden);
+  assert.match($('message').textContent,/点击查询/);
   surface.clear();
 }
 console.log('Saved day links: exact personal node/month/day, calendar validation, cached day changes, missing days, superseded routing, cleared views and logout passed');

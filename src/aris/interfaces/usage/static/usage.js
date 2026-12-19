@@ -24,8 +24,8 @@
     const view=views.get(activeTab);
     if(view && (error || !value))view.message=error?[value,error]:null;
     $('message').textContent = value; $('message').hidden = !value; $('message').classList.toggle('error', error);}
-  function lock(value) {busy = value; ['trend-back','query','export','previous','next','node','mode','range','start','end','owner','tab-records','tab-saved','saved-more','saved-report','saved-csv','saved-summary-report','saved-summary-csv','open-combined-weekly','tab-weekly','weekly-more','weekly-report','weekly-csv','combined-week-date','combined-week-query','combined-week-html','combined-week-csv','tab-monthly','usage-month','tab-group','group-report','group-csv','tab-activity'].forEach(id => $(id).disabled = value);group.setBusy(value);activity.setBusy(value);monthly.setBusy(value);if(!value)$('node').disabled=group.active; if(!value && current){$('previous').disabled = current.offset === 0; $('next').disabled = !current.has_more;}
-    releaseWaiters();
+  function lock(value) {busy = value; ['usage-format','trend-back','query','export','previous','next','node','mode','range','start','end','owner','tab-records','tab-saved','saved-more','saved-report','saved-csv','saved-summary-report','saved-summary-csv','open-combined-weekly','tab-weekly','weekly-more','weekly-report','weekly-csv','combined-week-date','combined-week-query','combined-week-html','combined-week-csv','tab-monthly','usage-month','tab-group','group-report','group-csv','tab-activity'].forEach(id => $(id).disabled = value);group.setBusy(value);activity.setBusy(value);monthly.setBusy(value);if(!value)$('node').disabled=group.active; if(!value && current){$('previous').disabled = current.offset === 0; $('next').disabled = !current.has_more;}
+    reportPeriodControls();releaseWaiters();
   }
   function releaseWaiters() {
     if(!busy && !staging)waiting.splice(0).forEach(resolve=>resolve());
@@ -54,7 +54,52 @@
     $('start').value=start;
     $('end').value=end;
   }
+  function shiftReportPeriod(step){
+    if(!session || !embedded || (!monthly.active && !weekly.active))return null;
+    const month=monthly.active;
+    const base=month?$('usage-month').value+'-01':$('start').value;
+    const date=new Date(base+'T00:00:00Z');
+    if(!Number.isFinite(+date) || date.toISOString().slice(0,10)!==base)return null;
+    const iso=()=>date.toISOString().slice(0,10);
+    if(month){
+      date.setUTCMonth(date.getUTCMonth()+step);
+      return date.getUTCFullYear()>=1970 && date.getUTCFullYear()<=9998?{month:iso().slice(0,7)}:null;
+    }
+    if(date.getUTCDay()!==1)return null;
+    date.setUTCDate(date.getUTCDate()+6);
+    if(iso()!==$('end').value)return null;
+    date.setUTCDate(date.getUTCDate()-6+step*7);
+    if(date.getUTCFullYear()<1970 || date.getUTCFullYear()>9998)return null;
+    const start=iso();
+    date.setUTCDate(date.getUTCDate()+6);
+    return {start,end:iso()};
+  }
+  function reportPeriodControls(){
+    const group=$('report-period-actions');
+    group.hidden=!shiftReportPeriod(0);
+    if(group.hidden)return;
+    const back=$('report-period-back'),forward=$('report-period-forward');
+    back.textContent=monthly.active?'‹ 上个月':'‹ 前一周';
+    forward.textContent=monthly.active?'下个月 ›':'后一周 ›';
+    const today=window.arisCalendarRange(session.actor.timezone,'week')[1];
+    const after=shiftReportPeriod(1);
+    back.disabled=busy || !shiftReportPeriod(-1);
+    forward.disabled=busy || !after || (after.month?after.month>today.slice(0,7):after.end>=today);
+  }
+  function moveReport(step){
+    const next=shiftReportPeriod(step);
+    if(!next || busy || staging || $(step>0?'report-period-forward':'report-period-back').disabled)return;
+    if(next.month)$('usage-month').value=next.month;
+    else {
+      $('start').value=next.start;$('end').value=next.end;
+      $('range').value=next.start===detailRange('previous_week')[0]?'previous_week':'custom';
+    }
+    dateFields();return load();
+  }
+  $('report-period-back').addEventListener('click',()=>moveReport(-1));
+  $('report-period-forward').addEventListener('click',()=>moveReport(1));
   function dateFields() {
+    reportPeriodControls();
     $('range').closest('label').hidden=activity.active || monthly.active;
     $('usage-month-label').hidden=!monthly.active;
     $('timezone').textContent=monthly.active?'日期按已保存报告的时区划分':'时区 '+session.actor.timezone;
@@ -424,8 +469,23 @@
     activity.reset();
     if($('tab-activity').hidden)chooseTab('records');
   }
-  function changedDetailFilters(){
-    if(!embedded || activeTab!=='records' || busy)return;
+  function changedDetailFilters(editingDates=false){
+    if(!embedded || busy || staging || !session)return;
+    if(monthly.active){
+      if(!$('usage-month').value || !$('usage-month').reportValidity()){
+        monthly.reset();reportPeriodControls();message('请选择月份。');return;
+      }
+      void monthly.load();return;
+    }
+    if(weekly.active || saved.active){
+      const report=weekly.active?weekly:saved;
+      reportPeriodControls();
+      if($('range').value==='custom' && (editingDates || !$('start').value || !$('end').value || $('start').value>$('end').value)){
+        report.reset();message('选好起止日期后点击查询。');return;
+      }
+      void report.load();return;
+    }
+    if(activeTab!=='records')return;
     cancelDetails();
     clearDrill();current=null;selection=null;$('results').hidden=true;
     if($('range').value==='custom'){
@@ -442,8 +502,9 @@
     if(group.active)group.refreshNodes();
     changedDetailFilters();
   });
-  $('range').addEventListener('change',()=>{clearDrill();dates();changedDetailFilters();});
-  ['start','end'].forEach(id=>$(id).addEventListener('change',()=>{clearDrill();$('range').value='custom';changedDetailFilters();}));
+  $('range').addEventListener('change',()=>{clearDrill();dates();changedDetailFilters(true);});
+  ['start','end'].forEach(id=>$(id).addEventListener('change',()=>{clearDrill();$('range').value='custom';changedDetailFilters(true);}));
+  $('usage-month').addEventListener('change',()=>{if(monthly.active)changedDetailFilters();});
   $('query').addEventListener('click',()=>{clearDrill();load();});
   $('owner').addEventListener('change',()=>{clearDrill();load();});
   $('previous').addEventListener('click',()=>load(Math.max(0,current.offset-current.limit),true));

@@ -33,7 +33,11 @@
         <label>结束日期<input id="end" type="date" required></label>
         <button id="query" type="button">查询</button>
       </div>
-      <div class="filter-bottom"><span id="timezone"></span><label id="owner-filter" hidden>用户<select id="owner"><option value="">全部用户</option></select></label><button id="disconnect" class="text-button" type="button">断开连接</button></div>
+      <div class="filter-bottom"><span id="timezone"></span>
+        <div id="report-period-actions" class="report-period-actions" hidden>
+          <button type="button" class="text-button" id="report-period-back"></button>
+          <button type="button" class="text-button" id="report-period-forward"></button>
+        </div><label id="owner-filter" hidden>用户<select id="owner"><option value="">全部用户</option></select></label><button id="disconnect" class="text-button" type="button">断开连接</button></div>
     </section>
     <div class="trend-return"><button id="trend-back" type="button" class="secondary" hidden>返回先前日期范围</button></div>
     <div class="view-tabs" role="tablist" aria-label="用量内容">

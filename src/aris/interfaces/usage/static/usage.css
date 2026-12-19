@@ -168,3 +168,6 @@
 .weekly-combined > summary { width:fit-content; cursor:pointer; color:var(--aris-action); font-size:.875rem; }
 .weekly-combined[open] > .section-head { margin:10px 0; }
 #weekly-plans { margin-top:16px; }
+
+.report-period-actions {display:flex;align-items:center;gap:8px;}
+.report-period-actions .text-button {padding:3px 6px;font-size:.84rem;min-height:30px;white-space:nowrap;}
