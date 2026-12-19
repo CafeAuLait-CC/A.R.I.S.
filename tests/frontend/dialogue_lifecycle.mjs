@@ -20,7 +20,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   const $=id=>elements.get(id),window={},document={getElementById:()=>null,createElement:tag=>new Element(tag),createTextNode:text=>({textContent:text}),querySelectorAll:()=>[]};
   const Option=function(text,value){const node=new Element('option');node.textContent=text;node.value=value;return node;};
   vm.runInNewContext(layout.workbench,{window,document,Date,Intl,Option,setTimeout,clearTimeout,crypto:{randomUUID}});
-  window.ARISModelUsage=()=>({clear(){},configure(){},refresh:async()=>{}});
+  let usageLoads=0;window.ARISModelUsage=()=>({clear(){},configure(){},refresh:async()=>{usageLoads++;}});
   window.ARISChatGPT=()=>({clear(){},render(){},present(){},leave(){}});
   const session={epoch:1,session:{actor:{user_id:'owner',timezone:'UTC'}}},calls=[];
   let summary={id:'conversation',title:'Saved dialogue',connection_id:'model',version:1,updated_at:new Date().toISOString()},canContinue=true;
@@ -51,6 +51,15 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   };
   const surface=window.ARISModels({$,request,session:()=>session});
   $('models-purpose').value='chat';await surface.open();
+  assert.equal(usageLoads,0);assert.equal($('chat-recent').children[0].textContent,summary.title);
+  $('assistant-usage').listeners.click();await settle();assert.equal(usageLoads,1);
+  assert($('assistant-chat-pane').hidden);$('assistant-chat').listeners.click();assert(!$('assistant-chat-pane').hidden);
+  let submitted=0;
+  $('models-question-form').requestSubmit=()=>{submitted++;};
+  $('models-question').value='问';
+  const enter=extra=>$('models-question').listeners.keydown({key:'Enter',preventDefault(){},...extra});
+  enter({isComposing:true});enter({shiftKey:true});enter({keyCode:229});assert.equal(submitted,0);
+  enter({});assert.equal(submitted,1);$('models-question').value='';
   assert.equal($('models-dialogue-settings').hidden,true);
   $('models-end').listeners.click();assert($('models-end-dialog').open);
   const before=calls.length;$('models-end-cancel').listeners.click();assert.equal(calls.length,before,'Cancelling an immediate local preview does not send a request');

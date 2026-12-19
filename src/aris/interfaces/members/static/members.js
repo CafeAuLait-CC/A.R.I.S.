@@ -126,13 +126,17 @@
   function displayMember(name) {
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
+    if(name==='shortcuts' && state.view!==name && $('workspace-detail').hidden && state.session?.workspace_overview_available){
+      toggleWorkspace(true);
+    }
+    if(name==='storage' && state.view!==name && state.session?.retention_status_available)toggleRetention(true);
     if(name==='reservations' && state.view!==name){calendar?.load();ownQuota.show();}
     return name;
   }
   function prepareMember(name) {
     if(readyViews.has(name))return;
     if(loadingViews.has(name))return loadingViews.get(name);
-    const loadView={general:refreshOverview,reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>models?.open(),extensions:()=>extensions?.open()}[name];
+    const loadView={general:refreshOverview,reservations:()=>{},storage:()=>{},shortcuts:()=>{},members:()=>load('registered'),profile:()=>{},policy:policyWorkspace.open,models:()=>{void models?.start();},extensions:()=>extensions?.open()}[name];
     const epoch=state.epoch;
     const before=name==='policy'?loadingViews.get('members'):null;
     const pending=Promise.resolve(before).then(()=>{
@@ -425,17 +429,17 @@
     const account=state.session?.account || {username:null,password_ready:false};
     $('account-username').value=account.username || '';$('account-username').readOnly=account.password_ready;
     $('current-password-field').hidden=!account.password_ready;$('current-password').required=account.password_ready;
-    $('save-password').textContent=account.password_ready?'Update password':'Set password';
-    $('account-note').textContent=account.password_ready?'Your login username is managed by an administrator.':'Set your username and password.';
+    $('save-password').textContent=account.password_ready?'更新密码':'设置密码';
+    $('account-note').textContent=account.password_ready?'登录名由管理员管理。密码长度为 6 到 128 个字符。':'请设置登录名和密码。密码长度为 6 到 128 个字符。';
     ['current-password','account-password','account-confirm'].forEach(id=>$(id).value='');$('account-message').textContent='';
   }
   $('account-password-form').addEventListener('submit',async event=>{
     event.preventDefault();if(state.accountBusy || state.busy || (state.intent && (!state.intent.terminal || state.intent.needsRefresh)))return;
     let payload;try{payload={username:username($('account-username').value),password:password($('account-password').value,$('account-confirm').value)};if(state.session.account?.password_ready)payload.current_password=$('current-password').value;}catch(error){$('account-message').textContent=error.message;return;}
-    state.accountBusy=true;controls();$('account-message').textContent='Saving…';['current-password','account-password','account-confirm'].forEach(id=>$(id).value='');
+    state.accountBusy=true;controls();$('account-message').textContent='正在保存…';['current-password','account-password','account-confirm'].forEach(id=>$(id).value='');
     let acknowledged=false;
-    try{const data=await request('/internal/members/password',payload);if(data.signed_in!==true)throw new Error('The password change could not be verified.');acknowledged=true;await connect();authChanges?.postMessage('changed');await navigate(new URL('/internal/members/ui#profile',window.location.origin),{push:true});$('account-message').textContent='Password saved.';}
-    catch(error){$('account-message').textContent=acknowledged?'Password saved. Sign in again to continue.':error.message+(error.status?'':' The result is uncertain. Try signing in with your new password before another change.');}
+    try{const data=await request('/internal/members/password',payload);if(data.signed_in!==true)throw new Error('暂时无法确认密码是否已更新。');acknowledged=true;await connect();authChanges?.postMessage('changed');await navigate(new URL('/internal/members/ui#profile',window.location.origin),{push:true});$('account-message').textContent='密码已保存。';}
+    catch(error){$('account-message').textContent=acknowledged?'密码已保存，请重新登录。':error.message+(error.status?'':' 暂时无法确认结果，请先尝试使用新密码登录。');}
     finally{state.accountBusy=false;controls();}
   });
   $('sign-out').addEventListener('click',async()=>{if(state.busy)return;try{await request('/internal/members/logout',{});clear();authChanges?.postMessage('changed');notice('Signed out.');}catch(error){if(state.session)workbench.error(error.message);}});
@@ -443,14 +447,14 @@
     if(!state.session || state.busy || state.accountBusy || browserLoginsBusy)return;
     const epoch=state.epoch,version=++browserLoginsVersion;
     const current=()=>epoch===state.epoch && version===browserLoginsVersion;
-    browserLoginsBusy=true;controls();$('browser-logins-message').textContent='Loading sign-ins…';$('browser-logins-list').replaceChildren();
+    browserLoginsBusy=true;controls();$('browser-logins-message').textContent='正在读取登录记录…';$('browser-logins-list').replaceChildren();
     try {
       const result=await request('/internal/members/session?view=logins',undefined,'GET');if(!current())return;
-      if(!Array.isArray(result.sessions) || result.sessions.length<1 || result.sessions.length>21 || result.sessions[0].current!==true || typeof result.has_more!=='boolean' || result.sessions.some((item,index)=>item.current!==(index===0) || !Number.isFinite(Date.parse(item.issued_at)) || !Number.isFinite(Date.parse(item.expires_at))))throw new Error('Sign-in information could not be verified.');
+      if(!Array.isArray(result.sessions) || result.sessions.length<1 || result.sessions.length>21 || result.sessions[0].current!==true || typeof result.has_more!=='boolean' || result.sessions.some((item,index)=>item.current!==(index===0) || !Number.isFinite(Date.parse(item.issued_at)) || !Number.isFinite(Date.parse(item.expires_at))))throw new Error('暂时无法核实登录记录。');
       const list=el('ul');
-      for(const item of result.sessions){const text=(item.current?'This browser':'Other sign-in')+' · Started '+new Date(item.issued_at).toLocaleString()+' · Expires '+new Date(item.expires_at).toLocaleString();list.append(el('li',text));}
+      for(const item of result.sessions){const text=(item.current?'当前浏览器':'其他登录')+' · 登录于 '+new Date(item.issued_at).toLocaleString()+' · 到期时间 '+new Date(item.expires_at).toLocaleString();list.append(el('li',text));}
       $('browser-logins-list').replaceChildren(list);
-      $('browser-logins-message').textContent=result.has_more?'Showing this browser and the 20 most recent other sign-ins. Signing out the others includes every other active sign-in.':result.sessions.length===1?'Only this browser is signed in.':'Times are shown in your browser’s local time.';
+      $('browser-logins-message').textContent=result.has_more?'仅列出当前浏览器和最近 20 次其他登录。退出其他登录会对所有其他有效登录生效。':result.sessions.length===1?'只有当前浏览器已登录。':'时间按浏览器所在时区显示。';
     }catch(error){if(current())$('browser-logins-message').textContent=error.message;}
     finally{if(current()){browserLoginsBusy=false;controls();}}
   }
@@ -464,12 +468,12 @@
   $('logout-others-dialog').addEventListener('close',()=>{if(!$('logout-others-dialog').open)logoutOthersEpoch=null;});
   $('confirm-logout-others').addEventListener('click',async()=>{
     if(!state.session || state.busy || state.accountBusy || logoutOthersEpoch!==state.epoch || !$('logout-others-dialog').open)return;
-    const epoch=state.epoch;state.accountBusy=true;controls();$('browser-logins-message').textContent='Signing out other sessions…';$('logout-others-progress').textContent='Signing out other sessions…';$('logout-others-dialog').setAttribute('aria-busy','true');
+    const epoch=state.epoch;state.accountBusy=true;controls();$('browser-logins-message').textContent='正在退出其他登录…';$('logout-others-progress').textContent='正在退出其他登录…';$('logout-others-dialog').setAttribute('aria-busy','true');
     try {
       const result=await request('/internal/members/logout',{others:true});if(epoch!==state.epoch)return;
-      if(result.signed_out_other_sessions!==true || !Number.isSafeInteger(result.revoked_count) || result.revoked_count<0)throw new Error('The result could not be verified.');
-      $('browser-logins-list').replaceChildren();$('browser-logins-message').textContent=result.revoked_count?'Other sessions signed out. This browser stays signed in.':'No other active sessions. This browser stays signed in.';
-    }catch(error){if(epoch===state.epoch)$('browser-logins-message').textContent=error.message+(error.status?'':' Refresh sign-ins to check the result before retrying.');}
+      if(result.signed_out_other_sessions!==true || !Number.isSafeInteger(result.revoked_count) || result.revoked_count<0)throw new Error('暂时无法确认结果。');
+      $('browser-logins-list').replaceChildren();$('browser-logins-message').textContent=result.revoked_count?'已退出其他登录，当前浏览器保持登录。':'只有当前浏览器已登录。';
+    }catch(error){if(epoch===state.epoch)$('browser-logins-message').textContent=error.message+(error.status?'':' 请先刷新登录记录并核对结果。');}
     finally{if(epoch===state.epoch){state.accountBusy=false;logoutOthersEpoch=null;$('logout-others-dialog').setAttribute('aria-busy','false');$('logout-others-dialog').close();controls();}}
   });
   function cacheRow(row, access) {
@@ -883,7 +887,7 @@
     } else if(intent.command==='lyra.retry_week_retention') {
       content.append(el('h3','重试数据整理'),el('p',parameters.node_id+' · '+parameters.week+' 起自然周'),el('p','从已保存的进度继续；所有来源与保留条件会重新检查。'));
     } else if(intent.command==='identity.edit_own_profile') {
-      content.append(el('h3','Your profile'),el('p','Display name: '+parameters.profile.display_name),el('p','Email: '+(parameters.profile.email || 'Not set')));
+      content.append(el('h3','个人资料'),el('p','显示名称  '+parameters.profile.display_name),el('p','邮箱  '+(parameters.profile.email || '未填写')));
     } else {
       const groups=new Map();
       for(const change of parameters.changes) {
@@ -1579,7 +1583,7 @@
     if(current() && workspaceVersion===version+1 && workspaceFieldsVersion===fields+1)$('workspace-workflow').focus();
     return true;
   }
-  async function refreshPersonalWorkspace({refreshCatalog=false,generateSuggestion=false}={}) {
+  async function refreshPersonalWorkspace({refreshCatalog=false,generateSuggestion=false,overviewOnly=false}={}) {
     if(refreshCatalog)workspaceCatalog=null;
     if(!state.session?.workspace_overview_available || $('workspace-detail').hidden)return;
     const epoch=state.epoch, version=++workspaceVersion;
@@ -1601,6 +1605,9 @@
       }
       const selected=selectedWorkflow();
       if(!selected){$('workspace-status').textContent='当前没有可用的快捷查询。';return;}
+      if(overviewOnly && selected.manifest.plugin_id!=='plugin.aris.personal_overview'){
+        $('workspace-status').textContent='选择查询模板并核对参数后即可查询。';return;
+      }
       if((selected.manifest.permissions.some(name=>name.startsWith('nova.reminders.') && name.endsWith('_preview')) || selected.manifest.permissions.includes('nova.reservations.create_preview')) && !generateSuggestion){$('workspace-status').textContent='填写后点击“'+$('workspace-refresh').textContent+'”，再核对并保存。';return;}
       const inputs=Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]'));
       if(inputs.some(input=>input.required && !input.value)){$('workspace-status').textContent='请填写必填项并选择可用选项。';return;}
@@ -1630,14 +1637,14 @@
       if(current()){$('workspace-facts').setAttribute('aria-busy','false');$('workspace-refresh').disabled=false;}
     }
   }
-  $('workspace-toggle').addEventListener('click',()=>{
-    const open=$('workspace-detail').hidden;
+  function toggleWorkspace(open){
     $('workspace-detail').hidden=!open;
     $('workspace-toggle').setAttribute('aria-expanded',String(open));
     $('workspace-toggle-hint').textContent=open?'收起':'展开查看';
-    if(open)refreshPersonalWorkspace();
+    if(open)refreshPersonalWorkspace({overviewOnly:true});
     else {workspaceVersion++;workspaceFieldsVersion++;$('workspace-refresh').disabled=false;$('workspace-facts').setAttribute('aria-busy','false');}
-  });
+  }
+  $('workspace-toggle').addEventListener('click',()=>toggleWorkspace($('workspace-detail').hidden));
   $('workspace-filters').addEventListener('submit',event=>{event.preventDefault();refreshPersonalWorkspace({refreshCatalog:true,generateSuggestion:true});});
   $('workspace-workflow').addEventListener('change',async()=>{if(await workflowFields())refreshPersonalWorkspace();});
   $('workspace-parameters').addEventListener('change',refreshPersonalWorkspace);
@@ -1986,14 +1993,14 @@
     }
     if(list.children.length)node.append(list);
   }
-  $('retention-toggle').addEventListener('click',()=>{
-    const open=$('retention-detail').hidden;
+  function toggleRetention(open){
     $('retention-detail').hidden=!open;
     $('retention-toggle').setAttribute('aria-expanded',String(open));
     $('retention-toggle-hint').textContent=open?'收起':'展开查看';
     if(open)refreshRetention();
     else {retentionRead++;$('retention-jobs').replaceChildren();}
-  });
+  }
+  $('retention-toggle').addEventListener('click',()=>toggleRetention($('retention-detail').hidden));
   $('retention-node').addEventListener('change',refreshRetention);
   $('retention-refresh').addEventListener('click',refreshRetention);
   async function refreshRetention() {

@@ -26,7 +26,7 @@ for(const layout of layouts){
       assert.equal(p.$('browser-logins-list').children.length,0,'late list cannot cross a session change');checks++;continue;
     }
     await loading;assert.equal(p.$('browser-logins-list').children[0].children.length,2);
-    assert(p.$('browser-logins-message').textContent.includes('20 most recent'));
+    assert(p.$('browser-logins-message').textContent.includes('最近 20 次其他登录'));
     const before=p.calls.length;
     p.$('logout-other-sessions').listeners.click[0]();
     assert(p.$('logout-others-dialog').open);assert.equal(p.calls.length,before,'confirmation opens without preparing a server request');
@@ -35,13 +35,13 @@ for(const layout of layouts){
     }else{
       const saving=p.$('confirm-logout-others').listeners.click[0]();await settle();
       if(action==='save'){
-        assert(p.$('confirm-logout-others').disabled);assert(p.$('browser-logins-message').textContent.includes('Signing out'));
+        assert(p.$('confirm-logout-others').disabled);assert(p.$('browser-logins-message').textContent.includes('正在退出其他登录'));
         p.control.releaseLogout();
       }
       await saving;assert.equal(p.control.logoutOthers,1);assert(!p.$('logout-others-dialog').open);
-      if(action==='lost')assert(p.$('browser-logins-message').textContent.includes('check the result'));
+      if(action==='lost')assert(p.$('browser-logins-message').textContent.includes('核对结果'));
       else if(action==='revoked'){assert.equal(p.hooks.state.session,null);assert.equal(p.$('browser-logins-message').textContent,'');}
-      else{assert(p.$('browser-logins-message').textContent.includes('Other sessions signed out'));assert(p.hooks.state.session,'the current login is kept');}
+      else{assert(p.$('browser-logins-message').textContent.includes('已退出其他登录'));assert(p.hooks.state.session,'the current login is kept');}
       const mutation=p.calls.find(call=>call.path===layout.account+'/logout');assert.deepEqual(JSON.parse(mutation.body),{others:true});
     }
     checks++;

@@ -35,6 +35,39 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-message').classList.toggle('error', error);
     $('models-message').classList.toggle('working', working);
   }
+  let pane='chat';
+  function selectPane(name){
+    pane=name;
+    for(const item of ['chat','usage','settings']){
+      $('assistant-'+item+'-pane').hidden=item!==name;
+      $('assistant-'+item).setAttribute('aria-pressed',String(item===name));
+    }
+    if(name==='usage' && !busy){void refreshUsage();void dailyBudget.refreshVisible();}
+    if(name==='settings' && !$('chatgpt-panel').hidden)$('chatgpt-panel').open=true;
+  }
+  for(const name of ['chat','usage','settings']){
+    $('assistant-'+name).addEventListener('click',()=>{if(name!==pane)selectPane(name);});
+  }
+  for(const id of ['status','quota','calendar']){
+    const example=$('chat-example-'+id);
+    example.addEventListener('click',()=>{
+      if(busy || run || branchDraft || conversation || $('models-question').value.trim())return;
+      $('models-question').value=example.textContent;
+      $('models-question').focus();
+    });
+  }
+  const question=$('models-question');
+  question.addEventListener('keydown',event=>{
+    if(event.key!=='Enter' || event.isComposing || event.keyCode===229 || event.shiftKey ||
+       event.altKey || event.ctrlKey || event.metaKey || event.repeat || event.defaultPrevented)return;
+    if(window.matchMedia?.('(pointer: coarse)').matches)return;
+    if(!question.value.trim() || $('models-send').disabled || question.disabled)return;
+    event.preventDefault();$('models-question-form').requestSubmit();
+  });
+  function scrollEnd(){
+    const viewport=$('chat-scroll');
+    viewport.scrollTop=viewport.scrollHeight;
+  }
   function modelChangeConfirmed() {
     if (!branchDraft?.changeModel) return true;
     const target = connections.find(item => item.id === $('models-connection').value), saved = branchDraft.confirmedTarget;
@@ -42,6 +75,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     return Boolean($('models-model-change-confirm').checked && target && saved && target.enabled && (target.owned || target.shared) && saved.id === target.id && saved.version === target.version);
   }
   function controls() {
+    $('models-refresh').disabled=busy || saving || active(run);
+    for(const button of $('chat-recent').children)button.disabled=busy || active(run);
     catalog.controls();
     dailyBudget.controls();
     $('models-send').disabled = busy || active(run) || !canContinue || !connections.some(item => item.enabled) || !modelChangeConfirmed();
@@ -73,6 +108,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function clearTimer() { clearTimeout(timer); timer = null; }
   function clear() {
+    selectPane('chat');
+    $('chat-options').open=false;
     catalog.clear();
     usage.clear();
     dailyBudget.clear();
@@ -109,6 +146,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-input-price').value = value?.pricing?.input_usd_per_million ?? '';
     $('models-output-price').value = value?.pricing?.output_usd_per_million ?? '';
     pricingControls();
+    $('models-refresh').disabled=busy || saving || active(run);
+    for(const button of $('chat-recent').children)button.disabled=busy || active(run);
     catalog.controls();
   }
   function pricingControls() {
@@ -149,6 +188,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const shown = conversation && !conversations.some(item => item.id === conversation.id) ? [conversation, ...conversations] : conversations;
     $('models-conversation').replaceChildren(new Option('新对话', ''), ...shown.map(item => new Option(((searchQuery || purposeQuery) && !conversations.some(result => result.id === item.id) ? '当前对话 · ' : '') + item.title, item.id)));
     if (conversation) $('models-conversation').value = conversation.id;
+    $('chat-recent').replaceChildren(...shown.map(item=>{
+      const button=element('button',item.title,'chat-link');
+      button.type='button';button.title=item.title;
+      button.setAttribute('aria-current',String(item.id===conversation?.id));
+      button.disabled=busy || active(run);
+      button.addEventListener('click',()=>{if(item.id!==conversation?.id)chooseConversation(item.id);});
+      return button;
+    }));
     $('models-more-chats').hidden = !moreChats;
     $('models-search-note').hidden = !searchQuery && !purposeQuery;
     const purposeLabel={resources:'资源助手',chat:'通用对话',vega:'Vega',lyra:'Lyra',nova:'Nova'}[purposeQuery];
@@ -218,7 +265,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     closeRename(); closeEnding(); resetLimits();
     clearTimer(); sourceRestricted=false; conversation = null; turns = []; olderTurn = null; canContinue = true; run = null; pendingAsk = null; branchDraft = null; renderModelChoices();
     $('models-question').value = ''; $('models-answer-text').textContent = ''; $('models-answer').hidden = true;
-    renderConversationList(); renderThread(); message(''); controls();
+    renderConversationList(); renderThread(); message(''); controls(); $('chat-options').open=false;question.focus();
   }
   function forkFrom(item, changeModel = false) {
     if(item.source_access==='restricted')return;
@@ -266,6 +313,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   function renderThread() {
     conversationUsage.select(conversation?.id || null);
+    $('chat-title').hidden=!conversation;
+    $('chat-start').hidden=Boolean(conversation || run || branchDraft);
+    const available=connections.some(item=>item.enabled && (item.owned || item.shared));
+    $('chat-examples').hidden=!available || $('models-purpose').value!=='resources';
+    $('chat-start-note').textContent=!available?'请先在「模型连接」中设置模型。':
+      $('chat-examples').hidden?'输入问题开始新对话。':'选择一个示例，编辑后再发送。';
     $('models-thread').hidden = !conversation;
     $('models-thread-title').textContent = conversation?.title || '';
     $('models-older-turns').hidden = !olderTurn;
@@ -291,6 +344,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。',token_limit:'已达到本对话的累计 Token 阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',usage_unverified:'此前调用未返回完整 Token 用量，无法按所选阈值继续本对话。已知用量与历史保留，可以新建对话。',cost_limit:'已达到本对话的已记录费用阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',cost_unverified:'此前调用的费用未知，无法按所选费用阈值继续本对话。已知用量与历史保留，可以新建对话。'}[conversation?.ending?.reason];
     $('models-conversation-note').textContent = (sourceRestricted ? '此对话含节点统计，当前权限不足；请新建对话继续。' : endText) || (branchDraft ? '将从“'+branchDraft.title+'”第 '+branchDraft.turn+' 轮新建对话，'+(branchDraft.changeModel ? '保持原用途，使用你选择的模型。' : '保留原模型和用途。') : !canContinue ? '此对话无法继续，请开始新对话。' : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
     if (explanation) $('models-conversation-note').textContent = explanationRoles.map(role=>roleLabels[role]+' '+roleDescriptions[role]).join('，再由 ')+'。共用最多 6 次模型调用、8 次工具读取和 3 分钟；各角色分别查询当前事实，不准备预约变更。'+(conversation ? '本次只受理一个问题；结束后可新建对话，已完成步骤保留。' : '发送后开始'+(explanationRoles.length===3?'三':'两')+'步说明。');
+    $('models-conversation-note').hidden=!(sourceRestricted || endText || branchDraft || !canContinue || explanation || (!conversation && focused));
     const limits = conversation?.limits;
     $('models-dialogue-note').hidden = !limits;
     $('models-dialogue-note').textContent = limits ? '已受理 '+conversation.version+' / '+limits.max_turns+' 个问题'+(limits.max_tokens ? ' · 累计 Token 阈值 '+Number(limits.max_tokens).toLocaleString('zh-CN') : '')+(Number(limits.max_cost_usd || 0) ? ' · 已记录费用阈值 '+limits.max_cost_usd+' USD' : '')+(limits.accept_until ? ' · 提问截止 '+sourceTime(limits.accept_until) : '')+'。已受理的回答可继续完成。' : '';
@@ -355,7 +409,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   sourceTitles['nova.reminders.replace_preview']='Nova · 修改提醒预览';
   sourceTitles['nova.quota.mine']='Nova · 本人额度';
   function appendSources(node, item) {
-    if (item.purpose === 'chat' || item.source_access === 'restricted') return;
+    if (!item.evidence?.length || item.purpose === 'chat' || item.source_access === 'restricted') return;
     const sources = element('details', undefined, 'model-sources');
     sources.append(element('summary', '读取来源 · ' + (item.evidence?.length || 0)));
     const plans=new Map();
@@ -572,13 +626,18 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const epoch = session().epoch;
     const value = await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})});
     if (!current(epoch)) return;
+    const viewport=$('chat-scroll'),distance=viewport.scrollHeight-viewport.scrollTop;
+    const keepDraft=older || conversation?.id===id;
     conversation = value.conversation; branchDraft = null; sourceRestricted=value.source_access==='restricted'; canContinue = value.can_continue;
     $('models-purpose').value = value.purpose;
     turns = older && !sourceRestricted ? [...value.runs, ...turns] : value.runs;
     olderTurn = value.before_turn; run = turns.at(-1) || null; pendingAsk = null;
-    $('models-question').value = ''; $('models-connection').value = conversation.connection_id;
+    if(!keepDraft)question.value='';
+    $('models-connection').value = conversation.connection_id;
     $('models-answer').hidden = true; renderConversationList(); renderThread();
     if (run) renderRun(); controls(); schedule();
+    if(older)viewport.scrollTop=viewport.scrollHeight-distance;
+    else scrollEnd();
     await conversationUsage.refreshVisible();
   }
   async function chooseConversation(id, older = false) {
@@ -599,7 +658,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       $('models-history-list').append(button);
     }
   }
-  async function refreshUsage() { await usage.refresh(); }
+  async function refreshUsage() { if(pane==='usage')await usage.refresh(); }
   async function open() {
     const epoch = session().epoch, token = ++version;
     busy = true; controls();
@@ -612,8 +671,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if (selected) await loadConversation(selected);
       else if (!run && !branchDraft && recent.length) await readHistory(recent[0].id, true);
       else renderThread();
-      await refreshUsage();
-      await dailyBudget.refreshVisible();
+      if(pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
       if (current(epoch) && token === version) message(active(run) ? '正在思考…' : '', false, active(run));
     } finally { if (current(epoch) && token === version) { busy = false; controls(); } }
   }
@@ -646,12 +704,15 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     try {
       const value = await call({ action: 'run', run_id: id });
       if (!current(epoch) || !run || run.id !== id) return;
+      const viewport=$('chat-scroll');
+      const follow=viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<64;
       run = value; renderRun();
+      if(follow)scrollEnd();
       if (active(run)) schedule(); else {
         if (!run.conversation_id) recent = [{ id: run.id, prompt_excerpt: run.prompt.slice(0,160), state:run.state }, ...recent.filter(item => item.id !== run.id)].slice(0,20);
-        renderHistory(); await refreshDialogue(); await refreshUsage(); await dailyBudget.refreshVisible();
+        renderHistory(); await refreshDialogue(); if(pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
       }
-    } catch (error) { if (current(epoch)) message('暂时无法读取回答状态；刷新连接与用量后可继续查看。', true); }
+    } catch (error) { if (current(epoch)) message('暂时无法读取回答状态；请在「模型连接」中刷新后再查看。', true); }
   }
   async function readHistory(id, opening = false) {
     if (busy && !opening) return;
@@ -688,7 +749,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       const value = await call({ action: 'ask', request: pendingAsk });
       if (!current(epoch)) return;
       pendingAsk = null;
-      $('models-question').value = ''; resetLimits(); run = value; renderRun(); schedule();
+      $('models-question').value = ''; resetLimits(); run = value; $('chat-options').open=false; renderRun(); scrollEnd(); schedule();
       if (!active(run)) await refreshDialogue();
     } catch (error) {
       if (current(epoch)) {
@@ -821,5 +882,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } catch (error) { if (current(epoch)) { $('models-confirm').close(); message(error.name === 'AbortError' ? '保存结果尚未确认，请刷新连接后查看。' : error.message, true); } }
     finally { delete body.credential; if (current(epoch)) { saving = false; controls(); } }
   });
-  return { clear, open, controls, present() { visible = true; schedule(); chatgpt.present(); }, leave() { visible = false; clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
+  async function start(){
+    const epoch=session().epoch;
+    try { await open(); }
+    catch(error){if(current(epoch))message('暂时无法打开对话，请在「模型连接」中刷新重试。',true);}
+  }
+  return { clear, open, start, controls, present() { visible = true; schedule(); chatgpt.present(); }, leave() { visible = false; clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
 };
