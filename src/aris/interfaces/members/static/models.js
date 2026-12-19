@@ -6,7 +6,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   let connections = [], editId = null, editVersion = 0, proposed = null, saving = false;
   let pendingAsk = null, branchDraft = null, endingDraft = null;
   let searchQuery = '', purposeQuery = '', conversationCursor = null, renameDraft = null;
-  let searchVersion=0, searchDelay=null, selecting=null;
+  let searchVersion=0, searchDelay=null, searchRead=null, selecting=null;
   let explanationTurns = null;
   let sourceRestricted = false;
   const explanationSequences={'vega,nova':['vega','nova'],'lyra,nova':['lyra','nova'],'vega,lyra':['vega','lyra'],'vega,lyra,nova':['vega','lyra','nova']};
@@ -15,7 +15,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   let recent = [];
   let conversation = null, conversations = [], turns = [], olderTurn = null, moreChats = false, canContinue = true;
   const active = value => value && ['pending', 'running'].includes(value.state);
-  const call = body => request(endpoint, body, 'POST', null, media);
+  const call = (body,controller) => request(endpoint, body, 'POST', null, media,controller);
   const usage = window.ARISModelUsage({$,call,session});
   const dailyBudget = window.ARISDailyModelBudget({$,call,session,held});
   const conversationUsage = window.ARISConversationUsage({$,call,session});
@@ -307,6 +307,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     usage.clear();
     dailyBudget.clear();
     conversationUsage.clear();
+    selecting?.controller.abort();searchRead?.abort();searchRead=null;
     selecting=null;version++; visible = false; busy = saving = false; run = null; connections = [];
     editId = null; proposed = null; pendingAsk = null; branchDraft = null; recent = []; clearTimer(); chatgpt.clear();
     sourceRestricted=false; conversation = null; conversations = []; turns = []; olderTurn = null; moreChats = false; canContinue = true;
@@ -514,7 +515,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   $('chat-filter-toggle').addEventListener('click',()=>filterPanel($('models-history-purpose').hidden));
   function queueSearch(event){
     updateFilterButtons();
-    clearTimeout(searchDelay);++searchVersion;
+    clearTimeout(searchDelay);++searchVersion;searchRead?.abort();
     if(event.isComposing || !visible)return;
     searchDelay=setTimeout(findConversations,300);
   }
@@ -524,13 +525,15 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const token=++searchVersion, epoch=session().epoch;
     if(!current(epoch))return;
     const query=$('models-search').value.trim(), purpose=$('models-history-purpose').value;
+    searchRead?.abort();
+    const controller=searchRead=new AbortController();
     const note=$('models-search-note');
     const fresh=()=>current(epoch) && token===searchVersion &&
       query===$('models-search').value.trim() && purpose===$('models-history-purpose').value;
     note.hidden=false;note.textContent='正在查找…';
     $('models-more-chats').hidden=true;
     try {
-      const value=await call({action:'conversations',search:query,...(purpose?{purpose}:{})});
+      const value=await call({action:'conversations',search:query,...(purpose?{purpose}:{})},controller);
       if(!fresh())return;
       searchQuery=query;purposeQuery=purpose;conversations=value.items;moreChats=Boolean(value.before);
       conversationCursor=moreChats?{before:value.before,before_id:value.before_id}:null;
@@ -539,10 +542,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if(fresh()){
         note.hidden=false;note.textContent='查找失败，仍显示上次结果。请重新查找。';
       }
-    }
+    }finally{if(controller===searchRead)searchRead=null;}
   }
   function stopSelecting(){
     if(!selecting)return;
+    selecting.controller.abort();
     selecting=null;busy=false;
     $('models-conversation').value=conversation?.id || '';
     controls();message('');
@@ -1177,9 +1181,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-purpose').value = value.purpose;
     renderConversationList(); renderThread();
   }
-  async function loadConversation(id, older = false, valid=()=>true) {
+  async function loadConversation(id, older = false, valid=()=>true, controller) {
     const epoch = session().epoch;
-    const value = await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})});
+    const value = await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})},controller);
     if (!current(epoch) || !valid()) return;
     const viewport=$('chat-scroll'),distance=viewport.scrollHeight-viewport.scrollTop;
     const keepDraft=older || conversation?.id===id;
@@ -1204,12 +1208,13 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     closeRename();
     if(!id){newChat();return;}
     if(!older && conversation?.id===id){stopSelecting();return;}
-    const epoch=session().epoch, choice=older?null:{id};
+    selecting?.controller.abort();
+    const epoch=session().epoch, choice=older?null:{id,controller:new AbortController()};
     selecting=choice;
     const valid=()=>current(epoch) && selecting===choice;
     busy=true;controls();message(older?'正在读取更早的消息…':'正在读取对话…',false,true);
     try{
-      await loadConversation(id,older,valid);
+      await loadConversation(id,older,valid,choice?.controller);
       if(valid() && !active(run))message('');
       return valid();
     }catch(error){

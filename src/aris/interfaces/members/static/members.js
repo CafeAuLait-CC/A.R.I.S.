@@ -95,8 +95,8 @@
     $('select-visible').indeterminate=count>0 && count<visible.length;
     $('select-visible').disabled=directoryLocked || !visible.length;
   }
-  async function request(path, body, method='POST', key=null, accept=null) {
-    const epoch=state.epoch, controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),12000);
+  async function request(path, body, method='POST', key=null, accept=null, controller=new AbortController()) {
+    const epoch=state.epoch, timeout=setTimeout(()=>controller.abort(),12000);
     try {
       const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',headers:{'X-CSRF-Token':state.csrf,'X-Request-ID':crypto.randomUUID(),...(body!==undefined?{'Content-Type':'application/json'}:{}),...(key?{'Idempotency-Key':key}:{}),...(accept?{Accept:accept}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:controller.signal});
       if(epoch!==state.epoch)throw new Error('The session changed.');

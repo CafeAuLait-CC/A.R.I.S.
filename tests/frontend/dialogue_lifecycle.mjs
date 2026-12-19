@@ -39,7 +39,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     assert(entry,'expected timer '+delay);
     timers.delete(entry[0]);await entry[1].fn();await settle();
   };
-  vm.runInNewContext(layout.workbench,{window,document,Date,Intl,Option,
+  vm.runInNewContext(layout.workbench,{window,document,Date,Intl,Option,AbortController,
     setTimeout(fn,delay){timers.set(++tid,{fn,delay});return tid;},clearTimeout(id){timers.delete(id);},crypto:{randomUUID}});
   const copied=[];
   window.navigator={clipboard:{writeText:async text=>{copied.push(text);throw new Error('fixture refusal');}}};
@@ -52,7 +52,12 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   let delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
   let delayThread=null,missingThread=null,olderAvailable=false;
   let serverRun=null, restricted=false, offline=false, runErrors=0, deferredRun=null;
-  const request=async(path,body)=>{
+  const signals=[];
+  const request=async(path,body,_method,_key,_media,controller)=>{
+    if(controller){
+      assert(['conversation','conversations'].includes(body.action));
+      signals.push(controller.signal);
+    }
     calls.push(body);
     if(offline)throw Error('offline');
     if(body.action==='run'){
@@ -267,7 +272,8 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('chat-recent').children.find(child=>child.tagName==='button').listeners.click();await settle();
   assert(!$('models-new-chat').disabled && !$('models-conversation').disabled);
   assert($('models-send').disabled && $('models-question').disabled);
-  $('models-new-chat').listeners.click();
+  const interrupted=signals.at(-1);assert(!interrupted.aborted);
+  $('models-new-chat').listeners.click();assert(interrupted.aborted);
   $('models-question').value='Draft after cancelling a slow read';
   delayThread({conversation:summary,runs:[run],can_continue:true,purpose:'chat'});
   delayThread=null;await settle();
@@ -276,8 +282,9 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-question').value='';
   delayThread=true;
   $('models-conversation').value='other-thread';$('models-conversation').listeners.change();await settle();
-  const lateThread=delayThread;delayThread=null;olderAvailable=true;
+  const lateThread=delayThread,priorRead=signals.at(-1);delayThread=null;olderAvailable=true;
   $('chat-recent').children.find(child=>child.tagName==='button').listeners.click();await settle();
+  assert(priorRead.aborted && !signals.at(-1).aborted);
   lateThread({conversation:{...summary,id:'other-thread'},runs:[],can_continue:false,purpose:'vega'});await settle();
   assert.equal($('models-conversation').value,summary.id);
   assert.equal($('models-question').value,'Unsaved follow up');
@@ -500,7 +507,9 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   delaySearch=true;$('models-search').value='old';$('models-search').listeners.input({});
   const lateSearch=tick(300);await settle();const finishOld=delaySearch;delaySearch=null;
   assert(!$('models-search').disabled,'typing must not block on the network');
-  $('models-search').value='new';$('models-search').listeners.input({});await tick(300);
+  const superseded=signals.at(-1);assert(!superseded.aborted);
+  $('models-search').value='new';$('models-search').listeners.input({});
+  assert(superseded.aborted);await tick(300);
   finishOld({items:[],before:null});await lateSearch;
   assert.match($('models-search-note').textContent,/new/);
   $('models-history-purpose').value='lyra';await $('models-history-purpose').listeners.change();
