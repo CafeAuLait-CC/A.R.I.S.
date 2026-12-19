@@ -157,3 +157,8 @@
 .usage-month-detail .section-head {gap:.75rem;flex-wrap:wrap;}
 .usage-month-detail .number {text-align:right;}
 @media(max-width:560px){.usage-month-day{grid-template-columns:3rem minmax(2rem,1fr) 8rem;gap:.5rem;}.usage-month-total{font-size:1rem;}}
+
+#results :is(#daily-charts,#record-table,#record-pages)[hidden] {display:none;}
+#results #empty {text-align:start;padding:1.1rem 0 .5rem;border-top:1px solid var(--aris-border);}
+#results #empty h3 {font-size:1rem;margin:0 0 .35rem;}
+#results #empty p {margin:0;font-size:.88rem;color:var(--aris-muted);}

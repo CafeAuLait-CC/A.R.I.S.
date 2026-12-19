@@ -6,6 +6,7 @@ import {Element,settle} from './helpers/member_page.mjs';
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 const monthly=fs.readFileSync(new URL('../../src/aris/interfaces/usage/static/usage-monthly.js',import.meta.url),'utf8');
 class Item extends Element {
+  cloneNode(){return new Item(this.tagName);}
   get options(){return this.children;}
   get selectedOptions(){return this.children.filter(row=>row.value===this.value);}
   replaceChildren(...rows){super.replaceChildren(...rows);if(this.tagName==='select' && !rows.some(row=>row.value===this.value))this.value=rows[0]?.value || '';}
@@ -25,7 +26,14 @@ for(const layout of layouts){
     const query=JSON.parse(request.body);calls.push({path,query});
     if(path.endsWith('/usage/query')){
       const log=calls.at(-1);log.signal=request.signal;
-      return new Promise(resolve=>{log.fail=()=>resolve({ok:false,status:503,json:async()=>({error:{code:'UNAVAILABLE'}})});});
+      return new Promise(resolve=>{
+        log.success=(amount=0)=>resolve({ok:true,json:async()=>({
+          report:{node_id:query.node_id,timezone:'UTC',start_at:'2026-11-22T00:00:00Z',end_at:'2026-11-22T14:00:00Z',
+            gpu_count:amount?1:0,days:[{date:'2026-11-22',recorded_microseconds:amount}],recorded_microseconds:amount,owners:[]},
+          labels:{},presentation:'continuous',offset:0,has_more:false,interval_count:amount?1:0,
+          intervals:amount?[{start_at:'2026-11-22T04:00Z',end_at:'2026-11-22T05:00Z',gpu_uuid:'fixture',recorded_microseconds:amount}]:[],
+        })});
+        log.fail=()=>resolve({ok:false,status:503,json:async()=>({error:{code:'UNAVAILABLE'}})});});
     }
     if(pending)await pending;
     if(path.endsWith('/monthly/day'))return {ok:true,json:async()=>({node_id:query.node_id,mode:query.mode,month:query.month,timezone:query.timezone,day:query.expected_day,gpus:[]})};
@@ -108,6 +116,26 @@ for(const layout of layouts){
   surface.present(await surface.prepare('records'));await settle();
   assert.notEqual(calls.at(-1),nextRead);calls.at(-1).fail();await settle();
   assert(!$('query').disabled && !$('message').hidden);
+  surface.present(await surface.prepare('records?node=node-b&period=today'));await settle();
+  const today=calls.at(-1);
+  assert.equal(today.query.mode,'mine');assert.equal(today.query.node_id,'node-b');
+  assert.equal(today.query.window.start_date,today.query.window.end_date);
+  today.success();await settle();
+  assert(!$('results').hidden && !$('empty').hidden && !$('export').disabled);
+  assert($('daily-charts').hidden && $('record-pages').hidden && $('record-table').hidden);
+  assert.equal($('total').textContent,'0');
+  surface.present(await surface.prepare('records?node=node-a&period=week'));await settle();
+  const week=calls.at(-1);assert.equal(week.query.node_id,'node-a');
+  assert.notEqual(week.query.window.start_date,week.query.window.end_date);
+  week.success(3600000000);await settle();
+  assert(!$('results').hidden && $('empty').hidden && !$('daily-charts').hidden && !$('record-table').hidden);
+  assert($('record-pages').hidden && $('records').children.length===1);
+  for(const link of ['records?node=admin-node&period=week','records?node=node-a&node=node-b&period=week','records?node=node-b&period=invalid']){
+    surface.present(await surface.prepare(link));await settle();
+    assert.equal(calls.at(-1),week,'bad personal links never request node totals');
+    assert($('results').hidden && !$('query').disabled);
+    assert.match($('message').textContent,/链接不可用/);
+  }
   surface.clear();
 }
 console.log('Saved day links: exact personal node/month/day, calendar validation, cached day changes, missing days, superseded routing, cleared views and logout passed');

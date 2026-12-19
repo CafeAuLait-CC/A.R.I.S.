@@ -37,11 +37,16 @@
     if(!response.ok) {if(embedded && response.status===401)expired();let code; try{code = (await response.json()).error.code;}catch{code = 'UNAVAILABLE';} const errors = {USAGE_DETAIL_EXPIRED:'这份逐时段明细已过保留期。日汇总和周报仍可查看或下载。',NOT_FOUND:path==='snapshots/read'?(body?.source==='daily_summary'?'这份日汇总已不可用。已保存的周报汇总仍可查看或下载。':'这份逐时段明细已不可用。日汇总或周报汇总仍可从上方入口查看。'):'没有找到这份已保存的记录。',PERMISSION_DENIED:'没有相应的使用记录读取权限，或凭据已失效。', VALIDATION_ERROR:'请检查日期范围与查询条件。', USAGE_REPORT_TOO_LARGE:'查询范围过大，请缩短日期范围再试。', CONFLICT:'数据已更新，请重新查询。'}; throw new Error(errors[code] || '使用记录暂时不可用，请稍后重试。');}
     return response;
   }
+  function detailRange(preset) {
+    if(preset!=='today')return window.arisCalendarRange(session.actor.timezone,preset);
+    const today=window.arisCalendarRange(session.actor.timezone,'week')[1];
+    return [today,today];
+  }
   function dates() {
     const preset=$('range').value;
     dateFields();
     if(preset==='custom')return;
-    const [start,end]=window.arisCalendarRange(session.actor.timezone,preset);
+    const [start,end]=detailRange(preset);
     $('start').value=start;
     $('end').value=end;
   }
@@ -91,7 +96,14 @@
     $('trend').replaceChildren(svg); $('trend').setAttribute('aria-label',report.days.map(day=>`${day.date} ${duration(day.recorded_microseconds)}`).join('；')); $('trend-note').textContent=report.days.length > 31 ? '按日汇总，日期标签已简化显示。点击或用键盘选择某日，重新查询当天记录。' : '按所选时区的自然日汇总。点击或用键盘选择某日，重新查询当天记录。';
   }
   function render() {
-    const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; if(!staging)$('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count;$('records-title').textContent=continuous?'连续使用记录':'逐段记录'; drawTrend(report);
+    const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; if(!staging)$('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count;$('records-title').textContent=continuous?'连续使用记录':'逐段记录';
+    const empty=count===0 && report.recorded_microseconds===0;
+    $('daily-charts').hidden=empty;
+    $('record-table').hidden=count===0;
+    $('record-pages').hidden=!current.has_more && current.offset===0;
+    if(empty){
+      $('trend').replaceChildren();$('trend').removeAttribute('aria-label');$('trend-note').textContent='';
+    }else drawTrend(report);
     $('results').dataset.scope=selection.mode;
     $('owner-summary').closest('section').hidden=selection.mode==='mine';
     const occupancy=current.session_occupancy;
@@ -186,6 +198,11 @@
     const params=new URLSearchParams(query),requestedNode=params.get('node');
     const allowed=embedded && portalActor?.role!=='admin'?[]:session.activity_preview_nodes;
     const target=tabs.includes(name) && (name==='activity'?allowed.length:!$('tab-'+name).hidden)?name:'records';
+    const personalLink=embedded && target==='records' && name==='records' && (params.has('node') || params.has('period'));
+    const period=params.get('period');
+    const detail=personalLink && params.getAll('node').length===1 && params.getAll('period').length===1 &&
+      session.nodes.some(item=>item.node_id===requestedNode && item.mine) && ['today','week'].includes(period)
+      ? {node:requestedNode,range:period} : null;
     const archiveNode=target==='activity' && allowed.includes(requestedNode)?requestedNode:null;
     const monthLink=target==='monthly'?monthly.fromLink(params,session.nodes):null;
     const matchesMonth=values=>!monthLink || (!monthLink.error && values.node===monthLink.node && values['usage-month']===monthLink.month && values.mode==='mine');
@@ -205,24 +222,36 @@
     }
     const cached=views.get(target);
     return {
-      target,archiveNode,allowed,review,monthLink,matchesMonth,matchesDay,
+      target,archiveNode,allowed,review,personalLink,detail,monthLink,matchesMonth,matchesDay,
       view:target==='activity'?'activity':'records',
-      ready:!review && Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node) && matchesMonth(cached.form.values) && matchesDay() && (target!=='monthly' || monthly.hasResult),
+      ready:!personalLink && !review && Boolean(cached) && !busy && !staging && (!archiveNode || archiveNode===cached.form.values.node) && matchesMonth(cached.form.values) && matchesDay() && (target!=='monthly' || monthly.hasResult),
     };
   }
   async function prepare(hash, stillCurrent=()=>true) {
     cancelDetails();
     while(busy || staging)await new Promise(resolve=>waiting.push(resolve));
     if(!session || !stillCurrent())return 'records';
-    const {target,archiveNode,allowed,review,monthLink,matchesMonth,matchesDay}=destination(hash);
+    const {target,archiveNode,allowed,review,personalLink,detail,monthLink,matchesMonth,matchesDay}=destination(hash);
     const cached=views.get(target);
-    if(!review && activeTab===target && (!archiveNode || archiveNode===filter('node')) && matchesMonth((preparedForm || form()).values) && matchesDay() && (target!=='monthly' || monthly.hasResult))return target;
+    if(!personalLink && !review && activeTab===target && (!archiveNode || archiveNode===filter('node')) && matchesMonth((preparedForm || form()).values) && matchesDay() && (target!=='monthly' || monthly.hasResult))return target;
     if(activeTab)views.get(activeTab).form=preparedForm || form();
     saved.active=target==='saved';weekly.active=target==='weekly';group.active=target==='group';activity.active=target==='activity';monthly.active=target==='monthly';
     activeTab=target;
     const base=cached?.form || form();
     const values={...base.values};
-    if(!cached && target==='weekly' && values.range==='week'){
+    if(personalLink){
+      $('query').disabled=false;
+      clearDrill();current=null;selection=null;
+      if(detail){
+        Object.assign(values,detail,{mode:'mine'});
+        [values.start,values.end]=detailRange(values.range);
+      }
+      preparedForm={values,owner:'',owners:[new Option('全部用户','')]};
+      views.set(target,{form:preparedForm,message:detail?null:['这条个人用量链接不可用，请重新选择节点和日期。',true]});
+      needsDetails=Boolean(detail);
+      return target;
+    }
+    if(!cached && target==='weekly' && ['today','week'].includes(values.range)){
       values.range='previous_week';
       [values.start,values.end]=window.arisCalendarRange(session.actor.timezone,values.range);
     }

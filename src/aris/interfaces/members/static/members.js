@@ -1130,11 +1130,11 @@
     return card;
   }
   function workspaceHardware(section) {
-    const card=workspaceCard('节点观测');
+    const card=workspaceCard('GPU 状态');
     if(!section?.facts)return workspaceUnavailable(card,section);
     const facts=section.facts, fresh=facts.status==='ONLINE' && facts.telemetry_status==='CURRENT';
     card.append(el('strong',facts.status==='ONLINE'?'在线':facts.status==='OFFLINE'?'离线':'状态待确认','workspace-value'));
-    card.append(el('p',fresh ? facts.gpus.filter(gpu=>gpu.state==='idle').length+' 张空闲 · '+facts.gpus.filter(gpu=>gpu.state==='busy').length+' 张使用中' : '采样不新鲜，GPU 状态未知。','muted small'));
+    card.append(el('p',fresh ? facts.gpus.filter(gpu=>gpu.state==='idle').length+' 张空闲 · '+facts.gpus.filter(gpu=>gpu.state==='busy').length+' 张使用中' : '暂无最新采样，无法判断 GPU 是否空闲。','muted small'));
     return card;
   }
   function workspaceUsage(section) {
@@ -1143,8 +1143,8 @@
     const facts=section.facts;
     card.append(el('strong',gpuHours(facts.recorded_microseconds)+' GPU 小时','workspace-value'));
     card.append(el('p',(facts.period==='today'?'今天':'本周')+' · '+timezoneLabel(facts.timezone),'muted small'));
-    card.append(el('p','仅展示已记录部分；完整用量和预约资格请查看本人额度。','muted small'));
-    const link=el('a','查看个人用量');link.href='/internal/usage/ui';card.append(link);
+    card.append(el('p','本周额度可在预约日历查看。','muted small'));
+    const link=el('a','查看使用明细');link.href='/internal/usage/ui#records?'+new URLSearchParams({node:facts.node_id,period:facts.period});card.append(link);
     return card;
   }
   function workspaceSavedReport(section) {
@@ -1195,11 +1195,12 @@
       const label=labels.get(row.gpu_uuid), item=el('li');
       item.append(el('strong',label?label.node_id+' · GPU '+label.index:'设备编号暂不可用'));
       const start=new Date(row.start_at), end=new Date(row.end_at);
-      const options={month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'};
+      const options={timeZone:state.session.actor.timezone,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'};
       item.append(el('span',start.toLocaleString('zh-CN',options)+' – '+end.toLocaleString('zh-CN',options)+' · '+(statuses[row.status] || '状态待确认'),'muted small'));
       list.append(item);
     }
-    card.append(list,browse,el('p','在 Slack 使用 /gpu mine 管理预约。'+(facts.page.next_cursor?'这里只显示最近 10 条。':''),'muted small'));
+    card.append(list,browse);
+    if(facts.page.next_cursor)card.append(el('p','此处仅显示最近 '+rows.length+' 条。','muted small'));
     return card;
   }
   function reservationSuccess(intent) {
