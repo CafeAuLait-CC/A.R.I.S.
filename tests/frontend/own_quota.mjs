@@ -24,8 +24,13 @@ for(const layout of layouts){
   let guard,alerts=0,canSchedule=true;
   const panel=window.ARISOwnQuota({$,openAlert:async(node,current)=>{assert.equal(node,'node-a');alerts++;guard=current;return true;},request:async()=>{calls++;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner',timezone:'Asia/Tokyo'},usage_access:{nodes:[{node_id:'node-a',mine:true},{node_id:'node-b',mine:false,node:true}]},workspace_overview_available:true,scheduled_queries_available:canSchedule}}),held:()=>false});
   panel.configure(['node-a','node-b']);$('calendar-node').value='node-a';
+  $('calendar-node').value='not-granted';
+  assert.equal(panel.beginNavigation(),null);
   assert.equal(calls,0);
-  await panel.show();assert.equal(calls,1);
+  $('calendar-node').value='node-a';
+  const entering=panel.beginNavigation();await settle();
+  assert.equal(calls,1);assert.equal($('own-quota-result').children.length,0);
+  await panel.show(entering);assert.equal(calls,1);
   assert($('own-quota-picker').hidden);assert(!$('own-quota-panel').hidden);
   const link=$('own-quota-details');
   assert(!link.hidden && link.href.endsWith('#records?node=node-a&period=week'));
@@ -146,6 +151,17 @@ for(const layout of layouts){
   const interrupted=panel.snapshot('node-a');panel.invalidate();finish(value);
   assert.equal(await interrupted,null);
   deferred=null;
+  panel.leave();
+  const prefetch=panel.beginNavigation();await settle();
+  const beforeInvalidation=calls;
+  panel.invalidate();await panel.show(prefetch);
+  assert.equal(calls,beforeInvalidation+1,'policy invalidation discards the pending navigation result');
+  panel.leave();
+  panel.configure(['node-a','node-b']);$('own-quota-node').value='node-a';
+  const wrongNode=panel.beginNavigation();await settle();
+  $('own-quota-node').value='node-b';await panel.show(wrongNode);
+  assert.equal(calls,beforeInvalidation+3);assert.equal($('own-quota-result').children.length,0);
+  $('own-quota-node').value='node-a';
   value.owner_id='other';assert.equal(await panel.snapshot('node-a'),null);
   value.owner_id='owner';value.period.end_at=new Date(live-10).toISOString();assert.equal(await panel.snapshot('node-a'),null);
 

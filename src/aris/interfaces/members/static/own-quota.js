@@ -196,10 +196,20 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     summary(value,strip);
     return {strip,assessedAt:value.assessed_at};
   }
-  async function load(){
+  // Keep this read local to the pending navigation. No preview, DOM update or
+  // cache entry until the session recheck succeeds and the calendar is shown.
+  function beginNavigation(){
+    const node=picker().value,{epoch,session:identity}=session();
+    const owner=identity?.actor.user_id;
+    if(!owner || !nodes.includes(node) || held())return null;
+    const started=Date.now(),promise=read(node,epoch,owner);
+    promise.catch(()=>{}); // Navigation may be superseded before show().
+    return {node,epoch,owner,generation,started,promise};
+  }
+  async function load(entry=null){
     if(!visible)return;
     resetAlert();clearWeekTimer();
-    const node=picker().value,token=++version,epoch=session().epoch,started=Date.now();
+    const node=picker().value,token=++version,epoch=session().epoch;
     const allowed=nodes.includes(node);
     detailsFor(allowed?node:null);
     $('own-quota-panel').hidden=!allowed && $('own-quota-picker').hidden;
@@ -208,11 +218,15 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     status(allowed?'正在读取额度…':'');
     if(!allowed)return;
     const owner=session().session.actor.user_id, previous=recent.get(node);
+    const now=Date.now();
+    const reuse=entry?.node===node && entry.epoch===epoch && entry.owner===owner &&
+      entry.generation===generation && now>=entry.started && now-entry.started<12000;
+    const started=reuse?entry.started:now;
     if(previous?.epoch===epoch && previewable(previous.value,owner,node)){
       summary(previous.value);status('上次结果 · 正在更新…');
     }else recent.delete(node);
     try{
-      const value=await read(node,epoch,owner);
+      const value=await (reuse?entry.promise:read(node,epoch,owner));
       if(!valid(token,epoch))return;
       if(value.node_id!==node || value.owner_id!==owner || owner!==session().session.actor.user_id)throw new Error('额度范围不一致');
       const end=Date.parse(value.period?.end_at);
@@ -236,10 +250,10 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       if(valid(token,epoch)){busy=false;$('own-quota-result').setAttribute('aria-busy','false');controls();}
     }
   }
-  function show(){
+  function show(entry=null){
     if(!nodes.length)return;
     visible=true;$('own-quota-picker').hidden=!$('calendar-body').hidden;
-    return load();
+    return load(entry);
   }
   $('own-quota-refresh').addEventListener('click',load);
   $('own-quota-node').addEventListener('change',load);
@@ -255,5 +269,5 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     target.replaceChildren(strip,detail);
     return true;
   }
-  return {clear,invalidate,livePreview,configure,controls,show,leave,renderInto,snapshot};
+  return {beginNavigation,clear,invalidate,livePreview,configure,controls,show,leave,renderInto,snapshot};
 };

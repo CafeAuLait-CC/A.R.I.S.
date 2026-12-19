@@ -161,7 +161,7 @@
     $('general-message').hidden=true;$('gpu-detail').replaceChildren();
     ['manage-id','manage-name','manage-email','manage-username','filter'].forEach(id=>$(id).value='');$('actor-name').textContent='';$('actor-role').textContent='';authMode('login');controls();
   }
-  function displayMember(name) {
+  function displayMember(name,quotaRead=null) {
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
     if(name==='policy' && state.view!==name)void policyWorkspace.present();
@@ -178,7 +178,7 @@
       }
     }
     if(name==='storage' && state.view!==name && state.session?.retention_status_available)toggleRetention(true);
-    if(name==='reservations' && state.view!==name){calendar?.load();ownQuota.show();}
+    if(name==='reservations' && state.view!==name){calendar?.load();ownQuota.show(quotaRead);}
     return name;
   }
   let openingModels;
@@ -327,7 +327,10 @@
     if(target.module!=='usage')usage?.close();
     workbench.pending(true);
     try {
-      const next=await validateSession();
+      const validation=validateSession();
+      const quotaRead=validation && target.module==='reservations' && state.view!=='reservations'
+        ? ownQuota.beginNavigation() : null;
+      const next=await validation;
       if(version!==routeVersion)return;
       if(next){
         if(next.actor.directory_revision!==state.session.actor.directory_revision || accessKey(next)!==accessKey(state.session)){
@@ -362,7 +365,7 @@
         $('workspace-status').textContent='';
       }
       if(!isUsage)usage?.close();
-      const view=isUsage?usage.present(tab):displayMember(route.module);
+      const view=isUsage?usage.present(tab):displayMember(route.module,quotaRead);
       if($('usage-module'))$('usage-module').hidden=!isUsage;
       $('workspace').hidden=isUsage;
       $('login-panel').hidden=true;
