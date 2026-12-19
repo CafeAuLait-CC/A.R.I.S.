@@ -368,7 +368,10 @@
         </div>
         <div class="calendar-pager">
           <button type="button" class="quiet" id="calendar-prev" aria-label="上一周" title="上一周">‹</button>
-          <h2 id="calendar-caption" aria-live="polite"></h2>
+          <div class="calendar-jump">
+            <h2 aria-live="polite"><button id="calendar-choose" type="button" class="quiet" title="选择日期，查看当天预约"><span id="calendar-caption"></span><span aria-hidden="true">⌄</span></button></h2>
+            <input type="date" id="calendar-jump-date" aria-label="跳转到指定日期的预约" min="1970-01-05" max="9998-12-31" hidden>
+          </div>
           <button type="button" class="quiet" id="calendar-next" aria-label="下一周" title="下一周">›</button>
         </div>
         <button type="button" class="quiet" id="calendar-today">本周</button>

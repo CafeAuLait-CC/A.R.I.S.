@@ -2,7 +2,33 @@
 window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   let monday = '', generation = 0, visibleWeek, preferredGpu;
   // null shows the whole week. A day index always refers to server-provided local midnights.
-  let dayIndex=null;
+  let dayIndex=null, lastDay=null;
+  const jump=$('calendar-jump-date'),choose=$('calendar-choose');
+  function closeJump(){
+    jump.hidden=true;jump.className='';jump.tabIndex=0;
+    choose.hidden=false;
+  }
+  choose.addEventListener('click',()=>{
+    if(!monday)return;
+    jump.hidden=false;
+    if(typeof jump.showPicker==='function'){
+      jump.className='picker-anchor';jump.tabIndex=-1;
+      try{jump.showPicker();return;}catch{/* Inline date input on older embedded browsers. */}
+    }
+    choose.hidden=true;jump.className='';jump.tabIndex=0;jump.focus();
+  });
+  jump.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.preventDefault();closeJump();choose.focus();}
+  });
+  jump.addEventListener('change',()=>{
+    const date=jump.value;
+    if(!monday || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date<'1970-01-05' || date>'9998-12-31' ||
+       !Number.isFinite(Date.parse(date)) || atDay(date,0)!==date)return;
+    const offset=(new Date(date+'T12:00:00Z').getUTCDay()+6)%7;
+    monday=atDay(date,-offset);dayIndex=offset;
+    closeJump();choose.focus();
+    return load(true);
+  });
   const weekdays=['周一','周二','周三','周四','周五','周六','周日'];
   const atDay = (day, offset) => {
     const value = new Date(day + 'T12:00:00Z');
@@ -169,7 +195,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     leave();
     preferredGpu = undefined;
     dayPicker.value='';afterPicker.value='';lengthPicker.value='';
-    visibleWeek = null;dayIndex=null;
+    visibleWeek = null;dayIndex=null;lastDay=null;closeJump();jump.value='';
     $('calendar-create').hidden = true;
     $('calendar-create').disabled = true;
     $('calendar-create').textContent='新建预约';
@@ -203,7 +229,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     $('calendar-node').value = node;
     if ($('calendar-node').value !== node) return false;
     monday = window.arisCalendarRange(identity.actor.timezone, 'week')[0];
-    preferredGpu = undefined;dayIndex=null;
+    preferredGpu = undefined;dayIndex=null;lastDay=null;
     search=undefined;
     if(find){
       resetFinder();
@@ -607,7 +633,12 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const ending=monday.slice(0,4)!==endDay.slice(0,4)?dateText(endDay):
       (monday.slice(0,7)===endDay.slice(0,7)?'':Number(endDay.slice(5,7))+' 月 ')+Number(endDay.slice(8))+' 日';
     const single=dayIndex!==null;
+    closeJump();
+    if(single)lastDay=atDay(monday,dayIndex);
+    const chosen=lastDay && monday<=lastDay && lastDay<=endDay?lastDay:atDay(monday,todayIndex());
+    jump.value=single || monday!==window.arisCalendarRange(identity.actor.timezone,'week')[0]?chosen:'';
     $('calendar-caption').textContent=single?dateText(atDay(monday,dayIndex))+' '+weekdays[dayIndex]:dateText(monday)+' – '+ending;
+    choose.setAttribute('aria-label',$('calendar-caption').textContent+'，选择日期查看当天预约');
     $('calendar-mode-week').setAttribute('aria-pressed',String(!single));
     $('calendar-mode-day').setAttribute('aria-pressed',String(single));
     $('calendar-today').textContent=single?'今天':'本周';
@@ -640,7 +671,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   }
   $('calendar-mode-day').addEventListener('click',()=>{
     if(dayIndex!==null || !monday)return;
-    dayIndex=todayIndex();return load(true);
+    const remembered=weekdays.findIndex((_,i)=>atDay(monday,i)===lastDay);
+    dayIndex=remembered<0?todayIndex():remembered;return load(true);
   });
   $('calendar-mode-week').addEventListener('click',()=>{
     if(dayIndex===null || !monday)return;
@@ -660,7 +692,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
   }
   $('calendar-today').addEventListener('click', () => {
     monday = window.arisCalendarRange(session().session.actor.timezone,'week')[0];
-    if(dayIndex!==null)dayIndex=todayIndex();
+    lastDay=null;if(dayIndex!==null)dayIndex=todayIndex();
     return load();
   });
   $('calendar-node').addEventListener('change',() => {preferredGpu = undefined; return load();});

@@ -549,6 +549,12 @@ button.workspace-device:hover:not(:disabled) { background:var(--aris-selected); 
 #calendar-node {width:auto; min-width:88px; max-width:min(40vw,15rem); min-height:36px; padding:6px 25px 6px 10px;}
 .calendar-toolbar h2 {margin:0; font-size:1rem; text-align:center; font-variant-numeric:tabular-nums;}
 .calendar-pager {margin-inline-end:8px;}
+.calendar-jump { position:relative; min-width:0; }
+#calendar-choose { display:flex; align-items:center; gap:5px; padding-inline:5px; font-size:inherit; font-weight:600; color:var(--aris-text); border-color:transparent; background:transparent; }
+#calendar-choose:is(:hover,:focus-visible) { color:#075f66; background:#edf7f7; }
+#calendar-choose > span:last-child { color:var(--aris-muted); transform:translateY(-.15em); }
+#calendar-jump-date { min-width:0; width:100%; font-size:.9rem; padding:5px; }
+#calendar-jump-date.picker-anchor { position:absolute; inset:0; opacity:0; pointer-events:none; }
 .calendar-mode {display:flex;}
 .calendar-mode button.quiet {min-width:36px;border-radius:6px 0 0 6px;}
 .calendar-mode button.quiet + button {border-radius:0 6px 6px 0;margin-left:-1px;}
