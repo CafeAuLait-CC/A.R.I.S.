@@ -10,13 +10,14 @@ class Item extends Element {
   remove(){this.removed=true;}
 }
 const document={createElement:t=>new Item(t),createElementNS:(_,t)=>new Item(t)};
-let current,resolveDaily,locked=false,amount=3,fail=false;
+let current,resolveDaily,locked=false,amount=3,fail=false,planReply,plans=false;
 const window={arisReportCorrections:{
   clear(){},attach(args){current=args;},reveal(...args){reveals.push(args);}
 }};
 vm.runInNewContext(script,{window,document,Intl,Date,console});
 const node_id='node-a', week='2026-12-07', id='report', timezone='UTC';
 const request=async(path,q)=>{
+  if(path==='weekly/plans')return new Promise(resolve=>{planReply=items=>resolve({json:async()=>({items})});});
   calls.push(q.source);
   const data={id,node_id,scope:q.mode,timezone,days:[]};
   if(path==='weekly/query')return {json:async()=>({items:[{id,week,timezone,coverage:'partial',recorded_microseconds:3600000000}]})};
@@ -33,7 +34,7 @@ const request=async(path,q)=>{
 };
 const weekly=window.createWeeklyUsage({el,request,lock:value=>locked=value,isBusy:()=>locked,
   message:(value,error)=>{if(error)messages.push(value);},selection:()=>({node_id,mode:'node'}),
-  plansAvailable:()=>false,dailyReportsAvailable:()=>true,recordedReportsAvailable:()=>false,openSavedDay(){}});
+  plansAvailable:()=>plans,dailyReportsAvailable:()=>true,recordedReportsAvailable:()=>false,openSavedDay(){}});
 weekly.active=true;
 await weekly.load();
 assert.deepEqual(messages,[]);
@@ -58,4 +59,17 @@ current.openVersion({source:'original'});await settle();
 assert.equal(el('weekly-total').textContent,'1');
 assert.equal(summary.textContent,'5 GPU 小时 · UTC','historical views leave the published total intact');
 assert.deepEqual(messages,[]);
+assert(el('weekly-directory').hidden);
+weekly.configureCombined(true,'UTC');
+assert(!el('combined-week-panel').hidden && !el('combined-week-panel').open);
+plans=true;
+const loading=weekly.load();await settle();
+assert(!locked,'plans must not delay the weekly report');
+await loading;
+planReply([]);await settle();
+assert(el('weekly-plans').hidden);
+await weekly.load();
+weekly.reset();
+planReply(null);await settle();
+assert(el('weekly-plans').hidden,'discard delayed plan results after clearing the view');
 console.log('Weekly navigation: non-blocking daily reads, lazy links, publication refresh and stale chart isolation passed');

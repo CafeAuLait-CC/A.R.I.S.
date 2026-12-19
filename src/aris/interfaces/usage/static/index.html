@@ -113,10 +113,9 @@
       </div>
     </section>
     <section id="weekly-results" role="tabpanel" aria-labelledby="tab-weekly" hidden>
-      <div class="saved-intro"><h2>每周使用报告</h2><p class="muted">查看已保存的个人或节点周报，也可以下载留存。</p></div>
-      <section id="combined-week-panel" class="panel records-panel" aria-labelledby="combined-week-title" hidden>
+      <details id="combined-week-panel" class="usage-disclosure weekly-combined" hidden>
+        <summary id="combined-week-title">全部节点周报</summary>
         <div class="section-head">
-          <h2 id="combined-week-title">全部节点周报</h2>
           <form id="combined-week-form" class="export-actions">
             <label>起始周一 <input id="combined-week-date" type="date" min="1970-01-05" step="7" required></label>
             <button id="combined-week-query" class="secondary" type="submit">查看</button>
@@ -130,11 +129,10 @@
             <button id="combined-week-csv" class="secondary" type="button">下载合计 CSV</button>
           </div>
         </div>
-      </section>
-      <section id="weekly-plans" class="panel weekly-plans" hidden><details><summary id="weekly-plan-heading">周报计划</summary><div id="weekly-plan-list" class="weekly-plan-list"></div><p id="weekly-plan-note" class="muted"></p></details></section>
+      </details>
       <div id="weekly-empty" class="panel empty" hidden><h3>这个时间范围还没有周报</h3><p>周报在计划时段结束后生成。可以切换日期或视图查看。</p></div>
-      <div class="saved-layout">
-        <aside><ul id="weekly-list" class="saved-list" aria-label="已保存的周报"></ul><button id="weekly-more" class="secondary" type="button" hidden>查看更多</button></aside>
+      <div class="saved-layout weekly-layout">
+        <aside id="weekly-directory"><ul id="weekly-list" class="saved-list" aria-label="已保存的周报"></ul><button id="weekly-more" class="secondary" type="button" hidden>查看更多</button></aside>
         <section id="weekly-detail" class="panel saved-detail" aria-label="周报详情" hidden>
           <div class="section-head"><div><h2 id="weekly-title"></h2><p id="weekly-period" class="muted"></p></div><span id="weekly-status" class="coverage-badge">已记录用量</span></div>
           <div class="summary-grid saved-metrics">
@@ -152,6 +150,7 @@
           <p id="weekly-generated" class="muted"></p>
         </section>
       </div>
+      <section id="weekly-plans" class="panel weekly-plans" hidden><details><summary id="weekly-plan-heading">周报计划</summary><div id="weekly-plan-list" class="weekly-plan-list"></div><p id="weekly-plan-note" class="muted"></p></details></section>
     </section>
     <section id="group-results" role="tabpanel" aria-labelledby="tab-group" hidden>
       <section class="panel group-node-picker"><div class="section-head"><div><h2>选定节点汇总</h2><p class="muted">选择节点后，点击上方查询更新报告。</p></div><span id="group-selection-note"></span></div><div id="group-node-list" class="group-node-list"></div></section>

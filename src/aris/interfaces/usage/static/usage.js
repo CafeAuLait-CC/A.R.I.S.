@@ -34,7 +34,11 @@
     const pendingEpoch = epoch;
     const response = await fetch(`/internal/usage/${path}`, {method:'POST', cache:'no-store', credentials:embedded?'same-origin':'omit', headers:{Accept:accept,...(embedded?{'X-CSRF-Token':csrf}:{Authorization:`Bearer ${token}`}), ...(body ? {'Content-Type':'application/json'} : {})}, body:body ? JSON.stringify(body) : undefined, signal:controller ? AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000)});
     if(pendingEpoch !== epoch) throw new Error('连接已结束。');
-    if(!response.ok) {if(embedded && response.status===401)expired();let code; try{code = (await response.json()).error.code;}catch{code = 'UNAVAILABLE';} const errors = {USAGE_DETAIL_EXPIRED:'这份逐时段明细已过保留期。日汇总和周报仍可查看或下载。',NOT_FOUND:path==='snapshots/read'?(body?.source==='daily_summary'?'这份日汇总已不可用。已保存的周报汇总仍可查看或下载。':'这份逐时段明细已不可用。日汇总或周报汇总仍可从上方入口查看。'):'没有找到这份已保存的记录。',PERMISSION_DENIED:'没有相应的使用记录读取权限，或凭据已失效。', VALIDATION_ERROR:'请检查日期范围与查询条件。', USAGE_REPORT_TOO_LARGE:'查询范围过大，请缩短日期范围再试。', CONFLICT:'数据已更新，请重新查询。'}; throw new Error(errors[code] || '使用记录暂时不可用，请稍后重试。');}
+    if(!response.ok) {
+      if(response.status===403 && path.startsWith('monthly/') && response.headers?.get('content-type')?.includes('text/html')){
+        throw new Error('每日汇总请求被网站拦截。可在“查看内容”切换到周报，查看已保存的每日用量。');
+      }
+      if(embedded && response.status===401)expired();let code; try{code = (await response.json()).error.code;}catch{code = 'UNAVAILABLE';} const errors = {USAGE_DETAIL_EXPIRED:'这份逐时段明细已过保留期。日汇总和周报仍可查看或下载。',NOT_FOUND:path==='snapshots/read'?(body?.source==='daily_summary'?'这份日汇总已不可用。已保存的周报汇总仍可查看或下载。':'这份逐时段明细已不可用。日汇总或周报汇总仍可从上方入口查看。'):'没有找到这份已保存的记录。',PERMISSION_DENIED:'没有相应的使用记录读取权限，或凭据已失效。', VALIDATION_ERROR:'请检查日期范围与查询条件。', USAGE_REPORT_TOO_LARGE:'查询范围过大，请缩短日期范围再试。', CONFLICT:'数据已更新，请重新查询。'}; throw new Error(errors[code] || '使用记录暂时不可用，请稍后重试。');}
     return response;
   }
   function detailRange(preset) {
@@ -311,7 +315,10 @@
   for(const name of tabs)$('tab-'+name).addEventListener('click',()=>chooseTab(name));
   $('open-combined-weekly').addEventListener('click',async()=>{
     await chooseTab('weekly');
-    if(weekly.active)$('combined-week-date').focus();
+    if(weekly.active && !$('combined-week-panel').hidden){
+      $('combined-week-panel').open=true;
+      $('combined-week-date').focus();
+    }
   });
   async function load(offset=0, fixed=false, automatic=false) {
     cancelDetails();

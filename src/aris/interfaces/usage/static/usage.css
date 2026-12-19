@@ -162,3 +162,9 @@
 #results #empty {text-align:start;padding:1.1rem 0 .5rem;border-top:1px solid var(--aris-border);}
 #results #empty h3 {font-size:1rem;margin:0 0 .35rem;}
 #results #empty p {margin:0;font-size:.88rem;color:var(--aris-muted);}
+
+.weekly-layout:has(#weekly-directory[hidden]) { grid-template-columns:minmax(0,1fr); }
+#weekly-results .weekly-combined { border:0; padding:0; margin:0 0 14px; }
+.weekly-combined > summary { width:fit-content; cursor:pointer; color:var(--aris-action); font-size:.875rem; }
+.weekly-combined[open] > .section-head { margin:10px 0; }
+#weekly-plans { margin-top:16px; }
