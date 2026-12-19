@@ -672,6 +672,11 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   summary={...summary,id:'expiring',ending:undefined};canContinue=true;run.conversation_id='expiring';expireOnAsk=true;await surface.open();
   $('models-question').value='Keep this unsent draft';await $('models-question-form').listeners.submit({preventDefault(){}});
   assert.equal($('models-question').value,'Keep this unsent draft');assert.match($('models-conversation-note').textContent,/截止时间/);
+  // Continue the search checks on an editable thread, not the expired one.
+  summary={...summary,id:'editable',ending:undefined};canContinue=true;expireOnAsk=false;
+  run.conversation_id=summary.id;
+  await surface.open();
+  assert(!$('models-question').disabled);
   $('models-question').value='Keep while filtering';const beforeFilterAsks=calls.filter(item=>item.action==='ask').length;
   const filterToggle=$('chat-filter-toggle'),searchToggle=$('chat-search-toggle');
   searchToggle.listeners.click();assert.equal($('chat-search').dataset.open,'true');
@@ -701,6 +706,21 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   filterToggle.listeners.click();assert($('models-history-purpose').hidden);
   assert(date.hidden && period.hidden);
   searchToggle.listeners.click();assert.equal($('chat-search').dataset.open,'false');
+  const moreButton=$('models-more-chats');
+  delaySearch=true;
+  const beforePage=calls.length,historyPage=moreButton.listeners.click();
+  await settle();
+  const firstPage=delaySearch,pageSignal=signals.at(-1);
+  assert(moreButton.disabled && !$('models-question').disabled && !$('models-search').disabled && !$('models-new-chat').disabled);
+  await moreButton.listeners.click();assert.equal(calls.length,beforePage+1);
+  delaySearch=null;
+  $('models-search-form').listeners.submit({preventDefault(){}});await settle();
+  assert(pageSignal.aborted && !moreButton.disabled);
+  firstPage({items:[{...summary,title:'Discard',id:'stale'}]});await historyPage;
+  assert(!$('chat-recent').children.some(item=>item.dataset.thread==='stale'));
+  offline=true;await moreButton.listeners.click();offline=false;
+  assert.match(moreButton.textContent,/重试/);assert(!moreButton.disabled);
+  assert.equal($('models-question').value,'Keep while filtering');
   await $('models-more-chats').listeners.click();assert.equal(calls.at(-1).purpose,'vega');assert.equal(calls.at(-1).before_id,'cursor-id');
   assert.equal(calls.at(-1).include_prompts,true);
   assert.equal(calls.at(-1).updated_from,'2025-11-02T04:00:00.000Z');
