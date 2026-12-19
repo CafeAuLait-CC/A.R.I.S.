@@ -886,7 +886,7 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .model-turn { padding:8px 0 18px; border-top:0; }
 .model-turn > h3:first-child { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .model-prompt { width:fit-content; max-width:86%; padding:10px 15px; margin:0 0 16px auto; background:var(--aris-selected); border-radius:14px 14px 3px 14px; }
-.model-turn > h3 { color:var(--aris-action); margin-bottom:4px; }
+.model-turn > h3, .chat-answer-heading h3 { color:var(--aris-action); margin-bottom:4px; }
 .model-turn button[data-model-fork], .model-turn button[data-model-switch] { margin:6px 6px 0 -4px; font-size:.8rem; padding:4px 6px; }
 .model-sources { font-size:.86rem; }
 .chat-progress { display:flex; align-items:center; gap:8px; color:var(--aris-muted); font-size:.9rem; }
@@ -951,10 +951,17 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .chat-branch { font-size:.8rem; color:var(--aris-muted); }
 .chat-branch summary { cursor:pointer; padding:6px 0; }
 .chat-branch[open] summary, .chat-branch summary:hover { color:var(--aris-action); }
-.model-turn:has(> .chat-reuse) .model-prompt { margin-bottom:0; }
-.model-turn button.chat-reuse { display:block; margin:1px 0 0 auto; background:transparent; border:0; padding:4px 6px; min-height:30px; font-size:.8rem; color:var(--aris-muted); }
+.model-turn:has(> .chat-answer-heading) .model-prompt { margin-bottom:4px; }
+.chat-answer-heading, .chat-prompt-tools { display:flex; align-items:center; gap:4px; }
+.chat-answer-heading { justify-content:space-between; min-height:32px; margin-bottom:4px; }
+.chat-answer-heading h3 { margin:0; }
+.chat-answer-heading .chat-prompt-tools { justify-content:flex-end; flex-wrap:wrap; }
+.chat-answer-heading .chat-prompt-tools button:is(.chat-reuse,.chat-copy) {
+  padding:4px 6px; min-height:32px; margin:0; background:transparent; border:0; font-size:.8rem; color:var(--aris-muted);
+}
+.chat-prompt-tools button.chat-reuse:hover:not(:disabled) { color:var(--aris-action); background:var(--aris-selected); }
 @media (hover:hover) and (pointer:fine) {
-  .model-turn:not(:hover,:focus-within) button.chat-reuse:not(:focus) { opacity:0; }
+  .model-turn:not(:hover,:focus-within) .chat-prompt-tools:not(:has([data-feedback=true])) { opacity:0; }
 }
 .chat-code-tools { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-top:1rem; padding:3px .65rem; background:var(--aris-selected); border-radius:6px 6px 0 0; }
 .chat-code-tools::before { content:attr(data-language); font: .78rem ui-monospace,monospace; color:var(--aris-muted); }

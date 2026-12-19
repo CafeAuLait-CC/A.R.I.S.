@@ -332,6 +332,15 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   window.navigator.clipboard.writeText=async text=>copied.push(text);
   await block.listeners.click();assert.equal(block.dataset.label,'已复制');
   assert.deepEqual(copied.slice(1),Array(2).fill('  print("<&>")\n'));
+  const promptCopy=walk($('models-messages')).find(node=>node.textContent==='复制问题');
+  const savedInput=$('models-question').value;
+  const beforeCopy=calls.length;
+  promptCopy.isConnected=true;
+  await promptCopy.listeners.click();
+  assert.equal(promptCopy.textContent,'已复制');assert.equal(promptCopy.dataset.feedback,'true');
+  assert.equal(copied.at(-1),run.prompt);
+  assert.equal($('models-question').value,savedInput);
+  assert.equal(calls.length,beforeCopy);
   window.navigator.clipboard.writeText=writer;
   $('models-question').value='Unsaved follow up';
   $('models-new-chat').listeners.click();assert($('chat-find').hidden);assert.equal(find.value,'');

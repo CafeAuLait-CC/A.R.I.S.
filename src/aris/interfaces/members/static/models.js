@@ -125,7 +125,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     copy.type='button';copy.setAttribute('aria-live','polite');
     function show(text){
       if(codeBlock){copy.dataset.label=text;copy.setAttribute('aria-label',text);}
-      else copy.textContent=text;
+      else {copy.textContent=text;copy.dataset.feedback=String(label!==text);}
     }
     show(label);
     copy.addEventListener('click',async()=>{
@@ -881,8 +881,17 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       const node = element('article', undefined, 'model-turn');
       const prompt=element('div',item.prompt,'model-prompt');
       node.append(element('h3','你'),prompt);
-      appendReuse(node,item);
-      node.append(element('h3', 'Aris'));
+      const heading=element('div',undefined,'chat-answer-heading');
+      heading.append(element('h3','Aris'));
+      const promptTools=element('div',undefined,'chat-prompt-tools');
+      if(item.prompt && allowCopy(item)){
+        const copy=copyButton('复制问题',()=>item.prompt);
+        copy.title='仅复制你的问题';
+        promptTools.append(copy);
+      }
+      appendReuse(promptTools,item);
+      if(promptTools.children.length)heading.append(promptTools);
+      node.append(heading);
       const answer = element('div', undefined, 'model-answer-text');
       if (item.source_access === 'restricted') answer.textContent='当前权限已变更，无法查看这条节点统计回答。请新建对话继续。';
       else if (item.answer_html !== undefined) answer.innerHTML = item.answer_html;
