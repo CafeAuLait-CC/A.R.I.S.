@@ -80,7 +80,7 @@ export async function page(layout,options={}) {
     if(path.endsWith('/'+layout.cancel)){control.cancelled++;control.phase='cancelled';return response({outcome:{state:'cancelled'}});}
     throw new Error('Unexpected fixture request '+path);
   };
-  const document={documentElement:{dataset:{cancelPath:layout.cancel}},getElementById:id=>elements.get(id),createElement:tag=>new Element(tag),createElementNS:(_namespace,tag)=>new Element(tag),activeElement:null,querySelectorAll:selector=>selector==="#members-body tr"?elements.get("members-body").children:[],addEventListener(){}};
+  const document={documentElement:{dataset:{cancelPath:layout.cancel}},getElementById:id=>elements.get(id),createElement:tag=>new Element(tag),createElementNS:(_namespace,tag)=>new Element(tag),activeElement:null,querySelectorAll:selector=>selector==="#members-body tr"?elements.get("members-body").children:[],addEventListener:options.onDocument || (()=>{})};
   const location=new URL('https://testserver'+(layout.account==='/account'?'/':'/internal/members/ui')+'#profile');
   const window={location,history:{replaceState(data,title,url){location.href=url.href;},pushState(_data,_unused,url){location.href=url.href;}},addEventListener(){}};
   if(options.phone)window.matchMedia=()=>options.phone;
@@ -112,5 +112,5 @@ export async function page(layout,options={}) {
     hooks.begin('identity.manage_members',{expected_revision:2,reason:'Fixture update',changes:[{type:'edit_member',user_id:'member-id',profile:{display_name:'Updated member',timezone:'UTC',email:null}}]},new Set(['UMEMBER']));
   };
   const tick=async()=>{const next=[...timers].sort((a,b)=>a[1].delay-b[1].delay)[0];assert(next,'result follows automatically');timers.delete(next[0]);next[1].fn();await settle();};
-  return {hooks,$,begin,beginMember,tick,calls,control,location};
+  return {hooks,$,begin,beginMember,tick,calls,control,location,document};
 }

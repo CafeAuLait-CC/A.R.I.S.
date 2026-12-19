@@ -113,6 +113,40 @@ for(const layout of layouts){
     book.listeners.click[0]();
     assert(!ui.$('booking-dialog').open);
   }
+  {
+    const events={};
+    let now=1000,reads=0,fail=false;
+    const ui=await page(layout,{overviewOnly:true,
+      Date:class extends Date{static now(){return now;}},
+      onDocument:(event,listener)=>(events[event] ||= []).push(listener),
+      overview:async query=>{
+        reads++;
+        if(fail)return failure(503);
+        const frame=hardware(query.node_id);
+        frame.gpus[0].temperature_c=60+reads;
+        return {body:frame};
+      }});
+    const change=hidden=>{ui.document.hidden=hidden;events.visibilitychange.forEach(fn=>fn());};
+    ui.location.hash='#general';ui.$('general-node').value='node-a';
+    change(false);await settle();
+    ui.$('general-data').querySelector('.gpu-row').listeners.click[0]();
+    assert.match(contents(ui.$('gpu-detail')),/61 °C/);
+    now+=29999;change(true);change(false);await settle();
+    assert.equal(reads,1,'quick tab switches reuse the same view');
+    change(true);now++;await settle();assert.equal(reads,1);
+    change(false);change(false);
+    assert.match(contents(ui.$('gpu-detail')),/正在更新/);
+    await settle();assert.equal(reads,2);
+    assert.match(contents(ui.$('gpu-detail')),/62 °C/);
+    now+=60000;fail=true;ui.control.holdSession=true;
+    change(true);change(false);await settle();
+    assert.equal(reads,2,'check the session before reading hardware on a long absence');
+    ui.control.releaseSession();await settle();
+    assert.equal(reads,3);assert.match(contents(ui.$('gpu-detail')),/暂时无法读取/);
+    assert.doesNotMatch(contents(ui.$('gpu-detail')),/62 °C/);
+    ui.$('gpu-dialog').close();ui.location.hash='#profile';change(false);await settle();
+    now+=30000;change(true);change(false);await settle();assert.equal(reads,3);
+  }
   let release;
   {
     let releaseNode;

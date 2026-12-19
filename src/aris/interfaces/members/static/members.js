@@ -5,7 +5,7 @@
   const AUDIT_REASON = 'Member changes saved from the member portal.';
   let reviewTimer = null, invitationTimer = null;
   let memberEditor = null;
-  let overviewBusy = false, overviewVersion = 0, archiveNodes = [];
+  let overviewBusy = false, overviewVersion = 0, overviewStarted = null, archiveNodes = [];
   const usage = window.arisUsage;
   const memberViews = ['general','members','profile','policy','models','extensions','reservations','storage','shortcuts'];
   const loadingViews = new Map();
@@ -153,7 +153,7 @@
     memberEditor=null;$('manage-mappings').replaceChildren();
     $('workspace').hidden=true;$('login-panel').hidden=checkingSession;$('workbench-startup').hidden=!checkingSession;
     $('login-feedback').append($('notice'));workbench.session(null);
-    archiveNodes=[];overviewBusy=false;overviewVersion++;
+    archiveNodes=[];overviewBusy=false;overviewStarted=null;overviewVersion++;
     $('overview-stats').replaceChildren();
     $('overview-sample').textContent='';
     $('general-data').setAttribute('aria-busy','false');
@@ -165,7 +165,10 @@
     for(const view of memberViews)$(view+'-panel').hidden=view!==name;
     if(name==='models')models?.present();
     if(name==='policy' && state.view!==name)void policyWorkspace.present();
-    if(name==='general' && state.view!==name)void refreshOverview();
+    if(name==='general'){
+      if(state.view!==name)void refreshOverview();
+      else refreshReturnedOverview();
+    }
     if(name==='shortcuts' && state.view!==name && state.session?.workspace_overview_available){
       void subscriptions?.present();
       if($('workspace-detail').hidden){
@@ -305,7 +308,10 @@
   }
   async function navigate(url,{push=false,focus=false,device=null}={}) {
     if(!state.session || pendingUrl===url.href)return;
-    if(!pendingUrl && $('workbench-loading').hidden && url.href===displayedUrl && Date.now()-checkedAt<sessionMaxAge)return;
+    if(!pendingUrl && $('workbench-loading').hidden && url.href===displayedUrl && Date.now()-checkedAt<sessionMaxAge){
+      refreshReturnedOverview();
+      return;
+    }
     const version=++routeVersion;
     pendingUrl=url.href;
     const target=routeFor(url);
@@ -2801,6 +2807,7 @@
       target?.focus({preventScroll:true});
     }
     if($('gpu-dialog').open && openGpu) {
+      if(pending.includes(openGpu.node))return;
       const item=results.find(({hardware})=>hardware.node_id===openGpu.node)?.hardware;
       const gpu=item?.gpus.find(gpu=>gpu.index===openGpu.index);
       const readout=$('gpu-detail').querySelector('.gpu-readout');
@@ -3082,7 +3089,7 @@
     }
   }
   $('overview-live-toggle').addEventListener('click',()=>{
-    if(livePreview) {stopLivePreview();return;}
+    if(livePreview) {stopLivePreview();refreshReturnedOverview();return;}
     if(!state.session?.live_preview_available || !overviewSnapshot.length || overviewBusy)return;
     const toggle=$('overview-live-toggle');
     livePreview={nodeIds:overviewSnapshot.map(result=>result.hardware.node_id),inventory:new Map(),history:new Map()};
@@ -3091,7 +3098,12 @@
     liveHardware([]);
     readLivePreview(livePreview);
   });
-  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopLivePreview();});
+  function refreshReturnedOverview() {
+    if(document.hidden || !state.session || state.view!=='general' || overviewBusy || livePreview || overviewStarted===null)return;
+    const age=Date.now()-overviewStarted;
+    // Two archive intervals. Returning to the tab never subscribes to a live stream.
+    if(age<0 || age>=30000)void refreshOverview();
+  }
   async function readOverviewNode(node_id) {
     const hardware=await request('/internal/members/general',{node_id},'POST',null,'application/vnd.aris.hardware+json');
     if(hardware.node_id!==node_id)throw Error('无法核对节点状态。');
@@ -3103,6 +3115,10 @@
     if(!nodes.length){overviewMessage('没有可查看的节点。');return;}
     const epoch=state.epoch,version=++overviewVersion;
     stopLivePreview();previewStatus('');overviewBusy=true;
+    overviewStarted=Date.now();
+    if($('gpu-dialog').open && openGpu){
+      $('gpu-detail').replaceChildren(el('p','正在更新这张 GPU 的状态…','muted'));
+    }
     $('refresh-general').disabled=$('general-node').disabled=$('overview-live-toggle').disabled=true;
     $('general-data').setAttribute('aria-busy','true');
     const expanded=[...$('general-data').querySelectorAll('.node-panel')]
@@ -3134,6 +3150,9 @@
       }
       else {
         overviewSnapshot=[];renderedHardware='';
+        if($('gpu-dialog').open && openGpu){
+          $('gpu-detail').replaceChildren(el('p','暂时无法读取这张 GPU 的状态。','muted'));
+        }
         for(const id of ['overview-stats','general-data','overview-sample'])$(id).replaceChildren();
       }
       const missing=nodes.filter((_,i)=>settled[i].status==='rejected');
@@ -3154,7 +3173,8 @@
   window.addEventListener('pagehide',()=>clear({checkingSession:true}));
   window.addEventListener('pageshow',event=>{if(event.persisted)restoreSession();});
   document.addEventListener('visibilitychange',()=>{
-    if(!document.hidden && state.session)followLocation();
+    if(document.hidden)stopLivePreview();
+    else if(state.session)followLocation();
   });
   restoreSession();
 })();
