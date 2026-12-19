@@ -75,6 +75,48 @@ def _stage_label(item: dict[str, Any], key: str) -> str | None:
     return f"{key}.{label}"
 
 
+class _CompletedJobs:
+    """Count observed completions, not ledger postings or distinct users."""
+
+    def __init__(self) -> None:
+        self.seen: set[UUID] = set()
+        self.unidentified = 0
+        self.repeats = 0
+        self.by_source: dict[str, list[int]] = defaultdict(list)
+
+    def observe(self, item: dict[str, Any], ms: int) -> None:
+        job = item.get("job")
+        if not isinstance(job, dict) or job.get("state") != "completed":
+            return
+        # A later stage can fail after completion. Retain that evidence even
+        # though the whole tick remains in the separate with_failures group.
+        source = _stage_label(item, "source") or "source.unreported"
+        self.by_source[source].append(ms)
+        raw = job.get("id")
+        try:
+            if not isinstance(raw, str) or len(raw) != 36:
+                raise ValueError
+            key = UUID(raw)
+            if str(key) != raw.lower():
+                raise ValueError
+        except ValueError:
+            self.unidentified += 1
+            return
+        if key in self.seen:
+            self.repeats += 1
+        self.seen.add(key)
+
+    def summary(self) -> dict[str, Any]:
+        known = len(self.seen) + self.repeats
+        return {
+            "completed_ticks": known + self.unidentified,
+            "unidentified_ticks": self.unidentified,
+            "distinct_known_ids": len(self.seen),
+            "repeated_known_id_ticks": self.repeats if known else None,
+            "tick_ms_by_source": {k: _distribution(v) for k, v in self.by_source.items()},
+        }
+
+
 def _classify(item: dict[str, Any], kind: Kind, counters: Counter[str]) -> str:
     if kind == "reports":
         plans = item.get("plans")
@@ -110,6 +152,7 @@ def summarize(
         raise ValueError("A schedule filter requires a periodic report log")
     counts: Counter[str] = Counter()
     stages: Counter[str] = Counter()
+    completed = _CompletedJobs()
     stage_times: dict[str, list[int]] = defaultdict(list)
     phases: dict[str, list[int]] = defaultdict(list)
     starts: list[datetime] = []
@@ -182,6 +225,7 @@ def summarize(
             starts.append(started)
             elapsed.append(ms)
             if kind == "recording":
+                completed.observe(item, ms)
                 timings = item.get("stage_elapsed_ms")
                 if timings is None:
                     counts["without_stage_times"] += 1
@@ -235,6 +279,7 @@ def summarize(
         "by_tick": {name: _distribution(values) for name, values in phases.items()},
         "recording_stage_counts": dict(stages),
         "recording_stage_times": {key: _distribution(v) for key, v in stage_times.items()},
+        "recording_completions": completed.summary() if kind == "recording" else None,
         "day_saves": days,
     }
 

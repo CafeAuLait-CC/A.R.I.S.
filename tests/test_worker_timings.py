@@ -45,9 +45,50 @@ def test_recording_counts_one_duration_per_tick_and_never_emits_raw_details(tmp_
     assert report["by_tick"]["exception"]["ticks"] == 1
     assert report["by_tick"]["with_failures"]["ticks"] == 1
     assert report["recording_stage_counts"] == {"source.other": 20, "job.completed": 20}
+    assert report["recording_completions"]["unidentified_ticks"] == 20
+    assert report["recording_completions"]["repeated_known_id_ticks"] is None
     assert report["first_start"] == START.isoformat()
     assert report["last_start"] == (START + timedelta(seconds=20)).isoformat()
     assert "private" not in json.dumps(report)
+
+
+def test_completed_jobs_group_whole_ticks_and_count_only_known_repetitions(tmp_path):
+    first, second = str(uuid4()), str(uuid4())
+
+    def row(ms, job_id, source, *, state="completed", failures=(), at=START):
+        return tick(
+            ms,
+            at,
+            mode="lyra-recording-stable",
+            failures=failures,
+            source={"state": source} if source else None,
+            job={"id": job_id, "state": state},
+            stage_elapsed_ms={"execute": 1},
+        )
+
+    path = write(
+        tmp_path / "recording",
+        row(15, first, "buffering"),
+        row(20, first.upper(), "prepared", failures=["private"]),
+        row(25, second, "prepared"),
+        row(30, first, "buffering"),
+        row(33, {}, None),
+        row(37, None, "private"),
+        row(40, first, "prepared", state="retry"),
+        row(45, first, "prepared", at=END),
+    )
+    report = timings.summarize(path, "recording", since=START, until=END)
+    result = report["recording_completions"]
+    assert result["completed_ticks"] == 6
+    assert result["distinct_known_ids"] == 2
+    assert result["repeated_known_id_ticks"] == 2
+    assert result["unidentified_ticks"] == 2
+    costs = result["tick_ms_by_source"]
+    assert costs["source.prepared"]["p95_ms"] == 25
+    assert costs["source.buffering"]["sum_ms"] == 45
+    assert costs["source.unreported"]["ticks"] == costs["source.other"]["ticks"] == 1
+    assert report["by_tick"]["with_failures"]["ticks"] == 1
+    assert all(word not in json.dumps(report).lower() for word in (first, second, "private"))
 
 
 def test_reports_distinguish_due_delay_wait_work_and_week_assembly(tmp_path):
@@ -76,6 +117,7 @@ def test_reports_distinguish_due_delay_wait_work_and_week_assembly(tmp_path):
     ]
     path = write(tmp_path / "reports", *rows)
     all_plans = timings.summarize(path, "reports", since=START, until=END)
+    assert all_plans["recording_completions"] is None
     assert all_plans["by_tick"]["unattributed"]["ticks"] == 1
     assert all_plans["by_tick"]["day_saved"]["ticks"] == 2
     report = timings.summarize(path, "reports", since=START, until=END, schedule=plan)
