@@ -17,7 +17,27 @@
   let profileRevision=null;
   let browserLoginsVersion=0, browserLoginsBusy=false, logoutOthersEpoch=null;
   let overviewSnapshot = [], renderedHardware = '', livePreview = null, openGpu = null;
-  let workspaceVersion = 0;
+  let workspaceVersion = 0, workspaceRead=null, fieldRead=null;
+  function stopWorkspaceRead(){
+    workspaceRead?.abort();
+    workspaceRead=null;
+  }
+  function stopFieldRead(){
+    fieldRead?.abort();
+    fieldRead=null;
+  }
+  async function readWorkflowChoices(body){
+    const controller=new AbortController();
+    fieldRead=controller;
+    try{
+      return await request('/internal/members/general',body,'POST',null,'application/vnd.aris.workspace+json',controller);
+    }finally{
+      if(fieldRead===controller)fieldRead=null;
+    }
+  }
+  function liveShortcut(){
+    return ['plugin.aris.personal_overview','plugin.aris.node_status','plugin.aris.own_quota','plugin.aris.own_reminders'].includes(selectedWorkflow()?.manifest.plugin_id);
+  }
   let workspaceCatalog = null;
   let workspaceFieldsVersion = 0, fieldSource=null, preferredQueryNode=null;
   let reservationVersion=0, reservationCursor=null, reservationNext=null, reservationBack=[], reservationBusy=false;
@@ -152,7 +172,7 @@
         $('workspace-detail').hidden=false;
         void refreshPersonalWorkspace({overviewOnly:true});
       }
-      else if(['plugin.aris.personal_overview','plugin.aris.node_status','plugin.aris.own_quota','plugin.aris.own_reminders'].includes(selectedWorkflow()?.manifest.plugin_id)){
+      else if(liveShortcut()){
         // Update only the visible, live built-in reads. Never replay a proposal.
         void refreshPersonalWorkspace();
       }
@@ -333,6 +353,14 @@
         controls();
       }
       if(old==='general' && route.module!=='general')stopLivePreview();
+      if(old==='shortcuts' && route.module!=='shortcuts' && workspaceRead && liveShortcut()){
+        // These four live reads are restarted on entry. Keep form drafts and previews intact.
+        workspaceVersion++;
+        stopWorkspaceRead();
+        $('workspace-facts').setAttribute('aria-busy','false');
+        $('workspace-refresh').disabled=false;
+        $('workspace-status').textContent='';
+      }
       if(!isUsage)usage?.close();
       const view=isUsage?usage.present(tab):displayMember(route.module);
       if($('usage-module'))$('usage-module').hidden=!isUsage;
@@ -1277,6 +1305,7 @@
   function resetPersonalWorkspace() {
     resetReservationBrowser();
     workspaceVersion++;workspaceFieldsVersion++;
+    stopWorkspaceRead();stopFieldRead();
     $('personal-workspace').hidden=true;
     $('workspace-detail').hidden=true;
     workspaceCatalog=null;fieldSource=null;preferredQueryNode=null;
@@ -1987,6 +2016,7 @@
     panel.append(...buttons,el('span',timezoneLabel(zone)+(weekly?' · 每周从周一开始':''),'muted small'));
   }
   async function workflowFields() {
+    stopFieldRead();
     const version=++workspaceFieldsVersion,epoch=state.epoch;
     const selected=selectedWorkflow(),id=selected?.manifest.plugin_id;
     const fields=Object.fromEntries(Array.from($('workspace-parameters').querySelectorAll('[data-workflow-parameter]')).map(input=>[input.dataset.workflowParameter,input.value]));
@@ -2023,7 +2053,7 @@
     if(devices.length){
       const current=()=>epoch===state.epoch && version===workspaceFieldsVersion && !$('workspace-detail').hidden && selectedWorkflow()?.fingerprint===selected?.fingerprint;
       try{
-        const result=await request('/internal/members/general',{intent:'reservation_choices'},'POST',null,'application/vnd.aris.workspace+json');
+        const result=await readWorkflowChoices({intent:'reservation_choices'});
         if(!current())return false;
         const labels=result.facts?.labels;
         if(!Array.isArray(labels) || labels.length>100)throw Error('设备目录暂时不可用。');
@@ -2044,7 +2074,7 @@
       try{
         const own=workspaceCatalog.find(item=>item.manifest.plugin_id==='plugin.aris.own_reminders');
         if(!own)throw Error('本人提醒目录暂时不可用。');
-        const result=await request('/internal/members/general',{intent:'read_workflow',request:{plugin_id:own.manifest.plugin_id,version:own.manifest.version,fingerprint:own.fingerprint,parameters:{}}},'POST',null,'application/vnd.aris.workspace+json');
+        const result=await readWorkflowChoices({intent:'read_workflow',request:{plugin_id:own.manifest.plugin_id,version:own.manifest.version,fingerprint:own.fingerprint,parameters:{}}});
         if(!current())return false;
         const facts=result.tasks?.find(task=>task.tool==='nova.reminders.mine' && task.state==='available')?.fact?.facts;
         if(!Array.isArray(facts?.reminders) || facts.reminders.length>20)throw Error('本人提醒目录暂时不可用。');
@@ -2159,6 +2189,7 @@
     if(matches.length!==1 || !supported(item.manifest) || item.fingerprint===source.fingerprint ||
       item.manifest.parameters.some(p=>['own-reminder','reservation-device'].includes(p.input_type)))return false;
     // Only select the current catalog entry. Never reuse old parameters or execute a workflow.
+    stopWorkspaceRead();
     workspaceVersion++;workspaceCatalog=items;
     buildQueryNavigation();
     $('workspace-workflow').value=source.plugin_id;
@@ -2177,6 +2208,9 @@
     const intended=generateSuggestion?selectedWorkflow():null;
     if(refreshCatalog){workspaceCatalog=null;$('workspace-access').hidden=true;}
     if(!state.session?.workspace_overview_available || $('workspace-detail').hidden)return;
+    stopWorkspaceRead();
+    const controller=new AbortController();
+    workspaceRead=controller;
     const epoch=state.epoch, version=++workspaceVersion;
     const current=()=>epoch===state.epoch && version===workspaceVersion && !$('workspace-detail').hidden;
     $('workspace-status').textContent='正在读取…';
@@ -2185,7 +2219,7 @@
     $('workspace-refresh').disabled=true;
     try {
       if(workspaceCatalog===null) {
-        const catalog=await request('/internal/members/general',{intent:'read_workflow_catalog'},'POST',null,'application/vnd.aris.workspace+json');
+        const catalog=await request('/internal/members/general',{intent:'read_workflow_catalog'},'POST',null,'application/vnd.aris.workspace+json',controller);
         if(!current())return;
         const preferred=$('workspace-workflow').value;
         workspaceCatalog=availableTemplates(catalog);
@@ -2208,7 +2242,7 @@
       const parameters=Object.fromEntries(inputs.filter(input=>input.value).map(input=>[input.dataset.workflowParameter,input.value]));
       const dateError=window.ARISWorkflowDateError(selected.manifest,parameters);if(dateError){$('workspace-status').textContent=dateError;return;}
       const rememberQuota=ownQuota.livePreview();
-      const data=await request('/internal/members/general',{intent:'read_workflow',request:{plugin_id:selected.manifest.plugin_id,version:selected.manifest.version,fingerprint:selected.fingerprint,parameters}},'POST',null,'application/vnd.aris.workspace+json');
+      const data=await request('/internal/members/general',{intent:'read_workflow',request:{plugin_id:selected.manifest.plugin_id,version:selected.manifest.version,fingerprint:selected.fingerprint,parameters}},'POST',null,'application/vnd.aris.workspace+json',controller);
       if(!current())return;
       const proposals=data.proposals || [],batch=data.state==='completed' && proposals.length>=2 && proposals.length<=4 && proposals.length===data.tasks.filter(task=>task.tool==='nova.reminders.create_preview').length;
       const renderers={'vega.hardware.general':workspaceHardware,'lyra.usage.mine':workspaceUsage,'lyra.reports.daily.mine':workspaceSavedReport,'lyra.reports.weekly.mine':workspaceSavedReport,'nova.reservations.mine':workspaceReservations,'nova.quota.mine':workspaceQuota,'nova.reminders.mine':workspaceReminders};
@@ -2233,6 +2267,7 @@
         else $('workspace-status').textContent=error.status===401?'登录已过期，请重新登录。':'暂时无法读取，请刷新重试。';
       }
     } finally {
+      if(workspaceRead===controller)workspaceRead=null;
       if(current()){$('workspace-facts').setAttribute('aria-busy','false');$('workspace-refresh').disabled=false;}
     }
   }
@@ -2243,6 +2278,7 @@
     return refreshPersonalWorkspace({refreshCatalog:!readOnly,generateSuggestion:!readOnly});
   });
   async function switchWorkflow(){
+    stopWorkspaceRead();
     const epoch=state.epoch,version=++workspaceVersion;
     const current=()=>state.epoch===epoch && workspaceVersion===version && !$('workspace-detail').hidden;
     if(!current())return;

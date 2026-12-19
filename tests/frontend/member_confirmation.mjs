@@ -172,11 +172,15 @@ for(const layout of layouts){
   {
     const workflows=['node_status','personal_overview','own_reminders','quick_reminder','own_quota']
       .map((name,i)=>({manifest:layout.workflow_manifests.find(m=>m.plugin_id==='plugin.aris.'+name),fingerprint:String(i).repeat(64)}));
-    const reads=[];
-    const p=await page(layout,{overview:async query=>{
+    const reads=[];let hold=false,finish,signal;
+    const p=await page(layout,{overview:async (query,request)=>{
       if(query.intent==='read_workflow_catalog')return {body:{workflows}};
       if(query.state==='upcoming')return {body:{page:{reminders:[],read_at:new Date().toISOString()}}};
       reads.push(query.request.plugin_id);
+      if(hold){
+        hold=false;signal=request.signal;
+        await new Promise(resolve=>finish=resolve); // simulate a transport ignoring cancellation
+      }
       if(query.request.plugin_id==='plugin.aris.own_reminders')return {body:{
         state:'completed',read_at:new Date().toISOString(),
         tasks:[{tool:'nova.reminders.mine',fact:{facts:{reminders:[]}}}],
@@ -192,7 +196,16 @@ for(const layout of layouts){
     const more=row.querySelector('select');
     assert.equal(more.children.length,2);
     const pending=row.querySelectorAll('button').at(-1);
+    const node=p.$('workspace-parameters').querySelectorAll('[data-workflow-parameter]').find(input=>input.dataset.workflowParameter==='node_id');
+    node.value='node-a';
+    hold=true;
+    const stale=p.hooks.refreshPersonalWorkspace();
+    await settle();
+    assert.equal(signal.aborted,false);
     await pending.listeners.click[0]();
+    assert.equal(signal.aborted,true);
+    finish();await stale;
+    assert.equal(p.$('workspace-refresh').disabled,false);
     assert.equal(p.$('workspace-workflow').value,'plugin.aris.own_reminders');
     assert.equal(reads.at(-1),'plugin.aris.own_reminders');
     assert.equal(p.$('workspace-refresh').textContent,'刷新结果');
