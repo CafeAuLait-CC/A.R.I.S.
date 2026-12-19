@@ -176,6 +176,15 @@ for(const layout of layouts){
     const content=node=>[node.textContent,...node.children.map(content)].join(' '),tool='lyra.reports.'+(period==='day'?'daily':'weekly')+'.mine';
     const facts={assessment_scope:period==='day'?'saved_personal_day':'saved_personal_week',node_id:'node-a',[period]:'2026-11-16',timezone:'America/Vancouver',state:'saved',report:{coverage:'partial',timezone:'America/Vancouver',recorded_microseconds:0,total_usage_microseconds:null,retained_gap_microseconds:0,session_microseconds:null}};
     const card=content(p.hooks.workspaceSavedReport({tool,facts}));
+    const access={weekly_reports_available:true,daily_weekly_reports_available:true,nodes:[{node_id:'node-a',mine:true}]};
+    p.hooks.state.session.usage_access=access;
+    const savedLink=overrides=>p.hooks.workspaceSavedReport({tool,facts:{...facts,...overrides}}).querySelector('a');
+    const ref=period==='day'?{day:'2026-11-22',source:'saved_weekly_report'}:{};
+    assert.equal(savedLink(ref).href,(layout.account==='/account'?'/usage':'/internal/usage/ui')+
+      '#weekly?node=node-a&scope=mine&week=2026-11-16'+(period==='day'?'&day=2026-11-22':''));
+    assert(!savedLink({[period]:'2026-11-31',source:'saved_weekly_report'}));
+    assert(!savedLink({day:'2026-11-22',source:'calendar_day'}));
+    access.nodes[0].mine=false;assert(!savedLink(ref));
     assert.match(card,/0 GPU 小时/);assert.match(card,/完整用量：未知/);assert.match(card,/会话占用 未知/);assert.match(card,/部分覆盖/);assert.match(card,/温哥华时间/);
     assert.match(content(p.hooks.workspaceSavedReport({tool,facts:{...facts,state:'not_saved',report:null}})),/不代表用量为零/);
     assert.match(content(p.hooks.workspaceSavedReport({tool,reason:'access_denied'})),/没有此项查看权限/);

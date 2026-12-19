@@ -984,6 +984,11 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } else if (source.tool === 'lyra.usage.mine') {
       node.append(element('p', facts.node_id + ' · ' + (facts.period === 'today' ? '今天' : '本周') + ' · 已记录 ' + (facts.recorded_microseconds/3600000000).toFixed(3) + ' GPU 小时'));
       node.append(element('p','这是已记录部分，不代表完整用量或当前预约资格。','muted small'));
+      if(['today','week'].includes(facts.period) && session().session?.usage_access?.nodes?.some(row=>row.node_id===facts.node_id && row.mine)){
+        const link=element('a',facts.period==='week'?'查看本周最新明细':'查看今天最新明细');
+        link.href='/internal/usage/ui#records?node='+encodeURIComponent(facts.node_id)+'&period='+facts.period;
+        node.append(link);
+      }
     } else if (source.tool === 'lyra.reports.monthly.mine') {
       const hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
       node.append(element('p',facts.node_id+' · '+facts.month.slice(0,7)+' · 本人每日汇总 · '+facts.timezone));
@@ -1001,7 +1006,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       node.append(element('p','日界 '+dayTime(report.start_at)+' – '+dayTime(report.end_at)+' · '+facts.timezone,'muted small'));
       node.append(element('p',(facts.source==='saved_weekly_report'?(facts.version?.source==='published'?'已发布周报修订中的日汇总':'原保存周报中的日汇总'):'周报生成前的已保存日汇总')+'；这是保存的统计，不代表当前预约资格。','muted small'));
       if(nodeReport)appendReportOwners(node,report,hours);
-      else {const link=element('a','查看当日 GPU 用量');link.href='/internal/usage/ui#monthly?node='+encodeURIComponent(facts.node_id)+'&month='+encodeURIComponent(facts.day.slice(0,7))+'&day='+encodeURIComponent(facts.day);node.append(link);}
+      const savedLink=window.arisReportLink(session().session?.usage_access,facts,nodeReport?'node':'mine');
+      if(savedLink)node.append(savedLink);
+      else if(!nodeReport){const link=element('a','查看当日 GPU 用量');link.href='/internal/usage/ui#monthly?node='+encodeURIComponent(facts.node_id)+'&month='+encodeURIComponent(facts.day.slice(0,7))+'&day='+encodeURIComponent(facts.day);node.append(link);}
     } else if (source.tool === 'lyra.reports.weekly.combined.mine') {
       const hours=value=>value==null?'未知':(value/3600000000).toFixed(3)+' GPU 小时';
       node.append(element('p',(facts.node_ids || []).join(' + ')+' · '+facts.week+' 当周 · 本人跨节点已保存周报'));
@@ -1033,6 +1040,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       for(const day of (report.days || []).slice(0,7)){const row=element('tr');for(const value of [day.day,day.available?hours(day.recorded_microseconds):'未保存',day.available?hours(day.session_microseconds):'未知'])row.append(element('td',value));table.append(row);}
       node.append(table,element('p','保存于 '+sourceTime(report.saved_at)+' · '+(report.version?.source==='published'?'已发布修订':'原始保存版本')+'；这是保存的统计，不代表当前预约资格。','muted small'));
       if(nodeReport)appendReportOwners(node,report,hours);
+      const savedLink=window.arisReportLink(session().session?.usage_access,facts,nodeReport?'node':'mine');
+      if(savedLink)node.append(savedLink);
     } else if (source.tool === 'nova.reservations.mine') {
       const labels = new Map((facts.labels || []).map(label => [label.gpu_uuid,label])), list = element('ul');
       for (const row of facts.page.reservations.slice(0,10)) {

@@ -16,6 +16,24 @@
     }
     return [start.toISOString().slice(0, 10), end.toISOString().slice(0, 10)];
   };
+  // Resolve dates in the report's calendar, independent of browser time zone.
+  window.arisReportLink = function(access,facts,scope='mine') {
+    if(!access?.weekly_reports_available || !access.daily_weekly_reports_available ||
+       !['mine','node'].includes(scope) || !access.nodes?.some(row=>row.node_id===facts?.node_id && row[scope]) ||
+       facts.state!=='saved' || !facts.report)return null;
+    const {day,node_id:node}=facts;
+    if(day && facts.source!=='saved_weekly_report')return null;
+    const target=day || facts.week;
+    if(!/^\d{4}-\d\d-\d\d$/.test(target))return null;
+    const date=new Date(target+'T00:00:00Z');
+    if(date.toJSON()?.slice(0,10)!==target || (!day && date.getUTCDay()!==1))return null;
+    date.setUTCDate(date.getUTCDate()-(date.getUTCDay()+6)%7);
+    const week=date.toISOString().slice(0,10);
+    const link=document.createElement('a');
+    link.textContent=day?'在周报中查看当天用量':scope==='node'?'查看该周节点报告':'查看该周个人报告';
+    link.href='/internal/usage/ui#weekly?node='+encodeURIComponent(node)+'&scope='+scope+'&week='+week+(day?'&day='+day:'');
+    return link;
+  };
   const $ = id => document.getElementById(id);
   const top = $('workbench-top');
   if (!top) return;

@@ -103,7 +103,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     {...check,facts:{...assessment,code:'STALE_DATA'}},{...check,facts:{...assessment,resource:{...assessment.resource,node_id:'node-b'}}}];
   await surface.open();surface.present();
   assert(!walk($('models-messages')).some(el=>el.textContent.startsWith('找 node-')));
-  Object.assign(session.session,{own_quota_nodes:['node-a'],usage_access:{nodes:[{node_id:'node-a',mine:true}]}});
+  Object.assign(session.session,{own_quota_nodes:['node-a'],usage_access:{weekly_reports_available:true,daily_weekly_reports_available:true,nodes:[{node_id:'node-a',mine:true}]}});
   run.evidence=originalEvidence;await surface.open();surface.present();
   const rechecks=walk($('models-messages')).filter(button=>/^核对 .* 本周额度$/.test(button.textContent));
   assert.deepEqual(rechecks.map(el=>el.textContent),['核对 node-a 本周额度']);
@@ -141,9 +141,14 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(dailyLinks.every(node=>!/[?&](?:owner|mode)=/.test(node.href)),'Personal source links never request another owner or node totals');
   assert(texts.includes('已记录 1.000 GPU 小时 · 核实短空档 未知 · 会话占用 未知'));assert(texts.includes('完整覆盖 · 完整用量 0.000 GPU 小时'));
   assert(texts.includes('该日没有已保存的本人日汇总；这不表示用量为零。'));assert(texts.some(text=>text.startsWith('周报生成前的已保存日汇总')));assert(texts.some(text=>text.startsWith('已发布周报修订中的日汇总')));
+  const weeks=()=>walk($('models-messages')).filter(node=>node.href?.includes('#weekly?')).map(node=>node.href);
+  assert(weeks().some(href=>href.endsWith('#weekly?node=node-a&scope=mine&week=2026-11-16')));
+  assert(!weeks().some(href=>href.includes('scope=node')));
+  session.session.usage_access.nodes[0].node=true;
   const originalQuota=run.evidence[2];canManage=true;
   run.evidence[2]={id:'node-week',tool:'lyra.reports.weekly.node',read_at:now,facts:{node_id:'node-a',week:'2026-11-16',state:'saved',report:{...savedWeek,users:[{display_name:'Private <b>name</b>',recorded_microseconds:3600000000,retained_gap_microseconds:null,session_microseconds:null}]}}};
   await surface.open();const nodeTexts=walk($('models-messages')).map(node=>node.textContent);assert(nodeTexts.includes('Lyra · 节点已保存周报'));assert(nodeTexts.includes('Private <b>name</b>'));assert(nodeTexts.includes('用户显示名为读取时的标签。'));assert(nodeTexts.includes('未知'));
+  assert(weeks().some(href=>href.endsWith('#weekly?node=node-a&scope=node&week=2026-11-16')));
   assert(!walk($('models-messages')).some(node=>(node.innerHTML || '').includes('Private <b>name</b>')),'labels never become browser markup');
   run.evidence[2]={id:'node-day',tool:'lyra.reports.daily.node',read_at:now,facts:{node_id:'node-a',day:'2026-11-16',timezone:'America/Vancouver',state:'saved',source:'calendar_day',report:{...savedDay,users:[{display_name:'Daily private <b>name</b>',recorded_microseconds:3600000000,retained_gap_microseconds:null,session_microseconds:null}]}}};
   await surface.open();const dailyNodeTexts=walk($('models-messages')).map(node=>node.textContent);assert(dailyNodeTexts.includes('Lyra · 节点已保存日报'));assert(dailyNodeTexts.includes('node-a · 2026-11-16 · 节点已保存日报 · America/Vancouver'));assert(dailyNodeTexts.includes('Daily private <b>name</b>'));assert(dailyNodeTexts.includes('用户显示名为读取时的标签。'));

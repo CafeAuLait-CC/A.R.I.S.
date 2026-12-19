@@ -1304,7 +1304,9 @@
     card.append(el('p','已记录用量 · '+(coverage[report.coverage] || '覆盖待确认')+' · '+timezoneLabel(facts.timezone || report.timezone),'muted small'));
     card.append(el('p','完整用量：'+amount(report.total_usage_microseconds),'muted small'));
     if(report.retained_gap_microseconds!==null && report.retained_gap_microseconds!==undefined)card.append(el('p','核实短空档 '+amount(report.retained_gap_microseconds)+' · 会话占用 '+amount(report.session_microseconds),'muted small'));
-    card.append(el('p','只读取已保存的本人汇总；未核实时段不补零，不作预约资格结论。','muted small'));
+    const savedLink=window.arisReportLink(state.session?.usage_access,facts);
+    if(savedLink)card.append(savedLink);
+    else card.append(el('p','未核实的时段未计入用量。','muted small'));
     return card;
   }
   function workspaceQuota(section) {
