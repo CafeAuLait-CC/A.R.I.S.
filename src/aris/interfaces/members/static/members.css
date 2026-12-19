@@ -802,6 +802,11 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .overview-pending { padding:22px 16px; border-top:1px solid var(--aris-border); }
 
 #models-panel #models-thread-title { margin:0; }
+.chat-reading { padding:4px 0 4px 12px; border-left:2px solid var(--aris-action); margin-block:6px; font-size:.84rem; }
+.chat-reading header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.chat-reading .node-watch { margin-top:10px; }
+.chat-reading-row { display:grid; grid-template-columns:1fr 4.5em 1.3fr; gap:4px; padding:6px 0; font-variant-numeric:tabular-nums; border-top:1px solid var(--aris-border); }
+.chat-reading-row span:not(:first-child) { text-align:right; }
 .chat-turn-actions { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 12px; }
 .chat-branch { font-size:.8rem; color:var(--aris-muted); }
 .chat-branch summary { cursor:pointer; padding:6px 0; }

@@ -48,8 +48,12 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     }
     throw Error('Unexpected action '+body.action);
   };
-  const slots=[];
-  const surface=window.ARISModels({$,request,session:()=>session,findSlots:(node,hint)=>slots.push(hint?{node,...hint}:node),reviewReminder:value=>reviews.push(value),held:()=>blocked});
+  const slots=[],readNodes=[],watchChecks=[];
+  let hardware={node_id:'node-a',observed_at:now,status:'ONLINE',telemetry_status:'CURRENT',
+    gpus:[{index:1,state:'busy',utilization_percent:98,memory_used_mib:1024,memory_total_mib:2048}]},delayedRead;
+  const readHardware=async node=>{readNodes.push(node);return delayedRead?new Promise(resolve=>{delayedRead=resolve;}):{hardware};};
+  const idleAlert=(data,valid)=>{watchChecks.push(valid);return document.createElement('button');};
+  const surface=window.ARISModels({$,request,session:()=>session,readHardware,idleAlert,findSlots:(node,hint)=>slots.push(hint?{node,...hint}:node),reviewReminder:value=>reviews.push(value),held:()=>blocked});
   await surface.open();
   Object.assign(session.session,{reservation_history_available:true,nodes:['node-a','node-b'],reservation_booking:{create_nodes:['node-a','node-c']}});
   const originalEvidence=run.evidence;
@@ -57,6 +61,23 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   await surface.open();surface.present();
   const slotLinks=()=>walk($('models-messages')).filter(button=>/^找 .* 空档$/.test(button.textContent));
   assert.deepEqual(slotLinks().map(b=>b.textContent),['找 node-a 空档']);
+  const live=walk($('models-messages')).filter(b=>/^查看 .* 现况$/.test(b.textContent));
+  assert.deepEqual(live.map(b=>b.textContent),['查看 node-a 现况','查看 node-b 现况']);
+  assert.equal(readNodes.length,0);
+  const fresh=live[0];fresh.isConnected=true;
+  const lines=()=>walk($('models-messages')).map(el=>el.textContent);
+  await fresh.listeners.click();assert.deepEqual(readNodes,['node-a']);
+  assert(lines().includes('GPU 1 · 使用中'));assert(lines().includes('1.0 / 2.0 GB'));
+  assert(watchChecks[0]());
+  hardware.telemetry_status='STALE';await fresh.listeners.click();
+  assert(!watchChecks[0]());assert.equal(watchChecks.length,1);
+  assert(!lines().includes('GPU 1 · 使用中'));assert(lines().includes('node-a · 暂无最新采样'));
+  hardware.telemetry_status='CURRENT';
+  delayedRead=true;const lateRead=fresh.listeners.click();await settle();
+  assert(fresh.disabled);await fresh.listeners.click();assert.equal(readNodes.length,3);
+  walk($('models-messages')).find(el=>el.textContent==='收起').listeners.click();
+  delayedRead({hardware});await lateRead;delayedRead=null;
+  assert(!lines().includes('GPU 1 · 使用中'));assert.equal(watchChecks.length,1);
   const link=slotLinks()[0];link.isConnected=true;
   blocked=true;link.listeners.click();blocked=false;
   session.session.reservation_history_available=false;link.listeners.click();

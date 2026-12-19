@@ -1,5 +1,5 @@
 "use strict";
-window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, openReservations, findSlots, held = () => false }) => {
+window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, openReservations, findSlots, readHardware, idleAlert, held = () => false }) => {
   const media = 'application/vnd.aris.models+json';
   const endpoint = '/internal/members/general';
   let version = 0, visible = false, busy = false, timer = null, run = null;
@@ -151,6 +151,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     node.append(reuse);
   }
   function selectPane(name){
+    if(name!==pane)closeReading?.();
     pane=name;
     for(const item of ['chat','usage','settings']){
       $('assistant-'+item+'-pane').hidden=item!==name;
@@ -639,6 +640,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(event.key==='Enter' && event.target===findInput){event.preventDefault();selectHit(hit+(event.shiftKey?-1:1),true);}
   });
   function renderThread() {
+    closeReading?.();
     findToggle.hidden=sourceRestricted;
     if(!conversation || sourceRestricted || conversation.id!==searchThread)closeFind();
     conversationUsage.select(conversation?.id || null);
@@ -737,6 +739,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         codeTools(answer,item);
         actions.append(copyButton('复制回答',()=>item.answer));
       }
+      const reading=hardwareReading(actions,item);
       appendSlotLinks(actions,item);
       if (item.source_access !== 'restricted' && !item.role_dialogue && item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
         const branchEpoch = session().epoch;
@@ -749,6 +752,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         actions.append(options);
       }
       if(actions.children.length)node.append(actions);
+      if(reading)node.append(reading);
       if (item.context_omitted) node.append(element('p', '本次带入最近 ' + item.context_turns + ' 轮；更早的 ' + item.context_omitted + ' 轮未发送给模型。', 'muted small'));
       return node;
     }));
@@ -758,6 +762,76 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   const sourceTime = value => new Date(value).toLocaleString('zh-CN', {timeZone:session().session?.actor.timezone || 'UTC'});
   sourceTitles['nova.reminders.replace_preview']='Nova · 修改提醒预览';
   sourceTitles['nova.quota.mine']='Nova · 本人额度';
+  // On-demand reads are separate from the saved answer and its model context.
+  let closeReading;
+  function hardwareReading(actions,item){
+    if(!readHardware || item.state!=='completed' || item.purpose==='chat' ||
+       item.source_access==='restricted' || sourceRestricted || !item.conversation_id)return;
+    const epoch=session().epoch;
+    const nodes=new Set((item.evidence || []).filter(source=>source.tool==='vega.hardware.general' &&
+      (!source.task || source.task.state==='available')).map(source=>source.facts?.node_id)
+      .filter(node=>node && session().session?.nodes?.includes(node)));
+    if(!nodes.size)return;
+    const panel=element('section',undefined,'chat-reading');
+    panel.hidden=true;
+    panel.setAttribute('aria-live','polite');
+    for(const node of nodes){
+      const button=element('button','查看 '+node+' 现况','quiet chat-copy');
+      button.type='button';button.title='重新读取 GPU 状态，不向模型发送消息';
+      const allowed=()=>current(epoch) && visible && pane==='chat' && button.isConnected &&
+        !sourceRestricted && conversation?.id===item.conversation_id && session().session.nodes?.includes(node);
+      button.addEventListener('click',async()=>{
+        if(!allowed() || held() || button.disabled)return;
+        closeReading?.();
+        const reset=()=>{
+          panel.hidden=true;panel.replaceChildren();button.disabled=false;closeReading=null;
+        };
+        const valid=()=>closeReading===reset && allowed();
+        closeReading=reset;
+        button.disabled=true;
+        const cancel=element('button','收起','quiet chat-copy');
+        cancel.type='button';
+        cancel.addEventListener('click',()=>{if(closeReading===reset){reset();button.focus({preventScroll:true});}});
+        const status=element('strong','正在读取 '+node+'…');
+        const header=element('header');
+        header.append(status,cancel);panel.replaceChildren(header);panel.hidden=false;
+        panel.scrollIntoView?.({block:'nearest'});
+        try{
+          const {hardware}=await readHardware(node);
+          if(!valid())return;
+          if(hardware.node_id!==node)throw Error();
+          const fresh=hardware.status==='ONLINE' && hardware.telemetry_status==='CURRENT' &&
+            hardware.observed_at && hardware.gpus?.length;
+          status.textContent=node+' · '+(fresh?'采样于 '+sourceTime(hardware.observed_at):
+            hardware.status==='OFFLINE'?'节点离线':'暂无最新采样');
+          if(!fresh)return;
+          const labels=element('div',undefined,'chat-reading-row muted');
+          for(const label of ['设备状态','利用率','显存'])labels.append(element('span',label));
+          panel.append(labels);
+          for(const gpu of hardware.gpus){
+            const state=({idle:'空闲',busy:'使用中'})[gpu.state] || '未知';
+            const line=element('div',undefined,'chat-reading-row');
+            const utilization=gpu.utilization_percent==null?'—':gpu.utilization_percent+'%';
+            const memory=gpu.memory_used_mib==null || !gpu.memory_total_mib?'—':
+              (gpu.memory_used_mib/1024).toFixed(1)+' / '+(gpu.memory_total_mib/1024).toFixed(1)+' GB';
+            line.append(element('span','GPU '+gpu.index+' · '+state),element('span',utilization),element('span',memory));
+            panel.append(line);
+          }
+          const watch=idleAlert?.(hardware,valid);
+          if(watch)panel.append(watch);
+        }catch{
+          if(valid())status.textContent=node+' · 暂时无法读取，请重试。';
+        }finally{
+          if(closeReading===reset){
+            if(!allowed())reset();
+            else {button.disabled=false;panel.scrollIntoView?.({block:'nearest'});}
+          }
+        }
+      });
+      actions.append(button);
+    }
+    return panel;
+  }
   function appendSlotLinks(actions,item) {
     if(!findSlots || item.state!=='completed' || item.purpose==='chat' || item.source_access==='restricted')return;
     const epoch=session().epoch, nodes=new Map();
@@ -1366,5 +1440,5 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       }
     }
   }
-  return { clear, open, start, controls, suggestDevice, present() { visible = true; latestVisibility(); if(active(run))schedule(); chatgpt.present(); }, leave() { stopSelecting();visible = false; if(active(run))clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
+  return { clear, open, start, controls, suggestDevice, present() { visible = true; latestVisibility(); if(active(run))schedule(); chatgpt.present(); }, leave() { closeReading?.();stopSelecting();visible = false; if(active(run))clearTimer(); conversationUsage.pause(); dailyBudget.pause(); chatgpt.leave(); } };
 };
