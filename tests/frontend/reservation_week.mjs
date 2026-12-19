@@ -36,7 +36,7 @@ for (const [monday, midnights, events, expected] of [
   vm.runInNewContext(shell,{window,document:{getElementById:()=>null},Intl,Date:Clock});
   window.arisCalendarRange=()=>[monday];
   assert.equal(window.arisClockLabel('Asia/Kathmandu').format('2026-01-10T00:30:00Z'),'2026/1/10 06:15:00 (GMT+5:45)');
-  vm.runInNewContext(source, {window, document:{createElement: tag => new GridElement(tag),addEventListener:(k,f)=>keyEvents.set(k,f),removeEventListener:k=>keyEvents.delete(k)}, Intl, Date:Clock, Option:GridElement});
+  vm.runInNewContext(source, {window, AbortController, document:{createElement: tag => new GridElement(tag),addEventListener:(k,f)=>keyEvents.set(k,f),removeEventListener:k=>keyEvents.delete(k)}, Intl, Date:Clock, Option:GridElement});
   const dayMs = 86400000, day = Date.parse(monday + 'T00:00Z');
   const bounds = midnights.map((hour, i) => new Date(day + dayMs * i + hour * 3600000).toISOString());
   const identity = {actor:{timezone:'America/Toronto'},nodes:['one'],reservation_history_available:true,
@@ -328,15 +328,17 @@ for (const [monday, midnights, events, expected] of [
   const sunday=new Date(day+6*dayMs).toISOString().slice(0,10);
   window.arisCalendarRange=()=>[monday,sunday];
   now=Date.parse(bounds[0]);
-  const queries=[],starts=[];
-  const daily=window.ARISReservationWeek({$,session:()=>({session:identity}),request:async(_,q)=>{
-    queries.push(q.monday);
+  const queries=[],starts=[],controllers=[];
+  const daily=window.ARISReservationWeek({$,session:()=>({session:identity}),request:async(_,q,method,key,mime,controller)=>{
+    controllers.push(controller);queries.push(q.monday);
     return week;
   },openBooking:value=>starts.push(value)});
   const press=id=>$(id).listeners.click.at(-1)();
   identity.reservation_booking={create_nodes:['one'],min_notice_seconds:0,max_duration_seconds:7200,max_advance_seconds:14*86400};
-  daily.configure(identity);$('calendar-node').value='one';await daily.load();
-  await press('calendar-mode-day');
+  daily.configure(identity);$('calendar-node').value='one';
+  await Promise.all([daily.load(),press('calendar-mode-day')]);
+  assert.equal(controllers.length,1,'a pending week read supplies the selected day');
+  assert(!controllers[0].signal.aborted);
   assert.equal(grid.querySelectorAll('.calendar-day').length,1);
   assert.equal(grid.querySelectorAll('.calendar-track').length,2);
   assert.equal(grid.children[0].style['--slot-count'],(Date.parse(bounds[7])-Date.parse(bounds[6]))/1800000);
@@ -370,7 +372,13 @@ for (const [monday, midnights, events, expected] of [
   assert.deepEqual(queries,[monday,new Date(day+7*dayMs).toISOString().slice(0,10)]);
   assert.equal(grid.children.length,0,'wrong week from the server stays hidden');
   assert($('calendar-create').disabled);
+  const fresh=daily.load(),firstController=controllers.at(-1);
+  const refresh=daily.load(),replacement=controllers.at(-1);
+  assert(firstController.signal.aborted && !replacement.signal.aborted);
   daily.clear();
+  assert(replacement.signal.aborted);
+  await Promise.all([fresh,refresh]);
+  assert.equal(grid.children.length,0);
   window.arisCalendarRange=()=>[monday];
   const beforeLate=opened.length;
   identity.reservation_booking={create_nodes:['one'],min_notice_seconds:0,max_duration_seconds:7200,max_advance_seconds:604800};

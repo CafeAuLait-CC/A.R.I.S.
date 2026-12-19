@@ -218,7 +218,24 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     finder.hidden=false;
     if(finder.open)suggest();
   }
+  let pendingWeek;
+  function cancelWeek(){
+    pendingWeek?.controller.abort();
+    pendingWeek=null;
+  }
+  function fetchWeek(identity,node,reuse){
+    if(reuse && pendingWeek?.identity===identity && pendingWeek.node===node && pendingWeek.monday===monday){
+      return pendingWeek.promise;
+    }
+    cancelWeek();
+    const controller=new AbortController();
+    const promise=request('/internal/members/general',{node_id:node,monday,include_my_actions:true},'POST',null,
+      'application/vnd.aris.reservation-week+json',controller);
+    pendingWeek={identity,node,monday,controller,promise};
+    return promise;
+  }
   function leave() {
+    cancelWeek();
     search=undefined;
     cancelRange?.();
     stopClock?.();resetFinder();finder.open=false;
@@ -648,7 +665,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const previous=reuse===true && visibleWeek?.stamp===generation ? visibleWeek : null;
     cancelRange?.();stopClock?.();resetFinder();
     const identity = session().session;
-    if (!identity?.reservation_history_available || !monday) return;
+    if (!identity?.reservation_history_available || !monday){cancelWeek();return;}
     const stamp = ++generation;
     const node = $('calendar-node').value;
     // Only a new booking for this week can start without the server's date boundaries.
@@ -680,12 +697,11 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       $(id).setAttribute('aria-label',$(id).title);
     }
     days.setAttribute('aria-label',single?'单日预约时间表':'一周预约时间表');
-    if (!node) { status.textContent = '暂无可查看的节点。'; return; }
+    if (!node) { cancelWeek();status.textContent = '暂无可查看的节点。'; return; }
     status.textContent = '正在读取预约…';
     try {
       const local=previous?.node===node && previous.week?.monday===monday && previous.identity===identity;
-      const week = local?previous.week:await request('/internal/members/general', {node_id:node, monday, include_my_actions:true}, 'POST', null,
-        'application/vnd.aris.reservation-week+json');
+      const week=local?previous.week:await fetchWeek(identity,node,reuse===true);
       if (stamp !== generation) return;
       if (week.monday !== monday || week.node_id !== node || week.day_boundaries.length !== 8) throw Error();
       const all = week.day_boundaries.map(Date.parse);
@@ -695,6 +711,8 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
       renderWeek(week, bounds, stamp);
     } catch {
       if (stamp === generation) status.textContent = '暂时无法读取预约，请刷新重试。';
+    } finally {
+      if(stamp===generation)pendingWeek=null;
     }
   }
   function todayIndex(){
