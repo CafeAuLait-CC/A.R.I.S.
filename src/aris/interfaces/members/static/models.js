@@ -58,11 +58,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   const draftFields=['purpose','explanation-pair','max-turns','max-tokens','max-cost','accept-until'];
   const restoreButton=$('chat-resume-draft'),draftPicker=$('chat-draft-picker');
   function updateDraftPicker(){
-    const count=newDrafts.length;
-    restoreButton.hidden=count!==1;
-    draftPicker.hidden=count<2;
+    const outside=[...drafts].reverse().filter(([id])=>id!==conversation?.id && !conversations.some(item=>item.id===id));
+    const count=newDrafts.length+outside.length;
+    restoreButton.hidden=count!==1 || outside.length>0;
+    draftPicker.hidden=!count || !restoreButton.hidden;
     draftPicker.replaceChildren();
-    if(count<2)return;
+    if(draftPicker.hidden)return;
     const label=new Option('继续草稿（'+count+'）','');
     label.disabled=true;
     draftPicker.append(label);
@@ -70,6 +71,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       const preview=Array.from(draft.text.trim().replace(/\s+/g,' '));
       draftPicker.append(new Option((index+1)+'. '+preview.slice(0,32).join('')+(preview.length>32?'…':''),String(index)));
     });
+    for(const [id,draft] of outside){
+      draftPicker.append(new Option('追问 · '+draft.title,'thread:'+id));
+    }
     draftPicker.value='';
   }
   function sameConnection(draft){
@@ -90,7 +94,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     drafts.delete(conversation.id);
     if(!question.value.trim())return;
     if(drafts.size>=20)drafts.delete(drafts.keys().next().value);
-    drafts.set(conversation.id,question.value);
+    drafts.set(conversation.id,{text:question.value,title:conversation.title});
   }
   function copyButton(label,readText,codeBlock=false){
     const copy=element('button',undefined,'quiet '+(codeBlock?'chat-copy-code':'chat-copy')),epoch=session().epoch;
@@ -362,6 +366,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     latestVisibility();
   });
   function renderConversationList() {
+    updateDraftPicker();
     const shown = conversation && !conversations.some(item => item.id === conversation.id) ? [conversation, ...conversations] : conversations;
     const date=new Intl.DateTimeFormat('zh-CN',{timeZone:session().session?.actor?.timezone || 'UTC',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
     const rows=shown.map(item=>({item,updated:item.updated_at?date.format(new Date(item.updated_at)):''}));
@@ -523,7 +528,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   draftPicker.addEventListener('change',()=>{
     const choice=draftPicker.value;
     draftPicker.value='';
-    if(choice!=='')restoreDraft(Number(choice));
+    if(choice.startsWith('thread:')){
+      const id=choice.slice(7);
+      if(!busy && !held() && !pendingAsk && !branchDraft && drafts.has(id))void chooseConversation(id);
+    }else if(choice!=='')restoreDraft(Number(choice));
   });
   function restoreDraft(index){
     if(!newDrafts[index] || busy || active(run) || branchDraft || pendingAsk || held())return;
@@ -999,7 +1007,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     turns = older && !sourceRestricted ? [...value.runs, ...turns] : value.runs;
     olderTurn = value.before_turn; run = turns.at(-1) || null; pendingAsk = null;
     if(sourceRestricted){drafts.delete(id);question.value='';}
-    else if(!keepDraft)question.value=drafts.get(id) || '';
+    else if(!keepDraft)question.value=drafts.get(id)?.text || '';
     drafts.delete(id);
     $('models-connection').value = conversation.connection_id;
     $('models-answer').hidden = true; renderConversationList(); renderThread();
