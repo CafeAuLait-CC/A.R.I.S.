@@ -1110,6 +1110,23 @@ def test_remaining_upper_bound_uses_verified_gaps_without_adding_overlapping_sou
         )
         assert checked.current_ledger_revisions_verified == unchanged
         assert (checked.captured_usage_upper_bound_gpu_seconds is not None) == unchanged
+        for excess in (-1, pending, unknown, pending + unknown, pending + unknown + 1):
+            bounded = recorded_quota_balance(
+                spec.spec.quota.node_limits[0].limit,
+                spec.spec.gpu_time_weights,
+                own_model_evidence(query, p.actor.actor_id, method, amount=120000000 + excess),
+                selected,
+            )
+            if unchanged and 0 < excess <= pending + unknown:
+                assert bounded.captured_bound_reason == "RESIDENCY_WITHIN_UNCERTAINTY"
+                assert bounded.captured_usage_upper_bound_gpu_seconds.numerator == 295
+                assert bounded.captured_usage_upper_bound_gpu_seconds.denominator == 1
+                assert bounded.captured_uncertainty_gpu_microseconds == 145000000
+            else:
+                assert bounded.captured_usage_upper_bound_gpu_seconds is None
+                assert bounded.captured_bound_reason == (
+                    "RESIDENCY_CAPTURE_MISMATCH" if unchanged else "LEDGER_REVISED"
+                )
         if not unchanged:
             assert checked.captured_bound_reason == "LEDGER_REVISED"
         assert not checked.admission_authorized

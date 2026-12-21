@@ -21,6 +21,7 @@ def fraction(value: ExactGpuSeconds) -> Fraction:
 
 CapturedBoundReason = Literal[
     "CAPTURED_SOURCES_ALIGNED",
+    "RESIDENCY_WITHIN_UNCERTAINTY",
     "COVERAGE_NOT_AVAILABLE",
     "SOURCE_REVIEW_REQUIRED",
     "SESSION_NOT_ASSESSED",
@@ -67,7 +68,15 @@ class RecordedQuotaBalance(PolicyContract):
             != max(Fraction(), self.limit_gpu_seconds - fraction(self.minimum_used_gpu_seconds))
             or self.verified_short_gaps_included != (self.model_weight_basis != "recorded_models")
             or (self.verified_short_gaps_included and self.period_coverage_fingerprint is None)
-            or (upper is not None) != (self.captured_bound_reason == "CAPTURED_SOURCES_ALIGNED")
+            or (upper is not None)
+            != (
+                self.captured_bound_reason
+                in ("CAPTURED_SOURCES_ALIGNED", "RESIDENCY_WITHIN_UNCERTAINTY")
+            )
+            or (
+                self.captured_bound_reason == "RESIDENCY_WITHIN_UNCERTAINTY"
+                and not self.current_ledger_revisions_verified
+            )
             or (upper is None) != (remaining is None)
             or (upper is None) != (self.captured_uncertainty_gpu_microseconds is None)
             or (self.current_ledger_revisions_verified and self.period_coverage_fingerprint is None)
@@ -105,7 +114,14 @@ def _captured_upper_bound(
         or coverage.ledger_check.anchor != residency.ledger
     ):
         return {"captured_bound_reason": "LEDGER_REVISED"}
-    if (coverage.own_verified_microseconds or 0) != residency.recorded_microseconds:
+    verified = coverage.own_verified_microseconds
+    excess = residency.recorded_microseconds - (verified or 0)
+    if excess and (
+        verified is None
+        or coverage.ledger_check is None
+        or coverage.ledger_check.checked_through != residency.ledger
+        or not 0 < excess <= coverage.unknown_gpu_microseconds + coverage.pending_gpu_microseconds
+    ):
         return {"captured_bound_reason": "RESIDENCY_CAPTURE_MISMATCH"}
     uncertainty = (
         coverage.unknown_gpu_microseconds
@@ -137,6 +153,18 @@ def _captured_upper_bound(
         Fraction(),
     )
     gaps = coverage.own_verified_retained_gap_microseconds or 0
+    if excess:
+        # Residency can already include time still unknown or pending in coverage.
+        # Bound the entire verified portion and every uncertain GPU second at
+        # the highest rate, without charging the overlapping residency twice.
+        capacity = (verified or 0) + gaps + uncertainty
+        return {
+            "captured_bound_reason": "RESIDENCY_WITHIN_UNCERTAINTY",
+            "captured_usage_upper_bound_gpu_seconds": exact_seconds(
+                max(minimum, Fraction(capacity, 1000000) * maximum_rate)
+            ),
+            "captured_uncertainty_gpu_microseconds": uncertainty,
+        }
     upper = weighted + Fraction(gaps + uncertainty, 1000000) * maximum_rate
     # Uncertain categories may overlap. Summing them overestimates possible use,
     # which is intentional for this upper bound; the original totals stay intact.
