@@ -21,13 +21,14 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     for(const row of rows){
       const item=node('div','','week-device');
       const label=Number.isInteger(row.index) && row.index>=0?'GPU '+row.index:'编号未知';
-      const bar=node('meter','');
       const percent=100*row.microseconds/day.verified_usage_microseconds;
-      bar.min=0;bar.max=100;bar.value=percent;
       const share=percent<.1?'不足 0.1%':percent.toLocaleString('zh-CN',{maximumFractionDigits:1})+'%';
-      bar.setAttribute('aria-valuetext',share);
-      bar.title='占当天进程驻留时间的 '+share;
-      bar.setAttribute('aria-label',label+' 占当日驻留的比例');
+      const ns='http://www.w3.org/2000/svg';
+      const bar=document.createElementNS(ns,'svg'),fill=document.createElementNS(ns,'rect');
+      bar.setAttribute('aria-hidden','true');
+      fill.setAttribute('width',percent+'%');
+      fill.setAttribute('height','100%');
+      bar.append(fill);
       item.append(node('span',label),bar,node('span',share),node('span',shortAmount(row.microseconds)));
       list.append(item);
     }

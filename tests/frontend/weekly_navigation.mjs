@@ -76,9 +76,9 @@ assert.equal(graph.querySelector('.week-device').children[0].textContent,'GPU 1'
 assert.equal(graph.querySelector('.week-device').children[2].textContent,'68.8%');
 assert.equal(graph.querySelector('.week-device').children[3].textContent,'22 秒');
 assert.equal(graph.querySelectorAll('.week-device')[1].children[0].textContent,'编号未知');
-assert.equal(graph.querySelector('meter').max,100);
-assert.equal(graph.querySelector('meter').value,68.75);
-assert.equal(graph.querySelector('meter')['aria-valuetext'],'68.8%');
+const devices=graph.querySelector('.week-devices');
+assert.equal(devices.querySelector('meter'),null);
+assert.deepEqual(devices.querySelectorAll('rect').map(bar=>bar.width),['68.75%','31.25%']);
 assert(graph.querySelector('.week-focus').children.some(child=>child.textContent==='进程驻留 32 秒'));
 dateButtons[1].listeners.click[0]();
 assert.equal(dateButtons[0]['aria-pressed'],'false');
