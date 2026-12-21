@@ -6,6 +6,8 @@ import {Element,settle} from './helpers/member_page.mjs';
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
 const monthly=fs.readFileSync(new URL('../../src/aris/interfaces/usage/static/usage-monthly.js',import.meta.url),'utf8');
 class Item extends Element {
+  attributes={};
+  setAttribute(key,value){this.attributes[key]=String(value);}
   cloneNode(){return new Item(this.tagName);}
   get options(){return this.children;}
   get selectedOptions(){return this.children.filter(row=>row.value===this.value);}
@@ -205,6 +207,17 @@ for(const layout of layouts){
   week.success(3600000000,{report:{node_id:'node-a',timezone:'UTC',start_at:'2026-11-16T00:00Z',end_at:'2026-11-22T14:00Z',
     gpu_count:1,days:[{date:'2026-11-16',recorded_microseconds:0},{date:'2026-11-22',recorded_microseconds:3600000000}],recorded_microseconds:3600000000,owners:[]}});await settle();
   assert.equal($('trend-title').textContent,'每日用量');
+  const [hits,plot]=$('trend').querySelector('svg').children;
+  assert.equal(plot.attributes['pointer-events'],'none','bars and dates pass clicks to the background');
+  assert.deepEqual(plot.querySelectorAll('rect').map(bar=>bar.attributes.height),['0','134']);
+  assert.deepEqual(plot.querySelectorAll('text').slice(-2).map(label=>label.textContent),['11-16','11-22']);
+  assert.equal(hits.children.length,2);
+  for(const [i,hit] of hits.children.entries()){
+    assert.equal(hit.attributes.class,'trend-day-hit');
+    assert.equal(hit.attributes.tabindex,'0');
+    assert.equal(hit.attributes.role,'button');
+    assert(hit.querySelector('title').textContent.startsWith(i?'2026-11-22':'2026-11-16'));
+  }
   assert(!$('results').hidden && $('empty').hidden && !$('daily-charts').hidden && !$('record-table').hidden);
   assert($('record-pages').hidden && $('records').children.length===1);
   const sameDay='records?node=node-b&period=day&day=2026-11-20&zone=UTC';

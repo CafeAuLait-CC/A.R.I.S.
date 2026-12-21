@@ -265,10 +265,38 @@
   }
   function drawTrend(report) {
     const ns = 'http://www.w3.org/2000/svg'; const svg = document.createElementNS(ns,'svg'); const width=720, height=173, left=34, right=8, top=10, bottom=29, plot=height-top-bottom, maximum=Math.max(1,...report.days.map(day => day.recorded_microseconds/3600000000)); svg.setAttribute('viewBox',`0 0 ${width} ${height}`); svg.setAttribute('role','group');
-    function el(type, attrs, content) {const item=document.createElementNS(ns,type); Object.entries(attrs).forEach(([key,val])=>item.setAttribute(key,String(val))); if(content !== undefined) item.textContent=content; svg.append(item); return item;}
-    for(let step=0;step<=2;step++){const y=top+plot*(1-step/2); el('line',{x1:left,x2:width-right,y1:y,y2:y,class:'chart-axis'}); el('text',{x:left-7,y:y+3,'text-anchor':'end',class:'chart-label'},(maximum*step/2).toLocaleString('zh-CN',{maximumFractionDigits:1}));}
+    // Draw the interactive background first. Bars, grid and dates must pass
+    // pointer events through to the full-day target, even on zero-use days.
+    const hits=document.createElementNS(ns,'g'),plotLayer=document.createElementNS(ns,'g');
+    plotLayer.setAttribute('pointer-events','none');
+    svg.append(hits,plotLayer);
+    function el(parent,type,attrs,content) {
+      const item=document.createElementNS(ns,type);
+      Object.entries(attrs).forEach(([key,val])=>item.setAttribute(key,String(val)));
+      if(content !== undefined)item.textContent=content;
+      parent.append(item);
+      return item;
+    }
+    for(let step=0;step<=2;step++){
+      const y=top+plot*(1-step/2);
+      el(plotLayer,'line',{x1:left,x2:width-right,y1:y,y2:y,class:'chart-axis'});
+      el(plotLayer,'text',{x:left-7,y:y+3,'text-anchor':'end',class:'chart-label'},(maximum*step/2).toLocaleString('zh-CN',{maximumFractionDigits:1}));
+    }
     const slot=(width-left-right)/report.days.length, stride=Math.max(1,Math.ceil(report.days.length/8));
-    report.days.forEach((day,index)=>{const h=day.recorded_microseconds/3600000000/maximum*plot; const bar=el('rect',{x:left+index*slot+slot*.18,y:top+plot-h,width:Math.max(.6,slot*.64),height:h,rx:Math.min(3,slot*.1),class:'chart-bar'}); const title=document.createElementNS(ns,'title');title.textContent=`${day.date} · ${duration(day.recorded_microseconds)}`;bar.append(title);if(index%stride===0 || index===report.days.length-1) el('text',{x:left+(index+.5)*slot,y:height-5,'text-anchor':'middle',class:'chart-label'},day.date.slice(5));const hit=el('rect',{x:left+index*slot,y:top,width:slot,height:height-top,tabindex:0,role:'button','aria-label':`${day.date} · ${duration(day.recorded_microseconds)} · 重新查询当日记录`,class:'trend-day-hit'});hit.append(title.cloneNode(true));hit.addEventListener('click',()=>drillDay(day.date));hit.addEventListener('keydown',event=>{if(event.key==='Enter' || event.key===' '){event.preventDefault();drillDay(day.date);}});});
+    report.days.forEach((day,index)=>{
+      const x=left+index*slot,h=day.recorded_microseconds/3600000000/maximum*plot;
+      const label=`${day.date} · ${duration(day.recorded_microseconds)}`;
+      const hit=el(hits,'rect',{x,y:top,width:slot,height:height-top,tabindex:0,role:'button','aria-label':label+' · 重新查询当日记录',class:'trend-day-hit'});
+      el(hit,'title',{},label);
+      hit.addEventListener('click',()=>drillDay(day.date));
+      hit.addEventListener('keydown',event=>{
+        if(event.key==='Enter' || event.key===' '){event.preventDefault();drillDay(day.date);}
+      });
+      el(plotLayer,'rect',{x:x+slot*.18,y:top+plot-h,width:Math.max(.6,slot*.64),height:h,rx:Math.min(3,slot*.1),class:'chart-bar'});
+      if(index%stride===0 || index===report.days.length-1){
+        el(plotLayer,'text',{x:x+.5*slot,y:height-5,'text-anchor':'middle',class:'chart-label'},day.date.slice(5));
+      }
+    });
     $('trend').replaceChildren(svg); $('trend').setAttribute('aria-label',report.days.map(day=>`${day.date} ${duration(day.recorded_microseconds)}`).join('；')); $('trend-note').textContent=report.days.length > 31 ? '按日汇总，日期标签已简化显示。点击或用键盘选择某日，重新查询当天记录。' : '按所选时区的自然日汇总。点击或用键盘选择某日，重新查询当天记录。';
   }
   function render() {
