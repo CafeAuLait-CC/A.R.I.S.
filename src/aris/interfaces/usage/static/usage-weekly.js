@@ -17,6 +17,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     if(!Array.isArray(rows) || !rows.length || rows.some(row=>!Number.isSafeInteger(row.microseconds) || row.microseconds<=0) ||
        rows.reduce((total,row)=>total+row.microseconds,0)!==day.verified_usage_microseconds)return;
     const list=node('div','','week-devices');
+    list.append(node('span','各 GPU 占当天进程驻留时间的比例'));
     for(const row of rows){
       const item=node('div','','week-device');
       const label=Number.isInteger(row.index) && row.index>=0?'GPU '+row.index:'编号未知';
@@ -25,9 +26,9 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
       bar.min=0;bar.max=100;bar.value=percent;
       const share=percent<.1?'不足 0.1%':percent.toLocaleString('zh-CN',{maximumFractionDigits:1})+'%';
       bar.setAttribute('aria-valuetext',share);
-      bar.title=share;
+      bar.title='占当天进程驻留时间的 '+share;
       bar.setAttribute('aria-label',label+' 占当日驻留的比例');
-      item.append(node('span',label),bar,node('span',shortAmount(row.microseconds)));
+      item.append(node('span',label),bar,node('span',share),node('span',shortAmount(row.microseconds)));
       list.append(item);
     }
     summary.append(list);
@@ -45,7 +46,7 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     axis.append(...[ceiling,ceiling/2,0].map(mark=>node('span',number(mark))));
     plot.append(axis);
     const controls=[];
-    let showPeak,showLinked;
+    let showLinked;
     for(const day of days){
       const column=node(interactive && day.available?'button':'div','','week-column');
       const date=new Date(day.day+'T12:00:00Z');
@@ -80,7 +81,6 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
             selectDay();selectDate?.(day.day);
           });
           if(linkedDay===day.day)showLinked=selectDay;
-          if(!showPeak && value===peak && peak>0)showPeak=selectDay;
         }
       }else track.classList.add('week-no-data');
       const amount=!day.available?'—':value>0 && value/unit<.01?'<0.01':
@@ -93,7 +93,6 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     if(interactive && (controls.length || linkedDay)){
       if(showLinked)showLinked();
       else if(linkedDay)summary.textContent=linkedDay+' 的日汇总暂不可用';
-      else if(showPeak && devices)showPeak();
       else summary.textContent='选择日期，查看当天的驻留和会话占用';
       chart.append(summary);
     }
