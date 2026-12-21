@@ -13,6 +13,7 @@
   const memberLists = new Map();
   const authChanges=typeof window.BroadcastChannel==='function'?new window.BroadcastChannel('aris-workbench-session'):null;
   const sessionMaxAge = 60000;
+  const liveBackgroundMs = 120000;
   let routeVersion=0, pendingUrl=null, displayedUrl=null, checkedAt=0, checking=null, expiryTimer=null;
   let profileRevision=null;
   let browserLoginsVersion=0, browserLoginsBusy=false, logoutOthersEpoch=null;
@@ -3115,21 +3116,56 @@
       hardware:previewHardware(hardware,byNode.get(hardware.node_id),livePreview.inventory),
     }));
     for(const {hardware} of results)trackUtilization(livePreview.history,hardware);
-    renderHardware(results,true);
+    // Keep the graph up to date while hidden, without rebuilding the page every second.
+    if(document.hidden && nodes.length)livePreview.pending=results;
+    else {
+      livePreview.pending=null;
+      renderHardware(results,true);
+    }
+  }
+  function pauseLivePreview(preview) {
+    if(preview!==livePreview || preview.paused)return;
+    preview.paused=true;
+    clearTimeout(preview.backgroundTimer);
+    clearTimeout(preview.retry);
+    preview.request?.abort();
+    liveHardware([]);
+    previewStatus('实时预览已暂停，等待重新连接。');
+  }
+  function previewVisibility(preview) {
+    clearTimeout(preview.backgroundTimer);
+    const now=Date.now();
+    if(document.hidden) {
+      preview.hiddenAt=now;
+      if(!preview.paused)preview.backgroundTimer=setTimeout(()=>pauseLivePreview(preview),liveBackgroundMs);
+      return;
+    }
+    // Browser suspension can defer both the background timer and the stream watchdog.
+    if(preview.hiddenAt==null)return;
+    const age=now-preview.frameAt,elapsed=now-preview.hiddenAt;
+    preview.hiddenAt=null;
+    if(age<0 || age>3000 || elapsed<0 || elapsed>=liveBackgroundMs)pauseLivePreview(preview);
+    else if(preview.pending) {
+      renderHardware(preview.pending,true);
+      preview.pending=null;
+    }
   }
   function stopLivePreview(restore=true) {
     const preview=livePreview;
     if(!preview)return;
     livePreview=null;
-    preview.request?.abort();clearTimeout(preview.retry);
+    preview.request?.abort();clearTimeout(preview.retry);clearTimeout(preview.backgroundTimer);
     const toggle=$('overview-live-toggle');
     toggle.setAttribute('aria-pressed','false');toggle.textContent='开启实时预览';
     previewStatus('');
     if(restore)renderHardware(overviewSnapshot);
   }
   async function readLivePreview(preview) {
+    if(livePreview!==preview || preview.paused)return;
+    if(document.hidden){pauseLivePreview(preview);return;}
     const controller=new AbortController();
     preview.request=controller;
+    const active=()=>livePreview===preview && preview.request===controller && !preview.paused;
     let watchdog, denied=false;
     const renew=()=>{
       clearTimeout(watchdog);
@@ -3142,14 +3178,15 @@
         headers:{Accept:'application/x-ndjson','Content-Type':'application/json','X-CSRF-Token':state.csrf,'X-Request-ID':crypto.randomUUID()},
         body:JSON.stringify({node_ids:preview.nodeIds}),
       });
+      if(!active())return;
       denied=[401,403].includes(response.status);
       if(!response.ok || !response.body || !response.headers.get('content-type')?.startsWith('application/x-ndjson'))return;
       const reader=response.body.getReader(),decoder=new TextDecoder();
       let buffer='';
       try {
-        while(livePreview===preview) {
+        while(active()) {
           const next=await reader.read();
-          if(next.done || livePreview!==preview)break;
+          if(next.done || !active() || controller.signal.aborted)break;
           buffer+=decoder.decode(next.value,{stream:true});
           const lines=buffer.split('\n');
           buffer=lines.pop();
@@ -3161,6 +3198,10 @@
             if(frame.error) {
               denied=frame.error==='PERMISSION_DENIED';
               return;
+            }
+            preview.frameAt=Date.now();
+            if(document.hidden && preview.frameAt-preview.hiddenAt>=liveBackgroundMs){
+              pauseLivePreview(preview);return;
             }
             renew();
             liveHardware(frame.nodes);
@@ -3177,7 +3218,8 @@
       // A disconnect or stale stream falls back to unknown until the next preview frame.
     } finally {
       clearTimeout(watchdog);controller.abort();
-      if(livePreview===preview) {
+      if(active()) {
+        if(document.hidden && !denied){pauseLivePreview(preview);return;}
         liveHardware([]);
         if(denied) {
           stopLivePreview(false);$('overview-live-toggle').disabled=true;
@@ -3193,14 +3235,24 @@
     if(livePreview) {stopLivePreview();refreshReturnedOverview();return;}
     if(!state.session?.live_preview_available || !overviewSnapshot.length || overviewBusy)return;
     const toggle=$('overview-live-toggle');
-    livePreview={nodeIds:overviewSnapshot.map(result=>result.hardware.node_id),inventory:new Map(),history:new Map()};
+    livePreview={nodeIds:overviewSnapshot.map(result=>result.hardware.node_id),inventory:new Map(),history:new Map(),frameAt:Date.now()};
     toggle.setAttribute('aria-pressed','true');toggle.textContent='关闭实时预览';
     previewStatus('正在连接 Vega 实时预览…');
     liveHardware([]);
     readLivePreview(livePreview);
   });
   function refreshReturnedOverview() {
-    if(document.hidden || !state.session || state.view!=='general' || overviewBusy || livePreview || overviewStarted===null)return;
+    if(document.hidden || !state.session || state.view!=='general' || overviewBusy || overviewStarted===null)return;
+    if(livePreview) {
+      // Only resume an explicit subscription, after the normal return-time session check.
+      if(livePreview.paused) {
+        livePreview.paused=false;
+        livePreview.frameAt=Date.now();
+        previewStatus('正在恢复实时预览…');
+        readLivePreview(livePreview);
+      }
+      return;
+    }
     const age=Date.now()-overviewStarted;
     // Two archive intervals. Returning to the tab never subscribes to a live stream.
     if(age<0 || age>=30000)void refreshOverview();
@@ -3274,8 +3326,8 @@
   window.addEventListener('pagehide',()=>clear({checkingSession:true}));
   window.addEventListener('pageshow',event=>{if(event.persisted)restoreSession();});
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden)stopLivePreview();
-    else if(state.session)followLocation();
+    if(livePreview)previewVisibility(livePreview);
+    if(!document.hidden && state.session)followLocation();
   });
   restoreSession();
 })();

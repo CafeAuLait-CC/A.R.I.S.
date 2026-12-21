@@ -147,6 +147,66 @@ for(const layout of layouts){
     ui.$('gpu-dialog').close();ui.location.hash='#profile';change(false);await settle();
     now+=30000;change(true);change(false);await settle();assert.equal(reads,3);
   }
+  {
+    const events={},streams=[];
+    let now=1000,reads=0;
+    const ui=await page(layout,{overviewOnly:true,
+      Date:class extends Date{static now(){return now;}},
+      onDocument:(event,listener)=>(events[event] ||= []).push(listener),
+      overview:async query=>{reads++;return {body:hardware(query.node_id)};},
+      preview:(query,{signal})=>{
+        const stream={signal,query};
+        streams.push(stream);
+        return {ok:true,status:200,headers:{get:()=>'application/x-ndjson'},
+          body:{getReader:()=>({read:()=>new Promise(resolve=>stream.send=resolve),releaseLock(){}})}};
+      }});
+    const change=hidden=>{ui.document.hidden=hidden;events.visibilitychange.forEach(fn=>fn());};
+    const send=async(stream,temperature)=>{
+      const frame=hardware('node-a');
+      frame.gpus[0].temperature_c=temperature;
+      const data=temperature===null?{error:'PERMISSION_DENIED'}:{nodes:[frame]};
+      stream.send({value:new TextEncoder().encode(JSON.stringify(data)+'\n')});await settle();
+    };
+    ui.location.hash='#general';ui.$('general-node').value='node-a';
+    change(false);await settle();
+    const toggle=ui.$('overview-live-toggle');
+    toggle.listeners.click[0]();await settle();
+    await send(streams[0],61);
+    ui.$('general-data').querySelector('details').open=true;
+    ui.$('general-data').querySelector('.gpu-row').listeners.click[0]();
+    const detail=()=>contents(ui.$('gpu-detail'));
+    change(true);now+=60000;await send(streams[0],62);
+    assert.match(detail(),/61 °C/,'no background redraw');
+    change(false);await settle();
+    assert.equal(streams.length,1);assert.equal(streams[0].signal.aborted,false);
+    assert.match(detail(),/62 °C/);
+    assert(ui.$('general-data').querySelector('details').open);
+    change(true);now+=120000;
+    const timer=[...ui.timers.values()].find(t=>t.delay===120000);
+    timer.fn();await settle();
+    assert(streams[0].signal.aborted);assert.equal(streams.length,1);
+    assert.doesNotMatch(detail(),/62 °C/);
+    ui.control.holdSession=true;change(false);await settle();
+    assert.equal(streams.length,1,'wait for the session check');
+    ui.control.releaseSession();ui.control.holdSession=false;await settle();
+    change(false);await settle();
+    assert.equal(streams.length,2);assert.deepEqual(streams[1].query,{node_ids:['node-a']});
+    await send(streams[1],63);
+    await send(streams[0],99);
+    assert.match(detail(),/63 °C/,'late data from the aborted stream is ignored');
+    change(true);now+=40000;change(false);await settle();
+    assert(streams[1].signal.aborted,'a frozen tab can miss its watchdog');
+    assert.doesNotMatch(detail(),/63 °C/);
+    await send(streams[2],64);
+    assert.match(detail(),/64 °C/);
+    change(true);streams[2].send({done:true});await settle();
+    assert(![...ui.timers.values()].some(t=>t.delay===3000),'no background reconnect');
+    change(false);await settle();assert.equal(streams.length,4);
+    assert.equal(reads,1,'live returns never reload the archive');
+    change(true);await send(streams[3],null);
+    assert(toggle.disabled);change(false);await settle();
+    assert.equal(streams.length,4,'permission denial ends the subscription');
+  }
   let release;
   {
     let releaseNode;

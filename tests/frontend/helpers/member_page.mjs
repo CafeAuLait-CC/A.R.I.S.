@@ -23,10 +23,13 @@ export async function page(layout,options={}) {
   const elements=new Map([...layout.html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)].map(match=>[match[1],new Element()]));
   const calls=[],timers=new Map();let timerID=0;
   const control={submitted:0,confirmed:0,cancelled:0,phase:'awaiting_confirmation',...options};
-  const session=()=>({actor:{user_id:'operator',display_name:'Operator',email:'operator@example.test',role:options.role || 'admin',timezone:control.sessionZone || 'UTC',directory_revision:2},account:{username:null,password_ready:false},nodes:['node-a'],workspace_namespace:'TDEMO',csrf_token:'fixture-csrf',slack_roster_available:Boolean(control.slackAvailable),own_quota_nodes:control.quotaNodes,policy_workspace_available:Boolean(control.policyAvailable)});
+  const session=()=>({actor:{user_id:'operator',display_name:'Operator',email:'operator@example.test',role:options.role || 'admin',timezone:control.sessionZone || 'UTC',directory_revision:2},account:{username:null,password_ready:false},nodes:['node-a'],live_preview_available:Boolean(control.preview),workspace_namespace:'TDEMO',csrf_token:'fixture-csrf',slack_roster_available:Boolean(control.slackAvailable),own_quota_nodes:control.quotaNodes,policy_workspace_available:Boolean(control.policyAvailable)});
   const response=(data,status=200)=>({ok:status>=200 && status<300,status,json:async()=>structuredClone(data)});
   const fetch=async(path,request={})=>{
     calls.push({path,...request});
+    if(control.preview && path===layout.account+'/general' && request.headers?.Accept==='application/x-ndjson'){
+      return control.preview(JSON.parse(request.body),request);
+    }
     if(control.overview && path===layout.account+'/general'){
       const value=await control.overview(JSON.parse(request.body),request);
       return response(value.body,value.status || 200);
@@ -89,7 +92,7 @@ export async function page(layout,options={}) {
     elements.get('usage-module').hidden=true;
     window.arisUsage=options.usage;
   }
-  const context=vm.createContext({document,window,URL,URLSearchParams,fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,Intl,Date:options.Date || Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
+  const context=vm.createContext({document,window,URL,URLSearchParams,fetch,structuredClone,crypto:{randomUUID:()=>crypto.randomUUID()},AbortController,TextDecoder,Intl,Date:options.Date || Date,console,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},setTimeout:(fn,delay)=>{const id=++timerID;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id)});
   if(options.calendarDownload){
     context.TextEncoder=TextEncoder;context.Blob=Blob;
     context.crypto.subtle=crypto.subtle;
@@ -112,5 +115,5 @@ export async function page(layout,options={}) {
     hooks.begin('identity.manage_members',{expected_revision:2,reason:'Fixture update',changes:[{type:'edit_member',user_id:'member-id',profile:{display_name:'Updated member',timezone:'UTC',email:null}}]},new Set(['UMEMBER']));
   };
   const tick=async()=>{const next=[...timers].sort((a,b)=>a[1].delay-b[1].delay)[0];assert(next,'result follows automatically');timers.delete(next[0]);next[1].fn();await settle();};
-  return {hooks,$,begin,beginMember,tick,calls,control,location,document};
+  return {hooks,$,begin,beginMember,tick,calls,control,location,document,timers};
 }
