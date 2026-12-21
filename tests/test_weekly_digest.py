@@ -135,7 +135,7 @@ def test_saved_digest_personal_projection_delivery_and_repeat_do_not_expose_othe
     assert member.sampling_coverage is not None
     content = WeeklyDigestTemplate().render(member.model_dump(mode="json"))
     assert content.title == "Your weekly GPU usage"
-    assert "0.000 GPU h" in content.fallback() and "confirmed subtotal" in content.fallback()
+    assert "node-a · 0m recorded" in content.fallback()
     assert "Total GPU use" not in content.fallback()
     assert str(operator.actor_id) not in content.fallback() and "GPU-a" not in content.fallback()
     assert counts(sessions) == before

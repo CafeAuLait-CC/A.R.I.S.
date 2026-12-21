@@ -1,11 +1,12 @@
 """Nova owns a small delivery-request event; Core owns its notification attempts."""
 
+from uuid import UUID
+
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.events import DomainEvent
-from aris.modules.nova.usage_digest_schemas import WeeklyDigestSummary
 
 
 class WeeklyDigestRepository:
@@ -15,13 +16,13 @@ class WeeklyDigestRepository:
     def event(self, id: str) -> DomainEvent | None:
         return self.session.get(DomainEvent, id, populate_existing=True)
 
-    def request_event(self, summary: WeeklyDigestSummary, event: DomainEvent) -> None:
+    def request_event(self, event: DomainEvent) -> None:
         if self.session.get_bind().dialect.name == "postgresql":
             self.session.execute(
                 text("SELECT pg_advisory_xact_lock(:key)"),
-                {"key": int.from_bytes(summary.selection.event_id.bytes[:8], signed=True)},
+                {"key": int.from_bytes(UUID(event.event_id).bytes[:8], signed=True)},
             )
-        existing = self.session.get(DomainEvent, str(summary.selection.event_id))
+        existing = self.session.get(DomainEvent, event.event_id)
         if existing is not None:
             if (
                 existing.event_type != event.event_type

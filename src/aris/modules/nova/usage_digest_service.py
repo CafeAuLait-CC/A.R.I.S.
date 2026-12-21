@@ -29,47 +29,34 @@ from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.usage_digest_repo import WeeklyDigestRepository
 from aris.modules.nova.usage_digest_schemas import (
     EnqueueWeeklyDigest,
+    WeeklyDigestGroup,
     WeeklyDigestSelection,
     WeeklyDigestSummary,
 )
 
 
-def _hours(value: int | None) -> str:
+def _duration(value: int | None) -> str:
     if value is None:
-        return "Unknown"
-    rounded = (value * 1000 + 1_800_000_000) // 3_600_000_000
-    whole, fraction = divmod(rounded, 1000)
-    return f"{whole}.{fraction:03d} GPU h"
-
-
-def _duration(value: int) -> str:
+        return "Unavailable"
     if value == 0:
-        return "0s"
-    if value < 1_000_000:
-        return "<1s"
-    seconds = (value + 999_999) // 1_000_000
-    hours, seconds = divmod(seconds, 3600)
-    minutes, seconds = divmod(seconds, 60)
-    return " ".join(f"{n}{unit}" for n, unit in ((hours, "h"), (minutes, "m"), (seconds, "s")) if n)
+        return "0m"
+    if value < 60_000_000:
+        return "<1m"
+    hours, minutes = divmod((value + 30_000_000) // 60_000_000, 60)
+    return " ".join(f"{n}{unit}" for n, unit in ((hours, "h"), (minutes, "m")) if n)
 
 
-def _coverage(value: NodeSamplingCoverage) -> str:
-    total = (
-        value.confirmed_gpu_microseconds
-        + value.unverified_gpu_microseconds
-        + value.uncovered_gpu_microseconds
-    )
-    if not total:
-        return "Not available"
-    units = (value.confirmed_gpu_microseconds * 100_000 + total // 2) // total
-    if value.unverified_gpu_microseconds or value.uncovered_gpu_microseconds:
-        units = min(units, 99_999)
-    return f"{units // 1000}.{units % 1000:03d}%"
+def _usage(summary: WeeklyDigestSummary) -> int | None:
+    if summary.coverage == "unknown":
+        return None
+    if summary.verified_session_microseconds is not None:
+        return summary.verified_session_microseconds
+    return summary.verified_usage_microseconds
 
 
 class WeeklyDigestTemplate(NotificationTemplate):
     definition = NotificationTemplateDefinition(
-        template_id="nova.usage.weekly_digest", revision="2"
+        template_id="nova.usage.weekly_digest", revision="3"
     )
 
     def __init__(self, channel_id: str | None = None) -> None:
@@ -77,66 +64,39 @@ class WeeklyDigestTemplate(NotificationTemplate):
             self.definition = NotificationTemplateDefinition(
                 template_id="nova.usage.weekly_channel_digest."
                 + hashlib.sha256(channel_id.encode()).hexdigest(),
-                revision="1",
+                revision="2",
             )
 
     def render(self, parameters: dict[str, JsonValue]) -> NoticeContent:
-        summary = WeeklyDigestSummary.model_validate(parameters)
-        selected = summary.selection
-        fields = [
-            NoticeField(label="Recorded use", value=_hours(summary.verified_usage_microseconds))
-        ]
-        if summary.verified_gap_microseconds is not None:
-            fields.extend(
-                (
-                    NoticeField(
-                        label="Session occupancy",
-                        value=_hours(summary.verified_session_microseconds),
-                    ),
-                    NoticeField(
-                        label="Verified short gaps", value=_hours(summary.verified_gap_microseconds)
-                    ),
-                )
-            )
-        coverage = summary.sampling_coverage
-        fields.append(
-            NoticeField(
-                label="Node sampling coverage",
-                value=_coverage(coverage)
-                if coverage
-                else summary.coverage.capitalize() + " · breakdown unavailable",
-            )
+        reports = parameters.get("reports")
+        summaries = (
+            tuple(WeeklyDigestSummary.model_validate(row) for row in reports)
+            if isinstance(reports, list)
+            else (WeeklyDigestSummary.model_validate(parameters),)
         )
-        if coverage is not None:
-            fields.extend(
-                (
-                    NoticeField(
-                        label="Unverified GPU time",
-                        value=_duration(coverage.unverified_gpu_microseconds),
-                    ),
-                    NoticeField(
-                        label="Uncovered GPU time",
-                        value=_duration(coverage.uncovered_gpu_microseconds),
-                    ),
-                )
-            )
-        notes = [
-            ("Your use only. " if selected.mode == "mine" else "Node total. ")
-            + "Sampling coverage includes busy and idle GPU time."
-        ]
-        if summary.verified_gap_microseconds is not None:
-            notes[0] += " Session occupancy includes recorded use and verified short gaps."
-        if summary.coverage != "complete":
-            notes.append(
-                "Some time remains unverified or uncovered; recorded use is a confirmed subtotal."
-            )
-        local = summary.saved_at.astimezone(ZoneInfo(selected.timezone))
-        notes.append(f"Saved {local:%Y-%m-%d %H:%M} · {selected.timezone}")
+        group = WeeklyDigestGroup(sources=tuple(row.selection for row in summaries))
+        first = group.sources[0]
+        start, end = first.week, first.week + timedelta(days=6)
+        left = f"{start:%b} {start.day}"
+        if start.year != end.year:
+            left += f", {start.year}"
+        right = str(end.day) if start.month == end.month else f"{end:%b} {end.day}"
+        period = f"{left}–{right}, {end.year}"
+        amounts = [_usage(row) for row in summaries]
+        known = [value for value in amounts if value is not None]
+        total = _duration(sum(known)) if known else "Usage unavailable"
+        if known and any(row.coverage != "complete" for row in summaries):
+            total += " recorded"
+        if len(summaries) == 1:
+            period += f" · {first.node_id}"
         return NoticeContent(
-            title="Your weekly GPU usage" if selected.mode == "mine" else "Weekly GPU usage",
-            summary=f"{selected.node_id} · {selected.week} — {selected.week + timedelta(days=6)}",
-            fields=tuple(fields),
-            context=tuple(notes),
+            title="Your weekly GPU usage" if first.mode == "mine" else "Weekly GPU usage",
+            summary=f"{period} · {total}",
+            fields=tuple(
+                NoticeField(label=source.node_id, value=_duration(value))
+                for source, value in zip(group.sources, amounts, strict=True)
+                if len(summaries) > 1
+            ),
         )
 
 
@@ -170,12 +130,19 @@ class WeeklyDigestService:
         event = WeeklyDigestRepository(db).event(str(event_id))
         if event is None or event.event_type != "nova.usage.weekly_digest_requested":
             raise DomainError("NOTIFICATION_CHANGED", "Digest request is missing", 409)
-        selection = WeeklyDigestSelection.model_validate(event.payload["source"])
-        if selection.event_id != event_id or selection.recipient_user_id != recipient_user_id:
+        group = (
+            WeeklyDigestGroup.model_validate(event.payload["group"])
+            if "group" in event.payload
+            else WeeklyDigestGroup(
+                sources=(WeeklyDigestSelection.model_validate(event.payload["source"]),)
+            )
+        )
+        if group.event_id != event_id or group.sources[0].recipient_user_id != recipient_user_id:
             raise DomainError("NOTIFICATION_CHANGED", "Digest recipient differs", 409)
         actor = ActorContext(actor_id=event.actor, request_id=event.correlation_id)
-        self._require_operator(db, actor, selection)
-        self._require_recipient(db, actor, selection)
+        for selection in group.sources:
+            self._require_operator(db, actor, selection)
+            self._require_recipient(db, actor, selection)
 
     def _require_recipient(
         self, db: Session, operator: ActorContext, selected: WeeklyDigestSelection
@@ -299,41 +266,63 @@ class WeeklyDigestService:
         summary = self.preview_in_transaction(db, operator, request.selection)
         if summary.fingerprint != request.expected_summary_fingerprint:
             raise DomainError("CONFLICT", "Weekly digest changed; preview it again", 409)
-        selected = summary.selection
+        return self._enqueue(db, operator, (summary,))
+
+    def enqueue_week_in_transaction(
+        self, db: Session, operator: ActorContext, group: WeeklyDigestGroup
+    ) -> NotificationHandle:
+        summaries = tuple(
+            self.preview_in_transaction(db, operator, source) for source in group.sources
+        )
+        return self._enqueue(db, operator, summaries)
+
+    def _enqueue(
+        self, db: Session, operator: ActorContext, summaries: tuple[WeeklyDigestSummary, ...]
+    ) -> NotificationHandle:
+        group = WeeklyDigestGroup(sources=tuple(row.selection for row in summaries))
+        first = group.sources[0]
+        combined = len(summaries) > 1
         now = self.notifications.now()
         with transaction_savepoint(db):
             WeeklyDigestRepository(db).request_event(
-                summary,
                 DomainEvent(
-                    event_id=str(selected.event_id),
+                    event_id=str(group.event_id),
                     event_type="nova.usage.weekly_digest_requested",
                     event_version=1,
                     aggregate_type="saved_weekly_usage_digest",
-                    aggregate_id=str(selected.id),
+                    aggregate_id=str(group.event_id if combined else first.id),
                     aggregate_version=1,
                     occurred_at=now,
                     recorded_at=now,
                     actor=str(operator.actor_id),
                     correlation_id=operator.request_id,
-                    causation_id=str(selected.id),
+                    causation_id=str(first.id),
                     payload={
-                        "source": selected.model_dump(mode="json"),
-                        "summary_fingerprint": summary.fingerprint,
+                        "group": group.model_dump(mode="json"),
+                        "summary_fingerprints": [row.fingerprint for row in summaries],
+                    }
+                    if combined
+                    else {
+                        "source": first.model_dump(mode="json"),
+                        "summary_fingerprint": summaries[0].fingerprint,
                     },
                 ),
             )
             result = self.notifications.enqueue(
                 db,
                 NotificationIntent(
-                    event_id=selected.event_id,
-                    recipient_user_id=selected.recipient_user_id,
+                    event_id=group.event_id,
+                    recipient_user_id=first.recipient_user_id,
                     template_id=self.template_id,
-                    parameters=summary.model_dump(mode="json"),
+                    parameters={"reports": [row.model_dump(mode="json") for row in summaries]}
+                    if combined
+                    else summaries[0].model_dump(mode="json"),
                     request_id=operator.request_id,
                 ),
             )
-        self._require_operator(db, operator, selected)
-        self._require_recipient(db, operator, selected)
+        for selected in group.sources:
+            self._require_operator(db, operator, selected)
+            self._require_recipient(db, operator, selected)
         return result
 
     def enqueue(self, operator: ActorContext, request: EnqueueWeeklyDigest) -> NotificationHandle:

@@ -33,62 +33,56 @@ def test_readable_weekly_metrics_preserve_partial_zero_missing_and_legacy_summar
         },
     )
     content = WeeklyDigestTemplate().render(summary.model_dump(mode="json"))
-    metrics = {row.label: row.value for row in content.fields}
-    assert metrics == {
-        "Recorded use": "111.979 GPU h",
-        "Session occupancy": "112.074 GPU h",
-        "Verified short gaps": "0.095 GPU h",
-        "Node sampling coverage": "99.978%",
-        "Unverified GPU time": "6m 44s",
-        "Uncovered GPU time": "0s",
-    }
-    assert (
-        content.summary == "ubco · 2026-11-23 — 2026-11-29" and "Unknown" not in content.fallback()
-    )
-    assert "2026-11-30 00:05" in content.context[-1] and "America/Vancouver" in content.context[-1]
-    assert [block["type"] for block in notice_blocks(content)] == [
-        "header",
-        "section",
-        "section",
-        "context",
-        "context",
-        "context",
-    ]
-    assert len(notice_blocks(content)[2]["fields"]) == 6
+    assert content.summary == "Nov 23–29, 2026 · ubco · 112h 4m recorded"
+    assert [block["type"] for block in notice_blocks(content)] == ["header", "section"]
     raw = summary.model_dump(mode="json")
     raw.pop("sampling_coverage")
     assert WeeklyDigestSummary.model_validate(raw).model_dump(mode="json") == raw
-    no_breakdown = WeeklyDigestTemplate().render(raw)
-    assert (
-        "breakdown unavailable" in no_breakdown.fallback()
-        and "Unverified GPU time" not in no_breakdown.fallback()
-    )
-    for known, missing, coverage, total, expected in (
-        (1000, 0, "complete", summary.verified_usage_microseconds, "100.000%"),
-        (10**15, 1, "partial", None, "99.999%"),
-        (0, 1, "unknown", None, "0.000%"),
-        (0, 0, "unknown", None, "Not available"),
+    assert WeeklyDigestTemplate().render(raw) == content
+    other = {
+        **raw,
+        "selection": {**raw["selection"], "node_id": "ubcv", "id": str(uuid4())},
+        "verified_usage_microseconds": 0,
+        "verified_gap_microseconds": 0,
+        "verified_session_microseconds": 0,
+    }
+    digest = WeeklyDigestTemplate().render({"reports": [raw, other]})
+    assert digest.summary == "Nov 23–29, 2026 · 112h 4m recorded"
+    assert [(f.label, f.value) for f in digest.fields] == [("ubco", "112h 4m"), ("ubcv", "0m")]
+    assert not digest.context
+    assert len(notice_blocks(digest)) == 3
+    assert "coverage" not in digest.fallback().lower()
+    unknown = {**other, "coverage": "unknown"}
+    mixed = WeeklyDigestTemplate().render({"reports": [raw, unknown]})
+    assert mixed.fields[1].value == "Unavailable"
+    assert "Usage unavailable" in WeeklyDigestTemplate().render(unknown).summary
+    for key, value in (
+        ("node_id", "ubco"),
+        ("timezone", "UTC"),
+        ("week", "2026-11-30"),
+        ("recipient_user_id", str(uuid4())),
+        ("mode", "mine"),
+        ("channel_id", "C1234"),
     ):
-        item = {
-            **raw,
-            "coverage": coverage,
-            "total_usage_microseconds": total,
-            "sampling_coverage": {
-                "confirmed_gpu_microseconds": known,
-                "unverified_gpu_microseconds": missing,
-                "uncovered_gpu_microseconds": 0,
-            },
-        }
-        body = WeeklyDigestTemplate().render(item)
-        assert (
-            next(row.value for row in body.fields if row.label == "Node sampling coverage")
-            == expected
-        )
-        if missing == 1:
-            assert (
-                next(row.value for row in body.fields if row.label == "Unverified GPU time")
-                == "<1s"
+        with pytest.raises(ValidationError):
+            WeeklyDigestTemplate().render(
+                {"reports": [raw, {**other, "selection": {**other["selection"], key: value}}]}
             )
+    # Add exact durations before rounding. A small positive use must not appear as zero.
+    short = [
+        {
+            **item,
+            "coverage": "complete",
+            "total_usage_microseconds": 31_000_000,
+            "verified_usage_microseconds": 31_000_000,
+            "verified_session_microseconds": None,
+            "verified_gap_microseconds": None,
+        }
+        for item in (raw, other)
+    ]
+    exact = WeeklyDigestTemplate().render({"reports": short})
+    assert [field.value for field in exact.fields] == ["<1m", "<1m"]
+    assert exact.summary.endswith(" · 1m")
     with pytest.raises(ValidationError):
         WeeklyDigestSummary.model_validate(
             {

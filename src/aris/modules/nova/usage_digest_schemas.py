@@ -70,6 +70,32 @@ class WeeklyDigestSelection(AccessContract):
         )
 
 
+class WeeklyDigestGroup(AccessContract):
+    """One deterministic delivery within a single recipient and calendar week."""
+
+    sources: tuple[WeeklyDigestSelection, ...] = Field(min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def same_scope(self) -> "WeeklyDigestGroup":
+        first = self.sources[0]
+        if len(self.sources) > 1 and first.source != "daily_rollups":
+            raise ValueError("Only published daily rollups can be combined")
+        if [s.node_id for s in self.sources] != sorted({s.node_id for s in self.sources}) or len(
+            {s.id for s in self.sources}
+        ) != len(self.sources):
+            raise ValueError("Weekly reports require distinct nodes in canonical order")
+        for item in self.sources[1:]:
+            if item != first.model_copy(update={"node_id": item.node_id, "id": item.id}):
+                raise ValueError("Weekly reports differ in period or recipient scope")
+        return self
+
+    @property
+    def event_id(self) -> UUID:
+        if len(self.sources) == 1:
+            return self.sources[0].event_id
+        return uuid5(_NAMESPACE, "combined:" + ",".join(str(s.event_id) for s in self.sources))
+
+
 class WeeklyDigestSummary(AccessContract):
     sampling_coverage: NodeSamplingCoverage | None = None
     selection: WeeklyDigestSelection
