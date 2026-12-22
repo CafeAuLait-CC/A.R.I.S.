@@ -227,7 +227,11 @@
 .report-period-actions .text-button {padding:3px 6px;font-size:.84rem;min-height:30px;white-space:nowrap;}
 
 .chart-grid:has(.trend-panel[hidden]), .chart-grid:has(.day-timeline) {grid-template-columns:minmax(0,1fr);}
-.trend-panel.day-timeline {min-height:0;}
+.trend-panel.day-timeline, .trend-panel.record-week {min-height:0;}
+.record-week #trend {height:auto;container-type:inline-size;min-width:0;}
+.record-week .section-head {margin-bottom:10px;}
+.record-week #trend-title {font-size:.9rem;font-weight:600;}
+.record-week #trend-note {margin-top:12px;font-size:.82rem;}
 .day-timeline #trend {height:auto;display:grid;gap:8px;margin-top:.7rem;font-size:.8rem;font-variant-numeric:tabular-nums;}
 .day-axis {display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 0;margin-left:4rem;color:var(--muted);font-size:.75rem;}
 .day-axis span {width:max-content;transform:translateX(-50%);}

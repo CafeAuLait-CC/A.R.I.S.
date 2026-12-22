@@ -1,4 +1,41 @@
 "use strict";
+window.arisWeekPlot = function(days,bindDay) {
+  const node=(tag,value,className)=>{const item=document.createElement(tag);item.textContent=value;if(className)item.className=className;return item;};
+  const plot=node('div','','week-plot'),axis=node('div','','week-scale');
+  const peak=Math.max(0,...days.map(day=>day.value ?? 0));
+  const [unit,label]=peak>0 && peak<60000000?[1000000,'秒']:peak>0 && peak<3600000000?[60000000,'分钟']:[3600000000,'小时'];
+  const maximum=peak/unit;
+  const ceiling=[1,2,4,6,8,12,18,24,30,40,60,80,120,160,200,240].find(value=>value>=maximum) || Math.ceil(maximum/100)*100;
+  const number=value=>value.toLocaleString('zh-CN',{maximumFractionDigits:2});
+  axis.append(...[ceiling,ceiling/2,0].map(mark=>node('span',number(mark))));
+  plot.append(axis);
+  for(const day of days){
+    const {date,value}=day;
+    const weekday='周'+'日一二三四五六'[new Date(date+'T12:00:00Z').getUTCDay()];
+    const column=node(bindDay && value!=null?'button':'div','','week-column');
+    const track=node('span','','week-track');
+    column.title=date+' '+weekday+' · '+day.description;
+    column.setAttribute('aria-label',column.title);
+    if(value!=null){
+      const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),bar=document.createElementNS(ns,'rect');
+      const height=value/unit/ceiling*100;
+      svg.setAttribute('viewBox','0 0 100 100');
+      svg.setAttribute('preserveAspectRatio','none');
+      svg.setAttribute('aria-hidden','true');
+      bar.setAttribute('width','100');bar.setAttribute('height',String(height));bar.setAttribute('y',String(100-height));
+      svg.append(bar);track.append(svg);
+      if(bindDay){
+        column.type='button';
+        bindDay(column,day,weekday);
+      }
+    }else if(!day.future)track.classList.add('week-no-data');
+    const amount=value==null?'—':value>0 && value/unit<.01?'<0.01':
+      label==='秒' && value>=1000000?(value/unit).toLocaleString('zh-CN',{maximumFractionDigits:1}):number(value/unit);
+    column.append(node('strong',amount),track,node('span',weekday),node('small',date.slice(5).replace('-','/')));
+    plot.append(column);
+  }
+  return {plot,label};
+};
 window.createWeeklyUsage = function ({el, request, lock, message, isBusy, selection, plansAvailable, dailyReportsAvailable=()=>false, recordedReportsAvailable=()=>true, openSavedDay=null, selectDate=null}) {
   let active=false, cursor={recorded:null,daily_rollups:null}, selectedQuery=null, chosen=null, version=0;
   const directory=new Map();
@@ -35,60 +72,32 @@ window.createWeeklyUsage = function ({el, request, lock, message, isBusy, select
     summary.append(list);
   }
   function plotWeek(days,interactive,devices,linkedDay=null){
-    const chart=node('div','','weekly-daily-bars'),axis=node('div','','week-scale');
-    const peak=Math.max(0,...days.map(day=>day.available?day.verified_usage_microseconds:0));
-    const [unit,label]=peak>0 && peak<60000000?[1000000,'秒']:peak>0 && peak<3600000000?[60000000,'分钟']:[3600000000,'小时'];
-    const maximum=peak/unit;
-    const ceiling=[1,2,4,6,8,12,18,24,30,40,60,80,120,160,200,240].find(value=>value>=maximum) || Math.ceil(maximum/100)*100;
-    const number=value=>value.toLocaleString('zh-CN',{maximumFractionDigits:2});
-    const summary=node('div','','week-focus');
+    const chart=node('div','','weekly-daily-bars'),summary=node('div','','week-focus');
     summary.setAttribute('aria-live','polite');
-    const plot=node('div','','week-plot');
-    axis.append(...[ceiling,ceiling/2,0].map(mark=>node('span',number(mark))));
-    plot.append(axis);
     const controls=[];
     let showLinked;
-    for(const day of days){
-      const column=node(interactive && day.available?'button':'div','','week-column');
-      const date=new Date(day.day+'T12:00:00Z');
-      const weekday='周'+'日一二三四五六'[date.getUTCDay()];
-      const value=day.verified_usage_microseconds;
-      const track=node('span','','week-track');
-      const title=day.day+' '+weekday+' · '+(day.available?shortAmount(value):'日汇总不可用');
-      column.title=title;
-      column.setAttribute('aria-label',title);
-      if(day.available){
-        const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),bar=document.createElementNS(ns,'rect');
-        const height=value/unit/ceiling*100;
-        svg.setAttribute('viewBox','0 0 100 100');
-        svg.setAttribute('preserveAspectRatio','none');
-        svg.setAttribute('aria-hidden','true');
-        bar.setAttribute('width','100');bar.setAttribute('height',String(height));bar.setAttribute('y',String(100-height));
-        svg.append(bar);track.append(svg);
-        if(interactive){
-          column.type='button';controls.push(column);
-          column.setAttribute('aria-pressed','false');
-          const selectDay=()=>{
-            for(const other of controls)other.setAttribute('aria-pressed',String(other===column));
-            summary.replaceChildren(node('strong',day.day.slice(5)+' '+weekday),
-              node('span','进程驻留 '+shortAmount(value)),
-              node('span','核实短空档 '+shortAmount(day.verified_retained_gap_microseconds)),
-              node('span','会话占用 '+shortAmount(day.verified_session_microseconds)),
-              node('span',coverage[day.coverage] || ''));
-            deviceBreakdown(summary,day,devices?.[day.day]);
-          };
-          column.addEventListener('click',()=>{
-            if(!active || isBusy() || chart!==el('weekly-trend').querySelector('.weekly-daily-bars'))return;
-            selectDay();selectDate?.(day.day);
-          });
-          if(linkedDay===day.day)showLinked=selectDay;
-        }
-      }else track.classList.add('week-no-data');
-      const amount=!day.available?'—':value>0 && value/unit<.01?'<0.01':
-        label==='秒' && value>=1000000?(value/unit).toLocaleString('zh-CN',{maximumFractionDigits:1}):number(value/unit);
-      column.append(node('strong',amount),track,node('span',weekday),node('small',day.day.slice(5).replace('-','/')));
-      plot.append(column);
-    }
+    const columns=days.map(day=>({
+      day,date:day.day,value:day.available?day.verified_usage_microseconds:null,
+      description:day.available?shortAmount(day.verified_usage_microseconds):'日汇总不可用'
+    }));
+    const {plot,label}=window.arisWeekPlot(columns,interactive?(column,{day,value},weekday)=>{
+      controls.push(column);
+      column.setAttribute('aria-pressed','false');
+      const selectDay=()=>{
+        for(const other of controls)other.setAttribute('aria-pressed',String(other===column));
+        summary.replaceChildren(node('strong',day.day.slice(5)+' '+weekday),
+          node('span','进程驻留 '+shortAmount(value)),
+          node('span','核实短空档 '+shortAmount(day.verified_retained_gap_microseconds)),
+          node('span','会话占用 '+shortAmount(day.verified_session_microseconds)),
+          node('span',coverage[day.coverage] || ''));
+        deviceBreakdown(summary,day,devices?.[day.day]);
+      };
+      column.addEventListener('click',()=>{
+        if(!active || isBusy() || chart!==el('weekly-trend').querySelector('.weekly-daily-bars'))return;
+        selectDay();selectDate?.(day.day);
+      });
+      if(linkedDay===day.day)showLinked=selectDay;
+    }:null);
     const missing=days.some(day=>!day.available);
     chart.append(node('p','每日用量 · GPU '+label+(missing?'　斜纹表示没有日汇总':''),'week-unit'),plot);
     if(interactive && (controls.length || linkedDay)){

@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {Element,settle} from './helpers/member_page.mjs';
 
 const layouts=JSON.parse(fs.readFileSync(0,'utf8'));
+const weeklyScript=fs.readFileSync(new URL('../../src/aris/interfaces/usage/static/usage-weekly.js',import.meta.url),'utf8');
 const monthly=fs.readFileSync(new URL('../../src/aris/interfaces/usage/static/usage-monthly.js',import.meta.url),'utf8');
 class Item extends Element {
   attributes={};
@@ -61,6 +62,8 @@ for(const layout of layouts){
   };
   const document={getElementById:$,createElement:tag=>new Item(tag),createElementNS:(_ns,tag)=>new Item(tag)};
   const context=vm.createContext({window,document,fetch,URLSearchParams,Intl,Date,Option:Choice,AbortSignal,AbortController,structuredClone,console});
+  const weeklyStub=window.createWeeklyUsage;
+  vm.runInContext(weeklyScript,context);window.createWeeklyUsage=weeklyStub;
   vm.runInContext(monthly,context);vm.runInContext(layout.usage_controller,context);
   const nodes=[{node_id:'node-a',mine:true,node:true},{node_id:'node-b',mine:true,node:false},{node_id:'admin-node',mine:false,node:true},{node_id:'node:&/中',mine:true,node:false}];
   const identity={csrf_token:'fixture',actor:{role:'admin',timezone:'UTC'},usage_access:{actor:{display_name:'Fixture',timezone:'UTC'},nodes,activity_preview_nodes:[],daily_summaries_available:true,weekly_reports_available:true,saved_snapshots_available:true}};
@@ -205,6 +208,50 @@ for(const layout of layouts){
   const week=calls.at(-1);assert.equal(week.query.node_id,'node-a');assert($('report-period-actions').hidden);
   assert.notEqual(week.query.window.start_date,week.query.window.end_date);
   week.success(3600000000,{report:{node_id:'node-a',timezone:'UTC',start_at:'2026-11-16T00:00Z',end_at:'2026-11-22T14:00Z',
+    gpu_count:1,days:[{date:'2026-11-16',recorded_microseconds:0},{date:'2026-11-22',recorded_microseconds:3600000000}],recorded_microseconds:3600000000,owners:[]}});await settle();
+  const columns=()=>$('trend').querySelectorAll('.week-column');
+  assert.equal($('trend-title').textContent,'每日用量 · GPU 小时');
+  assert.equal(columns().length,7);
+  assert.equal(columns()[0].querySelector('strong').textContent,'0');
+  assert(columns()[1].querySelector('.week-track').classList.contains('week-no-data'));
+  assert.equal(columns()[6].querySelector('strong').textContent,'1');
+  const dateRange=window.arisCalendarRange;
+  const monday='2026-12-28',tuesday='2026-12-29';
+  const firstDays=(amounts)=>({report:{node_id:'node-a',timezone:'UTC',start_at:monday+'T00:00Z',
+    end_at:(amounts.length===1?monday:tuesday)+'T14:00Z',gpu_count:amounts.some(Boolean)?1:0,
+    days:amounts.map((hours,i)=>({date:i?tuesday:monday,recorded_microseconds:hours*3600000000})),
+    recorded_microseconds:amounts.reduce((sum,h)=>sum+h,0)*3600000000,owners:[]}});
+  for(const amounts of [[0],[1],[11.2,2]]){
+    const end=amounts.length===1?monday:tuesday;
+    window.arisCalendarRange=(zone,kind)=>kind==='week'?[monday,end]:dateRange(zone,kind);
+    $('range').value='week';$('range').listeners.change[0]();await settle();
+    const read=calls.at(-1);
+    assert.equal(read.query.window.end_date,end,'no future data requested');
+    assert.equal(links.at(-1),'records?node=node-a&period=week');
+    read.success(amounts[0]*3600000000,firstDays(amounts));await settle();
+    assert(!$('daily-charts').hidden);
+    assert.deepEqual(columns().map(c=>c.children[2].textContent),['周一','周二','周三','周四','周五','周六','周日']);
+    assert.equal(columns()[6].querySelector('small').textContent,'01/03');
+    assert.equal(columns()[0].querySelector('strong').textContent,String(amounts[0]));
+    assert.equal($('trend').querySelectorAll('button').length,amounts.length);
+    for(const day of columns().slice(amounts.length)){
+      assert.equal(day.querySelector('strong').textContent,'—');
+      assert(!day.querySelector('rect') && !day.listeners.click);
+      assert(!day.querySelector('.week-track').classList.contains('week-no-data'));
+    }
+  }
+  const drill=columns()[1].listeners.click[0]();await settle();
+  assert.equal(calls.at(-1).query.window.start_date,tuesday);
+  calls.at(-1).success();await drill;
+  const back=$('trend-back').listeners.click[0]();await settle();
+  assert.equal(calls.at(-1).query.window.kind,'utc');
+  assert(!('chartWeek' in calls.at(-1).query));
+  calls.at(-1).success(1,firstDays([11.2,2]));await back;
+  assert.equal($('range').value,'week');assert.equal(columns().length,7);
+  window.arisCalendarRange=dateRange;
+  $('range').value='custom';$('start').value='2026-11-16';$('end').value='2026-11-22';
+  $('query').listeners.click[0]();await settle();
+  calls.at(-1).success(3600000000,{report:{node_id:'node-a',timezone:'UTC',start_at:'2026-11-16T00:00Z',end_at:'2026-11-22T14:00Z',
     gpu_count:1,days:[{date:'2026-11-16',recorded_microseconds:0},{date:'2026-11-22',recorded_microseconds:3600000000}],recorded_microseconds:3600000000,owners:[]}});await settle();
   assert.equal($('trend-title').textContent,'每日用量');
   const [hits,plot]=$('trend').querySelector('svg').children;

@@ -33,10 +33,10 @@
     const allowed=$('mode').value==='mine' && session.nodes.some(row=>row.node_id===node && row.mine);
     const today=detailRange('today')[0];
     let params=null;
-    if(allowed && day===$('end').value && day>=detailRange('previous_week')[0] && day<=today){
-      params=day===today?{node,period:'today'}:{node,period:'day',day,zone:session.actor.timezone};
-    }else if(allowed && range==='week' && day===detailRange('week')[0] && $('end').value===today){
+    if(allowed && range==='week' && day===detailRange('week')[0] && $('end').value===today){
       params={node,period:'week'};
+    }else if(allowed && day===$('end').value && day>=detailRange('previous_week')[0] && day<=today){
+      params=day===today?{node,period:'today'}:{node,period:'day',day,zone:session.actor.timezone};
     }
     replacePeriod(params?'records?'+new URLSearchParams(params):'records');
   }
@@ -212,14 +212,15 @@
   async function drillDay(day){
     if(busy || !current || !selection || saved.active || weekly.active || group.active || activity.active)return;
     const origin=structuredClone(selection),ownerName=origin.owner_id ? label(origin.owner_id):'';
-    if(!drillParent)drillParent={selection:origin,offset:current.offset,start:current.report.days[0].date,end:current.report.days.at(-1).date,ownerName};
+    if(!drillParent)drillParent={selection:origin,week:current.chartWeek,offset:current.offset,start:current.report.days[0].date,end:current.report.days.at(-1).date,ownerName};
     $('trend-back').hidden=false;$('trend-back').textContent=`返回 ${drillParent.start} — ${drillParent.end}`;
     restoreForm(origin,day,day,ownerName);if(await load())$('trend-back').focus();
   }
   $('trend-back').addEventListener('click',async()=>{
     if(busy || !drillParent)return;const parent=drillParent,previous=selection,operation=epoch;
     restoreForm(parent.selection,parent.start,parent.end,parent.ownerName);selection=structuredClone(parent.selection);
-    const restored=await load(parent.offset,true);if(operation!==epoch)return;if(restored){clearDrill();syncRecords();$('query').focus();}else selection=previous;
+    if(parent.week){$('range').value=parent.week.range;dateFields();}
+    const restored=await load(parent.offset,true,false,parent.week);if(operation!==epoch)return;if(restored){clearDrill();syncRecords();$('query').focus();}else selection=previous;
   });
   function drawPersonalDay(report,rows){
     // Only draw complete sets. Omitted pages must never look like idle hours.
@@ -263,6 +264,26 @@
       ?'色条表示每条记录的起止范围，含短间隔。计入的时长见下表。':'';
     return true;
   }
+  function drawRecordedWeek(report,week) {
+    // Shift calendar dates only. The query and exports retain their original time window.
+    const date=new Date(week.start+'T12:00:00Z');
+    const recorded=new Map(report.days.map(day=>[day.date,day.recorded_microseconds]));
+    const days=Array.from({length:7},()=>{
+      const key=date.toISOString().slice(0,10);
+      date.setUTCDate(date.getUTCDate()+1);
+      const future=key>week.end, value=future?null:recorded.get(key);
+      return {date:key,value,future,description:future?'尚未到来':value==null?'暂无数据':duration(value)+' · 查询当天记录'};
+    });
+    const {plot,label}=window.arisWeekPlot(days,(column,day)=>{
+      column.addEventListener('click',()=>{
+        if(current?.report===report && $('trend').contains(column))return drillDay(day.date);
+      });
+    });
+    $('trend').replaceChildren(plot);
+    $('trend').setAttribute('aria-label','每日已记录 GPU 用量');
+    $('trend-title').textContent='每日用量 · GPU '+label;
+    $('trend-note').textContent='选择日期，查看当天的使用记录';
+  }
   function drawTrend(report) {
     const ns = 'http://www.w3.org/2000/svg'; const svg = document.createElementNS(ns,'svg'); const width=720, height=173, left=34, right=8, top=10, bottom=29, plot=height-top-bottom, maximum=Math.max(1,...report.days.map(day => day.recorded_microseconds/3600000000)); svg.setAttribute('viewBox',`0 0 ${width} ${height}`); svg.setAttribute('role','group');
     // Draw the interactive background first. Bars, grid and dates must pass
@@ -302,13 +323,15 @@
   function render() {
     const report=current.report, continuous=current.presentation==='continuous', rows=continuous?current.intervals:report.rows, count=continuous?current.interval_count:report.segment_count; if(!staging)$('results').hidden=false; $('total').textContent=hours(report.recorded_microseconds); $('gpu-count').textContent=report.gpu_count;$('records-title').textContent=continuous?'连续使用记录':'逐段记录';
     const empty=count===0 && report.recorded_microseconds===0;
-    const single=report.days.length===1;
+    const week=current.chartWeek, single=!week && report.days.length===1;
     const personal=selection.mode==='mine';
     const timeline=single && personal && continuous && !empty && drawPersonalDay(report,rows);
     const panel=$('trend').closest('section');
-    panel.hidden=empty || (single && !timeline);
+    panel.hidden=!week && (empty || (single && !timeline));
+    panel.classList.toggle('record-week',Boolean(week));
+    $('trend-unit').hidden=Boolean(week);
     panel.classList.toggle('day-timeline',Boolean(timeline));
-    $('daily-charts').hidden=empty || (panel.hidden && personal);
+    $('daily-charts').hidden=!week && (empty || (panel.hidden && personal));
     $('record-table').hidden=count===0;
     $('record-pages').hidden=!current.has_more && current.offset===0;
     if(!timeline){
@@ -316,7 +339,8 @@
       $('trend-unit').textContent='GPU 小时';
       if(panel.hidden){
         $('trend').replaceChildren();$('trend').removeAttribute('aria-label');$('trend-note').textContent='';
-      }else drawTrend(report);
+      }else if(week)drawRecordedWeek(report,week);
+      else drawTrend(report);
     }
     $('results').dataset.scope=selection.mode;
     $('owner-summary').closest('section').hidden=selection.mode==='mine';
@@ -598,7 +622,7 @@
       $('combined-week-date').focus();
     }
   });
-  async function load(offset=0, fixed=false, automatic=false) {
+  async function load(offset=0, fixed=false, automatic=false, fixedWeek=current?.chartWeek) {
     cancelDetails();
     if(activity.active)return activity.load();
     if(group.active)return group.load();
@@ -622,10 +646,13 @@
     const valid=()=>operation===epoch && (!controller || controller===detailRequest);
     message('正在读取使用记录…');
     const input=fixed && selection ? {...selection,offset} : {node_id:filter('node'),mode:filter('mode'),owner_id:filter('mode')==='node'?filter('owner') || null:null, window:{kind:'calendar',start_date:filter('start'),end_date:filter('end'),timezone:session.actor.timezone},limit:25,offset:0,presentation:'continuous',include_sessions:session.session_occupancy_available===true};
+    const range=filter('range');
+    const chartWeek=fixed?fixedWeek:['week','previous_week','seven'].includes(range)?
+      {range,start:input.window.start_date,end:input.window.end_date}:null;
     try{
       const result=await (await request('query',input,'application/json',controller)).json();
       if(!valid())return false;
-      current=result;
+      current={...result,chartWeek};
       selection={...input,window:{kind:'utc',start_at:result.report.start_at,end_at:result.report.end_at,timezone:result.report.timezone},
         snapshot:result.report.snapshot,offset:0,...(result.session_occupancy?{
           session_read_at:result.session_occupancy.as_of,
