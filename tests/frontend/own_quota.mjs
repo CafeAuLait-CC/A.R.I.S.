@@ -20,11 +20,11 @@ for(const layout of layouts){
   const window={},scheduled=new Set();
   let clock=Date.parse('2026-11-29T06:02:00Z');
   class Clock extends Date {static now(){return clock;}}
-  vm.runInNewContext(layout.workbench,{window,document,structuredClone,Date:Clock,setTimeout(fn){scheduled.add(fn);return fn;},clearTimeout(fn){scheduled.delete(fn);},Option:function(label,value){const node=new Element();node.textContent=label;node.value=value;return node;}});
+  vm.runInNewContext(layout.workbench,{window,document,structuredClone,AbortController,Date:Clock,setTimeout(fn){scheduled.add(fn);return fn;},clearTimeout(fn){scheduled.delete(fn);},Option:function(label,value){const node=new Element();node.textContent=label;node.value=value;return node;}});
   let value={node_id:'node-a',owner_id:'owner',state:'unlimited',mode:'enforced',source_version:2,quota_role:'fixture-role',assessed_at:'2026-11-29T06:00:00Z',period:{start_at:'2026-11-23T07:00:00Z',end_at:'2026-11-30T07:00:00Z'},limit:{kind:'unlimited'},recorded_weighted_gpu_seconds:null,recorded_balance:null};
-  let calls=0, deferred=null;
+  let calls=0, deferred=null, signal;
   let guard,alerts=0,canSchedule=true;
-  const panel=window.ARISOwnQuota({$,openAlert:async(node,current)=>{assert.equal(node,'node-a');alerts++;guard=current;return true;},request:async()=>{calls++;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner',timezone:'Asia/Tokyo'},usage_access:{nodes:[{node_id:'node-a',mine:true},{node_id:'node-b',mine:false,node:true}]},workspace_overview_available:true,scheduled_queries_available:canSchedule}}),held:()=>false});
+  const panel=window.ARISOwnQuota({$,openAlert:async(node,current)=>{assert.equal(node,'node-a');alerts++;guard=current;return true;},request:async(...args)=>{calls++;signal=args[5]?.signal;return deferred??value;},session:()=>({epoch:1,session:{actor:{user_id:'owner',timezone:'Asia/Tokyo'},usage_access:{nodes:[{node_id:'node-a',mine:true},{node_id:'node-b',mine:false,node:true}]},workspace_overview_available:true,scheduled_queries_available:canSchedule}}),held:()=>false});
   panel.configure(['node-a','node-b']);$('calendar-node').value='node-a';
   $('calendar-node').value='not-granted';
   assert.equal(panel.beginNavigation(),null);
@@ -188,7 +188,23 @@ for(const layout of layouts){
   await panel.resume();assert.equal(calls,beforeWake+3,'a suspended fetch is replaced on return');
   finish({...value,owner_id:'other'});await waiting;
   assert.match(content($('own-quota-result')),/不限额/);
-  panel.leave();clock+=61000;await panel.resume();assert.equal(calls,beforeWake+3);
+  // A browser can deliver the overdue response (or its timeout) before
+  // visibilitychange has finished checking the session on return.
+  for(const timeout of [false,true]){
+    let fail;
+    deferred=new Promise((resolve,reject)=>{finish=resolve;fail=reject;});
+    const reading=panel.show(),beforeExpiry=calls;
+    document.hidden=true;clock+=12000;
+    if(timeout)fail(Error('timeout'));else finish(value);
+    await reading;
+    assert.equal($('own-quota-result').children.length,0,'expired reads must not render');
+    deferred=null;document.hidden=false;
+    await panel.resume();
+    assert.equal(calls,beforeExpiry+1,'no one-minute cooldown after a background timeout');
+    assert.match(content($('own-quota-result')),/不限额/);
+  }
+  const beforeLeave=calls;
+  panel.leave();clock+=61000;await panel.resume();assert.equal(calls,beforeLeave);
   clock=live;
   value={...value,assessed_at:new Date(live).toISOString(),period:{
     start_at:new Date(live-60000).toISOString(),end_at:new Date(live+60000).toISOString()}};
@@ -205,9 +221,21 @@ for(const layout of layouts){
   await fromQuery;
   deferred=new Promise(resolve=>{finish=resolve;});
   const interrupted=panel.snapshot('node-a');panel.invalidate();finish(value);
+  assert(signal.aborted,'invalidating permissions cancels outstanding reads');
   assert.equal(await interrupted,null);
   deferred=null;
   panel.leave();
+  deferred=new Promise(resolve=>{finish=resolve;});
+  const staleSnapshot=panel.snapshot('node-a'),oldSignal=signal;
+  clock=live+12000;deferred=null;
+  await panel.show();
+  assert(oldSignal.aborted);
+  finish({...value,state:'not_selected'});
+  assert.equal(await staleSnapshot,null,'a late assistant response cannot invalidate a newer preview');
+  const updated=panel.show();
+  assert.match(content($('own-quota-result')),/不限额/);
+  await updated;
+  panel.leave();clock=live;
   // The first fetch started before the tab was backgrounded. Joining it does
   // not extend the deadline, even when the browser delayed the timeout handler.
   deferred=new Promise(resolve=>{finish=resolve;});

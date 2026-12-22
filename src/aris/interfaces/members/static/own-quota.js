@@ -64,6 +64,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   let generation=0;
   function invalidate(){
     generation++;
+    for(const entry of pending.values())entry.controller.abort();
     detailsFor(null);
     resetAlert();clearWeekTimer();refreshAt=null;version++;pending.clear();recent.clear();
     busy=false;controls();status('');
@@ -172,12 +173,13 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   }
   // Rejoining a request must not restart its 12 second lifetime. Browser timers
   // (including the fetch timeout) may have been suspended in a background tab.
-  const freshRead=(entry,now)=>now>=entry.started && now-entry.started<requestTimeoutMs;
+  const freshRead=(entry,now)=>!entry.controller.signal.aborted && now>=entry.started && now-entry.started<requestTimeoutMs;
   function read(node,epoch,owner){
     const current=pending.get(node),started=Date.now();
     if(current && current.epoch===epoch && current.owner===owner && freshRead(current,started))return current;
-    const entry={epoch,owner,started};
-    entry.promise=request('/internal/members/general',{node_id:node},'POST',null,'application/vnd.aris.own-quota+json')
+    current?.controller.abort();
+    const entry={epoch,owner,started,controller:new AbortController()};
+    entry.promise=request('/internal/members/general',{node_id:node},'POST',null,'application/vnd.aris.own-quota+json',entry.controller)
       .finally(()=>{if(pending.get(node)===entry)pending.delete(node);});
     pending.set(node,entry);
     return entry;
@@ -204,7 +206,9 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const epoch=session().epoch,owner=session().session?.actor.user_id;
     if(!owner || !nodes.includes(node))return null;
     const remember=livePreview();
-    const value=await read(node,epoch,owner).promise;
+    const source=read(node,epoch,owner);
+    const value=await source.promise;
+    if(!freshRead(source,Date.now()))return null;
     if(epoch!==session().epoch || session().session?.actor.user_id!==owner || !nodes.includes(node) ||
        value.node_id!==node || value.owner_id!==owner)return null;
     if(value.state!=='not_selected' && !currentWeek(value,Date.now()))return null;
@@ -219,9 +223,9 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const node=picker().value,{epoch,session:identity}=session();
     const owner=identity?.actor.user_id;
     if(!owner || !nodes.includes(node) || held())return null;
-    const {started,promise}=read(node,epoch,owner);
-    promise.catch(()=>{}); // Navigation may be superseded before show().
-    return {node,epoch,owner,generation,started,promise};
+    const source=read(node,epoch,owner);
+    source.promise.catch(()=>{}); // Navigation may be superseded before show().
+    return {node,generation,...source};
   }
   async function load(entry=null,retryWeek=true){
     if(!visible)return;
@@ -242,11 +246,12 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       summary(previous.value);refreshLabel(previous.value);status('上次结果 · 正在更新…');
     }else recent.delete(node);
     let nextRefresh=now+freshnessMs;
+    const source=reuse?entry:read(node,epoch,owner);
     try{
-      const source=reuse?entry:read(node,epoch,owner);
       refreshAt=source.started+requestTimeoutMs;
       const value=await source.promise;
       if(!valid(token,epoch))return;
+      if(!freshRead(source,Date.now()))throw new Error('额度请求已过期');
       if(value.node_id!==node || value.owner_id!==owner || owner!==session().session.actor.user_id)throw new Error('额度范围不一致');
       const end=Date.parse(value.period?.end_at);
       // On a return visit the shared request can predate the navigation.
@@ -276,6 +281,9 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       alertButton.hidden=!(permitsAlerts() && value.mode==='enforced' && value.limit?.kind==='limited' && value.limit.gpu_seconds>0);
     }catch(error){
       if(!valid(token,epoch))return;
+      // The timeout may settle before the returning tab finishes its session check.
+      // Keep that check eligible to retry without waiting for the preview lifetime.
+      if(!freshRead(source,Date.now()))nextRefresh=Date.now();
       recent.delete(node);refreshLabel();$('own-quota-result').replaceChildren();
       status(error.status===403?'没有此节点的额度查看权限。':error.status===401?'请重新登录。':'暂时无法读取额度，请重试。',true);
     }finally{
