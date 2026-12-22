@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, event
+from sqlalchemy import delete, event, text
 
 from aris.core.access.models import RoleBinding
 from aris.core.contracts import DomainError
@@ -15,8 +15,10 @@ from aris.modules.lyra.current_period_repo import CurrentPeriodCoverageRepositor
 from aris.modules.lyra.current_period_schemas import CurrentPeriodCoverageRequest
 from aris.modules.lyra.current_period_service import CurrentPeriodCoverageService
 from aris.modules.lyra.daily_session_occupancy import DailySessionOccupancy
+from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.session_occupancy import SessionOccupancyRule
+from aris.modules.lyra.usage_history import UsageHistoryQuery
 from aris.modules.lyra.window_schemas import UsageWindowQuery
 from tests.test_administration import NOW
 from tests.test_coverage_streams import (
@@ -172,7 +174,57 @@ def test_current_period_never_skips_a_missing_capture_or_oversized_journal(fragm
     assert reader.read(actor, request).own_verified_microseconds == 30_000_000
 
 
-@pytest.mark.parametrize("combined", [True, False])
+def test_own_totals_and_coverage_share_one_authorized_snapshot(fragments, monkeypatch):
+    _, state, stream, initial, reader, request, actor, _, _ = setup(fragments)
+    state.writer.record(POST, state.incoming)
+    stream.advance(CONTEXT, incoming(initial))
+    history = IndexedUsageHistoryService(reader.sessions, clock=reader.clock)
+    query = UsageHistoryQuery(**request.query.model_dump(exclude={"owner_id"}))
+    expected = history.model_totals(actor, query)
+    anchored = request.model_copy(update={"ledger_anchor": expected.ledger})
+    coverage, progress = reader.read_with_progress(actor, anchored)
+    joined = CurrentPeriodCoverageService(
+        reader.sessions, clock=reader.clock, totals_reader=history
+    )
+    original_totals, original_read = history.model_totals_in_transaction, joined._read
+    transactions = []
+
+    def track_totals(db, *args):
+        transactions.append(db.get_transaction())
+        return original_totals(db, *args)
+
+    def track_coverage(db, *args):
+        transactions.append(db.get_transaction())
+        if db.get_bind().dialect.name == "postgresql":
+            assert tuple(
+                db.execute(
+                    text(
+                        "SELECT current_setting('transaction_isolation'), "
+                        "current_setting('transaction_read_only'), "
+                        "current_setting('transaction_timeout')::interval"
+                    )
+                ).one()
+            ) == ("repeatable read", "on", timedelta(seconds=10))
+        return original_read(db, *args)
+
+    monkeypatch.setattr(history, "model_totals_in_transaction", track_totals)
+    monkeypatch.setattr(joined, "_read", track_coverage)
+    assert joined.read_with_totals(actor, request) == (expected, coverage, progress)
+    assert len(transactions) == 2 and transactions[0] is transactions[1] is not None
+    assert request.ledger_anchor is None
+    # Live processing may already be ahead of the selected assessment time.
+    assert progress.processed_until is not None
+    cutoff = progress.processed_until - timedelta(seconds=1)
+    past = request.model_copy(update={"query": request.query.model_copy(update={"end_at": cutoff})})
+    older, clipped, live = joined.read_with_totals(actor, past)
+    assert older.query.end_at == clipped.parts[-1].processed_until == cutoff
+    assert live.processed_until == progress.processed_until
+    with pytest.raises(DomainError) as error:
+        joined.read_with_totals(actor, anchored)
+    assert error.value.code == "CONFLICT"
+
+
+@pytest.mark.parametrize("combined", ["progress", "totals", "separate"])
 def test_current_period_rechecks_current_authority_after_reading_its_fixed_journal(
     fragments, monkeypatch, combined
 ):
@@ -190,7 +242,15 @@ def test_current_period_rechecks_current_authority_after_reading_its_fixed_journ
     with monkeypatch.context() as patch:
         patch.setattr(CurrentPeriodCoverageRepository, "fragments", revoke)
         with pytest.raises(DomainError) as error:
-            (reader.read_with_progress if combined else reader.read)(actor, request)
+            if combined == "totals":
+                reader.totals_reader = IndexedUsageHistoryService(
+                    reader.sessions, clock=reader.clock
+                )
+                reader.read_with_totals(actor, request)
+            elif combined == "progress":
+                reader.read_with_progress(actor, request)
+            else:
+                reader.read(actor, request)
         assert error.value.code == "PERMISSION_DENIED"
 
 
@@ -355,7 +415,6 @@ def test_current_period_detects_late_ledger_corrections_without_scanning_raw_sou
 
 def test_public_quota_capture_keeps_one_head_and_rechecks_own_authority(fragments, monkeypatch):
     from aris.core.commands.budgets import transaction_budget
-    from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
     from aris.modules.lyra.quota_capture_service import CurrentQuotaCaptureService
 
     _, state, stream, initial, reader, request, actor, _, ids = setup(fragments)
@@ -413,7 +472,6 @@ def test_quota_capture_holds_the_normal_writer_node_lock_until_caller_commit(fra
     from sqlalchemy import text
 
     from aris.core.commands.budgets import transaction_budget
-    from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
     from aris.modules.lyra.quota_capture_service import CurrentQuotaCaptureService
     from tests.test_usage_ledger import post_window
 

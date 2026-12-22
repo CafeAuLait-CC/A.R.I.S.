@@ -19,11 +19,15 @@ from aris.modules.vega.usage_span import VegaUsageSpans
 
 
 def current_period_reader(
-    sessions: sessionmaker[Session], *, clock: Callable[[], datetime] | None = None
+    sessions: sessionmaker[Session],
+    *,
+    clock: Callable[[], datetime] | None = None,
+    totals_reader: IndexedUsageHistoryService | None = None,
 ) -> CurrentPeriodCoverageService:
     return CurrentPeriodCoverageService(
         sessions,
         clock=clock,
+        totals_reader=totals_reader,
         current_sessions=CurrentCapturedSessionService(
             IndexedUsageHistoryService(sessions, clock=clock, timeout_ms=6000),
             SessionOccupancyService(

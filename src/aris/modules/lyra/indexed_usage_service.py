@@ -60,14 +60,7 @@ class IndexedUsageHistoryService(UsageHistoryService):
             with self.sessions() as db:
                 if db.get_bind().dialect.name == "postgresql":
                     db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-                result = self._authorized_read(
-                    db,
-                    actor,
-                    query,
-                    mode="mine",
-                    owner_id=None,
-                    reduce=lambda view: recorded_model_totals(query, view),
-                )
+                result = self.model_totals_in_transaction(db, actor, query)
             with self.sessions() as db:
                 transaction_budget(db, 100, 1000, self.timeout_ms)
                 self.access.require_in_transaction(db, self.access_request(actor, query, "mine"))
@@ -83,6 +76,19 @@ class IndexedUsageHistoryService(UsageHistoryService):
                 "Recorded model database is unavailable",
                 503,
             ) from None
+
+    def model_totals_in_transaction(
+        self, db: Session, actor: ActorContext, query: UsageHistoryQuery
+    ) -> RecordedModelTotals:
+        """Own totals. The snapshot owner must reauthorize before returning them."""
+        return self._authorized_read(
+            db,
+            actor,
+            query,
+            mode="mine",
+            owner_id=None,
+            reduce=lambda view: recorded_model_totals(query, view),
+        )
 
     def _window_in_transaction(
         self,

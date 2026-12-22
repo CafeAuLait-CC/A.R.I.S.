@@ -126,7 +126,7 @@ def build_portal_policy(
     reviews = PolicyApprovalReviewService(approvals, config.publication.review)
     publications = PolicyPublicationService(reviews, config.publication, writing_enabled=True)
     usage = IndexedUsageHistoryService(sessions, clock=clock)
-    period = current_period_reader(sessions, clock=clock)
+    period = current_period_reader(sessions, clock=clock, totals_reader=usage)
     progress = period.progress_reader
     enforcement = (
         PolicyEnforcementService(

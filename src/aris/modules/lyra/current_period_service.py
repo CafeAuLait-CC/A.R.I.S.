@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from aris.core.access.schemas import AccessRequest, AccessScope
 from aris.core.access.service import AccessService
-from aris.core.commands.budgets import transaction_budget
+from aris.core.commands.budgets import owned_transaction_budget, transaction_budget
 from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.captured_ledger_schemas import CapturedLedgerCheck, CapturedLedgerWindow
@@ -42,9 +42,12 @@ from aris.modules.lyra.current_session_service import (
 from aris.modules.lyra.daily_aggregate_schemas import DailyAggregateSuccessor
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.daily_session_occupancy import DailySessionOccupancy
+from aris.modules.lyra.indexed_usage_service import IndexedUsageHistoryService
 from aris.modules.lyra.ledger_schemas import UsageLedgerHead
+from aris.modules.lyra.recorded_model_totals import RecordedModelTotals
 from aris.modules.lyra.recorded_usage import MICROSECOND
 from aris.modules.lyra.trace_consumer_schemas import trace_fingerprint
+from aris.modules.lyra.usage_history import UsageHistoryQuery
 from aris.modules.lyra.window_schemas import UsageWindowQuery, WindowCoverageCell
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
 
@@ -200,9 +203,13 @@ class CurrentPeriodCoverageService:
         *,
         clock: Callable[[], datetime] | None = None,
         current_sessions: CurrentCapturedSessionService | None = None,
+        totals_reader: IndexedUsageHistoryService | None = None,
     ) -> None:
         self.sessions, self.access = sessions, AccessService(sessions)
         self.clock = clock or (lambda: datetime.now(UTC))
+        if totals_reader is not None and totals_reader.sessions is not sessions:
+            raise ValueError("Combined quota reads require the same session factory")
+        self.totals_reader = totals_reader
         self.current_sessions = current_sessions
         self.progress_reader = CurrentDayCoverageService(sessions, clock=self.clock)
 
@@ -419,10 +426,25 @@ class CurrentPeriodCoverageService:
     def read_with_progress(
         self, actor: ActorContext, request: CurrentPeriodCoverageRequest
     ) -> tuple[CurrentPeriodCoverage, CurrentDayCoverageProgress]:
-        coverage, progress = self._authorized_read(actor, request, None, with_progress=True)
+        coverage, progress, _ = self._authorized_read(actor, request, None, with_progress=True)
         if progress is None:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Day progress is unavailable", 503)
         return coverage, progress
+
+    def read_with_totals(
+        self, actor: ActorContext, request: CurrentPeriodCoverageRequest
+    ) -> tuple[RecordedModelTotals, CurrentPeriodCoverage, CurrentDayCoverageProgress]:
+        """Derive the anchor from this snapshot, never replace a supplied one."""
+        if self.totals_reader is None or request.ledger_anchor is not None:
+            raise DomainError("CONFLICT", "Expected an unanchored current quota request", 409)
+        coverage, progress, totals = self._authorized_read(
+            actor, request, None, with_progress=True, with_totals=True
+        )
+        if totals is None or progress is None:
+            raise DomainError(
+                "DEPENDENCY_UNAVAILABLE", "Current quota evidence is unavailable", 503
+            )
+        return totals, coverage, progress
 
     def _authorized_read(
         self,
@@ -431,7 +453,10 @@ class CurrentPeriodCoverageService:
         deadline: float | None,
         *,
         with_progress: bool,
-    ) -> tuple[CurrentPeriodCoverage, CurrentDayCoverageProgress | None]:
+        with_totals: bool = False,
+    ) -> tuple[
+        CurrentPeriodCoverage, CurrentDayCoverageProgress | None, RecordedModelTotals | None
+    ]:
         actor = ActorContext.model_validate(actor.model_dump(mode="json"))
         request = CurrentPeriodCoverageRequest.model_validate(request.model_dump(mode="json"))
         access = AccessRequest(
@@ -451,11 +476,30 @@ class CurrentPeriodCoverageService:
             with self.sessions() as db, db.no_autoflush:
                 if db.get_bind().dialect.name == "postgresql":
                     db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-                transaction_budget(db, 100, 1000, 10000)
-                self.access.require_in_transaction(db, access)
-                result, session_request, progress = self._read(
-                    db, actor, request, deadline, with_progress
-                )
+                totals = None
+                if with_totals and self.totals_reader is not None:
+                    # Keep the ledger reader's own deadline without letting it
+                    # shorten the enclosing transaction for coverage queries.
+                    if not db.in_transaction():
+                        db.begin()
+                    with owned_transaction_budget(db, 100, 1000, 10000):
+                        history = UsageHistoryQuery(
+                            node_id=request.query.node_id,
+                            start_at=request.query.start_at,
+                            end_at=request.query.end_at,
+                            timezone=request.query.timezone,
+                        )
+                        totals = self.totals_reader.model_totals_in_transaction(db, actor, history)
+                        request = request.model_copy(update={"ledger_anchor": totals.ledger})
+                        result, session_request, progress = self._read(
+                            db, actor, request, deadline, with_progress
+                        )
+                else:
+                    transaction_budget(db, 100, 1000, 10000)
+                    self.access.require_in_transaction(db, access)
+                    result, session_request, progress = self._read(
+                        db, actor, request, deadline, with_progress
+                    )
             if session_request is not None and self.current_sessions is not None:
                 try:
                     evidence = self.current_sessions.read(
@@ -502,7 +546,7 @@ class CurrentPeriodCoverageService:
                 raise DomainError(
                     "RETRYABLE_DATABASE_ERROR", "Current period read budget exceeded", 503
                 )
-            return result, progress
+            return result, progress, totals
         except DBAPIError:
             raise DomainError(
                 "DEPENDENCY_UNAVAILABLE", "Current period database is unavailable", 503

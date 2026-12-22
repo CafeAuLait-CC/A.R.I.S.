@@ -160,6 +160,16 @@ class PeriodWithProgressReader(Protocol):
     ) -> tuple[CurrentPeriodCoverage, CurrentDayCoverageProgress]: ...
 
 
+@runtime_checkable
+class PeriodWithTotalsReader(PeriodWithProgressReader, Protocol):
+    @property
+    def totals_reader(self) -> RecordedModelsReader | None: ...
+
+    def read_with_totals(
+        self, actor: ActorContext, request: CurrentPeriodCoverageRequest
+    ) -> tuple[RecordedModelTotals, CurrentPeriodCoverage, CurrentDayCoverageProgress]: ...
+
+
 class CurrentPolicyCatalogReader(Protocol):
     def exact(self, actor: ActorContext, reference: PolicySourceReference) -> PolicySourceView: ...
 
@@ -507,6 +517,21 @@ class CurrentPolicyUsageService:
         if at < before.published_at:
             raise DomainError("CONFLICT", "The current usage clock precedes publication", 409)
         period = policy_quota_window(compiled.source.spec, at)
+        combined = (
+            self.period_coverage
+            if at > period.start_at
+            and method.expected_coverage_configuration_fingerprint is not None
+            and method.coverage_schedule is not None
+            and self.day_progress is not None
+            and isinstance(self.period_coverage, PeriodWithProgressReader)
+            and self.period_coverage.progress_reader is self.day_progress
+            else None
+        )
+        joined = (
+            combined
+            if isinstance(combined, PeriodWithTotalsReader) and combined.totals_reader is self.usage
+            else None
+        )
         evidence = (
             self.usage.model_totals(
                 actor,
@@ -517,33 +542,24 @@ class CurrentPolicyUsageService:
                     timezone=compiled.source.spec.timezone,
                 ),
             )
-            if at > period.start_at
+            if at > period.start_at and joined is None
             else None
         )
         progress = None
-        combined = None
-        if method.expected_coverage_configuration_fingerprint is not None:
+        if method.expected_coverage_configuration_fingerprint is not None and combined is None:
             if self.day_progress is None:
                 raise DomainError(
                     "USAGE_NOT_CONFIGURED", "Current day progress reader is unavailable", 503
                 )
-            if (
-                at > period.start_at
-                and method.coverage_schedule is not None
-                and isinstance(self.period_coverage, PeriodWithProgressReader)
-                and self.period_coverage.progress_reader is self.day_progress
-            ):
-                combined = self.period_coverage
-            else:
-                progress = self.day_progress.read(
-                    actor,
-                    CurrentDayCoverageQuery(
-                        node_id=method.node_id,
-                        timezone=compiled.source.spec.timezone,
-                        at=at,
-                        expected_configuration_fingerprint=method.expected_coverage_configuration_fingerprint,
-                    ),
-                )
+            progress = self.day_progress.read(
+                actor,
+                CurrentDayCoverageQuery(
+                    node_id=method.node_id,
+                    timezone=compiled.source.spec.timezone,
+                    at=at,
+                    expected_configuration_fingerprint=method.expected_coverage_configuration_fingerprint,
+                ),
+            )
         coverage = None
         if method.coverage_schedule is not None and at > period.start_at:
             if self.period_coverage is None:
@@ -581,7 +597,9 @@ class CurrentPolicyUsageService:
                     "Current coverage requires its configured natural week",
                     409,
                 ) from None
-            if combined is not None:
+            if joined is not None:
+                evidence, coverage, progress = joined.read_with_totals(actor, request)
+            elif combined is not None:
                 coverage, progress = combined.read_with_progress(actor, request)
             else:
                 coverage = self.period_coverage.read(actor, request)

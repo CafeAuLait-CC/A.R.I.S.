@@ -739,6 +739,21 @@ def test_current_trial_includes_bound_day_progress_without_turning_it_into_quota
     )
     assert len(seen) == 1
     assert joined == result
+
+    def totals_and_progress(subject, request):
+        assert subject == p.actor and request.ledger_anchor is None
+        return result.evidence, result.period_coverage, result.day_progress
+
+    current_query = CurrentPolicyUsageQuery(
+        name=current.source.name, node_id=method.node_id, expected_current=current.reference
+    )
+    usage.period_coverage.read_with_totals = totals_and_progress
+    usage.period_coverage.totals_reader = SimpleNamespace()
+    assert usage.read(p.actor, current_query) == result
+    usage.period_coverage.totals_reader = usage.usage
+    usage.usage.model_totals = lambda *_: pytest.fail("duplicate ledger read")
+    usage.period_coverage.read_with_progress = lambda *_: pytest.fail("duplicate coverage read")
+    assert usage.read(p.actor, current_query) == result
     with pytest.raises(ValidationError):
         CurrentUsageNode.model_validate(
             {**method.model_dump(), "expected_coverage_configuration_fingerprint": "f" * 64}
