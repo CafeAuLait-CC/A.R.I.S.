@@ -22,13 +22,18 @@ from aris.modules.vega.target_schemas import GpuTargetQuery
 from aris.modules.vega.target_service import VegaTargetService
 
 ReservationNoticeType = Literal[
-    "reservation.created", "reservation.cancelled", "reservation.released", "reservation.extended"
+    "reservation.created",
+    "reservation.cancelled",
+    "reservation.released",
+    "reservation.extended",
+    "reservation.shortened",
 ]
 TYPES = {
     "reservation.created": "confirmed",
     "reservation.cancelled": "cancelled",
     "reservation.released": "completed",
     "reservation.extended": "confirmed",
+    "reservation.shortened": "confirmed",
 }
 DATETIME = TypeAdapter(AwareDatetime)
 
@@ -101,7 +106,7 @@ class ReservationNoticeFactsService:
                 raise ValueError("reservation event differs from historical record")
             allowed_statuses = (
                 {"confirmed", "active"}
-                if envelope.event_type == "reservation.extended"
+                if envelope.event_type in {"reservation.extended", "reservation.shortened"}
                 else {TYPES[envelope.event_type]}
             )
             if view.status not in allowed_statuses:
@@ -130,7 +135,7 @@ class ReservationNoticeFactsService:
                 {"start_at", "end_at"}
                 if envelope.event_type == "reservation.created"
                 else {"end_at"}
-                if envelope.event_type == "reservation.extended"
+                if envelope.event_type in {"reservation.extended", "reservation.shortened"}
                 else set()
             )
             for field in ("start_at", "end_at"):
@@ -140,7 +145,18 @@ class ReservationNoticeFactsService:
                         facts, field
                     ):
                         raise ValueError("reservation event window differs")
-            if envelope.event_type == "reservation.released":
+            if envelope.event_type == "reservation.shortened":
+                if (
+                    administrative
+                    or effective is not None
+                    or stored.payload["previous_end_at"] != payload["previous_end_at"]
+                    or stored.payload["end_at"] != payload["end_at"]
+                    or not facts.occurred_at
+                    < facts.end_at
+                    < DATETIME.validate_python(payload["previous_end_at"])
+                ):
+                    raise ValueError("shortening evidence differs")
+            elif envelope.event_type == "reservation.released":
                 if (
                     facts.effective_end_at != min(facts.occurred_at, facts.end_at)
                     or facts.occurred_at < facts.start_at
@@ -182,6 +198,7 @@ class ReservationNoticeTemplate(NotificationTemplate):
             "reservation.cancelled": "cancelled",
             "reservation.released": "released",
             "reservation.extended": "extended",
+            "reservation.shortened": "shortened",
         }[facts.event_type]
         summary = (
             f"An administrator {verb} your reservation."

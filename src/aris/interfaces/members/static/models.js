@@ -1354,6 +1354,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } else if (source.tool === 'nova.reservations.change_preview') {
       const proposal = facts.proposal, label = facts.resource_label;
       node.append(element('p',(label ? label.node_id + ' · GPU ' + label.index : '本人的预约') + ' · ' + sourceTime(proposal.reservation.start_at) + ' – ' + sourceTime(proposal.reservation.end_at)));
+      if(proposal.operation==='shorten')node.append(element('p','新结束时间 '+sourceTime(proposal.parameters.new_end_at)));
       node.append(element('p','只读取了操作预览，没有执行预约变更。','muted small'));
     } else node.append(element('p','已读取当时的预约查询结果。实际预约仍需在确认界面核对。','muted small'));
   }
@@ -1367,7 +1368,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
     for (const suggestion of item.reservation_suggestions || []) {
       if (Date.now() >= new Date(suggestion.expires_at).getTime()) { node.append(element('p','该预约建议已过期，可以重新询问。','muted small')); continue; }
-      const button = element('button', ({cancel:'核对取消预约',release:'核对释放预约',create:'核对新建预约',extend:'核对延长预约'}[suggestion.operation] || '核对预约'), 'quiet');
+      const button = element('button', ({cancel:'核对取消预约',release:'核对释放预约',shorten:'核对缩短预约',create:'核对新建预约',extend:'核对延长预约'}[suggestion.operation] || '核对预约'), 'quiet');
       button.type = 'button'; button.dataset.modelProposal = suggestion.evidence_id;
       button.addEventListener('click', () => openSuggestion(item.id, suggestion.evidence_id)); node.append(button);
     }

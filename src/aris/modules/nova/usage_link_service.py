@@ -40,15 +40,15 @@ class ReservationUsageLinkService:
             return self.resolve_in_transaction(session, query)
 
     @staticmethod
-    def _validated_history(
-        rows: tuple[UsageLinkHistory, ...], query: ReservationUsageQuery
+    def validated_history(
+        rows: tuple[UsageLinkHistory, ...], reservation_id: UUID
     ) -> tuple[tuple[UsageLinkHistory, ReservationView, ReservationHistoryReference], ...]:
         try:
             origin = CreationEvidence.model_validate(rows[0].payload)
             initial = origin.reservation
             owner = UUID(rows[0].owner_id)
             if (
-                initial.id != query.reservation_id
+                initial.id != reservation_id
                 or str(initial.gpu_uuid) != rows[0].gpu_uuid
                 or UUID(str(rows[0].actor)) != owner
                 or initial.created_at > initial.updated_at
@@ -112,6 +112,16 @@ class ReservationUsageLinkService:
                             or TIME.validate_python(body["released_at"]) != occurred
                         ):
                             raise ValueError("invalid release")
+                    elif row.event_type == "reservation.shortened":
+                        if (
+                            administrative
+                            or view.status != old.status
+                            or body.get("previous_status") != old.status
+                            or not max(occurred, old.start_at) < view.end_at < old.end_at
+                            or TIME.validate_python(body["previous_end_at"]) != old.end_at
+                            or TIME.validate_python(body["end_at"]) != view.end_at
+                        ):
+                            raise ValueError("invalid shortening")
                     elif row.event_type == "reservation.extended":
                         decision = AvailabilityResult.model_validate(body["assessment"])
                         maintenance = MaintenanceCoverage.model_validate(
@@ -196,7 +206,7 @@ class ReservationUsageLinkService:
             return ReservationUsageLink(
                 query=query, state="unknown", reason="RESERVATION_NOT_FOUND"
             )
-        validated = self._validated_history(rows, query)
+        validated = self.validated_history(rows, query.reservation_id)
         selected = tuple(item for item in validated if item[2].occurred_at <= query.as_of)
         if not selected:
             return ReservationUsageLink(

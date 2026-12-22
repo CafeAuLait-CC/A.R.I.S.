@@ -12,6 +12,7 @@ from aris.modules.nova.reservation_schemas import (
     CreateReservation,
     ExtendReservation,
     ReleaseReservation,
+    ShortenReservation,
 )
 from aris.modules.nova.reservation_service import ReservationService
 
@@ -98,6 +99,34 @@ class ReleaseReservationCommand(DatabaseCommand):
     ) -> dict[str, JsonValue]:
         return self.reservations.release_in_transaction(
             session, execution, principal, ReleaseReservation.model_validate(parameters)
+        ).model_dump(mode="json")
+
+
+class ShortenReservationCommand(DatabaseCommand):
+    definition = CommandDefinition(
+        name="reservation.shorten", required_permission="reservation.release_own"
+    )
+
+    def __init__(self, reservations: ReservationService) -> None:
+        self.reservations = reservations
+
+    def normalize(self, parameters: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        return ShortenReservation.model_validate(parameters).model_dump(mode="json")
+
+    def authorization_scope(
+        self, session: Session, parameters: dict[str, JsonValue]
+    ) -> AccessScope:
+        return AccessScope(type="global", id="*")
+
+    def execute(
+        self,
+        session: Session,
+        execution: CommandExecution,
+        principal: UserPrincipal,
+        parameters: dict[str, JsonValue],
+    ) -> dict[str, JsonValue]:
+        return self.reservations.shorten_in_transaction(
+            session, execution, principal, ShortenReservation.model_validate(parameters)
         ).model_dump(mode="json")
 
 

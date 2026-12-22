@@ -35,6 +35,8 @@ from aris.modules.nova.reservation_schemas import (
     ReleasedReservation,
     ReleaseReservation,
     ReservationView,
+    ShortenedReservation,
+    ShortenReservation,
     UpcomingCursor,
 )
 from aris.modules.vega.target_schemas import GpuTargetQuery
@@ -377,6 +379,22 @@ class ReservationService:
         now = self._now()
         if view.version is None:
             raise DomainError("DEPENDENCY_UNAVAILABLE", "Reservation history is missing", 503)
+        if query.operation == "shorten":
+            assert query.new_end_at is not None
+            self.require_shorten_access(session, actor.actor_id)
+            self._check_shortening(view.status, view.start_at, view.end_at, now, query.new_end_at)
+            return OwnerReservationChangePreview(
+                operation="shorten",
+                reservation=view,
+                command="reservation.shorten",
+                parameters=ShortenReservation(
+                    reservation_id=view.id,
+                    expected_version=view.version,
+                    reason="Shortened by owner via Aris proposal.",
+                    new_end_at=query.new_end_at,
+                ),
+                generated_at=now,
+            )
         if query.operation == "cancel":
             if view.status != "confirmed" or now >= view.start_at:
                 raise DomainError("CONFLICT", "RESERVATION_NOT_CANCELLABLE", 409)
@@ -523,6 +541,23 @@ class ReservationService:
             session.flush()
             return view
 
+    def require_shorten_access(self, session: Session, owner: UUID) -> None:
+        # Both before and after start, in addition to release_own.
+        for permission in ("reservation.mine", "reservation.cancel_own"):
+            self.access.require_in_transaction(
+                session,
+                AccessRequest(
+                    user_id=owner, permission=permission, scope=AccessScope(type="global", id="*")
+                ),
+            )
+
+    @staticmethod
+    def _check_shortening(
+        status: str, start: datetime, end: datetime, now: datetime, target: datetime
+    ) -> None:
+        if status not in {"confirmed", "active"} or not max(utc(start), now) < target < utc(end):
+            raise DomainError("CONFLICT", "RESERVATION_NOT_SHORTENABLE", 409)
+
     def _release_authority_and_time(
         self, session: Session, execution: CommandExecution, row: Reservation
     ) -> datetime:
@@ -539,6 +574,28 @@ class ReservationService:
         principal: UserPrincipal,
         request: ReleaseReservation,
     ) -> ReleasedReservation:
+        result = self._reduce_window(session, execution, principal, request)
+        assert isinstance(result, ReleasedReservation)
+        return result
+
+    def shorten_in_transaction(
+        self,
+        session: Session,
+        execution: CommandExecution,
+        principal: UserPrincipal,
+        request: ShortenReservation,
+    ) -> ShortenedReservation:
+        result = self._reduce_window(session, execution, principal, request)
+        assert isinstance(result, ShortenedReservation)
+        return result
+
+    def _reduce_window(
+        self,
+        session: Session,
+        execution: CommandExecution,
+        principal: UserPrincipal,
+        request: ReleaseReservation | ShortenReservation,
+    ) -> ReleasedReservation | ShortenedReservation:
         if principal.user_id != execution.actor_id:
             raise DomainError("PERMISSION_DENIED", "Reservation actor differs", 403)
         with atomic_reservation_write(session):
@@ -555,7 +612,19 @@ class ReservationService:
                 raise DomainError(
                     "RETRYABLE_CONFLICT", "Reservation target changed; retry command", 503
                 )
-            now = self._release_authority_and_time(session, execution, row)
+            old_end = utc(row.end_at)
+            target = request.new_end_at if isinstance(request, ShortenReservation) else None
+
+            def check(current: Reservation) -> datetime:
+                if target is None:
+                    return self._release_authority_and_time(session, execution, current)
+                self._release_scope_access(session, execution)
+                self.require_shorten_access(session, execution.actor_id)
+                checked = self._now()
+                self._check_shortening(current.status, current.start_at, old_end, checked, target)
+                return checked
+
+            now = check(row)
             version = repo.history_version(row.id)
             if version is None:
                 raise DomainError("DEPENDENCY_UNAVAILABLE", "Reservation history is missing", 503)
@@ -564,15 +633,23 @@ class ReservationService:
             if row.status not in {"confirmed", "active"}:
                 raise DomainError("CONFLICT", "RESERVATION_NOT_RELEASABLE", 409)
             previous = row.status
-            row.status, row.updated_at = "completed", now
-            session.flush()
-            now = self._release_authority_and_time(session, execution, row)
+            if target is None:
+                row.status = "completed"
+            else:
+                row.end_at = target
             row.updated_at = now
-            effective_end = min(now, utc(row.end_at))
-            timing = {
-                "released_at": now.isoformat(),
-                "effective_end_at": effective_end.isoformat(),
-            }
+            session.flush()
+            now = check(row)
+            row.updated_at = now
+            event_type = "reservation.released" if target is None else "reservation.shortened"
+            timing = (
+                {
+                    "released_at": now.isoformat(),
+                    "effective_end_at": min(now, old_end).isoformat(),
+                }
+                if target is None
+                else {"previous_end_at": old_end.isoformat(), "end_at": target.isoformat()}
+            )
             view = ReservationView(
                 id=row.id,
                 gpu_uuid=row.gpu_uuid,
@@ -590,7 +667,7 @@ class ReservationService:
                     id=str(uuid4()),
                     reservation_id=row.id,
                     version=version + 1,
-                    event_type="reservation.released",
+                    event_type=event_type,
                     actor=str(execution.actor_id),
                     occurred_at=now,
                     payload={
@@ -607,7 +684,7 @@ class ReservationService:
             session.add(
                 DomainEvent(
                     event_id=event_id,
-                    event_type="reservation.released",
+                    event_type=event_type,
                     event_version=1,
                     aggregate_type="reservation",
                     aggregate_id=row.id,
@@ -624,7 +701,7 @@ class ReservationService:
                         "gpu_uuid": row.gpu_uuid,
                         "version": version + 1,
                         "previous_status": previous,
-                        "status": "completed",
+                        "status": row.status,
                         **timing,
                     },
                 )
@@ -635,7 +712,7 @@ class ReservationService:
                 AuditEntry(
                     id=str(uuid4()),
                     actor=str(execution.actor_id),
-                    action="reservation.released",
+                    action=event_type,
                     target=row.id,
                     request_id=execution.request_id,
                     recorded_at=now,
@@ -643,15 +720,17 @@ class ReservationService:
                         "command_id": str(execution.command_id),
                         "version": version + 1,
                         "previous_status": previous,
-                        "status": "completed",
+                        "status": row.status,
                         "reason": request.reason,
                         **timing,
                     },
                 )
             )
             session.flush()
+            if target is not None:
+                return ShortenedReservation(reservation=view, previous_end_at=old_end)
             return ReleasedReservation(
-                reservation=view, released_at=now, effective_end_at=effective_end
+                reservation=view, released_at=now, effective_end_at=min(now, old_end)
             )
 
     def _release_scope_access(self, session: Session, execution: CommandExecution) -> None:

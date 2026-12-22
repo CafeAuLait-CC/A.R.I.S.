@@ -196,3 +196,25 @@ def test_stale_or_unauthorized_booking_preview_never_offers_a_button(model_app, 
         else:
             assert result["evidence"][0]["facts"]["proposal"]["assessment"]["code"] == "STALE_DATA"
     assert queues(manager) == before
+
+
+@pytest.mark.parametrize("portal", [BOOKING], indirect=True)
+def test_earlier_end_never_uses_extension_or_creates_a_command(model_app, portal):
+    client, graph, manager, _, headers, connection, params = booking_setup(model_app, portal)
+    original = command(client, graph, "reservation.create", params, "fixture-create")["reservation"]
+    before = queues(manager)
+    result, _ = capture(
+        model_app,
+        headers,
+        connection,
+        None,
+        "extend",
+        tool="nova_reservations_extend_preview",
+        arguments={
+            "reservation_id": original["id"],
+            "expected_version": 1,
+            "new_end_at": (NOW + timedelta(minutes=90)).isoformat(),
+        },
+    )
+    assert result["evidence"][0]["error_code"] == "RESERVATION_END_EARLIER"
+    assert not result["reservation_suggestions"] and queues(manager) == before

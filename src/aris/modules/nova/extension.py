@@ -25,6 +25,8 @@ from aris.modules.nova.reservation_schemas import (
     ReservationView,
 )
 from aris.modules.nova.reservation_service import atomic_reservation_write
+from aris.modules.nova.usage_link_repo import ReservationUsageLinkRepository
+from aris.modules.nova.usage_link_service import ReservationUsageLinkService
 from aris.modules.vega.target_schemas import GpuTargetQuery
 
 
@@ -99,7 +101,6 @@ class ReservationExtensionService:
                 and str(evidence.reservation.id) == row.id
                 and evidence.reservation.gpu_uuid == row.gpu_uuid
                 and evidence.reservation.start_at == utc(row.start_at)
-                and evidence.reservation.end_at <= utc(row.end_at)
                 and evidence.reservation.purpose == row.purpose
                 and evidence.reservation.policy_version == row.policy_version
                 and (
@@ -111,6 +112,12 @@ class ReservationExtensionService:
                     or str(evidence.owner_concurrency.owner_id) == row.owner_id
                 )
             ):
+                if evidence.reservation.end_at > utc(row.end_at):
+                    # A smaller projection needs a validated, contiguous change history.
+                    history = ReservationUsageLinkRepository(repo.session).history(row.id)
+                    if not history:
+                        raise DomainError("DEPENDENCY_UNAVAILABLE", "Missing window history", 503)
+                    ReservationUsageLinkService.validated_history(history, evidence.reservation.id)
                 return
         raise DomainError("DEPENDENCY_UNAVAILABLE", "Extension creation evidence is invalid", 503)
 

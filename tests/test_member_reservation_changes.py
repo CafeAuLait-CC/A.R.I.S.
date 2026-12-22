@@ -123,6 +123,7 @@ def test_portal_changes_use_original_confirmed_nova_commands_without_new_grants(
         assert client.get("/internal/members/session").json()["reservation_actions"] == [
             "cancel",
             "release",
+            "shorten",
         ]
         page = post(
             client,

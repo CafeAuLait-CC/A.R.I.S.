@@ -150,6 +150,8 @@ def setup(model_app, portal):
     [
         ("cancel", 0, "cancelled"),
         ("release", 1, "completed"),
+        ("shorten", 1, "confirmed"),
+        ("shorten", 0, "confirmed"),
     ],
 )
 def test_model_read_handoff_requires_original_human_confirmation(
@@ -161,7 +163,19 @@ def test_model_read_handoff_requires_original_human_confirmation(
 ):
     client, _, graph, manager, headers, connection, identifiers, _ = setup(model_app, portal)
     before = queues(manager)
-    result, count = capture(model_app, headers, connection, identifiers[index], operation)
+    target = NOW + timedelta(minutes=30 if index == 1 else 90)
+    args = (
+        {
+            "reservation_id": identifiers[index],
+            "operation": operation,
+            "new_end_at": target.isoformat(),
+        }
+        if operation == "shorten"
+        else None
+    )
+    result, count = capture(
+        model_app, headers, connection, identifiers[index], operation, arguments=args
+    )
     assert count == 2 and len(result["evidence"]) == len(result["reservation_suggestions"]) == 1
     assert queues(manager) == before
     evidence = result["evidence"][0]
@@ -192,6 +206,10 @@ def test_model_read_handoff_requires_original_human_confirmation(
     assert graph.worker.run_once().state == "succeeded"
     with manager.sessions() as db:
         assert db.get(Reservation, identifiers[index]).status == status
+        if operation == "shorten":
+            from aris.core.time import utc
+
+            assert utc(db.get(Reservation, identifiers[index]).end_at) == target
     assert (
         client.post("/internal/members/general", headers=headers, json=request).status_code == 409
     )

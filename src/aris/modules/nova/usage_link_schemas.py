@@ -42,6 +42,7 @@ class ReservationHistoryReference(AvailabilityContract):
         "reservation.cancelled",
         "reservation.released",
         "reservation.extended",
+        "reservation.shortened",
     ]
     occurred_at: AwareDatetime
     fingerprint: str = Field(pattern=r"^[a-f0-9]{64}$")

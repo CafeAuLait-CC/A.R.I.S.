@@ -176,6 +176,8 @@ class PersonalReservationQueries:
                     scope=AccessScope(type="global", id="*"),
                 ),
             )
+            if query.operation == "shorten":
+                self.reservations.require_shorten_access(session, principal.user_id)
             return LabeledReservationChangePreview(
                 proposal=result, resource_label=labels[0] if labels else None
             )

@@ -16,14 +16,14 @@ from aris.interfaces.reservations.schemas import (
     LabeledReservationBookingPreview,
     LabeledReservationChangePreview,
 )
-from aris.modules.nova.reservation_schemas import CreateReservation
+from aris.modules.nova.reservation_schemas import CreateReservation, ShortenReservation
 
 ReservationPreview = LabeledReservationChangePreview | LabeledReservationBookingPreview
 
 
 class ModelReservationSuggestion(ModelContract):
     evidence_id: UUID
-    operation: Literal["cancel", "release", "create", "extend"]
+    operation: Literal["cancel", "release", "create", "extend", "shorten"]
     expires_at: AwareDatetime
 
 
@@ -59,6 +59,8 @@ def captured_proposals(
         except ValidationError:
             continue
         expires = min(source.read_at, proposal.proposal.generated_at) + timedelta(minutes=5)
+        if isinstance(proposal.proposal.parameters, ShortenReservation):
+            expires = min(expires, proposal.proposal.parameters.new_end_at)
         result.append(
             (
                 ModelReservationSuggestion(
@@ -106,6 +108,11 @@ def recheck_proposal(
             arguments={
                 "reservation_id": str(original.proposal.reservation.id),
                 "operation": suggestion.operation,
+                **(
+                    {"new_end_at": original.proposal.parameters.new_end_at.isoformat()}
+                    if isinstance(original.proposal.parameters, ShortenReservation)
+                    else {}
+                ),
             },
         )
     result = tools.open_session("nova", actor, max_calls=1).invoke(call)

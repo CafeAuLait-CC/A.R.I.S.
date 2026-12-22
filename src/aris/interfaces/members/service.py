@@ -187,11 +187,13 @@ class MemberPortalSurface:
             **rules.model_dump(),
         )
 
-    def reservation_actions(self, user_id: UUID) -> tuple[Literal["cancel", "release"], ...]:
+    def reservation_actions(
+        self, user_id: UUID
+    ) -> tuple[Literal["cancel", "release", "shorten"], ...]:
         """UI hints only; Nova checks owner, version and grants again when writing."""
         if not self.own_reservation_changes:
             return ()
-        actions: list[Literal["cancel", "release"]] = []
+        actions: list[Literal["cancel", "release", "shorten"]] = []
         access = self.members.access
         with access.sessions() as session:
             transaction_budget(session, 100, 1000, 3000)
@@ -216,6 +218,8 @@ class MemberPortalSurface:
                         actions.append("cancel")
                     else:
                         actions.append("release")
+        if "cancel" in actions and "release" in actions:
+            actions.append("shorten")
         return tuple(actions)
 
     def can_read_reservations(self, user_id: UUID) -> bool:

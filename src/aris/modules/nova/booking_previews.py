@@ -69,7 +69,11 @@ class ReservationBookingPreviews:
             raise DomainError("CONFLICT", "RESERVATION_VERSION_CHANGED", 409)
         if view.status not in {"confirmed", "active"}:
             raise DomainError("CONFLICT", "RESERVATION_NOT_EXTENDABLE", 409)
-        if request.new_end_at <= view.end_at:
+        if request.new_end_at < view.end_at:
+            raise DomainError(
+                "RESERVATION_END_EARLIER", "Use a shortening preview for an earlier end", 422
+            )
+        if request.new_end_at == view.end_at:
             raise DomainError("VALIDATION_ERROR", "Extension must increase the end time", 422)
         assessment = self._window(
             session,

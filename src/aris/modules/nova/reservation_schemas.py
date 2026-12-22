@@ -147,16 +147,37 @@ class ReleaseReservation(OwnerReservationChange):
     pass
 
 
+class ShortenReservation(OwnerReservationChange):
+    new_end_at: AwareDatetime
+
+    @field_validator("new_end_at")
+    @classmethod
+    def utc_end(cls, value: datetime) -> datetime:
+        return utc(value)
+
+
+class ShortenedReservation(AvailabilityContract):
+    reservation: ReservationView
+    previous_end_at: AwareDatetime
+
+
 class OwnerReservationPreviewQuery(AvailabilityContract):
     reservation_id: UUID
-    operation: Literal["cancel", "release"]
+    operation: Literal["cancel", "release", "shorten"]
+    new_end_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def require_target(self) -> "OwnerReservationPreviewQuery":
+        if (self.operation == "shorten") != (self.new_end_at is not None):
+            raise ValueError("Only shortening requires a new end time")
+        return self
 
 
 class OwnerReservationChangePreview(AvailabilityContract):
-    operation: Literal["cancel", "release"]
+    operation: Literal["cancel", "release", "shorten"]
     reservation: ReservationView
-    command: Literal["reservation.cancel", "reservation.release"]
-    parameters: OwnerReservationChange
+    command: Literal["reservation.cancel", "reservation.release", "reservation.shorten"]
+    parameters: ShortenReservation | OwnerReservationChange
     generated_at: AwareDatetime
     requires_confirmation: Literal[True] = True
 
@@ -164,6 +185,16 @@ class OwnerReservationChangePreview(AvailabilityContract):
     def current_target(self) -> "OwnerReservationChangePreview":
         if (
             self.command != "reservation." + self.operation
+            or (self.operation == "shorten") != isinstance(self.parameters, ShortenReservation)
+            or (
+                isinstance(self.parameters, ShortenReservation)
+                and not (
+                    self.reservation.status in {"confirmed", "active"}
+                    and max(self.generated_at, self.reservation.start_at)
+                    < self.parameters.new_end_at
+                    < self.reservation.end_at
+                )
+            )
             or self.parameters.reservation_id != self.reservation.id
             or self.parameters.expected_version != self.reservation.version
         ):

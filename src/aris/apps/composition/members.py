@@ -87,6 +87,7 @@ from aris.modules.nova.commands import (
     CreateReservationCommand,
     ExtendReservationCommand,
     ReleaseReservationCommand,
+    ShortenReservationCommand,
 )
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
 from aris.modules.nova.coverage_schedule_schemas import CoverageScheduleDefinition
@@ -563,7 +564,11 @@ def build_member_components(
         )
     if config.own_reservation_changes:
         definitions.extend(
-            (CancelReservationCommand(reservations), ReleaseReservationCommand(reservations))
+            (
+                CancelReservationCommand(reservations),
+                ReleaseReservationCommand(reservations),
+                ShortenReservationCommand(reservations),
+            )
         )
     if config.booking is not None:
         definitions.extend(

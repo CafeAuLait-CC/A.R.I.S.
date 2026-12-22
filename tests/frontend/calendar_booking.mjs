@@ -166,6 +166,19 @@ try {
     const device={node_id:'node-a',index:2};
     const actions=p.hooks.reservationActions(row,device,'Local times');
     assert.deepEqual(Array.from(actions.children,b=>b.dataset.reservationAction).filter(Boolean),['cancel','extend']);
+    p.hooks.state.session.reservation_actions.push('shorten');
+    const shorter=p.hooks.reservationActions({...row,end_at:picked+5400000},device,'Local times').children.find(b=>b.dataset.reservationAction==='shorten');
+    shorter.listeners.click[0]();
+    assert.equal(p.$('booking-title').textContent,'缩短预约');
+    assert(p.$('booking-durations').hidden && p.$('check-booking').hidden);
+    assert.throws(()=>p.hooks.bookingValues(),/原结束时间/);
+    p.$('booking-end').value='2026-11-01T02:15';
+    const change=p.hooks.bookingValues();
+    assert.equal(change.command,'reservation.shorten');
+    assert.equal(change.parameters.new_end_at,'2026-11-01T07:15:00Z');
+    assert.equal(change.parameters.expected_version,2);
+    assert.equal(p.control.submitted,0);
+    p.hooks.state.session.reservation_actions.pop();
     const exportButton=items=>items.children.find(b=>b.textContent==='导出日历');
     const event={...row,id:'private-id',purpose:'private reason',start_at:'2026-11-01T05:30:19Z',end_at:'2026-11-01T06:30:19Z'};
     const exportEvent=(eventRow,valid)=>exportButton(p.hooks.reservationActions(eventRow,
