@@ -22,6 +22,7 @@ from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
 from aris.modules.lyra.recording_job_repo import RecordingJobRepository
 from aris.modules.lyra.recording_plan_repo import RecordingPlanRepository
 from aris.modules.lyra.residency_state import ResidencyRun
+from aris.modules.lyra.retention_capture_service import observed_replay_floor
 from aris.modules.lyra.retention_repo import RetentionRepository
 from aris.modules.lyra.retention_service import MAX_REVIEWED_BUILDS, _earliest_replay_source
 from aris.modules.lyra.run_recording_schemas import ClosedRunRecordingRequest
@@ -134,7 +135,7 @@ def recording_source_requirements_in_transaction(
                 )
             original = accepted.proof.original
             point = original.parent_run.first
-            consider(point.agent_id, point.node_id, original.verified_first_seq)
+            consider(point.agent_id, point.node_id, observed_replay_floor(db, original))
         else:
             reference = (
                 request.reference
@@ -182,14 +183,15 @@ def recording_source_requirements_in_transaction(
                 raise DomainError(
                     "DEPENDENCY_UNAVAILABLE", "Pending source inventory exceeds its budget", 503
                 )
-            run(plan.witness.parent_run)
+            point = plan.witness.parent_run.first
+            consider(point.agent_id, point.node_id, observed_replay_floor(db, plan.witness))
     for key in acceptances:
         accepted = StableWindowAcceptanceRepository(db).get(key)
         if accepted is None:
             raise DomainError("CONFLICT", "Unrecorded acceptance disappeared", 409)
         original = accepted.proof.original
         point = original.parent_run.first
-        consider(point.agent_id, point.node_id, original.verified_first_seq)
+        consider(point.agent_id, point.node_id, observed_replay_floor(db, original))
     builds = repo.coverage_build_ids(source.node_id, MAX_REVIEWED_BUILDS + 1)
     if len(builds) > MAX_REVIEWED_BUILDS:
         raise DomainError(
@@ -283,7 +285,7 @@ def recording_source_requirements_in_transaction(
                 or (tail.revision, tail.after_seq) != (prefix.through_revision, prefix.last_seq)
             ):
                 raise DomainError("CONFLICT", "Build source checkpoint trace differs", 409)
-            anchor = _earliest_replay_source(tail)
+            anchor = _earliest_replay_source(tail, db)
             if anchor is not None:
                 first = min(first, anchor)
         consider(source.agent_id, source.node_id, first)

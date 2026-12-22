@@ -105,13 +105,24 @@ def _layout_key(
     witness: ResidencyObservedWindowReference,
     method: StableResidencyLayoutMethod,
 ) -> str:
+    return stable_layout_key(
+        consumer_id,
+        witness.expected_trace_configuration_fingerprint,
+        witness.reference.run_id,
+        method,
+    )
+
+
+def stable_layout_key(
+    consumer_id: str, configuration: str, run_id: str, method: StableResidencyLayoutMethod
+) -> str:
     return trace_fingerprint(
         "stable_residency_layout",
         json.dumps(
             {
                 "consumer_id": consumer_id,
-                "trace_configuration": witness.expected_trace_configuration_fingerprint,
-                "run_id": witness.reference.run_id,
+                "trace_configuration": configuration,
+                "run_id": run_id,
                 "method": method.fingerprint,
             },
             sort_keys=True,

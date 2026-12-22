@@ -27,7 +27,10 @@ from aris.modules.lyra.residency_layout_verification_schemas import (
     StableResidencyWindowReference,
     VerifiedStableResidencyWindow,
 )
-from aris.modules.lyra.retention_capture_service import require_pending_source_in_transaction
+from aris.modules.lyra.retention_capture_service import (
+    observed_replay_floor,
+    require_pending_source_in_transaction,
+)
 from aris.modules.lyra.stable_window_acceptance_repo import StableWindowAcceptanceRepository
 from aris.modules.lyra.stable_window_acceptance_schemas import (
     AcceptedStableWindowReceipt,
@@ -222,7 +225,7 @@ class StableWindowAcceptanceService:
                 require_pending_source_in_transaction(
                     session,
                     UsageArchiveHeadQuery(agent_id=point.agent_id, node_id=point.node_id),
-                    proof.original.verified_first_seq,
+                    observed_replay_floor(session, proof.original),
                 )
                 self._emit(session, context, value)
                 repo.append(value)

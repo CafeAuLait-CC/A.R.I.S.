@@ -242,6 +242,10 @@ def test_multiple_archive_and_manifest_pages_have_a_bounded_query_count(consumer
     statements = []
 
     def capture(connection, cursor, statement, parameters, context, many):
+        if statement.startswith("WITH archive_source_binding AS"):
+            assert context.compiled.statement.is_select
+        else:
+            assert statement.startswith("SELECT")
         statements.append(statement)
 
     engine = state.client.app.state.engine
@@ -253,7 +257,6 @@ def test_multiple_archive_and_manifest_pages_have_a_bounded_query_count(consumer
     assert proof.source_count == 140 and proof.telemetry_count == 70 and proof.manifest_records == 9
     assert proof.run.intervals == 69 and proof.run.observed_microseconds == 1035000000
     assert len(statements) <= 11
-    assert all(statement.startswith("SELECT") for statement in statements)
 
 
 def test_proof_schema_and_reference_cannot_override_owner_amount_or_complete_usage(evidence):

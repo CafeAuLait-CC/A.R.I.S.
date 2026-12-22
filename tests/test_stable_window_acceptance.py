@@ -81,7 +81,7 @@ def counts(app):
         )
 
 
-def open_reference(app, request, *, from_end=False):
+def open_reference(app, request, *, from_end=False, distance=1):
     proof = app.evidence.verify(request.window)
     with app.sessions() as db:
         row = db.scalars(
@@ -92,7 +92,7 @@ def open_reference(app, request, *, from_end=False):
                 if from_end
                 else UsageTraceAttestationRow.revision
             )
-            .offset(1)
+            .offset(distance)
             .limit(1)
         ).one()
         fingerprint = db.scalar(

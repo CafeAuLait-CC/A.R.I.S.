@@ -32,6 +32,7 @@ from aris.modules.lyra.retained_day_source import (
 )
 from aris.modules.lyra.retention_repo import RetentionRepository
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
+from aris.modules.lyra.stable_replay_floor import stable_replay_floor
 from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConfiguration, UsageTracePosition
 from aris.modules.lyra.trace_progress_reference import TraceProgressReference
@@ -179,7 +180,7 @@ def trace_retention_boundaries_in_transaction(
                 raise DomainError("CONFLICT", "Sealed accounting successor is missing", 409)
             closures.require_successor_position(closure, successor)
         prefix = checkpoints.eligible(config, before, position.revision)
-        active_anchor = _earliest_replay_source(position)
+        active_anchor = _earliest_replay_source(position, session if closure is None else None)
         checkpoint_anchor = None
         checkpoint_seq = None
         if prefix is not None:
@@ -197,7 +198,9 @@ def trace_retention_boundaries_in_transaction(
                 tail.last_seq,
             ):
                 raise DomainError("CONFLICT", "Retention checkpoint trace differs", 409)
-            checkpoint_anchor = _earliest_replay_source(sealed)
+            checkpoint_anchor = _earliest_replay_source(
+                sealed, session if closure is None else None
+            )
             checkpoint_seq = tail.last_seq
         boundaries.append(
             TraceRetentionBoundary(
@@ -217,10 +220,25 @@ def trace_retention_boundaries_in_transaction(
     return tuple(boundaries)
 
 
-def _earliest_replay_source(position: UsageTracePosition | TraceProgressReference) -> int | None:
+def _earliest_replay_source(
+    position: UsageTracePosition | TraceProgressReference, db: Session | None = None
+) -> int | None:
     if isinstance(position, TraceProgressReference):
-        return position.earliest_replay_source()
-    anchors = [run.first.seq for run in position.residency.open_runs] if position.residency else []
+        if db is None or not position.open_run_count:
+            return position.earliest_replay_source()
+        full = UsageTraceRepository(db).position_at(position.record_id)
+        if (
+            full is None
+            or full.fingerprint != position.record_fingerprint
+            or full.configuration != position.configuration
+        ):
+            raise DomainError("CONFLICT", "Checkpoint position differs from its source", 409)
+        position = full
+    runs = position.residency.open_runs if position.residency else ()
+    anchors = [
+        stable_replay_floor(db, position.configuration, run) if db is not None else run.first.seq
+        for run in runs
+    ]
     if position.trace is not None:
         anchors.append(position.trace.anchor.reference.seq)
     return min(anchors, default=None)

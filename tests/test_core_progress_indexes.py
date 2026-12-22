@@ -117,16 +117,24 @@ def test_index_only_round_trip_preserves_populated_rows_and_every_guard(settings
     engine = build_engine(settings.database_url)
     try:
         seed(session_factory(engine), 333)
-        original = snapshot(engine)
+        head = snapshot(engine)
         assert_indexes(engine, True)
         command.check(Config("alembic.ini"))
+        # Later revisions install their own guards. Isolate the index-only step,
+        # then independently check that the full upgrade restores those guards.
+        command.downgrade(Config("alembic.ini"), "0102")
+        original = snapshot(engine)
+        assert_indexes(engine, True)
         command.downgrade(Config("alembic.ini"), "0101")
         assert_indexes(engine, False)
+        assert snapshot(engine) == original
+        command.upgrade(Config("alembic.ini"), "0102")
+        assert_indexes(engine, True)
         assert snapshot(engine) == original
         command.upgrade(Config("alembic.ini"), "head")
         assert_indexes(engine, True)
         command.check(Config("alembic.ini"))
-        assert snapshot(engine) == original
+        assert snapshot(engine) == head
     finally:
         engine.dispose()
 

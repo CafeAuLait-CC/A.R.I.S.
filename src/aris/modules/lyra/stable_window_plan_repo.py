@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
 from aris.core.time import utc
-from aris.modules.lyra.models import StableWindowPlanRow
+from aris.modules.lyra.models import StableRecordingLinkRow, StableWindowPlanRow
 from aris.modules.lyra.stable_window_plan_schemas import (
     MAX_STABLE_PLAN_BYTES,
     StoredStableWindowPlan,
@@ -62,6 +62,25 @@ class StableWindowPlanRepository:
             updated_at=value.updated_at,
             canonical_plan=canonical_trace(value),
             fingerprint=value.fingerprint,
+        )
+
+    def for_run(self, node_id: str, consumer_id: str, run_id: str) -> StoredStableWindowPlan | None:
+        row = StableWindowPlanRow
+        keys = tuple(
+            self.session.scalars(
+                select(row.key)
+                .where(row.node_id == node_id, row.consumer_id == consumer_id, row.run_id == run_id)
+                .limit(2)
+            )
+        )
+        # An ambiguous layout cannot prove a unique continuation.
+        return self.get(keys[0]) if len(keys) == 1 else None
+
+    def recorded_operation(self, key: str) -> str | None:
+        return self.session.scalar(
+            select(StableRecordingLinkRow.operation_id).where(
+                StableRecordingLinkRow.window_key == key
+            )
         )
 
     def get(self, key: str) -> StoredStableWindowPlan | None:

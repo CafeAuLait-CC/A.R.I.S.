@@ -17,9 +17,10 @@ from aris.core.events import DomainEvent, OutboxEntry
 from aris.modules.lyra.ledger_schemas import UsagePostingConfiguration, UsagePostingContext
 from aris.modules.lyra.recording_job_schemas import RecordingJobLimits
 from aris.modules.lyra.recording_job_service import RecordingJobService
-from aris.modules.lyra.residency_layout import plan_residency_windows
+from aris.modules.lyra.residency_layout import plan_residency_windows, stable_layout_key
 from aris.modules.lyra.residency_layout_verification_service import StableResidencyWindowService
 from aris.modules.lyra.retention_capture_service import (
+    observed_replay_floor,
     protect_pending_recording_in_transaction,
     require_pending_source_in_transaction,
 )
@@ -35,6 +36,7 @@ from aris.modules.lyra.stable_window_plan_schemas import (
     stable_plan_fingerprint,
 )
 from aris.modules.lyra.stable_window_recording_schemas import StableWindowJobRequest
+from aris.modules.lyra.trace_attestation_repo import TraceAttestationRepository
 from aris.modules.lyra.trace_consumer_service import trace_replay_scope
 from aris.modules.vega.usage_archive_schemas import UsageArchiveHeadQuery
 
@@ -144,13 +146,37 @@ class StableWindowPlanService:
         deadline = monotonic() + self.timeout_ms / 1000
         try:
             with transaction_savepoint(session), session.no_autoflush, trace_replay_scope(session):
-                witness = self.evidence.layout_witness_in_transaction(session, request.window)
+                # Resolve the immutable layout before selecting an original edge.
+                # The attestation only locates the lock. The reader below still
+                # verifies its full binding, parent, raw page and indexed segment.
+                proof = TraceAttestationRepository(session).get(request.window.attestation_id)
+                if proof is None:
+                    raise DomainError("NOT_FOUND", "Stable source attestation not found", 404)
+                key = stable_layout_key(
+                    proof.consumer_id,
+                    request.window.expected_trace_configuration_fingerprint,
+                    request.window.reference.run_id,
+                    self.evidence.method,
+                )
+                repo = StableWindowPlanRepository(session)
+                repo.lock(key)
+                prior = repo.get(key)
+                offset = 0
+                if prior is not None and proof.revision >= prior.witness.consumer_revision:
+                    offset = prior.witness.request.after_interval
+                    if proof.revision > prior.witness.consumer_revision:
+                        # Stay one full dispatched window behind the leading one.
+                        # Undispatched intervals and both final tails stay intact.
+                        prefix = min(prior.next_window, prior.page.stable_prefix_windows)
+                        offset = max(offset, (prefix - 2) * prior.method.max_intervals)
+                witness = self.evidence.layout_witness_in_transaction(
+                    session, request.window, offset
+                )
                 page = plan_residency_windows(
                     witness, self.evidence.method, first_window=0, limit=1
                 )
-                repo = StableWindowPlanRepository(session)
-                repo.lock(page.layout_key)
-                prior = repo.get(page.layout_key)
+                if page.layout_key != key or witness.consumer_revision != proof.revision:
+                    raise DomainError("CONFLICT", "Stable source binding changed", 409)
                 if prior is not None:
                     if (
                         prior.configuration.fingerprint
@@ -215,7 +241,7 @@ class StableWindowPlanService:
                     )
                 value = self._seal(draft)
                 self._persist(session, context, repo, value, prior, "observed")
-                fresh = self.evidence.layout_witness_in_transaction(session, request.window)
+                fresh = self.evidence.layout_witness_in_transaction(session, request.window, offset)
                 if (
                     fresh.fingerprint != witness.fingerprint
                     or self._configuration(request) != configuration
@@ -293,7 +319,9 @@ class StableWindowPlanService:
                     )
                 )
                 self._persist(session, context, repo, value, prior, "dispatched")
-                witness = self.evidence.layout_witness_in_transaction(session, prior.latest.window)
+                witness = self.evidence.layout_witness_in_transaction(
+                    session, prior.latest.window, prior.witness.request.after_interval
+                )
                 if (
                     witness.fingerprint != prior.witness.fingerprint
                     or self._configuration(prior.latest) != configuration
@@ -365,7 +393,7 @@ class StableWindowPlanService:
             require_pending_source_in_transaction(
                 session,
                 UsageArchiveHeadQuery(agent_id=point.agent_id, node_id=point.node_id),
-                point.seq,
+                observed_replay_floor(session, value.witness),
             )
         else:
             protect_pending_recording_in_transaction(session)

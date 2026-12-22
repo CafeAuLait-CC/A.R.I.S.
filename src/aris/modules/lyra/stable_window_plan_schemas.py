@@ -66,8 +66,13 @@ class StoredStableWindowPlan(IntervalContract):
             or original.expected_attestation_fingerprint != window.expected_attestation_fingerprint
             or original.expected_trace_configuration_fingerprint
             != window.expected_trace_configuration_fingerprint
-            or original.after_interval != 0
-            or original.through_interval != 1
+            or original.through_interval != original.after_interval + 1
+            or original.after_interval % self.method.max_intervals != 0
+            or (
+                original.after_interval > 0
+                and original.after_interval // self.method.max_intervals
+                >= min(self.next_window, self.page.stable_prefix_windows)
+            )
             or self.origin.window.reference.run_id != run.id
             or self.origin.window.expected_trace_configuration_fingerprint
             != window.expected_trace_configuration_fingerprint

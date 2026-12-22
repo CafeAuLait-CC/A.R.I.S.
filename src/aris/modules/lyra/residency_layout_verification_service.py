@@ -88,13 +88,19 @@ class StableResidencyWindowService:
             raise DomainError("CONFLICT", "Stable window method differs", 409)
         deadline = monotonic() + self.timeout_ms / 1000
         with session.no_autoflush:
+            # i * capacity falls inside window i, even in the second half
+            # of a balanced final tail (the unsplit remainder exceeds capacity).
+            # Never reach back into a retired prefix to verify a newer job.
+            offset = request.window_index * method.max_intervals
+            if offset >= 2**63 - 1:
+                raise DomainError("NOT_FOUND", "Window is outside this fixed layout", 404)
             anchor = ResidencyObservedWindowReference(
                 reference=request.reference,
                 attestation_id=request.attestation_id,
                 expected_attestation_fingerprint=request.expected_attestation_fingerprint,
                 expected_trace_configuration_fingerprint=request.expected_trace_configuration_fingerprint,
-                after_interval=0,
-                through_interval=1,
+                after_interval=offset,
+                through_interval=offset + 1,
             )
             first = self._original(session, anchor)
             self._deadline(deadline)
@@ -109,6 +115,8 @@ class StableResidencyWindowService:
                     "NOT_FOUND", "Window is not yet planned in this fixed prefix", 404
                 )
             selected = page.windows[0]
+            if not selected.original.after_interval <= offset < selected.original.through_interval:
+                raise DomainError("CONFLICT", "Witness is outside the selected window", 409)
             original = (
                 first if selected.original == anchor else self._original(session, selected.original)
             )
@@ -142,7 +150,7 @@ class StableResidencyWindowService:
             return value
 
     def layout_witness_in_transaction(
-        self, session: Session, request: StableResidencyWindowReference
+        self, session: Session, request: StableResidencyWindowReference, offset: int = 0
     ) -> VerifiedResidencyObservedWindow:
         """Verify a fixed parent anchor even when it has no dispatchable prefix yet."""
         request = StableResidencyWindowReference.model_validate(request.model_dump(mode="json"))
@@ -158,8 +166,8 @@ class StableResidencyWindowService:
                     attestation_id=request.attestation_id,
                     expected_attestation_fingerprint=request.expected_attestation_fingerprint,
                     expected_trace_configuration_fingerprint=request.expected_trace_configuration_fingerprint,
-                    after_interval=0,
-                    through_interval=1,
+                    after_interval=offset,
+                    through_interval=offset + 1,
                 ),
             )
             self._deadline(deadline)

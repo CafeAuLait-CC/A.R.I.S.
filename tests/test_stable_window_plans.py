@@ -362,3 +362,82 @@ def test_long_open_run_dispatches_in_eight_window_batches_and_records_the_exact_
     assert all(
         left.end_at == right.start_at for left, right in zip(entries, entries[1:], strict=False)
     )
+
+
+@pytest.mark.parametrize("partition_recording", [50], indirect=True)
+def test_rolling_replay_keeps_unposted_work_and_records_exact_tail_after_prefix_removal(
+    stable_plans,
+):
+    from aris.modules.lyra.ledger_repo import UsageLedgerRepository
+    from aris.modules.lyra.retention_service import _earliest_replay_source
+    from aris.modules.lyra.stable_replay_floor import stable_replay_floor
+    from aris.modules.lyra.trace_consumer_repo import UsageTraceRepository
+    from aris.modules.vega.models import AgentMessage
+
+    plans, closed, writer, app, _ = stable_plans
+    method = StableResidencyLayoutMethod(max_intervals=4)
+    app.evidence.method = method
+    closed = closed.model_copy(
+        update={
+            "window": closed.window.model_copy(
+                update={"expected_method_fingerprint": method.fingerprint}
+            )
+        }
+    )
+
+    def observation(distance):
+        return StableWindowPlanObservation.model_validate(
+            open_reference(app, closed, from_end=True, distance=distance).model_dump()
+        )
+
+    early, later, latest = (observation(n) for n in (5, 3, 1))
+    initial = plans.observe(POST, early).plan
+    first = dispatch(plans, initial)
+    assert first.plan.next_window >= 4
+    rolling = plans.observe(POST, later).plan
+    run = rolling.witness.parent_run
+    assert rolling.witness.request.after_interval == (first.plan.next_window - 2) * 4
+    with plans.sessions() as db:
+        traces = UsageTraceRepository(db)
+        cursor = traces.position_at(later.window.reference.record_id)
+        checkpoint = traces.source_reference_at(early.window.reference.record_id)
+        assert _earliest_replay_source(cursor, db) == run.first.seq
+    completed = run_jobs(plans)
+    with plans.sessions.begin() as db:
+        floor = stable_replay_floor(db, cursor.configuration, run)
+        assert run.first.seq < floor == rolling.witness.verified_first_seq
+        assert (
+            _earliest_replay_source(cursor, db) == _earliest_replay_source(checkpoint, db) == floor
+        )
+        assert _earliest_replay_source(checkpoint) == run.first.seq
+        db.execute(delete(AgentMessage).where(AgentMessage.seq < floor))
+    # A retired original cannot be reproduced, but the retained edge and new
+    # observations still have to pass real source validation after a restart.
+    with pytest.raises(DomainError):
+        app.evidence.verify(early.window)
+    plans = StableWindowPlanService(
+        plans.sessions,
+        plans.evidence,
+        app,
+        plans.jobs,
+        configuration=plans.configuration,
+        clock=plans.clock,
+    )
+    assert plans.observe(POST, later).duplicate
+    for observation in (latest, closed):
+        progress = plans.observe(POST, observation).plan
+        assert progress.origin == early and progress.key == initial.key
+        while progress.next_window < progress.page.total_planned_windows:
+            progress = dispatch(plans, progress).plan
+        completed.extend(run_jobs(plans))
+    with plans.sessions() as db:
+        entries = [
+            writer.ledger.exact(
+                UsageLedgerRepository(db).operation(r.id).receipt.entries[0]
+            ).details.measurement
+            for r in completed
+        ]
+    entries.sort(key=lambda entry: entry.start_at)
+    assert sum(entry.observed_microseconds for entry in entries) == 49 * 15_000_000
+    assert all(a.end_at == b.start_at for a, b in zip(entries, entries[1:], strict=False))
+    assert plans.observe(POST, closed).duplicate and not run_jobs(plans)
