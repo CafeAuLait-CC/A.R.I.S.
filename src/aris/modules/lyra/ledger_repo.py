@@ -304,9 +304,13 @@ class UsageLedgerRepository:
         return None
 
     def head(self, node_id: str) -> UsageLedgerHead:
+        return self.head_point(node_id)[0]
+
+    def head_point(self, node_id: str) -> tuple[UsageLedgerHead, datetime | None]:
+        """Return the verified head and the recording time of that exact revision."""
         return snapshot_ledger_head(self.session, node_id, lambda: self._head(node_id))
 
-    def _head(self, node_id: str) -> UsageLedgerHead:
+    def _head(self, node_id: str) -> tuple[UsageLedgerHead, datetime | None]:
         # One statement snapshot is essential under READ COMMITTED: a new
         # posting must not land between reading the mutable pointer and its tail.
         last = (
@@ -340,14 +344,14 @@ class UsageLedgerRepository:
         if row["_state_node"] is None and tail is None:
             if ClosedLedgerRepository(self.session).boundary(node_id) is not None:
                 raise inconsistent()
-            return UsageLedgerHead(node_id=node_id, revision=0)
+            return UsageLedgerHead(node_id=node_id, revision=0), None
         if tail is None:
             boundary = ClosedLedgerRepository(self.session).boundary(node_id)
             if boundary is not None and (row["_state_revision"], row["_state_fingerprint"]) == (
                 boundary.segment.head.revision,
                 boundary.segment.head.fingerprint,
             ):
-                return boundary.segment.head
+                return boundary.segment.head, boundary.segment.last_recorded_at
         if (
             row["_state_node"] is None
             or tail is None
@@ -355,8 +359,9 @@ class UsageLedgerRepository:
             != (tail.revision, tail.fingerprint)
         ):
             raise inconsistent()
-        return UsageLedgerHead(
-            node_id=node_id, revision=tail.revision, fingerprint=tail.fingerprint
+        return (
+            UsageLedgerHead(node_id=node_id, revision=tail.revision, fingerprint=tail.fingerprint),
+            tail.recorded_at,
         )
 
     def prefix(self, head: UsageLedgerHead) -> tuple[UsageLedgerEntry, ...]:

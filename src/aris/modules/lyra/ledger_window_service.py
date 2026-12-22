@@ -150,12 +150,21 @@ class LedgerWindowReader:
         ledger = UsageLedgerRepository(db)
         repo = LedgerSegmentRepository(db)
         closed = ClosedLedgerRepository(db).require_retained(query.node_id, query.start_at)
-        current = ledger.head(query.node_id)
+        current, current_at = ledger.head_point(query.node_id)
         head = query.snapshot or current
         if head.revision > current.revision:
             raise DomainError("CONFLICT", "Ledger snapshot is not committed", 409)
         if head.revision:
-            point_at = ledger.require_head(head)
+            # The pointer and the canonical last entry were checked in one
+            # statement. A pinned historical or closed revision still needs its
+            # own retention, fingerprint and recording-time checks.
+            point_at = (
+                current_at
+                if head == current
+                and current_at is not None
+                and (closed is None or head.revision > closed.segment.head.revision)
+                else ledger.require_head(head)
+            )
             if read_at is None:
                 now = self._now()
                 at = now

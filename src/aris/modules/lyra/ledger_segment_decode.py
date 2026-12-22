@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -28,7 +29,7 @@ class _SegmentDecoding:
     records: dict[tuple[tuple[str, Any], ...], StoredLedgerSegment] = field(default_factory=dict)
     by_id: dict[UUID, StoredLedgerSegment] = field(default_factory=dict)
     queries: dict[tuple[str, str, int], StoredLedgerSegment | None] = field(default_factory=dict)
-    heads: dict[str, UsageLedgerHead] = field(default_factory=dict)
+    heads: dict[str, tuple[UsageLedgerHead, datetime | None]] = field(default_factory=dict)
     boundaries: dict[str, str] = field(default_factory=dict)
     encoded_bytes: int = 0
     closed: bool = False
@@ -122,8 +123,8 @@ def reused_segment(session: Session, id: UUID) -> StoredLedgerSegment | None:
 
 
 def snapshot_ledger_head(
-    session: Session, node_id: str, read: Callable[[], UsageLedgerHead]
-) -> UsageLedgerHead:
+    session: Session, node_id: str, read: Callable[[], tuple[UsageLedgerHead, datetime | None]]
+) -> tuple[UsageLedgerHead, datetime | None]:
     scope = _snapshot_scope(session)
     if scope is None:
         return read()

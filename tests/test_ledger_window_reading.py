@@ -101,6 +101,31 @@ def test_short_original_tail_read_is_read_only_and_details_are_exact_members(led
     assert own.fingerprint != other.fingerprint
 
 
+def test_current_head_reuses_only_the_exact_verified_recording_time(ledger, monkeypatch):
+    service, first, now = fixture(ledger)
+    reads = reader(service, now)
+    expected = UsageLedgerHead(node_id=first.node_id, revision=1, fingerprint=first.fingerprint)
+    original = UsageLedgerRepository.require_head
+    checks = []
+
+    def checked(repo, head, **kwargs):
+        checks.append(head)
+        return original(repo, head, **kwargs)
+
+    monkeypatch.setattr(UsageLedgerRepository, "require_head", checked)
+    with service.sessions() as db:
+        assert UsageLedgerRepository(db).head_point(first.node_id) == (expected, first.recorded_at)
+    assert reads.read(window(first)).head == expected
+    assert reads.read(window(first, head=expected)).head == expected
+    with pytest.raises(DomainError, match="exceeds its data time"):
+        reads.read(window(first), read_at=first.recorded_at - timedelta(microseconds=1))
+    assert not checks
+    wrong = expected.model_copy(update={"fingerprint": "0" * 64})
+    with pytest.raises(DomainError, match="different content"):
+        reads.read(window(first, head=wrong))
+    assert checks == [wrong]
+
+
 def test_index_behind_is_explicit_and_fixed_old_or_origin_heads_still_read(ledger):
     original, first, now = fixture(ledger)
     config = original.configuration.model_copy(update={"max_entries": 2})
