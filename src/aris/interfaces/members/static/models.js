@@ -334,9 +334,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   }
   const switchLatest = $('chat-switch-model');
   function canSwitchLatest() {
+    // An active thread with readable history can lose its pinned model even
+    // when the replacement personal connection keeps the same ID.
+    const replaced = canContinue === false && !conversation?.ending;
     return !sourceRestricted && conversation && branchable(run) && run.id === turns.at(-1)?.id &&
       run.conversation_id === conversation.id && run.turn_index === conversation.version &&
-      connections.some(item => item.id !== run.connection_id && item.enabled && (item.owned || item.shared));
+      connections.some(item => (item.id !== run.connection_id || replaced) && item.enabled && (item.owned || item.shared));
   }
   switchLatest.addEventListener('click', () => {
     if (visible && canSwitchLatest()) forkFrom(run, true);
@@ -352,7 +355,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     dailyBudget.controls();
     $('chat-options').hidden=Boolean(conversation && !conversation.limits && !branchDraft);
     $('models-connection').disabled = busy || active(run) || Boolean(conversation) || Boolean(branchDraft && !branchDraft.changeModel) || Boolean(branchDraft?.changeModel && pendingAsk);
-    $('models-model-change-confirm').disabled = busy || active(run) || Boolean(pendingAsk);
+    $('models-model-change-confirm').disabled = busy || active(run) || Boolean(pendingAsk) ||
+      !branchDraft?.changeModel || !$('models-connection').value;
     $('models-purpose').disabled = busy || active(run) || Boolean(conversation || branchDraft);
     const readingEarlier=selecting?.older===true;
     const drafting=active(run) && conversation && canContinue && !sourceRestricted;
@@ -966,7 +970,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const explanationRoles=explanationSequences[$('models-purpose').value] || ['vega','nova'];
     const focused = {vega:'GPU 状态（Vega）· 仅查询硬件状态，不查询用量或预约。',lyra:'本人用量（Lyra）· 仅查询本人已记录用量。',nova:'预约与提醒（Nova）· 查询本人记录并准备操作建议，保存仍需你确认。'}[$('models-purpose').value];
     const endText = {owner_ended:'对话已结束，历史保留。可以新建对话，或从已完成的回答新建分支。',turn_limit:'已达到本对话的问题上限，历史保留。可以新建对话或分支。',expired:'已到本对话的提问截止时间，历史保留。可以新建对话或分支。',token_limit:'已达到本对话的累计 Token 阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',usage_unverified:'此前调用未返回完整 Token 用量，无法按所选阈值继续本对话。已知用量与历史保留，可以新建对话。',cost_limit:'已达到本对话的已记录费用阈值，不再接收新问题。历史与用量保留，可以新建对话或分支。',cost_unverified:'此前调用的费用未知，无法按所选费用阈值继续本对话。已知用量与历史保留，可以新建对话。'}[conversation?.ending?.reason];
-    $('models-conversation-note').textContent = (sourceRestricted ? '此对话含节点统计，当前权限不足；请新建对话继续。' : endText) || (!canContinue ? '此对话无法继续，请开始新对话。' : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
+    const cannotContinue = canSwitchLatest() ? '原模型连接已变更或不可用。点击「换模型」可从最新回答继续，原对话保留。' : '此对话无法继续，请开始新对话。';
+    $('models-conversation-note').textContent = (sourceRestricted ? '此对话含节点统计，当前权限不足；请新建对话继续。' : endText) || (!canContinue ? cannotContinue : focused ? focused+(conversation ? ' 已固定用途和模型，当前事实会重新查询。' : ' 发送首问后固定用途和模型。') : !conversation ? (general ? '通用对话不使用资源工具；对话内容仅本人可见。' : '新对话可选择模型；对话内容仅本人可见。') : general ? '通用对话 · 不使用资源工具。已固定用途和模型，仅发送近期最多 16 轮已完成问答。' : '资源助手 · 已固定用途和模型。仅发送近期最多 16 轮已完成问答，实时状态会重新查询。');
     if (explanation && !sourceRestricted) $('models-conversation-note').textContent = explanationRoles.map(role=>roleLabels[role]+' '+roleDescriptions[role]).join('，再由 ')+'。'+
       (conversation?'本次只回答一个问题，已完成步骤保留。':'仅回答一个问题，分'+(explanationRoles.length===3?'三':'两')+'步说明，不更改预约。')+
       '合计最多 6 次模型调用、8 次工具读取，限时 3 分钟。';

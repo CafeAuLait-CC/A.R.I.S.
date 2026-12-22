@@ -607,6 +607,28 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(!switchLatest.hidden && !switchLatest.disabled);
   modelConnections[1].enabled=false;await surface.open();
   assert(switchLatest.hidden,'Only one usable model, no direct switch');
+  // An updated personal model may reuse its connection ID. The old thread is
+  // no longer continuable but the new configuration can be chosen explicitly.
+  const originalModel={...modelConnections[0]},priorSummary=summary,priorCanContinue=canContinue;
+  summary={...summary,ending:undefined};
+  Object.assign(modelConnections[0],{model:'updated',version:2});canContinue=false;
+  await surface.open();
+  assert(!switchLatest.hidden && !switchLatest.disabled,'A changed model with the same ID can start a branch');
+  assert.match($('models-conversation-note').textContent,/「换模型」/);
+  const beforeReplacement=calls.length;
+  switchLatest.listeners.click();
+  assert.equal($('models-connection').value,'');
+  assert($('models-model-change-confirm').disabled && !$('models-model-change-confirm').checked);
+  $('models-connection').value='model';$('models-connection').listeners.change();
+  assert(!$('models-model-change-confirm').disabled && !$('models-model-change-confirm').checked);
+  assert.match($('models-model-change-target').textContent,/updated/);
+  assert($('models-send').disabled);assert.equal(calls.length,beforeReplacement);
+  await backToParent.listeners.click();
+  modelConnections[0].enabled=false;await surface.open();
+  assert(switchLatest.hidden,'No usable model');
+  Object.assign(modelConnections[0],originalModel);canContinue=true;await surface.open();
+  assert(switchLatest.hidden);
+  summary=priorSummary;canContinue=priorCanContinue;
   modelConnections[1].enabled=true;await surface.open();
   assert(!switchLatest.hidden && !switchLatest.disabled);
   const typed='  follow-up before switching\nsecond line';
