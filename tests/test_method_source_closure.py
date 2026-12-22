@@ -138,6 +138,19 @@ def test_seal_keeps_real_position_and_idempotent_history_but_refuses_new_old_wor
     assert value.superseded_stream is None
     assert seal(f) is None
     assert records.position() == before
+    # The seal prevents new prefix writes but exact historical reads still work.
+    from aris.modules.lyra.coverage_stream_schemas import StreamSourceCursor
+    from aris.modules.lyra.source_prefix_boundary import capture_source_boundary_in_transaction
+    from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
+
+    with f.schedules.sessions.begin() as db:
+        config = f.old.configuration.trace
+        original_prefix = SourcePrefixRepository(db).latest(config, before.revision)
+        target = StreamSourceCursor.of(original_prefix.proofs[-1])
+        assert (
+            capture_source_boundary_in_transaction(db, config, target, f.schedules.clock())
+            == original_prefix
+        )
     assert records.consume(original.context, original.request).duplicate
     with pytest.raises(DomainError) as stopped:
         records.consume(

@@ -416,6 +416,37 @@ def test_same_week_closed_completion_rediscovers_a_previously_finished_scan(
     assert len(scans) == before and result["discovered_coverage_days"] == 0
 
 
+@pytest.mark.parametrize("closed_day", ["boundary"], indirect=True)
+def test_frozen_source_without_exact_prefix_keeps_day_and_advances_scan(closed_day, monkeypatch):
+    from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
+    from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
+
+    owner, schedules, definition, data, _ = closed_day
+    state = data["state"]
+    config = definition.configuration.trace
+    revision = state.position.source.revision
+    with schedules.sessions() as db:
+        previous = SourcePrefixRepository(db).latest(config, revision)
+        assert previous.reference().through_revision < revision
+        assert SourcePrefixRepository(db).covering(config, revision) == data["covering_prefix"]
+    seen = []
+
+    def sealed(repo, consumer_id):
+        seen.append(consumer_id)
+        return object()
+
+    monkeypatch.setattr(AccountingClosureRepository, "get", sealed)
+    for _ in range(8):
+        assert owner.discover() == 0
+        if not owner.discovery_more:
+            break
+    assert owner.finished and config.consumer_id in seen
+    assert owner.run_once()["state"] == "idle"
+    with schedules.sessions() as db:
+        assert SourcePrefixRepository(db).latest(config, revision) == previous
+        assert CoverageDayRetirementRepository(db).row(state.plan.request.id) is None
+
+
 @pytest.mark.parametrize("closed_day", ["boundary", "boundary_fixed"], indirect=True)
 def test_real_closed_day_captures_exact_boundary_from_a_longer_verified_checkpoint(closed_day):
     from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository

@@ -11,6 +11,7 @@ from aris.core.contracts import DomainError
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.core.time import utc
 from aris.modules.lyra.coverage_stream_schemas import StreamSourceCursor
+from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
 from aris.modules.lyra.source_prefix_repo import SourcePrefixRepository
 from aris.modules.lyra.source_prefix_schemas import (
     AdvanceSourcePrefix,
@@ -42,6 +43,10 @@ def capture_source_boundary_in_transaction(
         if StreamSourceCursor.of(existing.proofs[-1]) != source:
             raise DomainError("CONFLICT", "Exact source boundary differs", 409)
         return existing
+    # Handoff freezes this consumer, including new sub-boundaries. Leave its day
+    # intact and let discovery continue with other days in the same transaction.
+    if AccountingClosureRepository(db).get(config.consumer_id) is not None:
+        return None
     covering = repo.covering(config, source.revision)
     if covering is None:
         return None
