@@ -21,6 +21,7 @@ from aris.modules.lyra.coverage_rollup import roll_up_saved_coverage
 from aris.modules.lyra.daily_aggregate_schemas import source_summary_fingerprint
 from aris.modules.lyra.daily_rollup_repo import DailyUsageRollupRepository
 from aris.modules.lyra.day_provenance import original_shared_inventory
+from aris.modules.lyra.method_closure_repo import AccountingClosureRepository
 from aris.modules.lyra.segment_retirement_service import SegmentSetArtifactMaintenance
 from aris.modules.lyra.segment_retirement_work_repo import SegmentSetRetirementWorkRepository
 from aris.modules.lyra.trace_consumer_schemas import canonical_trace
@@ -34,6 +35,31 @@ from aris.modules.lyra.window_retirement_repo import WindowDetailRetirementRepos
 from aris.modules.lyra.window_retirement_schemas import WindowDetailRetirement, window_tombstone
 from aris.modules.lyra.window_retirement_work_repo import WindowDetailRetirementWorkRepository
 from aris.modules.lyra.window_snapshot_repo import UsageWindowRepository
+from aris.modules.lyra.window_snapshot_schemas import StoredUsageWindow
+
+
+def _sealed_handoff_prefix(
+    db: Session, original: StoredUsageWindow, plan: TraceRetentionPlan
+) -> bool:
+    """Only the fixed predecessor named by this successor is protected across methods."""
+    window = original.window
+    closure = AccountingClosureRepository(db).get(window.configuration.trace.consumer_id)
+    if closure is None:
+        return False
+    handoff = closure.successor.handoff
+    return (
+        handoff is not None
+        and closure.predecessor == window.configuration
+        and closure.successor.trace == plan.trace
+        and handoff.snapshot_id == original.request.id
+        and handoff.snapshot_fingerprint == original.fingerprint
+        and handoff.ledger == window.ledger
+        and window.source_prefix_complete
+        and window.query.owner_id is None
+        and window.query.node_id == plan.source.node_id
+        and window.query.start_at == handoff.prefix_start_at
+        and window.query.end_at == handoff.cutover.compute_observed_at
+    )
 
 
 class WindowDetailMaintenance:
@@ -179,10 +205,14 @@ class WindowDetailMaintenance:
         if original.consolidation is not None:
             return None  # Consolidated days use their original dedicated retirement path.
         if (
-            original.window.configuration.trace != plan.trace
-            or original.window.query.timezone != plan.timezone
+            original.window.query.timezone != plan.timezone
             or original.window.source.query != plan.source
         ):
+            raise DomainError("CONFLICT", "Historical window uses a different source calendar", 409)
+        if original.window.configuration.trace != plan.trace:
+            if _sealed_handoff_prefix(db, original, plan):
+                # Historical reads still require this exact window after raw retirement.
+                return None
             raise DomainError("CONFLICT", "Historical window uses a different source calendar", 409)
         query = original.window.query
         local_day = query.start_at.astimezone(ZoneInfo(query.timezone)).date()

@@ -183,6 +183,54 @@ def test_seal_keeps_real_position_and_idempotent_history_but_refuses_new_old_wor
     )
 
 
+def test_successor_window_maintenance_protects_only_the_sealed_original_prefix(
+    accounting_successor, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from aris.modules.lyra.trace_retirement_schemas import TraceRetentionPlan
+    from aris.modules.lyra.window_retirement_service import WindowDetailMaintenance
+
+    f = accounting_successor
+    saved = f.prefix
+    plan = TraceRetentionPlan(
+        plan_id=f.new.id,
+        definition_fingerprint=f.new.fingerprint,
+        source=saved.window.source.query,
+        timezone=f.new.calendar.timezone,
+        trace=f.new.configuration.trace,
+    )
+    sessions = f.schedules.sessions
+
+    def inspect(candidate):
+        with sessions.begin() as db:
+            return WindowDetailMaintenance._retire_one(
+                db, Mock(), candidate, saved.request.id, 1, f.schedules.clock()
+            )
+
+    with pytest.raises(DomainError, match="different source calendar"):
+        inspect(plan)
+    assert seal(f) is not None
+    assert inspect(plan) is None
+    with sessions() as db:
+        assert UsageWindowRepository(db).get(saved.request.id) == saved
+    unrelated = plan.trace.model_copy(update={"consumer_id": "unrelated"})
+    for other in (
+        plan.model_copy(update={"trace": unrelated}),
+        plan.model_copy(update={"timezone": "America/Phoenix"}),
+    ):
+        with pytest.raises(DomainError, match="different source calendar"):
+            inspect(other)
+    for changed in (
+        saved.model_copy(update={"fingerprint": "0" * 64}),
+        saved.model_copy(update={"request": saved.request.model_copy(update={"id": uuid4()})}),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(UsageWindowRepository, "get", lambda *args, changed=changed: changed)
+            with pytest.raises(DomainError, match="different source calendar"):
+                inspect(plan)
+
+
 def test_exact_partial_journal_is_superseded_without_claiming_it_finished(accounting_successor):
     f = accounting_successor
     service, state = partial_journal(f)
