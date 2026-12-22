@@ -176,12 +176,16 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     node.append(reuse);
   }
   function selectPane(name){
-    if(name!==pane)closeReading?.();
+    if(name!==pane){
+      closeReading?.();
+      if(pane==='chat')rememberPlace();
+    }
     pane=name;
     for(const item of ['chat','usage','settings']){
       $('assistant-'+item+'-pane').hidden=item!==name;
       $('assistant-'+item).setAttribute('aria-pressed',String(item===name));
     }
+    if(name==='chat' && conversation && readingPlaces.has(conversation.id))restorePlace(conversation.id);
     latestVisibility();
     if(name==='usage' && !busy){void refreshUsage();void dailyBudget.refreshVisible();}
     if(name==='settings' && !$('chatgpt-panel').hidden)$('chatgpt-panel').open=true;
@@ -256,6 +260,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   // Keep only the first visible turn and its offset in this login. Reopen
   // from a fresh authorized page; a missing anchor never triggers a fetch.
   const readingPlaces=new Map();
+  function storePlace(id,place){
+    if(readingPlaces.size>=20)readingPlaces.delete(readingPlaces.keys().next().value);
+    readingPlaces.set(id,place);
+  }
   function rememberPlace(){
     if(!conversation || !visible || pane!=='chat' || !chatViewport.clientHeight)return;
     readingPlaces.delete(conversation.id);
@@ -265,12 +273,17 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       const rect=row.getBoundingClientRect();
       if(rect.bottom<=top)continue;
       if(rect.top>=top+chatViewport.clientHeight || !row.dataset.turn)return;
-      if(readingPlaces.size>=20)readingPlaces.delete(readingPlaces.keys().next().value);
-      readingPlaces.set(conversation.id,{id:row.dataset.turn,offset:rect.top-top});
+      storePlace(conversation.id,{id:row.dataset.turn,offset:rect.top-top});
       return;
     }
   }
   function restorePlace(id){
+    // A connection refresh can finish while the transcript is hidden.
+    // Its row positions are measurable only after returning to chat.
+    if(pane!=='chat' && !sourceRestricted){
+      if(!readingPlaces.has(id))storePlace(id,null);
+      return;
+    }
     const place=readingPlaces.get(id);
     readingPlaces.delete(id);
     const row=place && !sourceRestricted && Array.from($('models-messages').children)
@@ -1438,16 +1451,25 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function reconcileLatest(latest,earlier){
     if(restrictedPage(latest) || sourceRestricted || !conversation || !turns.length ||
        latest.conversation.id!==conversation.id || latest.conversation.connection_id!==conversation.connection_id ||
-       latest.conversation.version<=conversation.version)return latest;
-    if(earlier && (earlier.conversation.id!==conversation.id ||
+       latest.conversation.version<conversation.version || !latest.before_turn ||
+       latest.runs[0]?.turn_index!==latest.before_turn ||
+       latest.runs.at(-1)?.turn_index!==latest.conversation.version ||
+       turns.at(-1).turn_index!==conversation.version)return latest;
+    if(earlier && (restrictedPage(earlier) || earlier.conversation.id!==conversation.id ||
        earlier.conversation.connection_id!==conversation.connection_id ||
        earlier.runs.at(-1)?.turn_index!==turns[0].turn_index-1))return latest;
-    const added=latest.runs.filter(item=>item.turn_index>conversation.version);
-    if(turns.at(-1).turn_index!==conversation.version ||
-       added.length!==latest.conversation.version-conversation.version ||
-       !added.every((item,i)=>item.turn_index===conversation.version+i+1))return latest;
-    return {...latest,runs:[...(earlier?.runs || []),...turns,...added],
-      before_turn:earlier?earlier.before_turn:olderTurn};
+    // A refresh returns only the newest page. Keep the contiguous history
+    // already on screen, replacing every overlapping turn with fresh data.
+    const history=earlier ? [...earlier.runs,...turns] : turns;
+    const start=history[0].turn_index, offset=latest.before_turn-start;
+    if(offset<=0 || offset>history.length)return latest;
+    const matches=(item,index)=>item.conversation_id===conversation.id &&
+      item.connection_id===conversation.connection_id && item.turn_index===start+index;
+    if(!history.every(matches) || !latest.runs.every((item,i)=>matches(item,offset+i) &&
+       (offset+i>=history.length || history[offset+i].id===item.id)))return latest;
+    const prefix=history.slice(0,offset);
+    if(prefix.some(active))return latest;
+    return {...latest,runs:[...prefix,...latest.runs],before_turn:earlier?earlier.before_turn:olderTurn};
   }
   async function loadConversation(id, older = false, valid=()=>true, controller, restored=null) {
     const epoch = session().epoch;
@@ -1459,7 +1481,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       if (!current(epoch) || !valid()) return;
       value=reconcileLatest(latest,value);
       older=false;
-    }else if(changed && restored){
+    }else if(!older && id===conversation?.id){
       value=reconcileLatest(value);
     }
     const viewport=$('chat-scroll'),distance=viewport.scrollHeight-viewport.scrollTop;
