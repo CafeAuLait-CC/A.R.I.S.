@@ -941,6 +941,7 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .chat-tools { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; min-width:0; }
 .chat-tools > label { flex:0 1 auto; max-width:44%; min-width:0; }
 .chat-tools select { min-width:0; max-width:100%; width:100%; border-color:transparent; padding:3px 18px 3px 3px; text-overflow:ellipsis; font-size:.84rem; min-height:30px; color:var(--aris-muted); }
+#chat-switch-model { flex:none; padding:3px 6px; min-height:30px; font-size:.84rem; color:var(--aris-action); }
 .chat-tools select:not(:disabled):hover { border-color:var(--aris-border); }
 .chat-tools select:disabled { opacity:1; appearance:none; background:transparent; padding-right:2px; cursor:default; -webkit-text-fill-color:var(--aris-muted); }
 #chat-options { margin-left:auto; min-width:0; font-size:.85rem; }

@@ -328,7 +328,22 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       button.setAttribute('aria-busy',String(selecting?.id===button.dataset.thread));
     }
   }
+  function branchable(item) {
+    return item?.source_access !== 'restricted' && !item?.role_dialogue && item?.state === 'completed' &&
+      item.answer && item.conversation_id && (item.parent?.depth || 0) < 8;
+  }
+  const switchLatest = $('chat-switch-model');
+  function canSwitchLatest() {
+    return !sourceRestricted && conversation && branchable(run) && run.id === turns.at(-1)?.id &&
+      run.conversation_id === conversation.id && run.turn_index === conversation.version &&
+      connections.some(item => item.id !== run.connection_id && item.enabled && (item.owned || item.shared));
+  }
+  switchLatest.addEventListener('click', () => {
+    if (visible && canSwitchLatest()) forkFrom(run, true);
+  });
   function controls() {
+    switchLatest.hidden = !canSwitchLatest();
+    switchLatest.disabled = busy || active(run) || held() || Boolean(pendingAsk);
     updateComposer();
     draftPicker.disabled=restoreButton.disabled=busy || active(run) || Boolean(branchDraft || pendingAsk);
     $('models-refresh').disabled=busy || saving || active(run);
@@ -1029,7 +1044,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       }
       const reading=liveReading(actions,item);
       appendSlotLinks(actions,item);
-      if (item.source_access !== 'restricted' && !item.role_dialogue && item.state === 'completed' && item.answer && item.conversation_id && (item.parent?.depth || 0) < 8) {
+      if (branchable(item)) {
         const branchEpoch = session().epoch;
         const options=element('details',undefined,'chat-branch');
         options.append(element('summary','分支对话'));
