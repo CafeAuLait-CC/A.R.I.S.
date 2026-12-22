@@ -96,7 +96,7 @@ class SessionOccupancyService:
         freeze_identity: bool = False,
     ) -> SessionOccupancySummary:
         """Internal: callers establish/recheck current permissions; no new authority is granted."""
-        history, gaps = view.history, view.gaps
+        gaps = view.gaps
         revision = self.identities.revision_in_transaction(session)
         if (
             identity_revision is not None and (revision is None or identity_revision > revision)
@@ -112,6 +112,18 @@ class SessionOccupancyService:
             self._verify(session, view, results, bound, evidence_deadline)
         elif gaps:
             results = [self._unknown(g, "SESSION_EVIDENCE_BUDGET_EXCEEDED") for g in gaps]
+        return self._summary(view, results, bound)
+
+    @classmethod
+    def unverified_identity(cls, view: ContinuousUsageHistory) -> SessionOccupancySummary:
+        results = [cls._unknown(gap, "IDENTITY_HISTORY_UNVERIFIED") for gap in view.gaps]
+        return cls._summary(view, results, None)
+
+    @staticmethod
+    def _summary(
+        view: ContinuousUsageHistory, results: list[SessionGapAssessment], bound: int | None
+    ) -> SessionOccupancySummary:
+        history = view.history
         original = history.recorded_microseconds
         retained = sum(g.duration_microseconds for g in results if g.state == "retained")
         unknown = sum(g.duration_microseconds for g in results if g.state == "unknown")

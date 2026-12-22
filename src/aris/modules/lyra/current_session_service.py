@@ -91,13 +91,18 @@ class CurrentCapturedSessionService:
                     mode="mine",
                     read_at=request.captured_at,
                 )
-                summary = self.occupancy.read_in_transaction(
-                    db,
-                    view,
-                    deadline=deadline,
-                    identity_revision=request.identity_revision,
-                    freeze_identity=request.identity_revision is not None or bool(view.gaps),
-                )
+                # Idle captures may lack a frozen revision. Bound earlier gaps
+                # as unknown without borrowing a newer identity mapping.
+                if request.identity_revision is None and view.gaps:
+                    summary = self.occupancy.unverified_identity(view)
+                else:
+                    summary = self.occupancy.read_in_transaction(
+                        db,
+                        view,
+                        deadline=deadline,
+                        identity_revision=request.identity_revision,
+                        freeze_identity=request.identity_revision is not None,
+                    )
                 result = clip_session_occupancy(view, summary, query.start_at, query.end_at)
             with self.history.sessions() as db:
                 transaction_budget(db, 100, 1000, 3000)

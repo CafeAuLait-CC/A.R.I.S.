@@ -302,6 +302,20 @@ def test_session_quantity_uses_real_ledger_derivations_and_historical_mapping(
     assert clipped.retained_microseconds == 75_000_000
     assert clipped.unverified_gap_microseconds == 0
     assert clipped.start_at == midnight and clipped.end_at == query.end_at
+    # An idle final fragment can have no identity revision despite earlier gaps.
+    assert result.identity_revision is not None
+    unbound = captured_request.model_copy(update={"identity_revision": None})
+    uncertain = captured_reader.read(actor, unbound, deadline=monotonic() + 3)
+    assert uncertain.history_fingerprint == clipped.history_fingerprint
+    assert uncertain.recorded_microseconds == clipped.recorded_microseconds
+    assert uncertain.retained_microseconds == 0
+    assert uncertain.unverified_gap_microseconds == 75_000_000
+    assert uncertain.evidence_fingerprint != clipped.evidence_fingerprint
+    invalid = captured_request.model_copy(
+        update={"identity_revision": result.identity_revision + 1}
+    )
+    with pytest.raises(DomainError, match="Frozen identity history"):
+        captured_reader.read(actor, invalid, deadline=monotonic() + 3)
     with TestClient(
         create_app(settings, SlackSettings(_env_file=None), usage_history=surface)
     ) as client:
