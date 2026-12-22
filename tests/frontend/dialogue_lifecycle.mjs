@@ -19,6 +19,7 @@ class Element {
     };
   }
   append(...nodes){this.children.push(...nodes);}
+  prepend(...nodes){this.children.unshift(...nodes);}
   replaceChildren(...nodes){this.children=nodes;}
   addEventListener(name,callback){this.listeners[name]=callback;}
   setAttribute(){}
@@ -438,11 +439,22 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   find.value='amber';find.listeners.input({});
   assert(!more.hidden);assert.equal($('chat-find-count').textContent,'本页未找到');
   delayThread=true;
+  const visibleAnswer=$('models-messages').children.at(-1);
+  const expanded=walk(visibleAnswer).find(node=>node.tagName==='details');
+  assert(expanded);expanded.open=true;
   const page=more.listeners.click();await settle();
   assert(more.disabled);assert.equal(calls.at(-1).before_turn,4);
   assert(!JSON.stringify(calls.at(-1)).includes('amber'));
+  assert(!composer.disabled && $('models-send').disabled);
+  composer.value='Typed during search';composer.listeners.input();
+  assert($('models-send').disabled);
   delayThread({conversation:summary,runs:[{...run,id:'early',prompt:'Amber day'}],before_turn:2,can_continue:true,purpose:'chat'});
   await page;
+  assert.equal(composer.value,'Typed during search');
+  assert(!$('models-send').disabled);
+  assert.equal($('models-messages').children.length,2);
+  assert.equal($('models-messages').children.at(-1),visibleAnswer);
+  assert(expanded.open && walk(visibleAnswer).includes(expanded));
   assert(walk($('models-messages')).find(n=>n.textContent==='Amber day').visited);
   assert.equal($('chat-find-count').textContent,'1 / 1');
   delayThread=true;
@@ -463,7 +475,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert($('chat-find').hidden && jump.hidden && !jump.children.length);
   assert(walk($('models-messages')).find(n=>n.textContent==='Amber night').visited);
   assert.equal(calls.length,beforeJump);
-  assert.equal($('models-question').value,'Unsaved follow up');
+  assert.equal($('models-question').value,'Typed during search');
   $('models-question').value='';
   assert.equal(usageLoads,0);const recent=$('chat-recent').children.find(child=>child.tagName==='button');
   assert.equal(recent.children[0].textContent,summary.title);
@@ -640,6 +652,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   $('models-question').value='';currentRetry.listeners.click();assert.equal(calls.length,beforeRetry);assert.equal($('models-question').value,'Retry this exact question');
   assert.match($('models-message').textContent,/新的费用/);unknownAsk=true;
   await $('models-question-form').listeners.submit({preventDefault(){}});
+  assert($('models-older-turns').disabled && $('chat-find-older').disabled);
   const unknownRequest=calls.findLast(call=>call.action==='ask').request;beforeRetry=calls.length;currentRetry.listeners.click();
   assert.equal(calls.length,beforeRetry);assert.match($('models-message').textContent,/尚未确认/);assert.equal($('models-question').value,'Retry this exact question');
   unknownAsk=false;failOnAsk=false;await $('models-question-form').listeners.submit({preventDefault(){}});
@@ -866,6 +879,34 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   assert(trioNodes.some(node=>node.textContent==='各角色共享本次说明的原预算；缺报和未定价部分保持未知。'));
   $('models-new-chat').listeners.click();assert.equal($('models-purpose').value,'resources');
   explanationResult=null;Object.assign(run,retainedRun);delete run.role_dialogue;delete run.role_explanations;delete run.role_usage;summary=retainedSummary;
+  // Long history should build only the newly received page, including on search.
+  const create=document.createElement;
+  let articles=0;
+  document.createElement=tag=>{if(tag==='article')articles++;return create(tag);};
+  const longPage=first=>({conversation:{...summary,version:60},before_turn:first,
+    can_continue:true,purpose:'chat',runs:Array.from({length:20},(_,i)=>({
+      ...run,id:'turn-'+(first+i),turn_index:first+i,conversation_id:summary.id,
+      connection_id:summary.connection_id,state:'completed',purpose:'chat',prompt:'Question '+(first+i)
+    }))});
+  delayThread=true;
+  const loading=surface.open();await settle();
+  delayThread(longPage(41));await loading;
+  const threadRows=$('models-messages');
+  assert.equal(articles,20);assert.equal(threadRows.children.length,20);
+  const tail=threadRows.children.at(-1);
+  const previousPage=$('models-older-turns');
+  delayThread=true;
+  const scrolling=previousPage.listeners.click();await settle();
+  delayThread(longPage(21));await scrolling;
+  assert.equal(articles,40);assert.equal(threadRows.children.length,40);
+  assert.equal(threadRows.children.at(-1),tail);
+  delayThread=true;
+  const lostAccess=previousPage.listeners.click();await settle();
+  delayThread({...longPage(1),source_access:'restricted',can_continue:false,runs:[],before_turn:null});
+  await lostAccess;delayThread=null;
+  assert(!threadRows.children.length && composer.disabled && !composer.value);
+  document.createElement=create;
+  $('models-new-chat').listeners.click();
   restricted=true;canContinue=false;Object.assign(run,{state:'completed',purpose:'lyra',source_access:'restricted',answer:'Private statistics must not render',answer_html:'<p>Private statistics must not render</p>',evidence:[{tool:'lyra.reports.weekly.node',facts:{private:'Hidden source'}},{tool:'lyra.reports.daily.node',facts:{private:'Hidden daily source'}},{tool:'lyra.reports.weekly.combined.node',facts:{private:'Hidden combined source'}}]});
   await surface.open();assert.match($('models-conversation-note').textContent,/当前权限不足/);assert($('models-send').disabled);
   assert(!walk($('models-messages')).some(node=>(node.textContent || '').includes('Private statistics') || (node.innerHTML || '').includes('Private statistics')));
