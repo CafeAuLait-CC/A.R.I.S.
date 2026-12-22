@@ -26,7 +26,11 @@ from aris.modules.nova.availability_schemas import (
     BasicReservationRules,
     MaintenanceCoverage,
 )
-from aris.modules.nova.commands import CreateReservationCommand, ExtendReservationCommand
+from aris.modules.nova.commands import (
+    CreateReservationCommand,
+    ExtendReservationCommand,
+    RescheduleReservationCommand,
+)
 from aris.modules.nova.extension import ReservationExtensionService
 from aris.modules.nova.models import ReservationEvent
 from aris.modules.nova.policy_enforcement_repo import PolicyEnforcementRepository
@@ -151,6 +155,8 @@ def booking_source(publication, coverage, *, fallback_rules=None):
             "reservation.create",
             "reservation.extend",
             "reservation.extend_own",
+            "reservation.cancel_own",
+            "reservation.mine",
             "usage.read_own",
         ):
             permission = db.scalar(select(Permission.id).where(Permission.name == name))
@@ -174,7 +180,11 @@ def booking_source(publication, coverage, *, fallback_rules=None):
             )
     bus = CommandService(
         sessions,
-        [CreateReservationCommand(create), ExtendReservationCommand(extend)],
+        [
+            CreateReservationCommand(create),
+            ExtendReservationCommand(extend),
+            RescheduleReservationCommand(extend),
+        ],
         confirmation_key=SecretStr("fixture-formal-booking-key-123456789012345"),
         clock=clock,
     )
@@ -216,6 +226,52 @@ def create_booking(b, start=None):
         },
         AccessScope(type="node", id=b.node),
     )
+
+
+def test_reschedule_uses_entire_new_window_and_rechecks_new_week(
+    publication, coverage, monkeypatch
+):
+    b = booking_source(publication, coverage)
+    # The direct confirmation fixture skips CommandWorker._budget. Current-week
+    # Lyra capture requires the same bounded transaction as a live worker.
+    reschedule = b.extend.reschedule_in_transaction
+
+    def bounded(db, *args):
+        transaction_budget(db, 500, 1000, 20000)
+        return reschedule(db, *args)
+
+    monkeypatch.setattr(b.extend, "reschedule_in_transaction", bounded)
+    original = create_booking(b).result["reservation"]
+
+    def move(start):
+        return run(
+            b,
+            "reservation.reschedule",
+            {
+                "reservation_id": original["id"],
+                "expected_version": 1,
+                "new_start_at": start.isoformat(),
+                "new_end_at": (start + timedelta(minutes=8)).isoformat(),
+                "reason": "Change window",
+            },
+            AccessScope(type="global", id="*"),
+        )
+
+    with pytest.raises(DomainError) as unknown:
+        move(b.f.p.service.catalog.clock() + timedelta(hours=1))
+    assert unknown.value.code == "QUOTA_NOT_READY"
+    start = b.start + timedelta(minutes=2)
+    moved = move(start)
+    assert moved.result["reservation"]["id"] == original["id"]
+    with b.f.service.sessions() as db:
+        body = db.scalar(
+            select(ReservationEvent.payload).where(
+                ReservationEvent.reservation_id == original["id"], ReservationEvent.version == 2
+            )
+        )
+        proof = QuotaAdmissionEvidence.model_validate(body["quota_admission"])
+        assert proof.query.start_at == start and proof.query.end_at == start + timedelta(minutes=8)
+        assert proof.basis == "period_not_started" and not proof.reservation_precharge
 
 
 def test_formal_future_week_create_extend_and_disable_preserve_creation_source(

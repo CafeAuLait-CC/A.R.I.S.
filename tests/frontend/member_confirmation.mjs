@@ -786,12 +786,13 @@ for(const layout of layouts){
     assert.equal(p.control.submitted,0);assert.equal(p.control.cancelled,0);
   }
   for(const [action,label,back] of [
-    ['create','新建预约','返回'],['extend','延长预约','返回'],
+    ['create','新建预约','返回'],['extend','延长预约','返回'],['shorten','缩短预约','返回'],
     ['cancel','取消预约','保留预约'],['release','释放预约','保留预约'],
   ]){
     const p=await page(layout);
     p.$('booking-purpose').value='Draft';
-    p.hooks.begin('reservation.'+action,{purpose:'Draft'},[],{label:'node-a · GPU 0',window:'10:00 – 11:00'});
+    p.hooks.begin('reservation.'+action,{purpose:'Draft'},[],{label:'node-a · GPU 0',window:'10:00 – 11:00',previousEnd:'10:30'});
+    if(['shorten','extend'].includes(action))assert(p.$('review-content').children.some(item=>item.textContent==='原结束时间 10:30'));
     assert.equal(p.$('confirm-review').textContent,'确认'+label);
     assert.equal(p.$('withdraw-review').textContent,back);
     if(action==='extend')p.$('review-dialog').close();

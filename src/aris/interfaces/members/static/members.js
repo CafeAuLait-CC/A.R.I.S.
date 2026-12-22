@@ -1004,7 +1004,7 @@
     return result;
   }
   const bookingLabels={
-    'reservation.create':'新建预约', 'reservation.extend':'延长预约','reservation.shorten':'缩短预约',
+    'reservation.create':'新建预约','reservation.reschedule':'修改预约', 'reservation.extend':'延长预约','reservation.shorten':'缩短预约',
     'reservation.cancel':'取消预约', 'reservation.release':'释放预约',
     'plugin.create_reservation':'新建预约',
   };
@@ -1174,8 +1174,12 @@
     if(intent.command.startsWith('reservation.') && !isAdminReservation(intent.command)) {
       content.append(el('h3',bookingLabels[intent.command]),el('p',intent.reservation?.label || '本人的预约'),el('p',intent.reservation?.window || '请核对原预约时段。'));
       if(intent.command==='reservation.create')content.append(el('p','用途：'+parameters.purpose));
+      else if(intent.command==='reservation.reschedule')content.append(el('p','原时段 '+intent.reservation.previousWindow),el('p','确认后将重新核对新时段和额度。未通过时保留原预约。'));
       else if(intent.command==='reservation.shorten')content.append(el('p','原结束时间 '+intent.reservation.previousEnd),el('p','确认后将腾出新结束时间之后的时段。GPU 上的程序不会停止。'));
-      else if(intent.command==='reservation.extend')content.append(el('p','延长后将保留新的结束时刻；不会启动或停止 GPU 上的程序。'));
+      else if(intent.command==='reservation.extend'){
+        if(intent.reservation?.previousEnd)content.append(el('p','原结束时间 '+intent.reservation.previousEnd));
+        content.append(el('p','只延长预约，不会启动或停止 GPU 上的程序。'));
+      }
       else content.append(el('p',intent.command==='reservation.cancel'?'取消后，这个预约时段将不再保留。':'释放剩余预约时段；不会停止 GPU 上的程序。'));
     } else if(intent.command.startsWith('policy.') || isReportChange(intent.command) || isNodeAccess(intent.command) || isMaintenance(intent.command) || isWorkflow(intent.command) || isAdminReservation(intent.command)) {
       content.append(el('h3',intent.policy?.title || '策略变更'));
@@ -1249,7 +1253,7 @@
       await policyWorkspace.saved(intent);intent.needsRefresh=false;intent.successApplied=true;notice(policySuccess(intent));return;
     }
     if(intent.command.startsWith('reservation.')) {
-      if(['reservation.create','reservation.extend','reservation.shorten'].includes(intent.command))resetBookingDialog();
+      if(['reservation.create','reservation.extend','reservation.shorten','reservation.reschedule'].includes(intent.command))resetBookingDialog();
       reservationCursor=null;reservationBack=[];
       await Promise.all([loadReservationPage(),state.view==='shortcuts' && refreshPersonalWorkspace(),state.view==='reservations' && calendar?.load()]);
       intent.needsRefresh=false;intent.successApplied=true;
@@ -1307,7 +1311,7 @@
     if(intent?.command.startsWith('policy.'))return {CONFLICT:'策略或审核状态已变化，请刷新后重新核对。',PERMISSION_DENIED:'当前账号没有此项策略权限。',POLICY_REVIEW_INCOMPLETE:'当前审核样本或批准尚未满足要求。',POLICY_REVIEW_EXPIRED:'审核样本或批准已过期，请重新核对。',POLICY_NOT_SUPPORTED:'这类规则暂未接入试运行。',VALIDATION_ERROR:'部分策略参数无效，请核对后重试。'}[code] || '策略变更未能保存，请稍后重试。';
     if(isWorkflowBooking(intent?.command) && ['PLUGIN_CHANGED','PLUGIN_PROPOSAL_EXPIRED','PLUGIN_PROPOSAL_INVALID'].includes(code))return '预约建议已过期或扩展已变化，请重新生成后核对。';
     if(intent?.command==='reservation.shorten')return {CONFLICT:'预约已变化或新结束时间已过，请重新核对。',PERMISSION_DENIED:'当前账号无权缩短这笔预约。',NOT_FOUND:'找不到这笔预约。'}[code] || '预约未能缩短，请刷新后重试。';
-    if(['reservation.create','reservation.extend','plugin.create_reservation'].includes(intent?.command))return {CONFLICT:'时段冲突或预约已变化，请重新核对。',GPU_QUOTA_REACHED:'已核实用量已达到该节点本周额度。仍可预约下一自然周。',QUOTA_NOT_READY:'用量或规则正在更新，暂时无法确认剩余额度，请稍后重试。',CONCURRENT_GPU_LIMIT_REACHED:'这会超过同时预约的 GPU 数量上限，请减少重叠预约或换个时段。',PERMISSION_DENIED:'当前账号无权执行这项预约操作。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_FOUND:'设备或本人的预约已不可用。'}[code] || '预约未能保存，请稍后重试。';
+    if(['reservation.create','reservation.extend','reservation.reschedule','plugin.create_reservation'].includes(intent?.command))return {CONFLICT:'时段冲突或预约已变化，请重新核对。',GPU_QUOTA_REACHED:'已核实用量已达到该节点本周额度。仍可预约下一自然周。',QUOTA_NOT_READY:'用量或规则正在更新，暂时无法确认剩余额度，请稍后重试。',CONCURRENT_GPU_LIMIT_REACHED:'这会超过同时预约的 GPU 数量上限，请减少重叠预约或换个时段。',PERMISSION_DENIED:'当前账号无权执行这项预约操作。',NOT_EVALUATED:'当前可预约时间尚未开放，请联系管理员。',STALE_DATA:'设备状态尚未确认，请稍后再试。',POLICY_REJECTED:'这个时段不符合当前预约规则。',NOT_FOUND:'设备或本人的预约已不可用。'}[code] || '预约未能保存，请稍后重试。';
     if(intent?.command.startsWith('reservation.'))return code==='CONFLICT'?'预约状态或版本已变化，请刷新后重新核对。':code==='PERMISSION_DENIED'?'当前账号无权修改这笔预约。':code==='NOT_FOUND'?'这笔本人预约已不可用。':'预约未能保存，请刷新记录后重试。';
     if(intent?.command==='lyra.retry_week_retention')return code==='CONFLICT'?'整理状态已变化，请刷新后再试。':code==='PERMISSION_DENIED'?'当前账号无权恢复这项整理任务。':'暂时无法恢复整理任务，请稍后再试。';
     const known={CONFLICT:'资料已变化，请刷新后重新核对。',PERMISSION_DENIED:'当前账号没有修改权限。',VALIDATION_ERROR:'请核对填写的信息。',DEPENDENCY_UNAVAILABLE:'服务暂不可用，请稍后重试。'};
@@ -1666,7 +1670,7 @@
     return card;
   }
   function reservationSuccess(intent) {
-    return {'reservation.cancel':'预约已取消。','reservation.release':'预约已释放。','reservation.create':'预约已创建。','reservation.extend':'预约已延长。','reservation.shorten':'预约已缩短。','plugin.create_reservation':'预约已创建。'}[intent.command];
+    return {'reservation.cancel':'预约已取消。','reservation.release':'预约已释放。','reservation.create':'预约已创建。','reservation.extend':'预约已延长。','reservation.shorten':'预约已缩短。','reservation.reschedule':'预约已修改。','plugin.create_reservation':'预约已创建。'}[intent.command];
   }
   function reviewModelReservation(value) {
     const proposal=value.proposal, row=proposal.reservation, label=value.resource_label;
@@ -1677,7 +1681,7 @@
     begin(proposal.command,proposal.parameters,[],{
       label:label?label.node_id+' · GPU '+label.index:'本人的预约',
       window:format(start)+' – '+format(end)+' · '+zone,
-      ...(proposal.operation==='shorten'?{previousEnd:format(row.end_at)+' · '+zone}:{}),
+      ...(row && ['extend','shorten'].includes(proposal.operation)?{previousEnd:format(row.end_at)+' · '+zone}:{}),
       ...(proposal.operation === 'create' && label ? {scope:{type:'node',id:label.node_id}} : {}),
     });
   }
@@ -1710,7 +1714,7 @@
     if(!options || options.value!==value || options.initial!==initial){
       const choices=bookingContext.clock.candidates(value);
       options=bookingContext.times[key]={value,initial,choices};
-      field.hidden=choices.length<2 || (bookingContext.kind==='extend' && key==='start');
+      field.hidden=choices.length<2 || (bookingContext.kind==='edit' && !bookingContext.movable && key==='start');
       picker.disabled=field.hidden;
       picker.replaceChildren();
       if(!field.hidden){
@@ -1725,14 +1729,33 @@
     }
     return new Date(initial?.value===value && value?initial.instant:options.choices[0] ?? NaN);
   }
-  const bookingLengths=[30,60,120,240];
+  const bookingLengths=[-60,-30,30,60,120,240];
+  function editAccess(label){
+    return {
+      shorten:Boolean(state.session?.reservation_actions?.includes('shorten')),
+      extend:Boolean(state.session?.reservation_booking?.extend_nodes?.includes(label.node_id)),
+    };
+  }
+  function canMoveBooking(row,label){
+    return row.status==='confirmed' && new Date(row.start_at).getTime()>Date.now() &&
+      state.session.reservation_actions?.includes('cancel') && editAccess(label).extend &&
+      state.session.reservation_booking.create_nodes.includes(label.node_id);
+  }
+  function startChanged(){
+    return bookingContext.movable && bookingTime('start').getTime()!==new Date(bookingContext.row.start_at).getTime();
+  }
   function durationWindow(){
-    if(!bookingContext || bookingContext.kind==='shorten' || (bookingContext.kind==='extend' && !bookingContext.row))return null;
-    const extending=bookingContext.kind==='extend';
-    const start=extending?new Date(bookingContext.row.start_at):bookingTime('start');
-    const base=extending?new Date(bookingContext.row.end_at):start;
-    const remaining=state.session.reservation_booking.max_duration_seconds-(base-start)/1000;
-    return {base,remaining,extending};
+    if(!bookingContext)return null;
+    const {row,label,kind}=bookingContext;
+    if(kind==='create' || startChanged())return {base:bookingTime('start'),remaining:state.session.reservation_booking.max_duration_seconds};
+    if(!row)return null;
+    const base=new Date(row.end_at),start=new Date(row.start_at),access=editAccess(label);
+    const remaining=access.extend?state.session.reservation_booking.max_duration_seconds-(base-start)/1000:0;
+    return {base,remaining,access,start};
+  }
+  function canPreset(range,minutes){
+    if(minutes>0)return minutes*60<=range.remaining;
+    return range.access?.shorten && range.base.getTime()+minutes*60000>Math.max(Date.now(),range.start.getTime());
   }
   function reservationDuration(seconds) {
     return [Math.floor(seconds/3600)+' 小时',Math.floor(seconds%3600/60)+' 分钟',seconds%60+' 秒'].filter(part=>!part.startsWith('0 ')).join(' ');
@@ -1741,25 +1764,30 @@
     const range=durationWindow();
     $('booking-durations').hidden=!range;
     if(!range){$('booking-duration').textContent='';return;}
-    const {base,remaining,extending}=range,seconds=(bookingTime('end')-base)/1000;
-    const duration=reservationDuration(seconds);
-    $('booking-duration').textContent=remaining<=0?'已达单次预约时长上限':seconds>0?(extending?'延长 ':'共 ')+duration+(seconds>remaining?' · 超出单次时长上限':''):'请选择有效时段';
-    $('booking-durations').setAttribute('aria-label',extending?'从原结束时间延长':'选择预约时长');
+    const {base,remaining,access}=range,seconds=(bookingTime('end')-base)/1000;
+    let summary;
+    if(!Number.isFinite(seconds) || (!access && seconds<=0))summary='请选择有效时段';
+    else if(access && seconds===0)summary=!access.extend?'仅可缩短预约':!access.shorten?'仅可延长预约':'结束时间未变';
+    else if(access && seconds<0)summary=access.shorten?'缩短 '+reservationDuration(-seconds):'仅可延长预约';
+    else if(access && !access.extend)summary='仅可缩短预约';
+    else summary=(access?'延长 ':'共 ')+reservationDuration(seconds)+(seconds>remaining?' · 超出单次时长上限':'');
+    $('booking-duration').textContent=summary;
+    $('booking-durations').setAttribute('aria-label',access?'相对原结束时间调整':'选择预约时长');
     for(const minutes of bookingLengths){
-      const button=$('booking-duration-'+minutes);
-      button.textContent=(extending?'+ ':'')+(minutes<60?minutes+' 分钟':minutes/60+' 小时');
-      button.hidden=minutes*60>remaining;
+      const button=$('booking-duration-'+minutes),amount=Math.abs(minutes);
+      button.textContent=(access?(minutes<0?'− ':'+ '):'')+(amount<60?amount+' 分钟':amount/60+' 小时');
+      button.hidden=!canPreset(range,minutes);
       button.disabled=!Number.isFinite(base.getTime());
       button.setAttribute('aria-pressed',String(minutes*60===seconds));
     }
   }
   for(const minutes of bookingLengths)$('booking-duration-'+minutes).addEventListener('click',()=>{
     const range=durationWindow();
-    if(!range || minutes*60>range.remaining)return;
+    if(!range || !canPreset(range,minutes))return;
     const instant=range.base.getTime()+minutes*60000;
     if(!Number.isFinite(instant))return;
     setBookingTime('end',instant);
-    if(!range.extending)bookingContext.followDuration=minutes*60000;
+    if(bookingContext.kind==='create')bookingContext.followDuration=minutes*60000;
     bookingRangeEdited();
   });
   const alternatives=$('booking-alternatives');
@@ -1780,14 +1808,15 @@
   }
   function bookingControls() {
     showDuration();
-    const creating=bookingContext?.kind==='create',extending=bookingContext?.kind==='extend';
+    const creating=bookingContext?.kind==='create',editing=bookingContext?.kind==='edit';
     const hasDevices=creating && bookingContext.labels.size>0;
-    $('booking-start').disabled=!creating;
+    $('booking-start').disabled=!creating && !bookingContext?.movable;
     $('booking-purpose').disabled=!creating;
     $('booking-end').disabled=!bookingContext;
     $('booking-target').disabled=!hasDevices;
     $('check-booking').disabled=Boolean(bookingRead) || !hasDevices;
-    $('review-booking').disabled=Boolean(bookingRead) || !(extending || bookingContext?.kind==='shorten' || hasDevices);
+    const unchanged=editing && !startChanged() && (!bookingContext.row || bookingTime('end').getTime()===new Date(bookingContext.row.end_at).getTime());
+    $('review-booking').disabled=Boolean(bookingRead) || unchanged || !(editing || hasDevices);
     $('booking-form').setAttribute('aria-busy',String(Boolean(bookingRead)));
   }
   function resetBookingDialog() {
@@ -1805,10 +1834,10 @@
     const zone=state.session.actor.timezone;
     const clock=window.arisZonedClock(zone);
     bookingContext={kind,labels:new Map(),initialTimes:{},times:{},zone,clock};
-    const extending=kind!=='create';
-    $('booking-title').textContent=kind==='shorten'?'缩短预约':extending?'延长预约':'新建预约';
-    for(const id of ['booking-target-field','booking-start-field','booking-purpose-field'])$(id).hidden=extending;
-    $('booking-resource').hidden=!extending;$('check-booking').hidden=extending;
+    const editing=kind==='edit';
+    $('booking-title').textContent=editing?'修改预约':'新建预约';
+    for(const id of ['booking-target-field','booking-start-field','booking-purpose-field'])$(id).hidden=editing;
+    $('booking-resource').hidden=!editing;$('check-booking').hidden=editing;
     const maximum=state.session?.reservation_booking?.max_concurrent_gpus;
     $('booking-timezone').textContent='日历和预约时间均为'+timezoneLabel(zone)+(maximum?' · 最多同时预约 '+maximum+' 张 GPU':'');
     $('booking-dialog').showModal();bookingControls();
@@ -1854,31 +1883,26 @@
     finally {if(current()){bookingRead=null;bookingContext.read=null;bookingControls();}}
     if(check && current() && !bookingContext.edited)await checkBooking();
   }
-  function openShortenBooking(row,label) {
-    if(!state.session?.reservation_actions?.includes('shorten'))return;
-    prepareBookingDialog('shorten');
+  function openEditBooking(row,label) {
+    const access=editAccess(label);
+    if(!access.shorten && !access.extend)return;
+    prepareBookingDialog('edit');
     bookingContext.row=structuredClone(row);bookingContext.label=structuredClone(label);
-    const end=new Date(row.end_at);
-    $('booking-resource').textContent=label.node_id+' · GPU '+label.index+' · 原结束时间 '+describeBookingTime(end);
-    setBookingTime('start',new Date(row.start_at).getTime());
+    bookingContext.movable=canMoveBooking(row,label);
+    $('booking-start-field').hidden=!bookingContext.movable;
+    const start=new Date(row.start_at),end=new Date(row.end_at);
+    bookingContext.previousWindow=describeBookingTime(start)+' – '+describeBookingTime(end);
+    $('booking-resource').textContent=label.node_id+' · GPU '+label.index+' · 原时段 '+bookingContext.previousWindow;
+    setBookingTime('start',start.getTime());
     setBookingTime('end',end.getTime());
     bookingControls();
-    $('booking-end').focus();
-  }
-  function openExtendBooking(row,label) {
-    if(!state.session?.reservation_booking?.extend_nodes.includes(label.node_id))return;
-    prepareBookingDialog('extend');bookingContext.row=structuredClone(row);bookingContext.label=structuredClone(label);
-    const currentEnd=new Date(row.end_at),{remaining}=durationWindow();
-    $('booking-resource').textContent=label.node_id+' · GPU '+label.index+' · 原结束时间 '+describeBookingTime(currentEnd);
-    setBookingTime('start',new Date(row.start_at).getTime());
-    setBookingTime('end',currentEnd.getTime()+Math.max(0,Math.min(remaining,1800))*1000);
-    bookingControls();
+    $(bookingContext.movable?'booking-start':'booking-end').focus();
   }
   function bookingRange() {
     if(!bookingContext || bookingRead)throw new Error('请等待设备读取完成。');
-    const extending=bookingContext.kind!=='create',label=extending?bookingContext.label:bookingContext.labels.get($('booking-target').value);
+    const editing=bookingContext.kind==='edit',label=editing?bookingContext.label:bookingContext.labels.get($('booking-target').value);
     if(!label)throw new Error('请选择可预约设备。');
-    const start=extending?new Date(bookingContext.row.start_at):bookingTime('start'),end=bookingTime('end');
+    const start=editing && !bookingContext.movable?new Date(bookingContext.row.start_at):bookingTime('start'),end=bookingTime('end');
     if(!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())){
       const key=Number.isFinite(start.getTime())?'end':'start';
       throw new Error((key==='start'?'开始时间':'结束时间')+($('booking-'+key+'-fold-field').hidden?
@@ -1886,13 +1910,25 @@
     }
     if(end<=start)throw new Error('结束时间需要晚于开始时间。');
     const utc=value=>value.toISOString().replace('.000Z','Z');
-    if(bookingContext.kind==='shorten'){
-      const row=bookingContext.row;
-      if(end.getTime()<=Date.now() || end>=new Date(row.end_at))throw new Error('请选择当前时间之后、原结束时间之前的时刻。');
-      return {label,start,end,command:'reservation.shorten',parameters:{reservation_id:row.id,expected_version:row.version,new_end_at:utc(end),reason:'Shortened by owner from member portal.'}};
+    if(editing){
+      const row=bookingContext.row,delta=end-new Date(row.end_at);
+      if(startChanged()){
+        if(!canMoveBooking(row,label))throw new Error('开始时间已不可修改，请重新打开预约。');
+        const rules=state.session.reservation_booking,notice=(start.getTime()-Date.now())/1000;
+        if(notice<=0 || notice<rules.min_notice_seconds)throw new Error('请选择未来的开始时间，至少提前 '+reservationDuration(rules.min_notice_seconds || 1)+'。');
+        if(notice>rules.max_advance_seconds)throw new Error('所选开始时间超出可预约范围。');
+        if(end-start>rules.max_duration_seconds*1000)throw new Error('单次最多预约 '+reservationDuration(rules.max_duration_seconds)+'。');
+        return {label,start,end,command:'reservation.reschedule',parameters:{reservation_id:row.id,expected_version:row.version,new_start_at:utc(start),new_end_at:utc(end),reason:'Rescheduled by owner from member portal.'}};
+      }
+      if(!delta)throw new Error('请修改原结束时间。');
+      if(end.getTime()<=Date.now())throw new Error('新结束时间需要晚于当前时间。');
+      const access=editAccess(label),shorter=delta<0;
+      if(shorter && !access.shorten)throw new Error('当前只能延长这笔预约。');
+      if(!shorter && !access.extend)throw new Error('当前只能缩短这笔预约。');
+      const command=shorter?'reservation.shorten':'reservation.extend';
+      const reason=shorter?'Shortened by owner from member portal.':'Extended by owner from member portal.';
+      return {label,start,end,command,parameters:{reservation_id:row.id,expected_version:row.version,new_end_at:utc(end),reason}};
     }
-    if(extending && end<=new Date(bookingContext.row.end_at))throw new Error('新的结束时间需要晚于原结束时间。');
-    if(extending)return {label,start,end,command:'reservation.extend',parameters:{reservation_id:bookingContext.row.id,expected_version:bookingContext.row.version,new_end_at:utc(end),reason:'Extended by owner from member portal.'}};
     return {label,start,end,command:'reservation.create',parameters:{gpu_uuid:label.gpu_uuid,start_at:utc(start),end_at:utc(end)}};
   }
   function bookingValues() {
@@ -1922,7 +1958,7 @@
   $('booking-form').addEventListener('submit',event=>{
     event.preventDefault();if(bookingRead)return;try {
       const values=bookingValues();
-      begin(values.command,values.parameters,[],{...(values.command==='reservation.shorten'?{previousEnd:describeBookingTime(new Date(bookingContext.row.end_at))}:{}),label:values.label.node_id+' · GPU '+values.label.index,window:describeBookingTime(values.start)+' – '+describeBookingTime(values.end)+' · '+timezoneLabel(bookingContext.zone),scope:values.command==='reservation.create'?{type:'node',id:values.label.node_id}:{type:'global',id:'*'}});
+      begin(values.command,values.parameters,[],{...(bookingContext.kind==='edit'?{previousWindow:bookingContext.previousWindow,previousEnd:describeBookingTime(new Date(bookingContext.row.end_at))}:{}),label:values.label.node_id+' · GPU '+values.label.index,window:describeBookingTime(values.start)+' – '+describeBookingTime(values.end)+' · '+timezoneLabel(bookingContext.zone),scope:values.command==='reservation.create'?{type:'node',id:values.label.node_id}:{type:'global',id:'*'}});
     } catch(error){$('booking-message').textContent=error.message;}
   });
   $('check-booking').addEventListener('click',checkBooking);
@@ -2122,7 +2158,7 @@
   function calendarDownload(row,label,start,end,valid){
     const button=el('button','导出日历','quiet'),epoch=state.epoch;
     button.type='button';
-    button.title='下载 .ics 文件。预约延长或取消后，已导出的日程不会自动更新。';
+    button.title='下载 .ics 文件。预约变更后，已导出的日程不会自动更新。';
     const available=()=>epoch===state.epoch && valid() && end>Date.now();
     button.addEventListener('click',async()=>{
       if(button.disabled || !available())return;
@@ -2146,11 +2182,6 @@
     const start=new Date(row.start_at).getTime(),end=new Date(row.end_at).getTime();
     if(Number.isSafeInteger(row.version) && row.version>0) {
       for(const action of state.session.reservation_actions || []) {
-        if(action==='shorten' && label && ['confirmed','active'].includes(row.status) && now<end && start<end){
-          const button=el('button','缩短预约','quiet');button.type='button';button.dataset.reservationAction='shorten';
-          button.addEventListener('click',()=>valid() && openShortenBooking(row,label));actions.append(button);
-          continue;
-        }
         const allowed=action==='cancel'?row.status==='confirmed' && now<start:action==='release' && ['confirmed','active'].includes(row.status) && start<=now && now<end;
         if(!allowed)continue;
         const button=el('button',action==='cancel'?'取消预约':'释放预约','quiet');button.type='button';button.dataset.reservationAction=action;
@@ -2158,9 +2189,13 @@
         actions.append(button);
       }
     }
-    if(label && Number.isSafeInteger(row.version) && row.version>0 && ['confirmed','active'].includes(row.status) && now<end && state.session.reservation_booking?.extend_nodes.includes(label.node_id)) {
-      const button=el('button','延长预约','quiet');button.type='button';button.dataset.reservationAction='extend';button.addEventListener('click',()=>valid() && openExtendBooking(row,label));
-      actions.append(button);
+    if(label && Number.isSafeInteger(row.version) && row.version>0 && ['confirmed','active'].includes(row.status) && start<end && now<end){
+      const access=editAccess(label);
+      if(access.shorten || access.extend){
+        const button=el('button','修改预约','quiet');button.type='button';button.dataset.reservationAction='edit';
+        button.addEventListener('click',()=>valid() && openEditBooking(row,label));
+        actions.append(button);
+      }
     }
     if(typeof label?.node_id==='string' && label.node_id && Number.isSafeInteger(label.index) && label.index>=0 &&
        typeof row.id==='string' && row.id && Number.isSafeInteger(row.version) && row.version>0 &&

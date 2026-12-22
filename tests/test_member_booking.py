@@ -228,6 +228,20 @@ def test_portal_booking_uses_existing_scope_confirmation_creation_and_extension(
             worker=mirror.commands,
         )["reservation"]
         assert changed["version"] == 2
+        moved = command(
+            client,
+            components,
+            "reservation.reschedule",
+            {
+                "reservation_id": created["id"],
+                "expected_version": 2,
+                "new_start_at": (start + timedelta(minutes=10)).isoformat(),
+                "new_end_at": end.isoformat(),
+                "reason": "Move both times",
+            },
+            "portal-reschedule",
+        )["reservation"]
+        assert moved["id"] == created["id"] and moved["version"] == 3
         with manager.sessions() as db:
             row = db.get(Reservation, created["id"])
             assert row.owner_id == str(user) and row.status == "confirmed"
@@ -237,7 +251,7 @@ def test_portal_booking_uses_existing_scope_confirmation_creation_and_extension(
                     .select_from(ReservationEvent)
                     .where(ReservationEvent.reservation_id == row.id)
                 )
-                == 2
+                == 3
             )
 
 

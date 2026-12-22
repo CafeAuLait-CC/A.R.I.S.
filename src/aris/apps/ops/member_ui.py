@@ -218,6 +218,11 @@ def main(argv: list[str] | None = None) -> int:
                                     "reservation.create",
                                     "reservation.extend",
                                     *(
+                                        ["reservation.reschedule"]
+                                        if config.members.own_reservation_changes
+                                        else []
+                                    ),
+                                    *(
                                         ["plugin.create_reservation"]
                                         if config.members.workspace_overview
                                         else []

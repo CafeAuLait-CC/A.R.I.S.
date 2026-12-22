@@ -241,6 +241,31 @@ class ExtendReservation(OwnerReservationChange):
         return utc(value)
 
 
+class RescheduleReservation(OwnerReservationChange):
+    new_start_at: AwareDatetime
+    new_end_at: AwareDatetime
+
+    @field_validator("new_start_at", "new_end_at")
+    @classmethod
+    def utc_time(cls, value: datetime) -> datetime:
+        return utc(value)
+
+    @model_validator(mode="after")
+    def ordered(self) -> "RescheduleReservation":
+        if self.new_start_at >= self.new_end_at:
+            raise ValueError("Start must precede end")
+        return self
+
+
+class RescheduledReservation(AvailabilityContract):
+    reservation: ReservationView
+    previous_start_at: AwareDatetime
+    previous_end_at: AwareDatetime
+    assessment_scope: Literal["replacement_window"] = "replacement_window"
+    rules_fingerprint: str
+    maintenance_fingerprint: str
+
+
 class ExtendedReservation(AvailabilityContract):
     reservation: ReservationView
     previous_end_at: AwareDatetime

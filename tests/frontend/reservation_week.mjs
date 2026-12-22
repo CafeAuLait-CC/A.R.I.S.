@@ -44,6 +44,9 @@ for (const [monday, midnights, events, expected] of [
     reservation_booking:{create_nodes:['one'],min_notice_seconds:0,max_duration_seconds:7200,max_advance_seconds:14*86400}};
   const week = {monday,timezone:identity.actor.timezone,node_id:'one',gpu_indices:[0,2],day_boundaries:bounds,
     bookings:events.map(([start_at,end_at]) => ({start_at,end_at,gpu_index:2,mine:true,action:{id:'own',version:3,status:'confirmed'}})),includes_other_bookings:true};
+  const tenThirty=Date.parse(bounds[0])+21*1800000;
+  const adjacent={gpu_index:2,mine:false,start_at:new Date(tenThirty+15*60000).toISOString(),end_at:new Date(tenThirty+30*60000).toISOString()};
+  week.bookings.push(adjacent);
   const opened = [], managed = [];
   const actions = (record, label, time, valid) => {
     managed.push({record,label,time,valid});
@@ -124,6 +127,40 @@ for (const [monday, midnights, events, expected] of [
   if(monday==='2026-03-02')drag(lane,3,6);
   else drag(booked,2,5);
   assert.equal(opened.length,1,'reject occupied interior, clock gaps, over-limit, canceled, truncated or cross-GPU selections');
+  const mondayTrack=days[0].querySelectorAll('.calendar-track')[0];
+  mondayTrack.height=count*10;
+  const currentRow=count-48+21;
+  now=tenThirty+5*60000;
+  identity.reservation_booking.min_notice_seconds=60;
+  const partial=mondayTrack.querySelector('.calendar-slot-hover');
+  pointer(mondayTrack,'mousemove',currentRow);
+  assert(!partial.hidden && parseFloat(partial.style.height)<100/count);
+  for(const type of ['dblclick','click']){
+    pointer(mondayTrack,type,currentRow,{pointerType:type==='click'?'touch':'mouse'});
+    const picked=opened.pop();
+    assert.equal(picked.start,tenThirty+10*60000);
+    assert.equal(picked.end,tenThirty+30*60000);
+  }
+  for(const [a,b] of [[currentRow,currentRow+1],[currentRow+1,currentRow]]){
+    drag(mondayTrack,a,b);
+    const range=opened.pop();
+    assert.equal(range.start,tenThirty+10*60000);assert.equal(range.end,tenThirty+3600000);
+  }
+  const adjacentTrack=days[0].querySelectorAll('.calendar-track')[1];
+  adjacentTrack.height=count*10;
+  pointer(adjacentTrack,'dblclick',currentRow,{clientY:currentRow*10+3});
+  const tail=opened.pop();
+  assert.equal(tail.start,tenThirty+10*60000);
+  assert.equal(tail.end,tenThirty+15*60000,'stop before the 10:45 booking');
+  pointer(adjacentTrack,'dblclick',currentRow,{clientY:currentRow*10+7});
+  assert.equal(opened.length,1);
+  week.bookings.pop();
+  identity.reservation_booking.min_notice_seconds=7*60;
+  pointer(mondayTrack,'dblclick',currentRow);
+  assert.equal(opened.pop().start,tenThirty+15*60000);
+  now=tenThirty+23*60000;
+  pointer(mondayTrack,'dblclick',currentRow);assert.equal(opened.length,1);
+  identity.reservation_booking.min_notice_seconds=0;now=day;
   identity.reservation_booking.create_nodes=[];
   lane.listeners.dblclick[0](event(8));assert.equal(opened.length,1,'no create permission');
   identity.reservation_booking.create_nodes=['one'];week.truncated=true;
@@ -149,7 +186,7 @@ for (const [monday, midnights, events, expected] of [
   const lanes=grid.querySelectorAll('.calendar-lanes');
   assert.equal(lanes[0].style['--first-start'],'100%');
   assert.equal(grid.querySelectorAll('.calendar-day-label')[0].tagName,'span');
-  assert.equal(fraction(lanes[6].style['--first-start']),midnights[7]===4?6:4);
+  assert(Math.abs(parseFloat(lanes[6].style['--first-start'])*count/100-3.25)<.001);
   assert(!$('calendar-outside').hidden);
   identity.reservation_booking.max_advance_seconds=3600;
   keyEvents.get('visibilitychange')();

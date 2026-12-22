@@ -392,6 +392,19 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const latest = Math.min(until - 1000, Math.floor((now + rules.max_advance_seconds * 1000) / 1000) * 1000);
     return earliest <= latest ? {node, earliest, latest} : null;
   }
+  // The booking rule constrains the start instant, not the entire grid row.
+  function slotWindow(node,slot) {
+    const limits=bookingWindow(node,slot.instant,slot.end);
+    if(!limits)return null;
+    let start=limits.earliest;
+    if(start>slot.instant){
+      const preferred=Math.max(start,Date.now()+1000);
+      const five=Math.ceil(preferred/300000)*300000;
+      const minute=Math.ceil(preferred/60000)*60000;
+      start=five<=limits.latest?five:minute<=limits.latest?minute:Math.min(limits.latest,start+30000);
+    }
+    return {...limits,start};
+  }
   function configure(identity) {
     clear();
     $('calendar-create').hidden = !identity.reservation_history_available || (!identity.reservation_booking?.create_nodes.length && !identity.reservation_booking_unavailable);
@@ -509,7 +522,7 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
     const {reference, days: slots} = weekScale(bounds, clock);
     let finderWindow;
     const createHint=window.matchMedia?.('(pointer: coarse)').matches
-      ? '轻点空档选半小时' : '双击选半小时，拖动选时段';
+      ? '轻点空档新建预约' : '双击空档新建预约，拖动选时段';
     sheet.style.setProperty('--gpu-count', tracks.length);
     sheet.style.setProperty('--slot-count', reference.length);
     const axis = block('div','calendar-axis');
@@ -610,16 +623,28 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         const emptySlot = e => {
           if (stamp !== generation || week.truncated || e.target !== lane) return null;
           const slot = slotAt(e);
-          if (!slot || bookings.some(booking => booking.start < slot.end && booking.end > slot.instant)) return null;
-          const window = bookingWindow(node, slot.instant, slot.end);
-          return window?.earliest === slot.instant ? {slot, selection:{...window,start:slot.instant,end:slot.end,gpuIndex:gpu}} : null;
+          if(!slot)return null;
+          // A booking inside this row only blocks its own interval.
+          const rect=lane.getBoundingClientRect();
+          const at=slot.instant+((e.clientY-rect.top)*reference.length/rect.height-slot.row)*(slot.end-slot.instant);
+          let from=slot.instant,end=slot.end;
+          for(const b of bookings){
+            if(b.end<=at)from=Math.max(from,b.end);
+            else if(b.start>at)end=Math.min(end,b.start);
+            else return null;
+          }
+          const window=slotWindow(node,{instant:from,end});
+          return window?{slot,selection:{...window,end,gpuIndex:gpu}}:null;
         };
         const highlight = e => {
           const empty = emptySlot(e);
           hover.hidden = !empty;
           lane.classList.toggle('calendar-can-create',Boolean(empty));
-          lane.title = empty ? node + ' · GPU ' + gpu + ' · ' + fullTime.format(empty.slot.instant) + ' · 双击新建预约' : '';
-          if (empty) position(hover, empty.slot.row, 1);
+          lane.title = empty ? node + ' · GPU ' + gpu + ' · ' + fullTime.format(empty.selection.start) + ' · 双击新建预约' : '';
+          if(empty){
+            const {slot,selection}=empty,offset=(selection.earliest-slot.instant)/(slot.end-slot.instant);
+            position(hover,slot.row+offset,(selection.end-selection.earliest)/(slot.end-slot.instant));
+          }
           return empty;
         };
         // Capture only a primary mouse drag. A tap continues to scroll or
@@ -630,12 +655,14 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
           if (!last || stamp !== generation || week.truncated || drag.first.row === last.row) return null;
           const [first,final] = drag.first.row < last.row ? [drag.first,last] : [last,drag.first];
           const size = final.row - first.row + 1;
-          const start = first.instant, end = final.end;
-          const limits = bookingWindow(node,start,first.end);
-          if (limits?.earliest !== start || end-start > session().session.reservation_booking.max_duration_seconds*1000 ||
+          const limits=slotWindow(node,first);
+          if(!limits)return null;
+          const {start}=limits,end=final.end;
+          if (end-start > session().session.reservation_booking.max_duration_seconds*1000 ||
               slots[index].filter(slot=>slot.row>=first.row && slot.row<=final.row).length !== size ||
               bookings.some(booking=>booking.start < end && booking.end > start)) return null;
-          return {row:first.row,size,selection:{...limits,start,end,gpuIndex:gpu}};
+          const offset=(start-first.instant)/(first.end-first.instant);
+          return {row:first.row+offset,size:size-offset,selection:{...limits,end,gpuIndex:gpu}};
         };
         const resetDrag = () => {
           if (!drag) return;
@@ -773,12 +800,13 @@ window.ARISReservationWeek = ({$, request, session, openBooking, actions}) => {
         const dateEnabled=Boolean(bookingWindow(node,bounds[index],bounds[index+1]));
         enabledDates.push(dateEnabled);
         // The cutoffs limit start times only. Actual events are drawn over this shade.
-        const rows=mask?slots[index].filter(slot=>range && slot.instant>=range.earliest && slot.instant<=range.latest):slots[index];
+        const rows=mask?slots[index].filter(slot=>range && slot.end-1000>=range.earliest && slot.instant<=range.latest):slots[index];
         const first=rows[0]?.row ?? reference.length,after=rows.length ? rows.at(-1).row+1 : first;
         dayWindows.push([dateEnabled,first,after].join(':'));
-        lanes.style.setProperty('--first-start',first*100/reference.length+'%');
+        const clipped=mask && rows.length?Math.max(0,range.earliest-rows[0].instant)/(rows[0].end-rows[0].instant):0;
+        lanes.style.setProperty('--first-start',(first+clipped)*100/reference.length+'%');
         lanes.style.setProperty('--after-start',after*100/reference.length+'%');
-        if(mask && rows.length<slots[index].length)shaded=true;
+        if(mask && (clipped>0 || rows.length<slots[index].length))shaded=true;
         const slot=slots[index].find(s=>s.instant<=now && now<s.end);
         nowLine.hidden=!slot;
         if(!slot){title.removeAttribute?.('aria-current');continue;}

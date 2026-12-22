@@ -87,6 +87,7 @@ from aris.modules.nova.commands import (
     CreateReservationCommand,
     ExtendReservationCommand,
     ReleaseReservationCommand,
+    RescheduleReservationCommand,
     ShortenReservationCommand,
 )
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
@@ -571,16 +572,14 @@ def build_member_components(
             )
         )
     if config.booking is not None:
-        definitions.extend(
-            (
-                CreateReservationCommand(reservations),
-                ExtendReservationCommand(
-                    ReservationExtensionService(
-                        sessions, availability, clock=clock, quota_admission=quota
-                    )
-                ),
-            )
+        changes = ReservationExtensionService(
+            sessions, availability, clock=clock, quota_admission=quota
         )
+        definitions.extend(
+            (CreateReservationCommand(reservations), ExtendReservationCommand(changes))
+        )
+        if config.own_reservation_changes:
+            definitions.append(RescheduleReservationCommand(changes))
         if workflows is not None:
             workflow_booking_handoffs = WorkflowBookingHandoffs(
                 workflows, reservations, config.confirmation_key, clock=clock

@@ -18,6 +18,8 @@ from aris.core.relay.service import DatabaseEventConsumer
 from aris.core.time import utc
 from aris.modules.nova.repo import ReservationRepository
 from aris.modules.nova.reservation_schemas import ReservationView
+from aris.modules.nova.usage_link_repo import ReservationUsageLinkRepository
+from aris.modules.nova.usage_link_service import ReservationUsageLinkService
 from aris.modules.vega.target_schemas import GpuTargetQuery
 from aris.modules.vega.target_service import VegaTargetService
 
@@ -27,6 +29,7 @@ ReservationNoticeType = Literal[
     "reservation.released",
     "reservation.extended",
     "reservation.shortened",
+    "reservation.rescheduled",
 ]
 TYPES = {
     "reservation.created": "confirmed",
@@ -34,6 +37,7 @@ TYPES = {
     "reservation.released": "completed",
     "reservation.extended": "confirmed",
     "reservation.shortened": "confirmed",
+    "reservation.rescheduled": "confirmed",
 }
 DATETIME = TypeAdapter(AwareDatetime)
 
@@ -89,7 +93,6 @@ class ReservationNoticeFactsService:
                 or origin.status != "confirmed"
                 or origin.updated_at != utc(stored.origin_at)
                 or view.version != envelope.aggregate_version
-                or view.start_at != origin.start_at
                 or view.end_at <= view.start_at
                 or view.updated_at != envelope.occurred_at
                 or UUID(str(stored.payload["command_id"])) != envelope.causation_id
@@ -104,6 +107,22 @@ class ReservationNoticeFactsService:
                 )
             ):
                 raise ValueError("reservation event differs from historical record")
+            moving = envelope.event_type == "reservation.rescheduled"
+            if moving or view.start_at != origin.start_at:
+                # Later moves must not replace the interval of a delayed notification.
+                with session.no_autoflush:
+                    history = ReservationUsageLinkRepository(session).history(str(view.id))
+                if not history:
+                    raise ValueError("missing move history")
+                validated = ReservationUsageLinkService.validated_history(history, view.id)
+                if not any(item == view for _, item, _ in validated):
+                    raise ValueError("missing historical window")
+                if moving and (
+                    administrative
+                    or stored.payload["previous_start_at"] != payload["previous_start_at"]
+                    or stored.payload["previous_end_at"] != payload["previous_end_at"]
+                ):
+                    raise ValueError("rescheduling evidence differs")
             allowed_statuses = (
                 {"confirmed", "active"}
                 if envelope.event_type in {"reservation.extended", "reservation.shortened"}
@@ -133,7 +152,7 @@ class ReservationNoticeFactsService:
             )
             required_times = (
                 {"start_at", "end_at"}
-                if envelope.event_type == "reservation.created"
+                if moving or envelope.event_type == "reservation.created"
                 else {"end_at"}
                 if envelope.event_type in {"reservation.extended", "reservation.shortened"}
                 else set()
@@ -199,6 +218,7 @@ class ReservationNoticeTemplate(NotificationTemplate):
             "reservation.released": "released",
             "reservation.extended": "extended",
             "reservation.shortened": "shortened",
+            "reservation.rescheduled": "rescheduled",
         }[facts.event_type]
         summary = (
             f"An administrator {verb} your reservation."

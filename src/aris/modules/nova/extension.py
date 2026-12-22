@@ -22,6 +22,8 @@ from aris.modules.nova.reservation_schemas import (
     CreationEvidence,
     ExtendedReservation,
     ExtendReservation,
+    RescheduledReservation,
+    RescheduleReservation,
     ReservationView,
 )
 from aris.modules.nova.reservation_service import atomic_reservation_write
@@ -100,7 +102,6 @@ class ReservationExtensionService:
                 actor == row.owner_id
                 and str(evidence.reservation.id) == row.id
                 and evidence.reservation.gpu_uuid == row.gpu_uuid
-                and evidence.reservation.start_at == utc(row.start_at)
                 and evidence.reservation.purpose == row.purpose
                 and evidence.reservation.policy_version == row.policy_version
                 and (
@@ -112,8 +113,10 @@ class ReservationExtensionService:
                     or str(evidence.owner_concurrency.owner_id) == row.owner_id
                 )
             ):
-                if evidence.reservation.end_at > utc(row.end_at):
-                    # A smaller projection needs a validated, contiguous change history.
+                if evidence.reservation.start_at != utc(
+                    row.start_at
+                ) or evidence.reservation.end_at > utc(row.end_at):
+                    # Changed starts and reduced projections need a continuous history.
                     history = ReservationUsageLinkRepository(repo.session).history(row.id)
                     if not history:
                         raise DomainError("DEPENDENCY_UNAVAILABLE", "Missing window history", 503)
@@ -123,7 +126,7 @@ class ReservationExtensionService:
 
     @staticmethod
     def _assessment(
-        assessment: AvailabilityResult, scope: AccessScope, row: Reservation, new_end: datetime
+        assessment: AvailabilityResult, scope: AccessScope, start: datetime, new_end: datetime
     ) -> None:
         if assessment.resource is not None and assessment.resource.node_id != scope.id:
             raise DomainError("PERMISSION_DENIED", "Extension target scope differs", 403)
@@ -139,7 +142,7 @@ class ReservationExtensionService:
         rules = assessment.rules_snapshot
         if rules is None:
             raise DomainError("NOT_EVALUATED", "RULES_UNCONFIGURED", 503)
-        if (new_end - utc(row.start_at)).total_seconds() > rules.max_duration_seconds:
+        if (new_end - start).total_seconds() > rules.max_duration_seconds:
             raise DomainError("POLICY_REJECTED", "TOTAL_WINDOW_TOO_LONG", 409)
 
     def extend_in_transaction(
@@ -149,6 +152,54 @@ class ReservationExtensionService:
         principal: UserPrincipal,
         request: ExtendReservation,
     ) -> ExtendedReservation:
+        result = self._change_in_transaction(session, execution, principal, request)
+        assert isinstance(result, ExtendedReservation)
+        return result
+
+    def reschedule_in_transaction(
+        self,
+        session: Session,
+        execution: CommandExecution,
+        principal: UserPrincipal,
+        request: RescheduleReservation,
+    ) -> RescheduledReservation:
+        result = self._change_in_transaction(session, execution, principal, request)
+        assert isinstance(result, RescheduledReservation)
+        return result
+
+    def _require_move(
+        self,
+        session: Session,
+        execution: CommandExecution,
+        scope: AccessScope,
+        old_start: datetime,
+        new_start: datetime,
+    ) -> None:
+        for permission, target in (
+            ("reservation.mine", execution.scope),
+            ("reservation.cancel_own", execution.scope),
+            ("reservation.create", scope),
+        ):
+            self.access.require_in_transaction(
+                session,
+                AccessRequest(user_id=execution.actor_id, permission=permission, scope=target),
+            )
+        self._before_start(old_start, new_start)
+
+    def _before_start(self, old_start: datetime, new_start: datetime) -> None:
+        now = self.clock()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("reschedule clock requires a timezone")
+        if utc(now) >= min(old_start, new_start):
+            raise DomainError("CONFLICT", "RESERVATION_ALREADY_STARTED", 409)
+
+    def _change_in_transaction(
+        self,
+        session: Session,
+        execution: CommandExecution,
+        principal: UserPrincipal,
+        request: ExtendReservation | RescheduleReservation,
+    ) -> ExtendedReservation | RescheduledReservation:
         if principal.user_id != execution.actor_id:
             raise DomainError("PERMISSION_DENIED", "Reservation actor differs", 403)
         with atomic_reservation_write(session):
@@ -177,18 +228,34 @@ class ReservationExtensionService:
                 raise DomainError("CONFLICT", "RESERVATION_VERSION_CHANGED", 409)
             if row.status not in {"confirmed", "active"}:
                 raise DomainError("CONFLICT", "RESERVATION_NOT_EXTENDABLE", 409)
-            old_end = utc(row.end_at)
-            if request.new_end_at <= old_end:
+            old_start, old_end = utc(row.start_at), utc(row.end_at)
+            moving = isinstance(request, RescheduleReservation)
+            start = (
+                request.new_start_at if isinstance(request, RescheduleReservation) else old_start
+            )
+            if moving:
+                if row.status != "confirmed" or start == old_start:
+                    raise DomainError("CONFLICT", "RESERVATION_NOT_MOVABLE", 409)
+                self._before_start(old_start, start)
+            elif request.new_end_at <= old_end:
                 raise DomainError("VALIDATION_ERROR", "Extension must increase the end time", 422)
             self._before_end(old_end)
             scope = self._node_access(session, execution, row.gpu_uuid)
             query = AvailabilityQuery(
-                gpu_uuid=row.gpu_uuid, start_at=old_end, end_at=request.new_end_at
+                gpu_uuid=row.gpu_uuid,
+                start_at=start if moving else old_end,
+                end_at=request.new_end_at,
             )
-            first = self.availability.assess_in_transaction(
-                session, query, actor_id=execution.actor_id
-            )
-            self._assessment(first, scope, row, request.new_end_at)
+            if moving:
+                self._require_move(session, execution, scope, old_start, start)
+                first = self.availability._assess_in_transaction(
+                    session, query, exclude_reservation_id=row.id, actor_id=execution.actor_id
+                )
+            else:
+                first = self.availability.assess_in_transaction(
+                    session, query, actor_id=execution.actor_id
+                )
+            self._assessment(first, scope, start, request.new_end_at)
             require_owner_concurrency(
                 repo,
                 execution.actor_id,
@@ -207,15 +274,19 @@ class ReservationExtensionService:
                 if self.quota_admission is not None
                 else None
             )
+            if moving:
+                row.start_at = start
             row.end_at, row.updated_at = request.new_end_at, first.generated_at
             session.flush()
             self._personal_access(session, execution)
             self._before_end(old_end)
             self._node_access(session, execution, row.gpu_uuid, expected=scope)
+            if moving:
+                self._require_move(session, execution, scope, old_start, start)
             final = self.availability._assess_in_transaction(
                 session, query, exclude_reservation_id=row.id, actor_id=execution.actor_id
             )
-            self._assessment(final, scope, row, request.new_end_at)
+            self._assessment(final, scope, start, request.new_end_at)
             owner_limit = require_owner_concurrency(
                 repo,
                 execution.actor_id,
@@ -253,7 +324,13 @@ class ReservationExtensionService:
                 updated_at=final.generated_at,
                 version=version + 1,
             )
+            event_type = "reservation.rescheduled" if moving else "reservation.extended"
             change = {
+                **(
+                    {"previous_start_at": old_start.isoformat(), "start_at": start.isoformat()}
+                    if moving
+                    else {}
+                ),
                 "previous_end_at": old_end.isoformat(),
                 "end_at": request.new_end_at.isoformat(),
                 "node_id": scope.id,
@@ -266,11 +343,11 @@ class ReservationExtensionService:
                     id=str(uuid4()),
                     reservation_id=row.id,
                     version=version + 1,
-                    event_type="reservation.extended",
+                    event_type=event_type,
                     actor=str(execution.actor_id),
                     occurred_at=final.generated_at,
                     payload={
-                        "assessment_scope": "extension_delta",
+                        "assessment_scope": "replacement_window" if moving else "extension_delta",
                         "reservation": view.model_dump(mode="json"),
                         "command_id": str(execution.command_id),
                         "request_id": execution.request_id,
@@ -295,7 +372,7 @@ class ReservationExtensionService:
             session.add(
                 DomainEvent(
                     event_id=event_id,
-                    event_type="reservation.extended",
+                    event_type=event_type,
                     event_version=1,
                     aggregate_type="reservation",
                     aggregate_id=row.id,
@@ -320,7 +397,7 @@ class ReservationExtensionService:
                 AuditEntry(
                     id=str(uuid4()),
                     actor=str(execution.actor_id),
-                    action="reservation.extended",
+                    action=event_type,
                     target=row.id,
                     request_id=execution.request_id,
                     recorded_at=final.generated_at,
@@ -332,6 +409,15 @@ class ReservationExtensionService:
                 )
             )
             session.flush()
+            if moving:
+                self._before_start(old_start, start)
+                return RescheduledReservation(
+                    reservation=view,
+                    previous_start_at=old_start,
+                    previous_end_at=old_end,
+                    rules_fingerprint=final.rules_fingerprint,
+                    maintenance_fingerprint=maintenance_hash,
+                )
             return ExtendedReservation(
                 reservation=view,
                 previous_end_at=old_end,

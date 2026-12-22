@@ -68,7 +68,6 @@ class ReservationUsageLinkService:
                     or view.version != row.version
                     or view.id != initial.id
                     or view.gpu_uuid != initial.gpu_uuid
-                    or view.start_at != initial.start_at
                     or view.purpose != initial.purpose
                     or view.created_at != initial.created_at
                     or view.updated_at != occurred
@@ -92,6 +91,9 @@ class ReservationUsageLinkService:
                     old = previous
                     if occurred < old.updated_at or old.status not in {"confirmed", "active"}:
                         raise ValueError("reservation history time or terminal status differs")
+                    moving = row.event_type == "reservation.rescheduled"
+                    if not moving and view.start_at != old.start_at:
+                        raise ValueError("unexpected change to reservation start")
                     if row.event_type == "reservation.cancelled":
                         if (
                             view.status != "cancelled"
@@ -122,14 +124,24 @@ class ReservationUsageLinkService:
                             or TIME.validate_python(body["end_at"]) != view.end_at
                         ):
                             raise ValueError("invalid shortening")
-                    elif row.event_type == "reservation.extended":
+                    elif moving or row.event_type == "reservation.extended":
+                        assessed_start = view.start_at if moving else old.end_at
+                        if moving and (
+                            administrative
+                            or old.status != "confirmed"
+                            or view.start_at == old.start_at
+                            or occurred >= min(old.start_at, view.start_at)
+                            or TIME.validate_python(body["previous_start_at"]) != old.start_at
+                            or TIME.validate_python(body["start_at"]) != view.start_at
+                        ):
+                            raise ValueError("invalid reservation move")
                         decision = AvailabilityResult.model_validate(body["assessment"])
                         maintenance = MaintenanceCoverage.model_validate(
                             body["maintenance_snapshot"]
                         )
                         if (
                             view.status != old.status
-                            or view.end_at <= old.end_at
+                            or view.end_at <= assessed_start
                             or occurred >= old.end_at
                             or TIME.validate_python(body["previous_end_at"]) != old.end_at
                             or decision.code != "AVAILABLE"
@@ -139,19 +151,20 @@ class ReservationUsageLinkService:
                             or decision.resource.node_id != origin.assessment.resource.node_id
                             or body.get("node_id") != decision.resource.node_id
                             or body.get("version") != row.version
-                            or body.get("assessment_scope") != "extension_delta"
+                            or body.get("assessment_scope")
+                            != ("replacement_window" if moving else "extension_delta")
                             or TIME.validate_python(body["end_at"]) != view.end_at
                             or decision.query.gpu_uuid != view.gpu_uuid
-                            or decision.query.start_at != old.end_at
+                            or decision.query.start_at != assessed_start
                             or decision.query.end_at != view.end_at
                             or decision.generated_at != occurred
                             or decision.rules_fingerprint != body["rules_fingerprint"]
                             or maintenance.fingerprint != body["maintenance_fingerprint"]
                             or maintenance.gpu_uuid != view.gpu_uuid
-                            or maintenance.coverage.start_at > old.end_at
+                            or maintenance.coverage.start_at > assessed_start
                             or maintenance.coverage.end_at < view.end_at
                             or any(
-                                window.start_at < view.end_at and window.end_at > old.end_at
+                                window.start_at < view.end_at and window.end_at > assessed_start
                                 for window in maintenance.windows
                             )
                         ):

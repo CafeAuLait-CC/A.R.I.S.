@@ -109,8 +109,8 @@ class AvailabilityService:
         exclude_reservation_id: str | None = None,
         actor_id: UUID | None = None,
     ) -> AvailabilityResult:
-        # Only Nova's provisional-write recheck excludes its own freshly inserted
-        # ID. The public read contract always includes every blocking reservation.
+        # Only Nova writes may exclude their own locked or provisional row.
+        # Public reads always include every blocking reservation.
         now = self.clock()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("availability clock requires a timezone")
