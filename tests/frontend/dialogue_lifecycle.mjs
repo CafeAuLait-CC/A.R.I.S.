@@ -51,7 +51,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   let summary={id:'conversation',title:'Saved dialogue',connection_id:'model',version:1,updated_at:new Date().toISOString()},canContinue=true;
   const run={id:'answer',conversation_id:summary.id,connection_id:'model',turn_index:1,prompt:'Old question',answer:'Kept answer',answer_html:'<pre><code>fixture</code></pre>',state:'completed',purpose:'chat',created_at:summary.updated_at};
   const modelConnections=[{id:'model',label:'Fixture',model:'test',version:1,enabled:true,owned:true,editable:false},{id:'other',label:'Other model',model:'alternate',version:3,enabled:true,owned:true,editable:false}];
-  let waitForAsk=null,delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
+  let changedOnAsk=false,waitForAsk=null,delayedClose=null,expireOnAsk=false,failOnAsk=false,unknownAsk=false,askCount=0,delaySearch=null,explanationResult=null;
   let delayOverview=null,delayThread=null,missingThread=null,olderAvailable=false;
   let serverRun=null, restricted=false, offline=false, runErrors=0, deferredRun=null;
   let singles=[],resolveSingle;
@@ -83,6 +83,7 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
     }
     if(body.action==='ask'){
       if(waitForAsk)await new Promise(resolve=>{waitForAsk=resolve;});
+      if(changedOnAsk)throw Object.assign(Error('Changed'),{code:'MODEL_CONVERSATION_CHANGED',status:409});
       if(unknownAsk)throw Object.assign(Error('Fixture connection interrupted'),{status:503});
       if(body.request.confirm_model_change && modelConnections.find(item=>item.id===body.request.connection_id)?.version!==body.request.expected_connection_version) throw Object.assign(Error('Selected connection changed'),{status:409,code:'MODEL_CONNECTION_CHANGED'});
       if(expireOnAsk){canContinue=false;summary={...summary,ending:{reason:'expired',at:new Date().toISOString()}};throw Object.assign(Error('ended'),{code:'MODEL_CONVERSATION_ENDED',status:409});}
@@ -1007,7 +1008,51 @@ for(const layout of JSON.parse(fs.readFileSync(0,'utf8'))){
   delayThread(longPage(41));await reopening;await settle();
   assert.equal(composer.value,'Draft written during paging');
   delayThread=true;
+  // Another tab adds a turn while we are paging backwards. An older page
+  // contains a new version number but none of that version's new messages.
+  const advanced=(first,version)=>({...longPage(first),conversation:{...summary,version}});
+  const interruptedSync=previousPage.listeners.click();await settle();
+  delayThread(advanced(21,61));await settle();
+  const lateHead=delayThread,headSignal=signals.at(-1);
+  surface.leave();assert(headSignal.aborted);surface.present();
+  lateHead(advanced(59,78));await interruptedSync;
+  assert.equal(threadRows.children.at(-1).dataset.turn,'turn-60');
+  assert.equal(composer.value,'Draft written during paging');
+  delayThread=true;
+  const syncing=previousPage.listeners.click();await settle();
+  const firstRead=delayThread;
+  firstRead(advanced(21,61));await settle();
+  assert.notEqual(delayThread,firstRead);
+  assert.equal(calls.at(-1).action,'conversation');assert(!calls.at(-1).before_turn);
+  assert(previousPage.disabled && $('models-send').disabled);
+  composer.value='Draft during synchronization';composer.listeners.input();
+  delayThread({...advanced(58,61),runs:longPage(58).runs.slice(0,4)});await syncing;
+  assert.equal(threadRows.children.length,41);
+  assert.equal(threadRows.children.at(-1).dataset.turn,'turn-61');
+  assert.equal(composer.value,'Draft during synchronization');assert(!switchLatest.hidden);
+  // A rejected follow-up is never replayed. Resync just this thread, retaining the raw input.
+  const asksBeforeConflict=calls.filter(item=>item.action==='ask').length;
+  changedOnAsk=true;delayThread=true;
+  const rejected=$('models-question-form').listeners.submit({preventDefault(){}});await settle();
+  assert.equal(calls.at(-1).action,'conversation');assert.equal(calls.at(-1).conversation_id,summary.id);
+  delayThread({...advanced(59,62),runs:longPage(59).runs.slice(0,4)});await rejected;
+  changedOnAsk=false;
+  assert.equal(calls.filter(item=>item.action==='ask').length,asksBeforeConflict+1);
+  assert.equal(threadRows.children.at(-1).dataset.turn,'turn-62');
+  assert.equal(composer.value,'Draft during synchronization');assert(!switchLatest.disabled);
+  assert.match($('models-message').textContent,/未发送/);
+  // A gap larger than the newest page must not splice unrelated ranges.
+  delayThread=true;
+  const jumpAhead=previousPage.listeners.click();await settle();
+  delayThread(advanced(39,75));await settle();
+  delayThread({...advanced(72,75),runs:longPage(72).runs.slice(0,4)});await jumpAhead;
+  assert.equal(threadRows.children.length,4);
+  assert.equal(threadRows.children.at(-1).dataset.turn,'turn-75');
+  assert.equal(composer.value,'Draft during synchronization');
+  delayThread=true;
   const lostAccess=previousPage.listeners.click();await settle();
+  delayThread(advanced(52,76));await settle();
+  assert(!$('models-send').hidden && $('models-send').disabled);
   delayThread({...longPage(1),source_access:'restricted',can_continue:false,runs:[],before_turn:null});
   await lostAccess;delayThread=null;
   assert(switchLatest.hidden);

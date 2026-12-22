@@ -581,11 +581,12 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     const epoch = session().epoch, id = conversation.id,shown=conversation;
     const value = await call({action:'conversation',conversation_id:id});
     if (!current(epoch) || conversation?.id !== id) return;
-    if(shown!==conversation && value.source_access!=='restricted')return;
-    const preserveMessages=!sourceRestricted && value.source_access!=='restricted' &&
-      conversation.version===value.conversation.version && canContinue===value.can_continue;
-    conversation = value.conversation; sourceRestricted=value.source_access==='restricted'; canContinue = value.can_continue; keepConversation(conversation);
-    if(sourceRestricted){drafts.delete(id);question.value='';turns=value.runs;run=turns.at(-1) || null;}
+    if((shown!==conversation || pendingAsk) && !restrictedPage(value))return;
+    if(restrictedPage(value) || value.conversation.version!==conversation.version){
+      return loadConversation(id,false,()=>true,undefined,value);
+    }
+    const preserveMessages=!sourceRestricted && canContinue===value.can_continue;
+    conversation = value.conversation; sourceRestricted=false; canContinue = value.can_continue; keepConversation(conversation);
     renderConversationList(); renderThread({preserveMessages}); controls();
     await conversationUsage.refreshVisible();
   }
@@ -1431,14 +1432,40 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-purpose').value = value.purpose;
     renderConversationList(); renderThread();
   }
+  const restrictedPage=value=>value.source_access==='restricted' || value.runs.some(item=>item.source_access==='restricted');
+  // A cursor page carries the current conversation version but omits newer turns.
+  // Never use that version for a follow-up until the new messages are visible.
+  function reconcileLatest(latest,earlier){
+    if(restrictedPage(latest) || sourceRestricted || !conversation || !turns.length ||
+       latest.conversation.id!==conversation.id || latest.conversation.connection_id!==conversation.connection_id ||
+       latest.conversation.version<=conversation.version)return latest;
+    if(earlier && (earlier.conversation.id!==conversation.id ||
+       earlier.conversation.connection_id!==conversation.connection_id ||
+       earlier.runs.at(-1)?.turn_index!==turns[0].turn_index-1))return latest;
+    const added=latest.runs.filter(item=>item.turn_index>conversation.version);
+    if(turns.at(-1).turn_index!==conversation.version ||
+       added.length!==latest.conversation.version-conversation.version ||
+       !added.every((item,i)=>item.turn_index===conversation.version+i+1))return latest;
+    return {...latest,runs:[...(earlier?.runs || []),...turns,...added],
+      before_turn:earlier?earlier.before_turn:olderTurn};
+  }
   async function loadConversation(id, older = false, valid=()=>true, controller, restored=null) {
     const epoch = session().epoch;
-    const value = restored || await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})},controller);
+    let value = restored || await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})},controller);
     if (!current(epoch) || !valid()) return;
+    const changed=id===conversation?.id && value.conversation.version!==conversation.version && !restrictedPage(value);
+    if(changed && older){
+      const latest=await call({action:'conversation',conversation_id:id},controller);
+      if (!current(epoch) || !valid()) return;
+      value=reconcileLatest(latest,value);
+      older=false;
+    }else if(changed && restored){
+      value=reconcileLatest(value);
+    }
     const viewport=$('chat-scroll'),distance=viewport.scrollHeight-viewport.scrollTop;
     // Reuse the mounted answers only within the same unrestricted conversation.
     // A changed version or permission must rebuild controls and source disclosures.
-    const restricted=value.source_access==='restricted' || value.runs.some(item=>item.source_access==='restricted');
+    const restricted=restrictedPage(value);
     const prepend=older && !restricted && !sourceRestricted && canContinue===value.can_continue &&
       id===conversation?.id && id===value.conversation.id && conversation.version===value.conversation.version &&
       conversation.connection_id===value.conversation.connection_id && $('models-messages').children.length===turns.length
@@ -1462,6 +1489,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(older)viewport.scrollTop=viewport.scrollHeight-distance;
     else restorePlace(id);
     void conversationUsage.refreshVisible();
+    return changed && !sourceRestricted;
   }
   async function openHistoryResult(id){
     const origin=document.activeElement,term=searchedPrompts && searchQuery,token=searchVersion;
@@ -1504,8 +1532,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         await loadSingleQuestion(id,valid,choice.controller);
         return valid();
       }
-      await loadConversation(id,older,valid,choice.controller);
-      if(valid() && !active(run))message('');
+      const updated=await loadConversation(id,older,valid,choice.controller);
+      if(valid() && !active(run))message(updated?'对话有更新，已同步最新消息。':'');
       return valid();
     }catch(error){
       if(valid())message(error.message,true);
@@ -1731,6 +1759,20 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         if(!sending.hidden){
           clearOutgoing();home.hidden=!wasHome;previousAnswer.hidden=!wasAnswer;
           question.value=raw;
+        }
+        if (error.status===409 && error.code==='MODEL_CONVERSATION_CHANGED' && conversation &&
+            pendingAsk?.conversation_id===conversation.id){
+          const shown=conversation;
+          pendingAsk=null;
+          try{
+            await refreshDialogue();
+            if(current(epoch) && conversation?.id===shown.id && !sourceRestricted && !active(run)){
+              message('对话已变化，本次问题未发送。请核对最新对话后再继续。',true);
+            }
+          }catch{
+            if(current(epoch) && conversation?.id===shown.id)message('对话已变化，本次问题未发送。请刷新对话后重试。',true);
+          }
+          return;
         }
         if (error.code === 'MODEL_CONVERSATION_ENDED') { pendingAsk = null; await refreshDialogue(); }
         if (error.code === 'MODEL_CONNECTION_CHANGED' && branchDraft?.changeModel) { pendingAsk = null; branchDraft.confirmedTarget = null; $('models-model-change-confirm').checked = false; }
