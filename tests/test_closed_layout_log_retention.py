@@ -95,8 +95,7 @@ def test_real_closed_layout_atomic_expiry_and_original_dependencies(
     assert owner.discover() == 1
     key = next(iter(owner.pending))
     plan, source, scope, _ = owner.pending[key]
-    with schedules.sessions() as db:
-        candidates = owner.candidates(db, plan, source)
+    candidates = owner.candidates(plan, source)
     positive = next(c for c in candidates if c.reference.layout_key in approved)
     assert not positive.candidates
     group = ClosedLogGroup(

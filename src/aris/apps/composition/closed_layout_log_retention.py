@@ -153,11 +153,11 @@ class ClosedLayoutLogRetention:
         return count
 
     def candidates(
-        self, db: Session, plan: TraceRetentionPlan, source: ProgressLogScope
+        self, plan: TraceRetentionPlan, source: ProgressLogScope
     ) -> tuple[ClosedEnqueuedChain, ...]:
         return tuple(
             chain
-            for chain in self.history.layouts(db, source, plan)
+            for chain in self.history.layouts(source, plan)
             if not chain.candidates and len(chain.parents) <= 4096
         )
 
@@ -174,16 +174,7 @@ class ClosedLayoutLogRetention:
         plan, source, scope, pending = self.pending[key]
         try:
             if pending is None:
-                with (
-                    self.sessions() as db,
-                    db.begin(),
-                    owned_transaction_budget(db, 1000, 2000, 10000),
-                ):
-                    if self.history._scope(db, plan) != source:
-                        raise DomainError(
-                            "PROGRESS_PREFIX_CHANGED", "Closed source prefix advanced", 409
-                        )
-                    pending = self.candidates(db, plan, source)
+                pending = self.candidates(plan, source)
                 self.pending[key] = (plan, source, scope, pending)
             chosen, remaining = pending[:1], pending[1:]
             with (

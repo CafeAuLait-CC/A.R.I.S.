@@ -20,6 +20,7 @@ from aris.modules.lyra.entry_retirement_models import (
     LedgerEntryRetirementWorkRow,
 )
 from aris.modules.lyra.models import (
+    StableRecordingLinkRow,
     UsageDerivation,
     UsageLedgerEntryRow,
     UsageRecordingJobRow,
@@ -167,7 +168,15 @@ class LedgerEntryRetirementWorkRepository:
             )
             .select_from(r)
             .join(d, d.id == r.derivation_id)
-            .join(entry, (entry.node_id == r.node_id) & (entry.fingerprint == original_fingerprint))
+            # Follow the same operation -> entry keys as the original receipt
+            # guard. A node-wide fingerprint search rescans every measurement.
+            .join(StableRecordingLinkRow, StableRecordingLinkRow.operation_id == r.operation_id)
+            .join(
+                entry,
+                (entry.id == StableRecordingLinkRow.entry_id)
+                & (entry.node_id == r.node_id)
+                & (entry.fingerprint == original_fingerprint),
+            )
             .join(UsageRecordingJobRow, UsageRecordingJobRow.id == r.operation_id)
             .where(
                 r.work_id == str(work_id),

@@ -205,8 +205,28 @@ def prepared(state, monkeypatch, original_recording):
     assert owner.discover() == 1
     key = next(iter(owner.pending))
     plan, scope, _ = owner.pending[key]
-    with schedules.sessions() as db:
-        candidates = owner.candidates(db, scope, plan)
+    # Reconstruct all candidates only after releasing the inventory transaction.
+    from aris.apps.composition import enqueued_log_retention as logs
+
+    inventory_sessions = []
+    facts = owner.core.facts
+    chain = logs.original_layout_chain
+
+    def capture(db, *args, **kwargs):
+        assert db.in_transaction()
+        inventory_sessions.append(db)
+        return facts(db, *args, **kwargs)
+
+    def outside_transaction(*args):
+        assert len(inventory_sessions) == 2
+        assert inventory_sessions[0] is inventory_sessions[1]
+        assert not inventory_sessions[0].in_transaction()
+        return chain(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner.core, "facts", capture)
+        patch.setattr(logs, "original_layout_chain", outside_transaction)
+        candidates = owner.candidates(scope, plan)
     assert candidates, "Full original mutable attempt/plan chains must exist"
     assert owner.reader is not None
     refs = {c.reference.layout_key: c.reference for c in candidates}
@@ -668,8 +688,7 @@ def test_wrong_chain_reference_scope_and_atomic_failures_keep_originals(
             owner.core.retired_versions(db, scope)
         db.rollback()
 
-    with schedules.sessions() as db:
-        latest = owner.candidates(db, scope, owner.pending[key][0])
+    latest = owner.candidates(scope, owner.pending[key][0])
     eligible = tuple(c for c in latest if c.reference.layout_key in approved)
     assert eligible
     owner.pending[key] = (
@@ -756,8 +775,8 @@ def test_actual_retry_or_blocked_context_keeps_later_normal_attempts(
             )
             > 0
         )
-        candidates = owner.candidates(db, scope, plan)
-        assert not any(c.reference.layout_key in exceptional for c in candidates)
+    candidates = owner.candidates(scope, plan)
+    assert not any(c.reference.layout_key in exceptional for c in candidates)
     for _ in range(16):
         result = owner.run_once()
         assert result["state"] in ("ready", "completed"), result
@@ -862,7 +881,8 @@ def test_native_real_publisher_race_then_32_pair_original_transaction_budget(
         assert (removed == 1 and original is None and publication is None) or (
             removed is None and original is not None and publication is not None
         )
-        refreshed = owner.candidates(db, scope, owner.pending[key][0])
+    refreshed = owner.candidates(scope, owner.pending[key][0])
+    with schedules.sessions() as db:
         originals = tuple(c.group for c in refreshed if c.reference.layout_key in approved)
         approved_groups = []
         for offset in range(0, len(originals), 32):

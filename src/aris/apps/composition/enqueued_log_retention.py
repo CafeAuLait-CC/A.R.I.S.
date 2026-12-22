@@ -399,11 +399,10 @@ class EnqueuedLogRetention:
                         count += 1
         return count
 
-    def layouts(
+    def _anchors(
         self, db: Session, scope: ProgressLogScope, plan: TraceRetentionPlan
-    ) -> tuple[ClosedEnqueuedChain, ...]:
-        if self.method is None:
-            return ()
+    ) -> dict[str, list[ChildLogFact]]:
+        assert self.method is not None
         anchors, rejected = self.core.facts(db, scope)
         by_layout: dict[str, list[ChildLogFact]] = defaultdict(list)
         for fact in anchors:
@@ -420,11 +419,29 @@ class EnqueuedLogRetention:
                 by_layout[original_layout_key(plan, self.method, data.run_id)].append(fact)
             except (ValueError, TypeError, KeyError):
                 continue
-        history, bad = self.core.facts(db, scope, ids=tuple(sorted(by_layout)))
+        return by_layout
+
+    def layouts(
+        self, scope: ProgressLogScope, plan: TraceRetentionPlan
+    ) -> tuple[ClosedEnqueuedChain, ...]:
+        if self.method is None:
+            return ()
+        with (
+            self.sessions() as db,
+            db.begin(),
+            owned_transaction_budget(db, 1000, 2000, 10000),
+        ):
+            if self._scope(db, plan) != scope:
+                raise DomainError("PROGRESS_PREFIX_CHANGED", "Stable prefix changed", 409)
+            by_layout = self._anchors(db, scope, plan)
+            history, bad = self.core.facts(db, scope, ids=tuple(sorted(by_layout)))
+            retired = self.core.retired_versions(db, scope)
+
+        # All inputs are detached facts. Reconstructing large original chains
+        # needs no connection. Each write still locks and checks its own scope.
         grouped: dict[str, list[ChildLogFact]] = defaultdict(list)
         for fact in history:
             grouped[fact.event.aggregate_id].append(fact)
-        retired = self.core.retired_versions(db, scope)
         result: list[ClosedEnqueuedChain] = []
         for key in sorted(grouped):
             if key not in bad:
@@ -436,9 +453,9 @@ class EnqueuedLogRetention:
         return tuple(result)
 
     def candidates(
-        self, db: Session, scope: ProgressLogScope, plan: TraceRetentionPlan
+        self, scope: ProgressLogScope, plan: TraceRetentionPlan
     ) -> tuple[EnqueuedCandidate, ...]:
-        return tuple(c for chain in self.layouts(db, scope, plan) for c in chain.candidates)
+        return tuple(c for chain in self.layouts(scope, plan) for c in chain.candidates)
 
     def failed_count(self) -> int:
         return sum(n >= 3 for n in self.failures.values())
@@ -455,14 +472,7 @@ class EnqueuedLogRetention:
         plan, scope, candidates = self.pending[key]
         try:
             if candidates is None:
-                with (
-                    self.sessions() as db,
-                    db.begin(),
-                    owned_transaction_budget(db, 1000, 2000, 10000),
-                ):
-                    if self._scope(db, plan) != scope:
-                        raise DomainError("PROGRESS_PREFIX_CHANGED", "Stable prefix changed", 409)
-                    candidates = self.candidates(db, scope, plan)
+                candidates = self.candidates(scope, plan)
                 self.pending[key] = (plan, scope, candidates)
             stop = min(32, len(candidates))
             while stop > 1 and (

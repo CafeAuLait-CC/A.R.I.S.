@@ -31,13 +31,14 @@ from aris.modules.lyra.entry_retirement_models import (
 from aris.modules.lyra.entry_retirement_repo import LedgerEntryRetirementRepository
 from aris.modules.lyra.entry_retirement_schemas import LedgerEntryRetirement
 from aris.modules.lyra.entry_retirement_service import LedgerEntryArtifactMaintenance
+from aris.modules.lyra.entry_retirement_work_repo import LedgerEntryRetirementWorkRepository
 from aris.modules.lyra.ledger_commands import ReverseUsageMeasurementCommand
 from aris.modules.lyra.ledger_repo import UsageLedgerRepository
 from aris.modules.lyra.ledger_schemas import ReversedMeasurement, UsageLedgerHead, canonical_ledger
 from aris.modules.lyra.ledger_segment_repo import LedgerSegmentRepository
 from aris.modules.lyra.ledger_segment_schemas import CaptureLedgerSegment, ledger_read_configuration
 from aris.modules.lyra.ledger_segment_service import LedgerSegmentService
-from aris.modules.lyra.models import UsageLedgerClaim, UsageLedgerEntryRow
+from aris.modules.lyra.models import StableRecordingLinkRow, UsageLedgerClaim, UsageLedgerEntryRow
 from aris.modules.lyra.trace_consumer_schemas import UsageTraceConsumeContext
 from tests.test_derivation_retirement import (
     CONTEXT,
@@ -336,6 +337,16 @@ def test_wrong_sources_and_audit_failure_cannot_leave_retired_entry_bodies(verif
         id = UUID(db.scalar(select(DerivationRetirementRow.derivation_id).limit(1)))
         cap = DerivationRetirementRepository(db).get(id)
         entry = UsageLedgerRepository(db).entry(cap.recording.ledger.entries[0])
+        candidates = LedgerEntryRetirementWorkRepository(db)
+        page = candidates.candidates(cap.work_id, None, None)
+        assert page
+        for entry_id, derivation_id, _, _ in page:
+            receipt = db.get(DerivationRetirementRow, str(derivation_id))
+            assert db.get(StableRecordingLinkRow, receipt.operation_id).entry_id == str(entry_id)
+        first_id, _, _, stamp = page[0]
+        rest = candidates.candidates(cap.work_id, stamp, str(first_id))
+        assert rest[: len(page) - 1] == page[1:]
+        assert all(item[0] != first_id for item in rest)
         before = tuple(
             db.scalars(select(UsageLedgerEntryRow.canonical_entry).order_by(UsageLedgerEntryRow.id))
         )
