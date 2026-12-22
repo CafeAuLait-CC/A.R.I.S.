@@ -24,10 +24,10 @@ for(const layout of layouts){
   assert.equal($('monthly-days').children[2].children[2].textContent,'尚未结束');
   await $('monthly-csv').listeners.click[0]();
   assert.equal(requests[1][0],'monthly/csv');assert.equal(requests[1][1].expected_fingerprint,result.fingerprint);
-  assert.equal(downloads[0],'aris-daily-usage-2026-11.csv');
+  assert.equal(downloads[0],'aris-daily-usage-2026-11-node-a-mine.csv');
   await $('monthly-report').listeners.click[0]();
   assert.equal(requests[2][0],'monthly/html');assert.equal(requests[2][1].expected_fingerprint,result.fingerprint);
-  assert.equal(downloads[1],'aris-daily-usage-2026-11.html');
+  assert.equal(downloads[1],'aris-daily-usage-2026-11-node-a-mine.html');
   const dateButton=$('monthly-days').children[1].children[0];
   assert.equal(dateButton.tagName,'button');assert.equal($('monthly-days').children[0].children[0].tagName,'span');
   const beforeDay=requests.length;await dateButton.listeners.click[0]();
@@ -59,6 +59,13 @@ for(const layout of layouts){
   pending=null;result={...result,mode:'node'};
   assert.equal(await view.load(),false);assert.equal($('monthly-days').children.length,0);
   assert.match(messages.at(-1)[0],/当前选择不同/);
+  await $('monthly-csv').listeners.click[0]();
+  assert.equal(downloads.length,2);
+  input={...input,mode:'node',node_id:'node-b'};
+  result={...result,node_id:input.node_id};
+  assert.equal(await view.load(),true);
+  await $('monthly-csv').listeners.click[0]();
+  assert.equal(downloads[2],'aris-daily-usage-2026-11-node-b-node.csv');
   input={...input,month:''};const count=requests.length;
   assert.equal(await view.load(),false);assert.equal(requests.length,count);
 }

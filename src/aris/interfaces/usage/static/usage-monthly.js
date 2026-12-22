@@ -112,7 +112,10 @@ window.createMonthlyUsage = function ({el,request,lock,message,isBusy,selection}
     try{
       const response=await request('monthly/'+format,{...input,expected_fingerprint:current.fingerprint});
       const blob=await response.blob();if(version!==operation)return;
-      const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`aris-daily-usage-${input.month.slice(0,7)}.${format}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message(format==='csv'?'每日用量 CSV 已导出。':'每日用量报告已导出，可用浏览器阅读或打印。');
+      const node=input.node_id.replace(/[^a-zA-Z0-9_-]/g,'_');
+      const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;
+      link.download=`aris-daily-usage-${input.month.slice(0,7)}-${node}-${input.mode}.${format}`;
+      link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);message(format==='csv'?'每日用量 CSV 已导出。':'每日用量报告已导出，可用浏览器阅读或打印。');
     }catch(error){if(version===operation)message(error.message,true);}
     finally{if(version===operation){lock(false);exportButtons.forEach(id=>el(id).disabled=!current);}}
   });

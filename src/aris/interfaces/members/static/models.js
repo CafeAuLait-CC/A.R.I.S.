@@ -222,7 +222,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(branchDraft){
       const back=$('chat-branch-return');
       back.disabled=busy || Boolean(pendingAsk) || active(run);
-      back.textContent=prompt?'放弃未发送的问题，返回原对话':'返回原对话';
+      const original=drafts.get(branchDraft.conversation_id)?.text;
+      back.textContent=prompt && original!==question.value?'放弃未发送的问题，返回原对话':'返回原对话';
     }
     for(const example of examples)example.disabled=busy || Boolean(prompt);
   }
@@ -350,7 +351,8 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-dialogue-settings').hidden = Boolean(conversation);
     for (const id of ['models-max-turns', 'models-max-tokens', 'models-max-cost', 'models-accept-until', 'models-end-confirm', 'models-end-cancel']) $(id).disabled = busy || active(run) || Boolean(branchDraft?.changeModel && pendingAsk);
     if (jointMode()) $('models-max-turns').disabled = true;
-    document.querySelectorAll('[data-model-proposal], [data-model-fork], [data-model-switch]').forEach(node => node.disabled = busy || active(run) || held());
+    document.querySelectorAll('[data-model-proposal]').forEach(node => node.disabled = busy || active(run) || held());
+    document.querySelectorAll('[data-model-fork], [data-model-switch]').forEach(node => node.disabled = busy || active(run) || held() || Boolean(pendingAsk));
     document.querySelectorAll('[data-model-reuse]').forEach(node=>node.disabled=question.disabled || held() || Boolean(pendingAsk));
     document.querySelectorAll('[data-model-retry]').forEach(node => node.disabled = busy || active(run) || held() || !canContinue || Boolean(pendingAsk));
     document.querySelectorAll('[data-model-recover]').forEach(node => node.disabled = busy || active(run) || held() || Boolean(pendingAsk));
@@ -725,9 +727,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     await chooseConversation(id);
   });
   function forkFrom(item, changeModel = false) {
-    if(item.source_access==='restricted')return;
+    if(sourceRestricted || item.source_access==='restricted' || pendingAsk)return;
     if (busy || active(run) || held()) return;
-    if (changeModel && $('models-question').value.trim()) { message('请先发送或清空输入框中的问题，再选择换模型继续。', true); return; }
+    const carry=changeModel && question.value.trim()?question.value:'';
     if (!changeModel && !connections.some(value => value.id === item.connection_id && value.enabled)) {
       message('原模型连接当前不可用；请新建对话并选择模型。', true); return;
     }
@@ -736,8 +738,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     branchDraft = {conversation_id:item.conversation_id,turn:item.turn_index,connection_id:item.connection_id,purpose:item.purpose,title:sourceTitle,changeModel};
     renderModelChoices(); $('models-connection').value = changeModel ? '' : item.connection_id;
     $('models-purpose').value = item.purpose;
-    renderThread(); controls(); $('models-question').focus();
-    message('');
+    question.value=carry;
+    renderThread(); controls();
+    (changeModel?$('models-connection'):question).focus();
+    message(carry?'已复制草稿，原对话仍保留草稿。请选择模型，核对后再发送。':'');
   }
   function retryQuestion(item, epoch) {
     if (!current(epoch) || busy || active(run) || held() || !canContinue || !conversation || conversation.id !== item.conversation_id || conversation.version !== item.turn_index || run?.id !== item.id) return;
