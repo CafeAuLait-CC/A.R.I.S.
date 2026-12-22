@@ -138,20 +138,69 @@ class ChildLogRepository:
     def __init__(self, db: Session) -> None:
         self.db = db
 
+    @staticmethod
+    def _anchor_scope(scope: ProgressLogScope) -> ColumnElement[bool]:
+        e = DomainEvent
+        return and_(
+            e.payload["node_id"].as_string() == scope.aggregate_id,
+            e.occurred_at < scope.before,
+            e.recorded_at < scope.before,
+        )
+
+    def anchor_values(
+        self, scope: ProgressLogScope, event_type: str, field: str
+    ) -> tuple[str, ...]:
+        e = DomainEvent
+        values = tuple(
+            self.db.scalars(
+                select(e.payload[field].as_string())
+                .where(e.event_type == event_type, self._anchor_scope(scope))
+                .distinct()
+                .limit(MAX_PAIRS + 1)
+            )
+        )
+        if len(values) > MAX_PAIRS:
+            raise DomainError("USAGE_SOURCE_TOO_LARGE", "Anchor selector is bounded", 503)
+        return tuple(v for v in values if isinstance(v, str) and len(v) <= 128)
+
+    def present_targets(self, types: tuple[str, ...], ids: tuple[str, ...]) -> set[str]:
+        if not ids or not types:
+            return set()
+        if len(ids) > MAX_PAIRS or len(types) > 12:
+            raise ValueError("Parent selector exceeds its bounds")
+        e = DomainEvent
+        return set(
+            self.db.scalars(
+                select(e.aggregate_id)
+                .where(e.event_type.in_(types), e.aggregate_id.in_(ids))
+                .distinct()
+            )
+        )
+
     def inventory(
-        self, scope: ProgressLogScope, types: tuple[str, ...], ids: tuple[str, ...] | None
+        self,
+        scope: ProgressLogScope,
+        types: tuple[str, ...],
+        ids: tuple[str, ...] | None,
+        *,
+        anchor_filter: tuple[str, tuple[str, ...]] | None = None,
     ) -> tuple[list[EventEnvelope], list[ProgressAuditSnapshot]]:
         e, a = DomainEvent, AuditEntry
         if not types or len(types) > 12 or (ids is not None and len(ids) > MAX_PAIRS):
             raise ValueError("Normal parent inventory exceeds explicit selector bounds")
         condition: ColumnElement[bool] = e.event_type.in_(types)
         if ids is None:
-            condition = and_(
-                condition,
-                e.payload["node_id"].as_string() == scope.aggregate_id,
-                e.occurred_at < scope.before,
-                e.recorded_at < scope.before,
-            )
+            condition = and_(condition, self._anchor_scope(scope))
+            if anchor_filter is not None:
+                field, selected = anchor_filter
+                if len(selected) > MAX_PAIRS:
+                    raise ValueError("Anchor selector exceeds its bounds")
+                # Include all matching events for each target, even conflicting
+                # originals with a different selector value.
+                targets_for_page = select(e.aggregate_id).where(
+                    condition, e.payload[field].as_string().in_(selected)
+                )
+                condition = and_(condition, e.aggregate_id.in_(targets_for_page))
         else:
             condition = and_(condition, e.aggregate_id.in_(ids))
         events: list[EventEnvelope] = []

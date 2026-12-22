@@ -65,8 +65,34 @@ class ChildLogMaintenance:
         if scope.policy_fingerprint != self.policy.fingerprint:
             raise DomainError("CONFLICT", "Normal child policy differs", 409)
 
+    def candidate_anchors(
+        self,
+        db: Session,
+        scope: ProgressLogScope,
+        *,
+        field: str,
+        parent: str,
+        target: Callable[[str], str],
+    ) -> tuple[str, ...]:
+        """Only prune impossible groups. Positive matches still require full facts."""
+        self._policy(scope)
+        if self.policy.anchor_type is None or parent not in self.policy.parent_types:
+            raise ValueError("Invalid anchor or required parent")
+        repo = ChildLogRepository(db)
+        values = repo.anchor_values(scope, self.policy.anchor_type, field)
+        mapping = {v: target(v) for v in values}
+        present = repo.present_targets((parent,), tuple(mapping.values()))
+        # Exceptions anywhere in the chain veto it, including after the cutoff.
+        present -= repo.present_targets(self.policy.exception_types, tuple(present))
+        return tuple(v for v, key in mapping.items() if key in present)
+
     def facts(
-        self, db: Session, scope: ProgressLogScope, *, ids: tuple[str, ...] | None = None
+        self,
+        db: Session,
+        scope: ProgressLogScope,
+        *,
+        ids: tuple[str, ...] | None = None,
+        anchor_filter: tuple[str, tuple[str, ...]] | None = None,
     ) -> tuple[tuple[ChildLogFact, ...], frozenset[str]]:
         self._policy(scope)
         if ids is None and self.policy.anchor_type is None:
@@ -76,7 +102,11 @@ class ChildLogMaintenance:
             if ids is None and self.policy.anchor_type is not None
             else (self.policy.primary_type, *self.policy.parent_types, *self.policy.exception_types)
         )
-        return original_pairs(*ChildLogRepository(db).inventory(scope, types, ids))
+        if anchor_filter is not None and ids is not None:
+            raise ValueError("A parent history must be read in full")
+        return original_pairs(
+            *ChildLogRepository(db).inventory(scope, types, ids, anchor_filter=anchor_filter)
+        )
 
     def retired_versions(
         self, db: Session, scope: ProgressLogScope

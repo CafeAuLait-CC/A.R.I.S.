@@ -10,6 +10,8 @@ import pytest
 from sqlalchemy import event, insert, select
 
 from aris.core.audit import AuditEntry
+from aris.core.child_log_schemas import ChildLogPolicy
+from aris.core.child_log_service import ChildLogMaintenance
 from aris.core.contracts import DomainError
 from aris.core.db import build_engine, session_factory
 from aris.core.derived_log_repo import ChildLogRepository, DerivedLogRepository
@@ -89,6 +91,72 @@ def seed(sessions, events, audits):
             db.execute(insert(AuditEntry), audits)
 
 
+def test_anchor_prefilter_keeps_whole_targets_and_vetoes_late_exceptions(settings, monkeypatch):
+    from aris.core import derived_log_repo as repo
+
+    engine = build_engine(settings.database_url)
+    sessions = session_factory(engine)
+    policy = ChildLogPolicy(
+        primary_type="test.child",
+        parent_types=("test.observed",),
+        exception_types=("test.blocked",),
+        anchor_type=POLICY.primary_type,
+        context_fingerprint="b" * 64,
+    )
+    core = ChildLogMaintenance(policy, lambda: ())
+    window = scope().model_copy(update={"policy_fingerprint": policy.fingerprint})
+    events, audits = map(list, zip(*(pair(i) for i in range(6)), strict=True))
+    for i, (e, a) in enumerate(zip(events, audits, strict=True)):
+        e["payload"]["group"] = str(i)
+        a["changes"] = e["payload"]
+    # Different group, same target. Without its audit, the entire target is rejected.
+    conflict = {
+        **events[0],
+        "event_id": str(uuid5(NS, "conflict")),
+        "payload": {**events[0]["payload"], "group": "2"},
+    }
+    events[4]["payload"]["node_id"] = "node-b"
+    events[5]["occurred_at"] = window.before
+    events.append(conflict)
+    for i in (0, 1, 3, 4, 5):
+        parent, _ = pair(i + 10)
+        events.append({**parent, "event_type": "test.observed", "aggregate_id": "parent-" + str(i)})
+    blocked, _ = pair(20)
+    events.append(
+        {
+            **blocked,
+            "event_type": "test.blocked",
+            "aggregate_id": "parent-1",
+            "recorded_at": window.before + timedelta(days=1),
+        }
+    )
+    seed(sessions, events, audits)
+    try:
+        with sessions() as db:
+
+            def selected():
+                return core.candidate_anchors(
+                    db,
+                    window,
+                    field="group",
+                    parent="test.observed",
+                    target=lambda v: "parent-" + v,
+                )
+
+            assert set(selected()) == {"0", "3"}
+            facts, rejected = core.facts(db, window, anchor_filter=("group", selected()))
+            assert rejected == {events[0]["aggregate_id"]}
+            assert {str(f.event.event_id) for f in facts} == {events[i]["event_id"] for i in (0, 3)}
+            assert core.facts(db, window, anchor_filter=("group", ())) == ((), frozenset())
+            with pytest.raises(ValueError):
+                core.facts(db, window, ids=("parent-0",), anchor_filter=("group", ("0",)))
+            monkeypatch.setattr(repo, "MAX_PAIRS", 3)
+            with pytest.raises(DomainError, match="Anchor selector"):
+                selected()
+    finally:
+        engine.dispose()
+
+
 def test_original_actor_future_audit_duplicates_and_event_duplicates_still_pin(settings):
     engine = build_engine(settings.database_url)
     sessions = session_factory(engine)
@@ -164,7 +232,7 @@ def test_sqlite_pages_keep_global_row_and_combined_byte_limits(settings, monkeyp
     not os.environ.get("ARIS_TEST_DATABASE_URL", "").startswith("postgresql"),
     reason="real prepared custom/generic plan and scale contract",
 )
-def test_real_prepared_4096_targets_use_hashed_set_with_60000_other_audits(
+def test_real_prepared_4096_targets_use_hash_or_exact_index_with_60000_other_audits(
     settings, record_property
 ):
     from psycopg import sql
@@ -246,7 +314,22 @@ def test_real_prepared_4096_targets_use_hashed_set_with_60000_other_audits(
                     elapsed = monotonic() - started
                     nodes = list(plan_nodes(value["Plan"]))
                     assert value["Plan"]["Actual Rows"] == 4096
-                    assert any(n["Node Type"] == "Hash Join" for n in nodes)
+                    # Since migration 0102 the planner can also probe the
+                    # compound index once per distinct target. An action-only
+                    # scan or a repeated scan of the audit table is not enough.
+                    hashed = any(n["Node Type"] == "Hash Join" for n in nodes)
+                    indexed = any(
+                        n.get("Index Name") == "ix_audit_logs_action_target"
+                        and "target" in n.get("Index Cond", "")
+                        and "action" in n.get("Index Cond", "")
+                        and n["Actual Loops"] <= 4096
+                        and n["Actual Rows"] <= 1
+                        for n in nodes
+                    )
+                    assert hashed or indexed, [
+                        (n["Node Type"], n.get("Index Name"), n["Actual Loops"], n["Actual Rows"])
+                        for n in nodes
+                    ]
                     assert not any(n.get("Relation Name") == "domain_events" for n in nodes)
                     assert elapsed < 5 and value["Execution Time"] < 5000
                     profiles.append(
@@ -254,6 +337,7 @@ def test_real_prepared_4096_targets_use_hashed_set_with_60000_other_audits(
                             "mode": mode,
                             "seconds": round(elapsed, 4),
                             "server_ms": value["Execution Time"],
+                            "lookup": "hash" if hashed else "action_target",
                         }
                     )
                 cursor.execute(

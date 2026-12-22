@@ -402,21 +402,31 @@ class EnqueuedLogRetention:
     def _anchors(
         self, db: Session, scope: ProgressLogScope, plan: TraceRetentionPlan
     ) -> dict[str, list[ChildLogFact]]:
-        assert self.method is not None
-        anchors, rejected = self.core.facts(db, scope)
+        method = self.method
+        assert method is not None
+        runs = self.core.candidate_anchors(
+            db,
+            scope,
+            field="run_id",
+            parent=OBSERVED,
+            target=lambda run: original_layout_key(plan, method, run),
+        )
+        anchors, rejected = self.core.facts(db, scope, anchor_filter=("run_id", runs))
+        selected = set(runs)
         by_layout: dict[str, list[ChildLogFact]] = defaultdict(list)
         for fact in anchors:
             try:
                 data = AcceptedLogMetadata.model_validate(fact.event.payload)
                 if (
-                    data.window_key in rejected
+                    data.run_id not in selected
+                    or data.window_key in rejected
                     or fact.event.aggregate_type != "accepted_stable_window"
                     or fact.event.aggregate_id != data.window_key
                     or fact.event.aggregate_version != 1
                     or data.node_id != plan.source.node_id
                 ):
                     continue
-                by_layout[original_layout_key(plan, self.method, data.run_id)].append(fact)
+                by_layout[original_layout_key(plan, method, data.run_id)].append(fact)
             except (ValueError, TypeError, KeyError):
                 continue
         return by_layout
