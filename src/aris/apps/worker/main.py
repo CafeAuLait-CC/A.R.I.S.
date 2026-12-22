@@ -3,9 +3,13 @@
 import argparse
 import json
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from threading import Event, Thread
 
 from sqlalchemy import func, select
+from sqlalchemy.engine import make_url
 
 from aris.apps.composition.lyra import load_lyra_config
 from aris.apps.composition.lyra_coverage import load_lyra_coverage_config
@@ -21,11 +25,36 @@ from aris.apps.worker.lyra_coverage import run_lyra_coverage_worker
 from aris.apps.worker.lyra_prefix import run_lyra_prefix_worker
 from aris.core.config import Settings
 from aris.core.db import build_engine, check_database, session_factory
+from aris.core.db_wakeup import DatabaseWorkListener
 from aris.core.events import OutboxEntry
 from aris.interfaces.slack.client import SlackClient
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.dispatch import SlackDispatcher
+from aris.interfaces.slack.repo import HOME_CHANNEL, HOME_HINT
 from aris.modules.vega.service import VegaService
+
+
+@contextmanager
+def home_work_signal(database_url: str | None) -> Iterator[Event]:
+    """Wake on committed Home jobs and rescan on connection recovery."""
+    wake = Event()
+    if not database_url or make_url(database_url).drivername != "postgresql+psycopg":
+        yield wake
+        return
+    stop = Event()
+    listener = DatabaseWorkListener(database_url, HOME_CHANNEL, frozenset({HOME_HINT}), wake.set)
+    thread = Thread(
+        target=listener.run,
+        args=(stop.is_set, lambda event: print(json.dumps(event), flush=True)),
+        name="slack-home-wakeup",
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield wake
+    finally:
+        stop.set()
+        thread.join(timeout=6)
 
 
 def run_slack_worker(settings: Settings, slack: SlackSettings, once: bool = False) -> None:
@@ -38,19 +67,25 @@ def run_slack_worker(settings: Settings, slack: SlackSettings, once: bool = Fals
     )
     try:
         check_database(engine)
-        while True:
-            try:
-                result = dispatcher.run_once()
-                print(json.dumps({"mode": "slack_jobs", **result.model_dump()}), flush=True)
-            except Exception as exc:
-                print(
-                    json.dumps({"mode": "slack_jobs", "error_type": type(exc).__name__}), flush=True
-                )
+        active = not once
+        with home_work_signal(settings.database_url if active else None) as wake:
+            while True:
+                wake.clear()
+                try:
+                    result = dispatcher.run_once()
+                    print(json.dumps({"mode": "slack_jobs", **result.model_dump()}), flush=True)
+                    if active and result.outcome == "delivered":
+                        continue
+                except Exception as exc:
+                    print(
+                        json.dumps({"mode": "slack_jobs", "error_type": type(exc).__name__}),
+                        flush=True,
+                    )
+                    if once:
+                        raise SystemExit(1) from None
                 if once:
-                    raise SystemExit(1) from None
-            if once:
-                return
-            time.sleep(5)
+                    return
+                wake.wait(5)
     finally:
         engine.dispose()
 
@@ -66,19 +101,26 @@ def run_m2_worker(
     try:
         check_database(engine)
         components = build_m2_components(session_factory(engine), settings, slack, config)
-        while True:
-            try:
-                print(json.dumps(components.run_once(mode)), flush=True)
-            except Exception as error:
-                print(
-                    json.dumps({"mode": "m2-" + mode, "error_type": type(error).__name__}),
-                    flush=True,
-                )
+        active = not once and mode == "home"
+        with home_work_signal(settings.database_url if active else None) as wake:
+            while True:
+                wake.clear()
+                try:
+                    report = components.run_once(mode)
+                    print(json.dumps(report), flush=True)
+                    home = report.get("home")
+                    if active and isinstance(home, dict) and home.get("outcome") == "delivered":
+                        continue
+                except Exception as error:
+                    print(
+                        json.dumps({"mode": "m2-" + mode, "error_type": type(error).__name__}),
+                        flush=True,
+                    )
+                    if once:
+                        raise SystemExit(1) from None
                 if once:
-                    raise SystemExit(1) from None
-            if once:
-                return
-            time.sleep(5)
+                    return
+                wake.wait(5)
     finally:
         engine.dispose()
 

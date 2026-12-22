@@ -6,7 +6,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from aris.core.db_wakeup import notify_database_work
 from aris.interfaces.slack.models import SlackHomeJob, SlackReceipt
+
+HOME_CHANNEL = "aris_slack_home"
+HOME_HINT = "pending"
 
 
 class SlackRepository:
@@ -50,6 +54,8 @@ class SlackRepository:
                 created_at=now,
             )
         )
+        # No identity or message content is included. Commit publishes the hint.
+        notify_database_work(self.session, HOME_CHANNEL, HOME_HINT)
 
     def next_job(self, now: datetime) -> SlackHomeJob | None:
         return self.session.scalar(

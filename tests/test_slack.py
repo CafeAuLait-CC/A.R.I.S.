@@ -415,3 +415,20 @@ def test_postgres_workers_do_not_claim_same_active_job(slack_client, settings, s
         outcomes = list(pool.map(run, range(2)))
     assert sorted(outcomes) == ["delivered", "idle"]
     assert len(publisher.calls) == 1
+
+
+def test_home_commit_wakes_worker_once_for_duplicate_event(slack_client):
+    from aris.apps.worker.main import home_work_signal
+
+    engine = slack_client.app.state.engine
+    if engine.dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL transactional notifications")
+    with home_work_signal(engine.url.render_as_string(hide_password=False)) as wake:
+        assert wake.wait(5)  # Initial scan after LISTEN is established.
+        wake.clear()
+        payload = home_event()
+        assert send_event(slack_client, payload).status_code == 200
+        assert wake.wait(3)
+        wake.clear()
+        assert send_event(slack_client, payload).status_code == 200
+        assert not wake.wait(0.3)
