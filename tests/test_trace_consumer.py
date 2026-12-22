@@ -381,6 +381,39 @@ def test_stale_revision_changed_key_input_and_reconfigured_stream_never_reset_pr
     assert state.service.position() == first.position
 
 
+def test_position_checks_cursor_and_both_latest_records_in_one_statement(consumer, monkeypatch):
+    seed(consumer)
+    for seq in (2, 4, 6):
+        last = consumer.service.consume(CONTEXT, request(consumer, through_seq=seq))
+
+    engine = consumer.sessions.kw["bind"]
+    statements = []
+    decoded = []
+    original = UsageTraceRepository._record
+
+    def capture(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    def decode(row):
+        decoded.append(row["revision"])
+        return original(row)
+
+    monkeypatch.setattr(UsageTraceRepository, "_record", staticmethod(decode))
+    with consumer.sessions() as db:
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            assert UsageTraceRepository(db).position(consumer.config) == last.position
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+    assert len(statements) == 1 and decoded == [3, 2]
+    with consumer.sessions.begin() as db:
+        pointer = db.get(UsageTraceCursorRow, consumer.config.consumer_id)
+        pointer.revision = 2
+    with pytest.raises(DomainError) as error:
+        consumer.service.position()
+    assert error.value.code == "DEPENDENCY_UNAVAILABLE"
+
+
 def test_missing_cursor_is_unavailable_instead_of_restarting_at_configured_initial_sequence(
     consumer,
 ):

@@ -1,6 +1,7 @@
 """Lyra-owned compact captures; current source/ledger validation belongs to the service."""
 
 import hashlib
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, select, text
@@ -58,7 +59,16 @@ class CoverageFragmentRepository:
         return result
 
     @staticmethod
-    def _decode(row: RowMapping) -> StoredCoverageFragment:
+    def decode_capture(row: RowMapping) -> StoredCoverageFragment | None:
+        """Validate a fragment selected with capture_ aliases in a step query."""
+        if row["capture_id"] is None:
+            return None
+        return CoverageFragmentRepository._decode(
+            {col.name: row["capture_" + col.name] for col in CoverageFragmentRow.__table__.c}
+        )
+
+    @staticmethod
+    def _decode(row: RowMapping | dict[str, Any]) -> StoredCoverageFragment:
         try:
             raw = row["canonical_fragment"]
             if len(raw.encode()) > MAX_FRAGMENT_BYTES:

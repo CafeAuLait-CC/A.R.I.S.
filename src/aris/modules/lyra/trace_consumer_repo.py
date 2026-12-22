@@ -5,7 +5,7 @@ import json
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, text, update
+from sqlalchemy import literal, select, text, true, update
 from sqlalchemy.orm import Session
 
 from aris.core.contracts import DomainError
@@ -151,30 +151,42 @@ class UsageTraceRepository:
         return record
 
     def position(self, configuration: UsageTraceConfiguration) -> UsageTracePosition:
-        cursor = (
+        # Select the latest two records independently of the pointer. The
+        # one-row anchor also exposes orphan cursors and missing cursors.
+        records = UsageTraceRecordRow.__table__
+        cursor = UsageTraceCursorRow.__table__
+        key = configuration.consumer_id
+        tail = (
+            select(*records.c)
+            .where(records.c.consumer_id == key)
+            .order_by(records.c.revision.desc())
+            .limit(2)
+            .subquery()
+        )
+        anchor = select(literal(1).label("anchor")).subquery()
+        rows = (
             self.session.execute(
-                select(*UsageTraceCursorRow.__table__.c).where(
-                    UsageTraceCursorRow.consumer_id == configuration.consumer_id
+                select(
+                    *tail.c,
+                    cursor.c.record_id,
+                    cursor.c.revision.label("cursor_revision"),
+                    cursor.c.after_seq.label("cursor_after_seq"),
+                    cursor.c.fingerprint.label("cursor_fingerprint"),
                 )
+                .select_from(
+                    anchor.outerjoin(cursor, cursor.c.consumer_id == key).outerjoin(tail, true())
+                )
+                .order_by(tail.c.revision.desc())
             )
             .mappings()
-            .one_or_none()
+            .all()
         )
-        row = (
-            self.session.execute(
-                select(*UsageTraceRecordRow.__table__.c)
-                .where(UsageTraceRecordRow.consumer_id == configuration.consumer_id)
-                .order_by(UsageTraceRecordRow.revision.desc())
-                .limit(1)
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if cursor is None and row is None:
+        row = rows[0]
+        if row["record_id"] is None and row["id"] is None:
             return UsageTracePosition(
                 configuration=configuration, revision=0, after_seq=configuration.initial_after_seq
             )
-        if cursor is None or row is None:
+        if row["record_id"] is None or row["id"] is None:
             raise inconsistent_trace()
         record = self._record(dict(row))
         position = record.position
@@ -183,14 +195,21 @@ class UsageTraceRepository:
                 "CONFLICT", "Candidate trace configuration requires a new stream", 409
             )
         if (
-            cursor["record_id"],
-            cursor["revision"],
-            cursor["after_seq"],
-            cursor["fingerprint"],
+            row["record_id"],
+            row["cursor_revision"],
+            row["cursor_after_seq"],
+            row["cursor_fingerprint"],
         ) != (str(position.record_id), position.revision, position.after_seq, position.fingerprint):
             raise inconsistent_trace()
         if record.before.record_id is not None:
-            parent = self.get(record.before.record_id)
+            if len(rows) != 2 or rows[1]["id"] != str(record.before.record_id):
+                raise inconsistent_trace()
+            previous = dict(rows[1])
+            parent = (
+                self.get(record.before.record_id)
+                if self._retired(previous)
+                else self._record(previous)
+            )
             if parent is None or parent.position != record.before:
                 raise inconsistent_trace()
         return position

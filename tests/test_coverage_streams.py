@@ -14,6 +14,7 @@ from aris.core.audit import AuditEntry
 from aris.core.contracts import DomainError
 from aris.core.events import DomainEvent, OutboxEntry
 from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
+from aris.modules.lyra.coverage_fragment_repo import CoverageFragmentRepository
 from aris.modules.lyra.coverage_stream_models import CoverageStreamRow, CoverageStreamStepRow
 from aris.modules.lyra.coverage_stream_prefix import StreamSourcePrefixService
 from aris.modules.lyra.coverage_stream_repo import CoverageStreamRepository
@@ -115,6 +116,33 @@ def next_source(state, seconds):
         ),
     )
     return attest(state.service.attestations, trace, trace.exact(result.id))
+
+
+def test_step_loads_and_verifies_its_fragment_in_one_statement(fragments, monkeypatch):
+    capture, state = fragments
+    state.writer.record(POST, state.incoming)
+    service = CoverageStreamService(capture)
+    step = service.advance(CONTEXT, incoming(create(service))).step
+    assert step.fragment is not None
+    statements = []
+
+    def track(conn, cursor, statement, *args):
+        statements.append(statement)
+
+    with service.sessions() as db:
+        repo = CoverageStreamRepository(db)
+        engine = db.get_bind()
+        event.listen(engine, "before_cursor_execute", track)
+        try:
+            assert repo.step(step.request.id) == step
+        finally:
+            event.remove(engine, "before_cursor_execute", track)
+        assert len(statements) == 1
+        assert repo.step(uuid4()) is None
+        monkeypatch.setattr(CoverageFragmentRepository, "decode_capture", lambda row: None)
+        with pytest.raises(DomainError) as error:
+            repo.step(step.request.id)
+        assert error.value.code == "DEPENDENCY_UNAVAILABLE"
 
 
 def test_stream_resumes_after_idle_and_restart_without_repeating_old_source_steps(fragments):

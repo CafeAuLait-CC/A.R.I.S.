@@ -14,6 +14,7 @@ from aris.modules.lyra.coverage_day_retirement_repo import (
 )
 from aris.modules.lyra.coverage_fragment import CoverageFragmentSource, StoredCoverageFragment
 from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
+from aris.modules.lyra.coverage_fragment_repo import CoverageFragmentRepository
 from aris.modules.lyra.coverage_stream_models import CoverageStreamStepRow
 from aris.modules.lyra.coverage_stream_schemas import (
     CoverageStreamState,
@@ -54,37 +55,7 @@ class CurrentPeriodCoverageRepository:
 
     @staticmethod
     def _fragment(row: RowMapping) -> StoredCoverageFragment | None:
-        if row["capture_id"] is None:
-            return None
-        value = StoredCoverageFragment.model_validate_json(row["capture_canonical_fragment"])
-        fragment = value.fragment
-        if canonical_trace(value) != row["capture_canonical_fragment"] or (
-            str(value.request.id),
-            str(value.event_id),
-            fragment.configuration.trace.consumer_id,
-            fragment.query.node_id,
-            fragment.configuration.fingerprint,
-            fragment.source.revision,
-            fragment.ledger.revision,
-            fragment.query.start_at,
-            fragment.query.end_at,
-            value.created_at,
-            value.fingerprint,
-        ) != (
-            row["capture_id"],
-            row["capture_event_id"],
-            row["capture_consumer_id"],
-            row["capture_node_id"],
-            row["capture_configuration_fingerprint"],
-            row["capture_source_revision"],
-            row["capture_ledger_revision"],
-            utc(row["capture_start_at"]),
-            utc(row["capture_end_at"]),
-            utc(row["capture_created_at"]),
-            row["capture_fingerprint"],
-        ):
-            raise ValueError("Captured fragment metadata differs")
-        return value
+        return CoverageFragmentRepository.decode_capture(row)
 
     def fragments(self, state: CoverageStreamState) -> tuple[StoredCoverageFragment, ...]:
         if CoverageDayRetirementRepository(self.db).seal(state.plan.request.id) is not None:

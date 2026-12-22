@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.modules.lyra.coverage_fragment import StoredCoverageFragment
+from aris.modules.lyra.coverage_fragment_models import CoverageFragmentRow
 from aris.modules.lyra.coverage_fragment_repo import CoverageFragmentRepository
 from aris.modules.lyra.coverage_stream_models import CoverageStreamRow, CoverageStreamStepRow
 from aris.modules.lyra.coverage_stream_schemas import (
@@ -238,8 +239,13 @@ class CoverageStreamRepository:
 
     def step(self, id: UUID) -> StoredCoverageStreamStep | None:
         table = CoverageStreamStepRow.__table__
+        capture = CoverageFragmentRow.__table__
         row = (
-            self.session.execute(select(*table.c).where(table.c.id == str(id)))
+            self.session.execute(
+                select(*table.c, *(col.label("capture_" + col.name) for col in capture.c))
+                .select_from(table.outerjoin(capture, capture.c.id == table.c.fragment_id))
+                .where(table.c.id == str(id))
+            )
             .mappings()
             .one_or_none()
         )
@@ -269,7 +275,7 @@ class CoverageStreamRepository:
             ):
                 raise ValueError("step metadata differs")
             if step.fragment is not None:
-                fragment = CoverageFragmentRepository(self.session).get(step.fragment.id)
+                fragment = CoverageFragmentRepository.decode_capture(row)
                 if fragment is None or StreamFragmentReference.of(fragment) != step.fragment:
                     raise ValueError("step fragment differs")
             return step
