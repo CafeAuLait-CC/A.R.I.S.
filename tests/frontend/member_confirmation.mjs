@@ -966,7 +966,8 @@ for(const layout of layouts){
     const week={};
     const calendar={configure(){},clear(){},beginNavigation(){preparing++;return week;},
       load(_reuse,_center,entry){assert.equal(entry,week);shown++;}};
-    const p=await page(layout,{calendar,quotaNodes:['node-a'],Date:class extends Date{static now(){return now;}},
+    const events={};
+    const p=await page(layout,{calendar,onDocument:(name,fn)=>(events[name] ||= []).push(fn),quotaNodes:['node-a'],Date:class extends Date{static now(){return now;}},
       overview:async()=>{reads++;return {body:{owner_id:'operator',node_id:'node-a',state:'not_selected'}};}});
     p.$('own-quota-node').value='node-a';
     p.control.holdSession=true;now+=61000;
@@ -980,6 +981,15 @@ for(const layout of layouts){
     assert.equal(p.location.hash,'#reservations');
     assert.equal(reads,1);assert(p.$('own-quota-result').children.length>0);
     assert.equal(preparing,1);assert.equal(shown,1);
+    const change=hidden=>{p.document.hidden=hidden;events.visibilitychange.forEach(fn=>fn());};
+    change(true);now+=59999;change(false);await settle();
+    assert.equal(reads,1,'quick returns do not query the quota again');
+    change(true);now+=1001;change(false);await settle();
+    assert.equal(reads,1,'wait for the normal permission recheck on the same calendar');
+    p.control.releaseSession();await settle();
+    assert.equal(reads,2,'a long absence refreshes the selected quota');
+    change(false);await settle();
+    assert.equal(reads,2);assert.equal(preparing,1);assert.equal(shown,1,'preserve the calendar viewport');
     checks++;
   }
   {

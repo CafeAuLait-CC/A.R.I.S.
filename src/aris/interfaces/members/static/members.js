@@ -185,7 +185,10 @@
       }
     }
     if(name==='storage' && state.view!==name && state.session?.retention_status_available)toggleRetention(true);
-    if(name==='reservations' && state.view!==name){calendar?.load(false,false,weekRead);ownQuota.show(quotaRead);}
+    if(name==='reservations'){
+      if(state.view!==name){calendar?.load(false,false,weekRead);ownQuota.show(quotaRead);}
+      else void ownQuota.resume();
+    }
     return name;
   }
   let openingModels;
@@ -315,6 +318,7 @@
     if(!state.session || pendingUrl===url.href)return;
     if(!pendingUrl && $('workbench-loading').hidden && url.href===displayedUrl && Date.now()-checkedAt<sessionMaxAge){
       refreshReturnedOverview();
+      if(state.view==='reservations')void ownQuota.resume();
       return;
     }
     calendar?.cancelNavigation?.();

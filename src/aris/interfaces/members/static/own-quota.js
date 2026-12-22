@@ -7,7 +7,8 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   const compactHours=value=>value>0 && value<3.6?'< 0.001':gpuHours(value);
   const moment=value=>window.arisClockLabel(session().session.actor.timezone || 'UTC').format(value);
   function status(value,error=false){$('own-quota-status').textContent=value;$('own-quota-status').classList.toggle('error',error);}
-  let visible=false, weekTimer=null;
+  const freshnessMs=60000, requestTimeoutMs=12000;
+  let visible=false, weekTimer=null, refreshAt=null;
   function clearWeekTimer(){
     if(weekTimer!==null)clearTimeout(weekTimer);
     weekTimer=null;
@@ -55,7 +56,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   }
   function leave(){
     detailsFor(null);
-    resetAlert();clearWeekTimer();visible=false;version++;busy=false;
+    resetAlert();clearWeekTimer();refreshAt=null;visible=false;version++;busy=false;
     $('own-quota-result').replaceChildren();$('own-quota-result').setAttribute('aria-busy','false');
     status('');controls();
   }
@@ -64,7 +65,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   function invalidate(){
     generation++;
     detailsFor(null);
-    resetAlert();clearWeekTimer();version++;pending.clear();recent.clear();
+    resetAlert();clearWeekTimer();refreshAt=null;version++;pending.clear();recent.clear();
     busy=false;controls();status('');
     $('own-quota-result').replaceChildren();
     $('own-quota-result').setAttribute('aria-busy','false');
@@ -167,11 +168,11 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   }
   function previewable(value,owner,node){
     const now=Date.now(),age=now-Date.parse(value?.assessed_at);
-    return value?.owner_id===owner && value?.node_id===node && age>=0 && age<60000 && currentWeek(value,now);
+    return value?.owner_id===owner && value?.node_id===node && age>=0 && age<freshnessMs && currentWeek(value,now);
   }
   // Rejoining a request must not restart its 12 second lifetime. Browser timers
   // (including the fetch timeout) may have been suspended in a background tab.
-  const freshRead=(entry,now)=>now>=entry.started && now-entry.started<12000;
+  const freshRead=(entry,now)=>now>=entry.started && now-entry.started<requestTimeoutMs;
   function read(node,epoch,owner){
     const current=pending.get(node),started=Date.now();
     if(current && current.epoch===epoch && current.owner===owner && freshRead(current,started))return current;
@@ -224,7 +225,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
   }
   async function load(entry=null,retryWeek=true){
     if(!visible)return;
-    resetAlert();clearWeekTimer();
+    resetAlert();clearWeekTimer();refreshAt=null;
     const node=picker().value,token=++version,epoch=session().epoch;
     const allowed=nodes.includes(node);
     detailsFor(allowed?node:null);
@@ -240,8 +241,11 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     if(previous?.epoch===epoch && previewable(previous.value,owner,node)){
       summary(previous.value);refreshLabel(previous.value);status('上次结果 · 正在更新…');
     }else recent.delete(node);
+    let nextRefresh=now+freshnessMs;
     try{
-      const value=await (reuse?entry.promise:read(node,epoch,owner).promise);
+      const source=reuse?entry:read(node,epoch,owner);
+      refreshAt=source.started+requestTimeoutMs;
+      const value=await source.promise;
       if(!valid(token,epoch))return;
       if(value.node_id!==node || value.owner_id!==owner || owner!==session().session.actor.user_id)throw new Error('额度范围不一致');
       const end=Date.parse(value.period?.end_at);
@@ -257,11 +261,17 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       }
       if(end>received && end-received<=8*86400000){
         weekTimer=setTimeout(()=>{
-          if(visible && valid(token,epoch))void load();
+          if(!visible || !valid(token,epoch))return;
+          if(!document.hidden){void load();return;}
+          // Remove last week's figures even when the next read must wait.
+          resetAlert();refreshAt=end;
+          $('own-quota-result').replaceChildren();
+          status('本周额度待更新');
         },end-received+100);
       }
       if(previewable(value,owner,node))recent.set(node,{epoch,value});
       else recent.delete(node);
+      nextRefresh=Math.min(source.started+freshnessMs,end>received?end:Infinity);
       summary(value);refreshLabel(value);status('');
       alertButton.hidden=!(permitsAlerts() && value.mode==='enforced' && value.limit?.kind==='limited' && value.limit.gpu_seconds>0);
     }catch(error){
@@ -269,8 +279,17 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
       recent.delete(node);refreshLabel();$('own-quota-result').replaceChildren();
       status(error.status===403?'没有此节点的额度查看权限。':error.status===401?'请重新登录。':'暂时无法读取额度，请重试。',true);
     }finally{
-      if(valid(token,epoch)){busy=false;$('own-quota-result').setAttribute('aria-busy','false');controls();}
+      if(valid(token,epoch)){
+        refreshAt=nextRefresh;
+        busy=false;$('own-quota-result').setAttribute('aria-busy','false');controls();
+      }
     }
+  }
+  // Called only on a return to this same view after the session check.
+  // A suspended tab can miss the week timer or the original fetch timeout.
+  function resume(){
+    if(!visible || document.hidden || opening || held() || refreshAt===null || Date.now()<refreshAt)return;
+    return load();
   }
   function show(entry=null){
     if(!nodes.length)return;
@@ -291,5 +310,5 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     target.replaceChildren(strip,detail);
     return true;
   }
-  return {beginNavigation,clear,invalidate,livePreview,configure,controls,show,leave,renderInto,snapshot};
+  return {beginNavigation,clear,invalidate,livePreview,configure,controls,show,resume,leave,renderInto,snapshot};
 };

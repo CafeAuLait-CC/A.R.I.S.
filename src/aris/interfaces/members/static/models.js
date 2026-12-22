@@ -36,7 +36,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if (css) node.className = css;
     return node;
   };
-  let draftNotice=false, initialDraft=false, readingEarlier=false;
+  let draftNotice=false, initialDraft=false;
   function message(text, error = false, working = false) {
     draftNotice=false;
     $('models-message').textContent = text;
@@ -354,6 +354,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-connection').disabled = busy || active(run) || Boolean(conversation) || Boolean(branchDraft && !branchDraft.changeModel) || Boolean(branchDraft?.changeModel && pendingAsk);
     $('models-model-change-confirm').disabled = busy || active(run) || Boolean(pendingAsk);
     $('models-purpose').disabled = busy || active(run) || Boolean(conversation || branchDraft);
+    const readingEarlier=selecting?.older===true;
     const drafting=active(run) && conversation && canContinue && !sourceRestricted;
     question.disabled = sourceRestricted || (busy && !initialDraft && !readingEarlier) || (active(run) && !drafting) || !canContinue || Boolean(branchDraft?.changeModel && pendingAsk);
     question.placeholder=initialDraft?'可以先写问题，模型就绪后再发送':drafting?'可以先写下一条，回答结束后再发送':'发消息给 Aris';
@@ -384,7 +385,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
   function clear() {
     stopRestoring();readingPlaces.clear();
     clearOutgoing();
-    readingEarlier=false;initialDraft=false;showHistory(true);drafts.clear();newDrafts.length=0;updateDraftPicker();selectPane('chat');
+    initialDraft=false;showHistory(true);drafts.clear();newDrafts.length=0;updateDraftPicker();selectPane('chat');
     $('chat-options').open=false;
     catalog.clear();
     usage.clear();
@@ -1486,8 +1487,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     if(!id){newChat();return;}
     if(!legacy && !older && conversation?.id===id){stopSelecting();return;}
     selecting?.controller.abort();
-    const epoch=session().epoch, choice=older?null:{...(legacy?{legacy:id}:{id}),controller:new AbortController()};
-    selecting=choice;readingEarlier=older;
+    // An older page is a cancellable read too. A late page must not replace
+    // another selection or a draft, even after that selection has finished.
+    const epoch=session().epoch, choice={...(older?{older:true}:legacy?{legacy:id}:{id}),controller:new AbortController()};
+    selecting=choice;
     const loadVersion=version;
     const valid=()=>current(epoch) && selecting===choice && version===loadVersion;
     busy=true;controls();message(older?'正在读取更早的消息…':'正在读取对话…',false,true);
@@ -1496,14 +1499,14 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
         await loadSingleQuestion(id,valid,choice.controller);
         return valid();
       }
-      await loadConversation(id,older,valid,choice?.controller);
+      await loadConversation(id,older,valid,choice.controller);
       if(valid() && !active(run))message('');
       return valid();
     }catch(error){
       if(valid())message(error.message,true);
     }finally{
       if(valid()){
-        selecting=null;readingEarlier=false;busy=false;
+        selecting=null;busy=false;
         $('models-conversation').value=conversation?.id || '';
         controls();
       }
@@ -1537,7 +1540,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     return {id,controller,result};
   }
   async function open({preferNew=false,allowDraft=false}={}) {
-    stopPaging();stopSelecting();readingEarlier=false;
+    stopPaging();stopSelecting();
     const epoch = session().epoch, token = ++version;
     clearTimer();busy = true;
     initialDraft=preferNew && allowDraft && !connections.length && !conversation && !run && !pendingAsk && !branchDraft && !newDrafts.length && !question.value;

@@ -170,6 +170,28 @@ for(const layout of layouts){
   assert.match($('own-quota-status').textContent,/上次结果/);
   assert.equal(calls,beforeReads+2,'a preview never replaces the live check');
   await afterAssistant;
+  const beforeWake=calls;
+  document.hidden=true;clock=live+60001;
+  for(const timer of [...scheduled])timer();
+  await panel.resume();assert.equal(calls,beforeWake,'no weekly read in a hidden tab');
+  assert.equal($('own-quota-result').children.length,0,'never present last week as this week');
+  assert.equal(refresh.title,'刷新额度');
+  value={...value,assessed_at:new Date(clock).toISOString(),period:{
+    start_at:value.period.end_at,end_at:new Date(clock+604800000).toISOString()}};
+  document.hidden=false;
+  await panel.resume();assert.equal(calls,beforeWake+1,'a missed week boundary refreshes on return');
+  assert.match(content($('own-quota-result')),/不限额/);
+  deferred=new Promise(resolve=>{finish=resolve;});
+  const waiting=panel.show();
+  clock+=11999;await panel.resume();assert.equal(calls,beforeWake+2);
+  clock++;deferred=null;
+  await panel.resume();assert.equal(calls,beforeWake+3,'a suspended fetch is replaced on return');
+  finish({...value,owner_id:'other'});await waiting;
+  assert.match(content($('own-quota-result')),/不限额/);
+  panel.leave();clock+=61000;await panel.resume();assert.equal(calls,beforeWake+3);
+  clock=live;
+  value={...value,assessed_at:new Date(live).toISOString(),period:{
+    start_at:new Date(live-60000).toISOString(),end_at:new Date(live+60000).toISOString()}};
   const remember=panel.livePreview();
   panel.invalidate();
   assert.equal(remember(value),false);
