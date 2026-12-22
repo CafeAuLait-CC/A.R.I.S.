@@ -169,14 +169,17 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const now=Date.now(),age=now-Date.parse(value?.assessed_at);
     return value?.owner_id===owner && value?.node_id===node && age>=0 && age<60000 && currentWeek(value,now);
   }
+  // Rejoining a request must not restart its 12 second lifetime. Browser timers
+  // (including the fetch timeout) may have been suspended in a background tab.
+  const freshRead=(entry,now)=>now>=entry.started && now-entry.started<12000;
   function read(node,epoch,owner){
-    const current=pending.get(node);
-    if(current && current.epoch===epoch && current.owner===owner)return current.promise;
-    const entry={epoch,owner};
+    const current=pending.get(node),started=Date.now();
+    if(current && current.epoch===epoch && current.owner===owner && freshRead(current,started))return current;
+    const entry={epoch,owner,started};
     entry.promise=request('/internal/members/general',{node_id:node},'POST',null,'application/vnd.aris.own-quota+json')
       .finally(()=>{if(pending.get(node)===entry)pending.delete(node);});
     pending.set(node,entry);
-    return entry.promise;
+    return entry;
   }
   // Only live reads may supply a brief preview. Stored answers and scheduled
   // reports use renderInto alone, even if they happen to be from this minute.
@@ -200,7 +203,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const epoch=session().epoch,owner=session().session?.actor.user_id;
     if(!owner || !nodes.includes(node))return null;
     const remember=livePreview();
-    const value=await read(node,epoch,owner);
+    const value=await read(node,epoch,owner).promise;
     if(epoch!==session().epoch || session().session?.actor.user_id!==owner || !nodes.includes(node) ||
        value.node_id!==node || value.owner_id!==owner)return null;
     if(value.state!=='not_selected' && !currentWeek(value,Date.now()))return null;
@@ -215,7 +218,7 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const node=picker().value,{epoch,session:identity}=session();
     const owner=identity?.actor.user_id;
     if(!owner || !nodes.includes(node) || held())return null;
-    const started=Date.now(),promise=read(node,epoch,owner);
+    const {started,promise}=read(node,epoch,owner);
     promise.catch(()=>{}); // Navigation may be superseded before show().
     return {node,epoch,owner,generation,started,promise};
   }
@@ -233,12 +236,12 @@ window.ARISOwnQuota = ({ $, request, session, held, openAlert }) => {
     const owner=session().session.actor.user_id, previous=recent.get(node);
     const now=Date.now();
     const reuse=entry?.node===node && entry.epoch===epoch && entry.owner===owner &&
-      entry.generation===generation && now>=entry.started && now-entry.started<12000;
+      entry.generation===generation && freshRead(entry,now);
     if(previous?.epoch===epoch && previewable(previous.value,owner,node)){
       summary(previous.value);refreshLabel(previous.value);status('上次结果 · 正在更新…');
     }else recent.delete(node);
     try{
-      const value=await (reuse?entry.promise:read(node,epoch,owner));
+      const value=await (reuse?entry.promise:read(node,epoch,owner).promise);
       if(!valid(token,epoch))return;
       if(value.node_id!==node || value.owner_id!==owner || owner!==session().session.actor.user_id)throw new Error('额度范围不一致');
       const end=Date.parse(value.period?.end_at);

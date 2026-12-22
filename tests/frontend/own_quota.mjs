@@ -186,6 +186,20 @@ for(const layout of layouts){
   assert.equal(await interrupted,null);
   deferred=null;
   panel.leave();
+  // The first fetch started before the tab was backgrounded. Joining it does
+  // not extend the deadline, even when the browser delayed the timeout handler.
+  deferred=new Promise(resolve=>{finish=resolve;});
+  const suspended=panel.show(),beforeReturn=calls;
+  panel.leave();clock=live+11000;
+  const returning=panel.beginNavigation();
+  assert.equal(calls,beforeReturn);
+  clock=live+12001;deferred=null;
+  const resumed=panel.show(returning);
+  assert.equal(calls,beforeReturn+1,'expired shared read must not delay a return visit');
+  await resumed;
+  finish({...value,owner_id:'someone-else'});await suspended;
+  assert.match(content($('own-quota-result')),/不限额/);
+  panel.leave();
   const prefetch=panel.beginNavigation();await settle();
   const beforeInvalidation=calls;
   panel.invalidate();await panel.show(prefetch);

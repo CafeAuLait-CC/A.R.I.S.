@@ -367,7 +367,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     ++pollVersion; clearTimeout(timer); timer=null; pollFailures=0; offerResume();
   }
   function clear() {
-    readingPlaces.clear();
+    stopRestoring();readingPlaces.clear();
     clearOutgoing();
     readingEarlier=false;initialDraft=false;showHistory(true);drafts.clear();newDrafts.length=0;updateDraftPicker();selectPane('chat');
     $('chat-options').open=false;
@@ -1410,9 +1410,9 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     $('models-purpose').value = value.purpose;
     renderConversationList(); renderThread();
   }
-  async function loadConversation(id, older = false, valid=()=>true, controller) {
+  async function loadConversation(id, older = false, valid=()=>true, controller, restored=null) {
     const epoch = session().epoch;
-    const value = await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})},controller);
+    const value = restored || await call({action:'conversation',conversation_id:id,...(older ? {before_turn:olderTurn} : {})},controller);
     if (!current(epoch) || !valid()) return;
     const viewport=$('chat-scroll'),distance=viewport.scrollHeight-viewport.scrollTop;
     // Reuse the mounted answers only within the same unrestricted conversation.
@@ -1505,6 +1505,22 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
   }
   async function refreshUsage() { if(pane==='usage')await usage.refresh(); }
+  let restoring=null;
+  function stopRestoring(){
+    restoring?.abort();restoring=null;
+  }
+  // On a full reload only the current owner's explicit history selection is known.
+  // Stage its read alongside connections. Never display it before resolving active work.
+  function restoreSelection(preferNew){
+    stopRestoring();
+    if(preferNew || conversation || run || branchDraft || pendingAsk || question.value.trim())return null;
+    const id=historyThread();
+    if(!id)return null;
+    const controller=restoring=new AbortController();
+    const result=call({action:'conversation',conversation_id:id},controller);
+    result.catch(()=>{}); // The active run can supersede this read before it settles.
+    return {id,controller,result};
+  }
   async function open({preferNew=false,allowDraft=false}={}) {
     stopPaging();stopSelecting();readingEarlier=false;
     const epoch = session().epoch, token = ++version;
@@ -1518,8 +1534,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     }
     controls();
     message('正在读取模型连接…', false, true);
+    const overview=call({ action: 'connections' });
+    const restore=restoreSelection(preferNew);
     try {
-      const value = await call({ action: 'connections' });
+      const value = await overview;
       if (!current(epoch) || token !== version) return;
       const composing=!conversation && !run && !branchDraft && Boolean(question.value.trim());
       const original=composing && connections.find(item=>item.id===$('models-connection').value);
@@ -1535,8 +1553,22 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       const resume=!preferNew && !branchDraft && !composing && !run && !conversation ? historyThread() : undefined;
       const selected = value.active_run?.conversation_id || conversation?.id ||
         (resume!==undefined ? resume : !preferNew && !branchDraft && !composing ? conversations[0]?.id : null);
+      const useRestore=restore && restore.id===selected && selected===resume && !value.active_run;
+      if(!useRestore)stopRestoring();
       if(selected){
-        try{await loadConversation(selected,false,()=>token===version);}
+        try{
+          let detail=null;
+          if(useRestore){
+            detail=await restore.result;
+            if(!current(epoch) || token!==version)return;
+            const listed=value.conversations.find(item=>item.id===selected);
+            const received=detail.conversation;
+            if(received.id!==selected || (listed && (listed.version!==received.version ||
+                listed.connection_id!==received.connection_id || listed.updated_at!==received.updated_at ||
+                Boolean(listed.ending)!==Boolean(received.ending))))detail=null;
+          }
+          await loadConversation(selected,false,()=>token===version,undefined,detail);
+        }
         catch(error){
           if(!current(epoch) || token!==version)return;
           if(selected!==resume || value.active_run || ![403,404].includes(error.status))throw error;
@@ -1550,7 +1582,10 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
       else renderThread();
       if(pane==='usage'){void refreshUsage();void dailyBudget.refreshVisible();}
       if (current(epoch) && token === version) message(needsModel?'请为草稿重新选择模型。':progressBanner(), needsModel, active(run));
-    } finally { if (current(epoch) && token === version) { initialDraft=false; busy = false; controls(); } }
+    } finally {
+      if(restore && restoring===restore.controller)stopRestoring();
+      if (current(epoch) && token === version) { initialDraft=false; busy = false; controls(); }
+    }
   }
   function renderRun({loaded=false}={}) {
     if (!run) return;
