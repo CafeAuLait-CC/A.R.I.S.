@@ -21,6 +21,7 @@ from aris.intelligence.model_service import ModelWorkspaceService
 from aris.intelligence.model_workspace_schemas import AskModel, ModelConnectionView, ModelRunView
 from aris.intelligence.role_dialogue import RoleDialogueSettings
 from aris.intelligence.workspace_budget import daily_budget_error_text
+from aris.interfaces.slack.direct_booking import BookingClick, DirectBookings, Review
 from aris.interfaces.slack.direct_contracts import DirectControl, DirectExplanation, DirectMessage
 from aris.interfaces.slack.direct_models import DirectConversation, DirectInput, DirectOutput
 from aris.interfaces.slack.direct_repo import DirectRepository
@@ -67,6 +68,7 @@ class DirectService:
         users: tuple[str, ...],
         portal_url: str,
         accept_after: datetime | None = None,
+        bookings: DirectBookings | None = None,
     ) -> None:
         if (
             models.namespace.provider != "slack"
@@ -81,6 +83,7 @@ class DirectService:
             frozenset(users),
             portal_url,
         )
+        self.bookings = bookings
         self.accept_after = Decimal(
             str(utc(accept_after or datetime(1970, 1, 1, tzinfo=UTC)).timestamp())
         )
@@ -408,17 +411,21 @@ class DirectService:
     ) -> None:
         if kind == "answer" and item.run_id is not None:
             repo.retire_progress(item.id)
-        body = encode(
-            reply_body(
-                binding,
-                text,
-                self.portal_url,
-                choices=choices,
-                run=run,
-                model_label=label,
-                answer_only=answer_only,
-            )
+        payload = reply_body(
+            binding,
+            text,
+            self.portal_url,
+            choices=choices,
+            run=run,
+            model_label=label,
+            answer_only=answer_only,
         )
+        if self.bookings and run and kind == "answer":
+            review = Review.capture(run)
+            if review:
+                payload["blocks"] = review.blocks(item.id)
+                payload["text"] = payload["blocks"][0]["text"]["text"]
+        body = encode(payload)
         # A stable input/kind identity is committed before any outbound request.
         repo.add(
             DirectOutput,
@@ -435,6 +442,39 @@ class DirectService:
                 "error_code": None,
             },
         )
+
+    def decide_booking(self, click: BookingClick) -> str:
+        if not self.bookings or click.team != self.team:
+            raise DomainError("PERMISSION_DENIED", "Unexpected workspace", 403)
+        actor, owner = self.actor(click.user, "dm-book-" + str(click.input_id))
+        with self.transaction() as repo:
+            item = repo.input(str(click.input_id))
+            if not item or item.state != "finished" or not item.run_id:
+                raise DomainError("CONFLICT", "No booking preview", 409)
+            binding = repo.binding(item.binding_id)
+            output = repo.input_output(item.id, "answer")
+            if (
+                not binding
+                or binding.user_id != click.user
+                or binding.channel_id != click.channel
+                or binding.owner_id != str(owner)
+                or binding.thread_ts != click.thread
+                or not output
+                or output.state != "delivered"
+                or output.message_ts != click.ts
+                or not self._valid_body(output, binding)
+            ):
+                raise DomainError("PERMISSION_DENIED", "Booking delivery differs", 403)
+            run_id = UUID(item.run_id)
+            conversation_id = binding.conversation_id
+            blocks = json.loads(output.body)["blocks"]
+        run = self.models.read_run(actor, run_id)
+        review = Review.capture(run)
+        if not review or run.id != run_id or blocks != review.blocks(str(click.input_id)):
+            raise DomainError("CONFLICT", "Booking evidence differs", 409)
+        if str(run.conversation_id) != conversation_id:
+            return "原对话已切换，请在当前对话重新生成预约预览。"
+        return self.bookings.decide(actor, owner, run_id, review, click.confirm)
 
     def recover(self) -> int:
         with self.transaction() as repo:

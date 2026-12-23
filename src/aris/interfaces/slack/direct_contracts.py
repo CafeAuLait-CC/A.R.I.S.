@@ -7,6 +7,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from aris.core.access.schemas import AccessContract
 
+BOOKING_ACTIONS = frozenset({"aris.direct.book.confirm", "aris.direct.book.dismiss"})
 DIRECT_ACTION = "aris.direct.control"
 DIRECT_SELECT = "aris.direct.model"
 DIRECT_CONTROLS = frozenset(DIRECT_ACTION + "." + value for value in ("new", "models", "purpose"))
@@ -59,6 +60,7 @@ def direct_message(payload: dict[str, Any]) -> bool:
 
 def direct_interaction(payload: dict[str, Any]) -> bool:
     return payload.get("type") == "block_actions" and any(
-        isinstance(action, dict) and action.get("action_id") in DIRECT_CONTROLS | {DIRECT_SELECT}
+        isinstance(action, dict)
+        and action.get("action_id") in DIRECT_CONTROLS | BOOKING_ACTIONS | {DIRECT_SELECT}
         for action in payload.get("actions", [])
     )

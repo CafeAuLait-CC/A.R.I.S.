@@ -26,7 +26,9 @@ from aris.interfaces.slack.assistant_views import (
     waiting_view,
 )
 from aris.interfaces.slack.client import ModalPublisher, SlackDeliveryError
+from aris.interfaces.slack.direct_booking import BookingClick
 from aris.interfaces.slack.direct_contracts import (
+    BOOKING_ACTIONS,
     DIRECT_ACTION,
     DIRECT_SELECT,
     DirectControl,
@@ -129,6 +131,11 @@ class SlackAssistant:
             if len(actions) != 1:
                 raise ValueError("one control is required")
             action = actions[0]
+            if action["action_id"] in BOOKING_ACTIONS:
+                click = BookingClick.parse(payload)
+                return SlackReply(
+                    {"ok": True}, after_ack=partial(self.direct.decide_booking, click)
+                )
             raw = (
                 action["selected_option"]["value"]
                 if action["action_id"] == DIRECT_SELECT

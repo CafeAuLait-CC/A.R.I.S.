@@ -761,3 +761,35 @@ def test_formal_role_priority_and_downgrade_apply_current_limits_without_resetti
     with pytest.raises(DomainError) as base:
         create_booking(b, b.start + timedelta(minutes=20))
     assert base.value.code == "GPU_QUOTA_REACHED"
+
+
+def test_group_booking_keeps_formal_quota_proof(publication, coverage):
+    from aris.core.access.models import ExternalIdentity
+    from aris.core.access.schemas import ExternalSubject
+    from aris.core.commands.gateway_schemas import ExternalCommandActor
+    from aris.interfaces.slack.direct_booking import DirectBookings, Review
+    from aris.modules.nova.group_booking import GroupBookingCommand, GroupRequest
+    from aris.modules.vega.target_schemas import GpuInventoryLabel
+
+    b = booking_source(publication, coverage)
+    owner = b.f.p.actor.actor_id
+    subject = ExternalSubject(provider="slack", namespace="TGROUP", external_id="UTEST")
+    actor = ExternalCommandActor(subject=subject, request_id="formal-group")
+    with b.create.sessions.begin() as db:
+        db.add(ExternalIdentity(id=str(uuid4()), user_id=str(owner), **subject.model_dump()))
+
+    def label(db, q):
+        return GpuInventoryLabel(gpu_uuid=b.gpu, node_id=b.node, index=0, model="Fixture")
+
+    cmd = GroupBookingCommand(b.create, SimpleNamespace(label_in_transaction=label))
+    adapter = DirectBookings(cmd, SecretStr("test-formal-group-12345678901234567890"))
+    request = GroupRequest(
+        gpu_uuids=(b.gpu,), start_at=b.start, duration_minutes=10, purpose="test"
+    )
+    review = Review(cmd.preview(actor, request), "UTC")
+    assert not review.preview.unavailable
+    assert "成功" in adapter.decide(actor, owner, uuid4(), review, True)
+    with b.create.sessions() as db:
+        payload = db.scalar(select(ReservationEvent.payload).where(ReservationEvent.version == 1))
+        proof = CreationEvidence.model_validate(payload).quota_admission
+        assert proof.basis == "period_not_started" and not proof.reservation_precharge

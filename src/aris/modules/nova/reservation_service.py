@@ -137,7 +137,12 @@ class ReservationService:
             return self._create(session, execution, request)
 
     def _create(
-        self, session: Session, execution: CommandExecution, request: CreateReservation
+        self,
+        session: Session,
+        execution: CommandExecution,
+        request: CreateReservation,
+        *,
+        immediate_at: datetime | None = None,
     ) -> CreatedReservation:
         repo = ReservationRepository(session)
         self.availability.require_current_write(session)
@@ -146,7 +151,13 @@ class ReservationService:
         query = AvailabilityQuery(
             gpu_uuid=request.gpu_uuid, start_at=request.start_at, end_at=request.end_at
         )
-        first = self.availability.assess_in_transaction(session, query, actor_id=execution.actor_id)
+        first = (
+            self.availability.assess_in_transaction(session, query, actor_id=execution.actor_id)
+            if immediate_at is None
+            else self.availability._assess_in_transaction(
+                session, query, actor_id=execution.actor_id, immediate_at=immediate_at
+            )
+        )
         self._require_available(first, execution.scope)
         require_owner_concurrency(
             repo,
@@ -184,7 +195,11 @@ class ReservationService:
         # current authority and facts again before appending success evidence.
         self._authorize(session, execution, request.gpu_uuid)
         final = self.availability._assess_in_transaction(
-            session, query, exclude_reservation_id=reservation_id, actor_id=execution.actor_id
+            session,
+            query,
+            exclude_reservation_id=reservation_id,
+            actor_id=execution.actor_id,
+            immediate_at=immediate_at,
         )
         self._require_available(final, execution.scope)
         owner_limit = require_owner_concurrency(

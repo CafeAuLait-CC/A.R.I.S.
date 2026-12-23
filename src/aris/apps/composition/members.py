@@ -418,6 +418,7 @@ def validate_member_configuration(
 
 @dataclass(frozen=True)
 class MemberComponents:
+    reservations: ReservationService
     portal: MemberPortalSurface
     worker: CommandWorker
     functional_reads: FunctionalReadRuntime | None = None
@@ -867,6 +868,7 @@ def build_member_components(
         ),
     )
     return MemberComponents(
+        reservations=reservations,
         portal=portal,
         worker=CommandWorker(intake, config.worker_limits),
         functional_reads=functional_reads,

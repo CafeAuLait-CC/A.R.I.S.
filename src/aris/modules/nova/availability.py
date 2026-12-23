@@ -107,6 +107,7 @@ class AvailabilityService:
         query: AvailabilityQuery,
         *,
         exclude_reservation_id: str | None = None,
+        immediate_at: datetime | None = None,
         actor_id: UUID | None = None,
     ) -> AvailabilityResult:
         # Only Nova writes may exclude their own locked or provisional row.
@@ -159,6 +160,12 @@ class AvailabilityService:
             if (query.end_at - query.start_at).total_seconds() > rules.max_duration_seconds:
                 return result("POLICY_REJECTED", "WINDOW_TOO_LONG")
             notice = (query.start_at - now).total_seconds()
+            # Only an internal immediate booking can use the server instant
+            # captured under the target locks for both checks of this write.
+            if immediate_at is not None:
+                if query.start_at != immediate_at or not -30 <= notice <= 0:
+                    raise DomainError("CONFLICT", "Immediate window expired", 409)
+                notice = 0
             if notice < rules.min_notice_seconds:
                 return result("POLICY_REJECTED", "NOTICE_TOO_SHORT")
             if notice > rules.max_advance_seconds:

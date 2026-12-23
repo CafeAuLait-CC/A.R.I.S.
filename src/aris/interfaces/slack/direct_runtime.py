@@ -10,6 +10,7 @@ from aris.core.contracts import DomainError
 from aris.core.notifications.schemas import NotificationDeliveryError
 from aris.intelligence.model_executor import ModelExecutor
 from aris.interfaces.slack.config import SlackSettings
+from aris.interfaces.slack.direct_booking import BookingClick
 from aris.interfaces.slack.direct_service import DirectDelivery, DirectService, DirectWork
 from aris.interfaces.slack.message_transport import send_message_payload, update_message_payload
 
@@ -63,6 +64,34 @@ class DirectRuntime:
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
 
+    def decide_booking(self, click: BookingClick) -> None:
+        try:
+            summary = self.service.decide_booking(click)
+        except DomainError as error:
+            _LOG.warning("Booking interaction declined: %s", error.code)
+            return
+        except Exception as error:
+            _LOG.warning("Booking result unavailable: %s", type(error).__name__)
+            return
+        try:
+            update_message_payload(
+                self.settings,
+                {
+                    "channel": click.channel,
+                    "text": summary,
+                    "blocks": [
+                        {"type": "section", "text": {"type": "plain_text", "text": summary}}
+                    ],
+                    "parse": "none",
+                    "link_names": False,
+                },
+                message_ts=click.ts,
+                expected_channel=click.channel,
+                transport=self.transport,
+            )
+        except NotificationDeliveryError as error:
+            _LOG.warning("Booking result display unavailable: %s", error.code)
+
     async def _answer(self, work: DirectWork) -> None:
         try:
             run, _ = await asyncio.to_thread(self.service.models.submit, work.actor, work.request)
@@ -71,7 +100,12 @@ class DirectRuntime:
                 await self.executor.cancel(work.actor, run.id)
                 return
             if run.state in {"pending", "running"}:
-                self.executor.launch(work.actor, work.owner, run.id)
+                if self.service.bookings:
+                    self.executor.launch(
+                        work.actor, work.owner, run.id, booking=self.service.bookings.tool
+                    )
+                else:
+                    self.executor.launch(work.actor, work.owner, run.id)
                 waiting = asyncio.create_task(self.executor.wait(run.id))
                 try:
                     if self.progress_after_seconds is None:
