@@ -276,6 +276,18 @@ class ReservationRepository:
     ) -> tuple[ReservationView, ...]:
         return self._owned_views(owner_id, query=query, as_of=as_of)
 
+    def owner_changed_since(self, owner_id: str, sent_at: datetime) -> bool:
+        # A cancelled or released match must not silently redirect a queued DM
+        # to a different reservation that is still upcoming.
+        return (
+            self.session.scalar(
+                select(Reservation.id)
+                .where(Reservation.owner_id == owner_id, Reservation.updated_at > sent_at)
+                .limit(1)
+            )
+            is not None
+        )
+
     def owned_view(self, owner_id: str, reservation_id: str) -> ReservationView | None:
         rows = self._owned_views(owner_id, reservation_id=reservation_id)
         return rows[0] if rows else None

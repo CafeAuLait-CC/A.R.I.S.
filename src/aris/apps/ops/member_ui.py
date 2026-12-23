@@ -41,12 +41,14 @@ from aris.interfaces.slack.assistant import SlackAssistant
 from aris.interfaces.slack.client import SlackClient
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.direct_booking import DirectBookings
+from aris.interfaces.slack.direct_change import DirectChanges
 from aris.interfaces.slack.direct_runtime import DirectRuntime
 from aris.interfaces.slack.direct_service import DirectService
 from aris.interfaces.slack.idle_reclaim import SlackIdleNoticeTransport
 from aris.interfaces.slack.notifications import SlackNotificationTransport
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
 from aris.modules.nova.group_booking import GroupBookingCommand
+from aris.modules.nova.group_change import GroupChangeCommand
 from aris.modules.nova.idle_reclaim import IdleReclaimService
 from aris.modules.vega.idle_evidence import VegaIdleEvidence
 from aris.modules.vega.target_service import VegaTargetService
@@ -333,6 +335,24 @@ def main(argv: list[str] | None = None) -> int:
                             users=config.models.slack_assistant_user_ids,
                             portal_url=portal_url,
                             accept_after=config.models.slack_direct_since,
+                            changes=DirectChanges(
+                                GroupChangeCommand(
+                                    components.reservations,
+                                    VegaTargetService(session_factory(engine), settings),
+                                ),
+                                config.members.confirmation_key,
+                            )
+                            if config.members.own_reservation_changes
+                            and config.members.booking
+                            and {
+                                "reservation.cancel",
+                                "reservation.release",
+                                "reservation.shorten",
+                                "reservation.extend",
+                                "reservation.reschedule",
+                            }
+                            <= set(components.portal.commands.gateway.allowed)
+                            else None,
                             bookings=DirectBookings(
                                 GroupBookingCommand(
                                     components.reservations,

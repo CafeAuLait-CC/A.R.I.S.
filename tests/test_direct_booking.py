@@ -444,3 +444,221 @@ def test_local_window_exact_match(group):
     assert not explicit_order(
         ((request, NOW),), group.review(start_at=start, gpu_uuids=["GPU-1"], duration_minutes=150)
     )
+
+
+def change_state(group, *, future=True):
+    from aris.interfaces.slack.direct_change import DirectChanges
+    from aris.modules.nova.group_change import GroupChangeCommand
+
+    g = group
+    with g.sessions.begin() as db:
+        role = db.scalar(select(Role).where(Role.name == "member"))
+        for name in (
+            "reservation.mine",
+            "reservation.cancel_own",
+            "reservation.release_own",
+            "reservation.extend",
+            "reservation.extend_own",
+        ):
+            permission = db.scalar(select(Permission).where(Permission.name == name))
+            if not permission:
+                permission = Permission(id=str(uuid4()), name=name)
+                db.add(permission)
+                db.flush()
+            if not db.scalar(
+                select(RolePermission).where(
+                    RolePermission.role_id == role.id, RolePermission.permission_id == permission.id
+                )
+            ):
+                db.add(RolePermission(role_id=role.id, permission_id=permission.id))
+    start = NOW + timedelta(hours=1) if future else NOW
+    assert "预约成功" in g.decide(g.review(start_at=start if future else "now"))
+    g.clock[0] += timedelta(seconds=2)
+    s = state(g.models)
+    s.service.changes = DirectChanges(GroupChangeCommand(g.service, g.targets), KEY)
+    return s
+
+
+def send_edit(s, phrase):
+    async def run():
+        stamp = int(s.m.clock[0].timestamp())
+        assert receive(s, stamp, phrase)
+        await drain(s)
+        assert not receive(s, stamp, phrase)
+        assert not s.calls and len(s.posts[-1]["blocks"]) == 1
+        await s.client.aclose()
+
+    asyncio.run(run())
+    return s.posts[-1]["text"]
+
+
+@pytest.mark.parametrize(
+    "phrase,future,start,end",
+    [
+        ("帮我把预约的两个gpu的结束时间修改到今天下午4点", True, 60, 240),
+        ("把 node-a GPU 0 和 GPU 1 的预约改到今天 13:15–15:15", True, 75, 195),
+        ("将 node-a 两张 GPU 的预约开始时间改为今天 13:30", True, 90, 180),
+        ("把 node-a GPU 0、1 的预约缩短 15 分钟", False, 0, 105),
+        ("延长 node-a 两张 GPU 的预约 30 分钟", False, 0, 150),
+        ("extend node-a GPU 0 and GPU 1 by 30 minutes", False, 0, 150),
+        ("帮我把预约的两个gpu的结束时间修改到凌晨4点", False, 0, None),
+    ],
+)
+def test_dm_change_group(group, phrase, future, start, end):
+    s = change_state(group, future=future)
+    reply = send_edit(s, phrase)
+    if end is None:
+        assert "未更改" in reply
+        assert all(utc(r.end_at) == NOW + timedelta(hours=2) for r in group.rows())
+        return
+    assert reply.count("已修改预约") == 2, reply
+    for row in group.rows():
+        assert utc(row.start_at) == NOW + timedelta(minutes=start)
+        assert utc(row.end_at) == NOW + timedelta(minutes=end)
+
+
+@pytest.mark.parametrize("future", [True, False])
+def test_dm_cancel_or_release(group, future):
+    s = change_state(group, future=future)
+    reply = send_edit(s, "请取消我在 node-a 的两张 GPU 的预约")
+    assert reply.count("已取消预约" if future else "已释放剩余时段") == 2, reply
+    assert all(row.status == ("cancelled" if future else "completed") for row in group.rows())
+
+
+def test_dm_one_card_by_id(group):
+    s = change_state(group)
+    rid = group.rows()[0].id
+    assert "已取消预约" in send_edit(s, "取消预约 ID: " + rid)
+    assert {r.id for r in group.rows() if r.status == "cancelled"} == {rid}
+
+
+def test_dm_multiple_on_same_card_need_identification(group):
+    s = change_state(group)
+    assert "成功" in group.decide(
+        group.review(start_at=NOW + timedelta(hours=3, minutes=15), gpu_uuids=["GPU-1"])
+    )
+    group.clock[0] += timedelta(seconds=3)
+    assert "唯一" in send_edit(s, "取消 node-a GPU 1 的预约")
+    assert all(r.status == "confirmed" for r in group.rows())
+
+
+def test_dm_no_retarget_after_change(group):
+    s = change_state(group)
+    with group.sessions.begin() as db:
+        db.scalar(select(Reservation)).updated_at = NOW + timedelta(seconds=4)
+    assert "未更改" in send_edit(s, "取消 node-a 两张 GPU 的预约")
+    assert all(r.status == "confirmed" for r in group.rows())
+
+
+def test_dm_no_start_edit_in_progress(group):
+    s = change_state(group, future=False)
+    assert "未更改" in send_edit(s, "把 node-a GPU 0 的预约开始时间改为今天 13:00")
+    assert all(utc(r.start_at) == NOW for r in group.rows())
+
+
+def test_edit_parser_is_not_an_intent_guess(group):
+    from aris.interfaces.slack.direct_change import parse_edit
+    from aris.interfaces.slack.direct_contracts import DirectMessage
+
+    for phrase in (
+        "不要取消 node-a GPU 1 的预约",
+        "帮我看一下是否可以取消 node-a GPU 0 的预约",
+        "先预览取消 node-a GPU 1 的预约",
+        "取消",
+        "确认",
+        "取消别人的预约",
+        "取消我在 node-a GPU 1 的预约？",
+        "把 GPU 0 的预约提前 10 分钟",
+        "取消 GPU 0 的预约并预约 GPU 1",
+        "do not cancel GPU 1",
+        "修改 GPU 0 的预约到明天",
+        "GPU 1 的预约改到明天 10:00",
+        "取消 GPU 1 和 GPU 1 的预约",
+    ):
+        message = DirectMessage(
+            team_id="TDEMO",
+            event_id="Ev1",
+            user_id="UMEMBER",
+            channel_id="DFIXTURE",
+            text=phrase,
+            ts="100.001",
+        )
+        assert parse_edit(message, group.actor) is None, phrase
+
+
+def test_dm_atomic_edit_real_second_card_failure(group):
+    g = group
+    s = change_state(g)
+    with g.sessions.begin() as db:
+        second = db.scalar(select(Reservation).where(Reservation.gpu_uuid == "GPU-1"))
+        second.end_at = NOW + timedelta(hours=1, minutes=10)
+    before = counts((None, None, g.sessions))
+    assert "未更改" in send_edit(s, "将 node-a 两张 GPU 的预约缩短 15 分钟")
+    assert counts((None, None, g.sessions)) == before
+    assert {r.gpu_uuid: utc(r.end_at) for r in g.rows()} == {
+        "GPU-0": NOW + timedelta(hours=3),
+        "GPU-1": NOW + timedelta(hours=1, minutes=10),
+    }
+
+
+def test_dm_active_single_by_purpose(group):
+    g = group
+    s = change_state(g, future=False)
+    with g.sessions.begin() as db:
+        db.scalar(select(Reservation).where(Reservation.gpu_uuid == "GPU-1")).purpose = "Data Prep"
+    reply = send_edit(s, "取消用途为 Data Prep 的预约")
+    assert "GPU 1" in reply and "GPU 0" not in reply
+    assert [r.gpu_uuid for r in group.rows() if r.status == "completed"] == ["GPU-1"]
+
+
+def test_dm_start_crossing_and_stale_input(group):
+    from aris.interfaces.slack.direct_change import parse_edit
+    from aris.interfaces.slack.direct_contracts import DirectMessage
+
+    s = change_state(group)
+    for delay in (timedelta(seconds=1), timedelta(minutes=10)):
+        sent = NOW + timedelta(hours=1) - delay
+        group.clock[0] = NOW + timedelta(hours=1, seconds=1)
+        actor, owner = s.service.actor("UMEMBER", "dm-cross")
+        edit = parse_edit(
+            DirectMessage(
+                team_id="TDEMO",
+                event_id="Ev1",
+                user_id="UMEMBER",
+                channel_id="DFIXTURE",
+                text="取消 node-a GPU 1 的预约",
+                ts=f"{sent.timestamp():.6f}",
+            ),
+            actor,
+        )
+        assert "未更改" in s.service.changes.submit(actor, owner, uuid4(), edit)
+    assert all(r.status == "confirmed" for r in group.rows())
+    asyncio.run(s.client.aclose())
+
+
+def test_dm_replay_does_not_extend_twice(group):
+    from aris.interfaces.slack.direct_change import parse_edit
+    from aris.interfaces.slack.direct_contracts import DirectMessage
+
+    s = change_state(group)
+    actor, owner = s.service.actor("UMEMBER", "dm-replay")
+    key = uuid4()
+    edit = parse_edit(
+        DirectMessage(
+            team_id="TDEMO",
+            event_id="Ev1",
+            user_id="UMEMBER",
+            channel_id="DFIXTURE",
+            text="把 node-a GPU 1 的预约延长15分钟",
+            ts=f"{group.clock[0].timestamp():.6f}",
+        ),
+        actor,
+    )
+    first = s.service.changes.submit(actor, owner, key, edit)
+    assert "已修改预约" in first
+    assert s.service.changes.submit(actor, owner, key, edit) == first
+    assert {r.gpu_uuid: utc(r.end_at) for r in group.rows()} == {
+        "GPU-0": NOW + timedelta(hours=3),
+        "GPU-1": NOW + timedelta(hours=3, minutes=15),
+    }
+    asyncio.run(s.client.aclose())

@@ -115,7 +115,18 @@ Do not calculate an unrequested booking window or claim an operation was perform
 _LOG = logging.getLogger(__name__)
 
 INSTRUCTIONS = RESOURCE_HEADER + PORTAL_CREATION + RESOURCE_FOOTER
-DIRECT_INSTRUCTIONS = RESOURCE_HEADER + DIRECT_CREATION + RESOURCE_FOOTER
+DIRECT_INSTRUCTIONS = (
+    RESOURCE_HEADER.replace(
+        "Each edit requires human confirmation in the portal.",
+        "Explicit Slack DM owner changes can be handled directly before inference. "
+        "An edit that reached you has NOT been executed. For an unclear target or time, "
+        "ask for one complete instruction with node, GPU number or reservation ID and "
+        "the exact change, for example 取消 ubcv GPU 0 的预约. Never assert success. "
+        "Portal confirmation remains available for previews.",
+    )
+    + DIRECT_CREATION
+    + RESOURCE_FOOTER
+)
 
 QUOTA_INSTRUCTIONS = """
 For current quota questions, read nova_quota_mine for the requested node. Use its returned policy
