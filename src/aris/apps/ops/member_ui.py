@@ -25,6 +25,7 @@ from aris.apps.composition.models import ModelRuntimeConfig, build_model_portal
 from aris.apps.composition.portal_policy import policy_command_names
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
+from aris.apps.worker.idle_reclaim import IdleRuntime
 from aris.apps.worker.read_subscriptions import ReadSubscriptionRuntime
 from aris.apps.worker.reminders import ReminderRuntime
 from aris.core.access.schemas import AccessContract
@@ -41,8 +42,12 @@ from aris.interfaces.slack.client import SlackClient
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.direct_runtime import DirectRuntime
 from aris.interfaces.slack.direct_service import DirectService
+from aris.interfaces.slack.idle_reclaim import SlackIdleNoticeTransport
 from aris.interfaces.slack.notifications import SlackNotificationTransport
 from aris.interfaces.web_paths import INTERNAL_PATHS, PUBLIC_PATHS
+from aris.modules.nova.idle_reclaim import IdleReclaimService
+from aris.modules.vega.idle_evidence import VegaIdleEvidence
+from aris.modules.vega.target_service import VegaTargetService
 from aris.plugins.subscription_runs import ReadSubscriptionRuns
 from aris.plugins.subscription_service import ReadSubscriptionService
 
@@ -343,6 +348,23 @@ def main(argv: list[str] | None = None) -> int:
                     portal_url=portal_url,
                     direct=direct,
                 )
+        slack_idle = None
+        if (
+            config.members.booking
+            and config.members.booking.enforcement_runtime
+            and config.members.policy_workspace
+            and slack.configured
+        ):
+            sessions = session_factory(engine)
+            slack_idle = IdleRuntime(
+                IdleReclaimService(
+                    sessions,
+                    config.members.booking.enforcement_runtime,
+                    VegaTargetService(sessions, settings),
+                    VegaIdleEvidence(settings.stale_after_seconds),
+                    SlackIdleNoticeTransport(slack),
+                )
+            )
         app: ASGIApp = create_app(
             settings,
             slack,
@@ -355,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             own_quota=components.own_quota,
             model_workspace=model_workspace,
             slack_assistant=slack_assistant,
+            slack_idle=slack_idle,
             personal_reminders=build_reminder_runtime(
                 components.portal.reminders, slack, settings.database_url, components.subscriptions
             ),
@@ -367,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
                 app,
                 config.members.origin,
                 args.port,
-                slack_assistant_bridge=slack_assistant is not None,
+                slack_assistant_bridge=slack_assistant is not None or slack_idle is not None,
             )
         uvicorn.run(
             app,

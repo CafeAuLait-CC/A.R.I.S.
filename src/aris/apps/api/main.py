@@ -52,6 +52,7 @@ from aris.interfaces.slack.api import build_router as build_slack_router
 from aris.interfaces.slack.assistant import SlackAssistant
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.home_reservations import HomeReservationSource
+from aris.interfaces.slack.idle_reclaim import SlackIdleRuntime
 from aris.interfaces.slack.reservation_drafts import SlackReservationDrafts
 from aris.interfaces.slack.reservations import SlackReservationQueries
 from aris.interfaces.slack.service import SlackService
@@ -104,11 +105,16 @@ def create_app(
     m2_config: M2RuntimeConfig | None = None,
     model_workspace: ModelPortal | None = None,
     slack_assistant: SlackAssistant | None = None,
+    slack_idle: SlackIdleRuntime | None = None,
     personal_reminders: ReminderRuntime | None = None,
     gpu_watches: GpuWatchRuntime | None = None,
 ) -> FastAPI:
     config = settings or Settings()
     slack_config = slack_settings or SlackSettings()
+    if slack_idle is not None and (
+        member_portal is None or not slack_config.configured or slack_config.assistant_relay_url
+    ):
+        raise ValueError("Idle warnings require the authenticated portal and local Slack receiver")
     if gpu_watches is not None and (
         member_portal is None
         or member_portal.gpu_watches is None
@@ -240,8 +246,12 @@ def create_app(
                 await gpu_watches.start()
             if slack_assistant is not None and slack_assistant.direct is not None:
                 await slack_assistant.direct.start()
+            if slack_idle is not None:
+                await slack_idle.start()
             yield
         finally:
+            if slack_idle is not None:
+                await slack_idle.close()
             if gpu_watches is not None:
                 await gpu_watches.close()
             if personal_reminders is not None:
@@ -290,6 +300,7 @@ def create_app(
         home_reservations=home_reservations,
         usage_queries=slack_usage,
         assistant=slack_assistant,
+        slack_idle=slack_idle,
     )
     app.include_router(build_slack_router(slack_service))
     if slack_assistant is not None:
@@ -300,6 +311,7 @@ def create_app(
             or not slack_config.configured
         ):
             raise ValueError("Slack assistant must use this model runtime")
+    if slack_assistant is not None or slack_idle is not None:
         app.include_router(build_slack_router(slack_service, assistant_bridge=True))
     if user_commands is not None:
         app.include_router(

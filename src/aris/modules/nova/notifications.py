@@ -16,6 +16,7 @@ from aris.core.notifications.service import NotificationService, NotificationTem
 from aris.core.relay.schemas import ConsumerDefinition, EventEnvelope, EventSelector
 from aris.core.relay.service import DatabaseEventConsumer
 from aris.core.time import utc
+from aris.modules.nova.idle_history import IDLE_ACTOR, idle_release
 from aris.modules.nova.repo import ReservationRepository
 from aris.modules.nova.reservation_schemas import ReservationView
 from aris.modules.nova.usage_link_repo import ReservationUsageLinkRepository
@@ -71,6 +72,9 @@ class ReservationNoticeFactsService:
             view = ReservationView.model_validate(stored.payload["reservation"])
             origin = ReservationView.model_validate(stored.origin_payload["reservation"])
             owner = UUID(stored.owner_id)
+            idle = idle_release(stored.payload, envelope.event_type, envelope.actor, owner)
+            if stored.payload.get("idle_notice_id") != payload.get("idle_notice_id"):
+                raise ValueError("Idle notice differs")
             administrative = payload["administrative"]
             if not isinstance(administrative, bool):
                 raise ValueError("invalid administrative marker")
@@ -95,9 +99,9 @@ class ReservationNoticeFactsService:
                 or view.version != envelope.aggregate_version
                 or view.end_at <= view.start_at
                 or view.updated_at != envelope.occurred_at
-                or UUID(str(stored.payload["command_id"])) != envelope.causation_id
+                or (idle or UUID(str(stored.payload["command_id"]))) != envelope.causation_id
                 or stored.payload["request_id"] != envelope.correlation_id
-                or (not administrative and UUID(envelope.actor) != owner)
+                or (not administrative and idle is None and UUID(envelope.actor) != owner)
                 or (
                     administrative
                     and (
@@ -201,6 +205,7 @@ class ReservationNoticeInput(AccessContract):
     occurred_at: AwareDatetime
     administrative: bool = Field(strict=True)
     effective_end_at: AwareDatetime | None
+    idle_release: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 def timestamp(value: AwareDatetime) -> str:
@@ -221,7 +226,9 @@ class ReservationNoticeTemplate(NotificationTemplate):
             "reservation.rescheduled": "rescheduled",
         }[facts.event_type]
         summary = (
-            f"An administrator {verb} your reservation."
+            "Idle reservation released after the grace period. No processes were stopped."
+            if facts.idle_release
+            else f"An administrator {verb} your reservation."
             if facts.administrative
             else f"Your reservation was {verb}."
         )
@@ -268,6 +275,7 @@ class ReservationNotificationConsumer(DatabaseEventConsumer):
             occurred_at=facts.occurred_at,
             administrative=facts.administrative,
             effective_end_at=facts.effective_end_at,
+            idle_release=True if envelope.actor == IDLE_ACTOR else None,
         )
         self.notifications.enqueue(
             session,

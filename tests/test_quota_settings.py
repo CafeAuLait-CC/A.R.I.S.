@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 
@@ -31,7 +31,10 @@ from aris.modules.nova.quota_settings_commands import UpdateQuotaSettingsCommand
 from aris.modules.nova.quota_settings_models import QuotaSettingsRow
 from aris.modules.nova.quota_settings_repo import ActiveQuotaRepository
 from aris.modules.nova.quota_settings_schemas import QuotaSettingsHistoryQuery, UpdateQuotaSettings
-from aris.modules.nova.quota_settings_service import QuotaSettingsService
+from aris.modules.nova.quota_settings_service import (
+    QuotaSettingsService,
+    idle_reclaim_in_transaction,
+)
 from tests.test_formal_quota_admission import (
     adjustments,
     admin_state,
@@ -137,6 +140,98 @@ def rows(w):
                 PolicyEnforcementRow,
             )
         }
+
+
+IDLE = {
+    "mode": "enabled",
+    "observation_seconds": 900,
+    "grace_seconds": 600,
+    "utilization_below_percent": 1,
+    "action": "release_reservation",
+}
+
+
+def idle_change(w, rule):
+    request = change(w).model_dump(mode="json")
+    request["values"]["idle_reclaim"] = rule
+    return UpdateQuotaSettings.model_validate(request)
+
+
+def active_idle(w):
+    with w.service.sessions() as db:
+        return idle_reclaim_in_transaction(db, w.service.runtime, w.service.clock())
+
+
+def test_idle_release_needs_confirmation_and_only_accepts_supported_values(publication, coverage):
+    w = workspace(publication, coverage)
+    previous = w.service.read(w.actor, w.service.runtime.name)
+    assert previous.effective_idle_reclaim.mode == "disabled"
+    for changes in (
+        {"observation_seconds": 30},
+        {"observation_seconds": 7260},
+        {"grace_seconds": 0},
+        {"grace_seconds": 61},
+        {"grace_seconds": True},
+        {"utilization_below_percent": 10},
+        {"action": "stop_process"},
+        {"ignore_processes": True},
+    ):
+        with pytest.raises(ValidationError):
+            idle_change(w, {**IDLE, **changes})
+    proposal = pending(w, idle_change(w, IDLE))
+    assert proposal.state == "awaiting_confirmation" and active_idle(w) is None
+    assert save(w, proposal).state == "succeeded"
+    current = w.service.read(w.actor, previous.name)
+    assert active_idle(w) == (
+        current.current.id,
+        current.changed_at,
+        current.effective_idle_reclaim,
+    )
+    assert current.source.spec.idle_reclaim.model_dump(mode="json") == IDLE
+    assert current.source.spec.quota == previous.source.spec.quota
+    assert current.source.spec.reservation == previous.source.spec.reservation
+    assert create_booking(w.b).state == "succeeded"
+    assert not w.service.preview(w.actor, change(w)).changed
+    adjusted = {**IDLE, "grace_seconds": 1200}
+    assert save(w, pending(w, idle_change(w, adjusted))).state == "succeeded"
+    assert active_idle(w)[2].grace_seconds == 1200
+    assert save(w, pending(w, idle_change(w, {"mode": "disabled"}))).state == "succeeded"
+    assert active_idle(w) is None
+
+
+def test_idle_initial_selection_takes_effect_only_at_pinned_version_and_time(
+    publication, coverage, monkeypatch
+):
+    w = workspace(publication, coverage)
+    original = w.service.read(w.actor, w.service.runtime.name)
+    before = rows(w)
+    monkeypatch.setenv("ARIS_IDLE_INITIAL_SELECTION", str(uuid4()))
+    assert active_idle(w) is None
+    monkeypatch.setenv("ARIS_IDLE_INITIAL_SELECTION", str(original.current.id))
+    for invalid in ("", "2026-01-02", (w.service.clock() + timedelta(hours=1)).isoformat()):
+        monkeypatch.setenv("ARIS_IDLE_INITIAL_FROM", invalid)
+        with pytest.raises(DomainError):
+            active_idle(w)
+    start = w.service.clock()
+    monkeypatch.setenv("ARIS_IDLE_INITIAL_FROM", start.isoformat())
+    live = w.service.read(w.actor, original.name)
+    assert live.source == original.source and live.current == original.current
+    assert live.effective_idle_reclaim.model_dump(mode="json") == IDLE
+    assert live.changed_at == start
+    assert active_idle(w) == (original.current.id, start, live.effective_idle_reclaim)
+    assert not w.service.preview(w.actor, idle_change(w, IDLE)).changed
+    legacy = change(w).model_dump(mode="json")
+    del legacy["values"]["idle_reclaim"]
+    request = UpdateQuotaSettings.model_validate(legacy)
+    assert request.model_dump(mode="json") == legacy
+    with pytest.raises(DomainError) as exc:
+        w.service.preview(w.actor, request)
+    assert exc.value.code == "CONFLICT" and rows(w) == before
+    disable = idle_change(w, {"mode": "disabled"})
+    assert w.service.preview(w.actor, disable).changed
+    assert save(w, pending(w, disable)).state == "succeeded"
+    assert active_idle(w) is None
+    assert w.service.read(w.actor, original.name).effective_idle_reclaim.mode == "disabled"
 
 
 def test_direct_edit_needs_one_confirmation_and_preserves_original_authority(publication, coverage):
@@ -325,3 +420,21 @@ def test_postgres_booking_shared_lock_prevents_mid_transaction_policy_change(pub
             save(w, proposal)
         assert error.value.code in {"RETRYABLE_DATABASE_ERROR"}
     assert rows(w) == before
+
+
+def test_postgres_idle_decision_locks_settings_through_release(publication, coverage):
+    w = workspace(publication, coverage)
+    if w.service.sessions.kw["bind"].dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL shared/exclusive channel locking")
+    assert save(w, pending(w, idle_change(w, IDLE))).state == "succeeded"
+    disable = idle_change(w, {"mode": "disabled"})
+    proposal = pending(w, disable)
+    with w.service.sessions.begin() as db:
+        pinned = idle_reclaim_in_transaction(db, w.service.runtime, w.service.clock())
+        assert pinned is not None and pinned[0] == disable.expected_current.id
+        with pytest.raises(DomainError) as error:
+            save(w, proposal)
+        assert error.value.code == "RETRYABLE_DATABASE_ERROR"
+    assert active_idle(w) == pinned
+    assert save(w, pending(w, disable)).state == "succeeded"
+    assert active_idle(w) is None

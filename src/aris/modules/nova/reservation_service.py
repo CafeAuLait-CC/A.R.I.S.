@@ -641,96 +641,18 @@ class ReservationService:
             session.flush()
             now = check(row)
             row.updated_at = now
-            event_type = "reservation.released" if target is None else "reservation.shortened"
-            timing = (
-                {
-                    "released_at": now.isoformat(),
-                    "effective_end_at": min(now, old_end).isoformat(),
-                }
-                if target is None
-                else {"previous_end_at": old_end.isoformat(), "end_at": target.isoformat()}
-            )
-            view = ReservationView(
-                id=row.id,
-                gpu_uuid=row.gpu_uuid,
-                start_at=utc(row.start_at),
-                end_at=utc(row.end_at),
-                status=row.status,
-                purpose=row.purpose,
-                policy_version=row.policy_version,
-                created_at=utc(row.created_at),
-                updated_at=now,
-                version=version + 1,
-            )
-            repo.append_event(
-                ReservationEvent(
-                    id=str(uuid4()),
-                    reservation_id=row.id,
-                    version=version + 1,
-                    event_type=event_type,
-                    actor=str(execution.actor_id),
-                    occurred_at=now,
-                    payload={
-                        "previous_status": previous,
-                        "reservation": view.model_dump(mode="json"),
-                        "reason": request.reason,
-                        "command_id": str(execution.command_id),
-                        "request_id": execution.request_id,
-                        **timing,
-                    },
-                )
-            )
-            event_id = str(uuid4())
-            session.add(
-                DomainEvent(
-                    event_id=event_id,
-                    event_type=event_type,
-                    event_version=1,
-                    aggregate_type="reservation",
-                    aggregate_id=row.id,
-                    aggregate_version=version + 1,
-                    occurred_at=now,
-                    recorded_at=now,
-                    actor=str(execution.actor_id),
-                    correlation_id=execution.request_id,
-                    causation_id=str(execution.command_id),
-                    payload={
-                        "reservation_id": row.id,
-                        "owner_id": row.owner_id,
-                        "administrative": False,
-                        "gpu_uuid": row.gpu_uuid,
-                        "version": version + 1,
-                        "previous_status": previous,
-                        "status": row.status,
-                        **timing,
-                    },
-                )
-            )
-            session.flush()
-            session.add(OutboxEntry(event_id=event_id, created_at=now))
-            session.add(
-                AuditEntry(
-                    id=str(uuid4()),
-                    actor=str(execution.actor_id),
-                    action=event_type,
-                    target=row.id,
-                    request_id=execution.request_id,
-                    recorded_at=now,
-                    changes={
-                        "command_id": str(execution.command_id),
-                        "version": version + 1,
-                        "previous_status": previous,
-                        "status": row.status,
-                        "reason": request.reason,
-                        **timing,
-                    },
-                )
-            )
-            session.flush()
-            if target is not None:
-                return ShortenedReservation(reservation=view, previous_end_at=old_end)
-            return ReleasedReservation(
-                reservation=view, released_at=now, effective_end_at=min(now, old_end)
+            return record_reduction(
+                session,
+                row,
+                version,
+                previous,
+                now,
+                old_end,
+                target,
+                actor=str(execution.actor_id),
+                request_id=execution.request_id,
+                cause_id=execution.command_id,
+                reason=request.reason,
             )
 
     def _release_scope_access(self, session: Session, execution: CommandExecution) -> None:
@@ -743,3 +665,114 @@ class ReservationService:
                 user_id=execution.actor_id, permission="reservation.release_own", scope=scope
             ),
         )
+
+
+def record_reduction(
+    session: Session,
+    row: Reservation,
+    version: int,
+    previous: str,
+    now: datetime,
+    old_end: datetime,
+    target: datetime | None,
+    *,
+    actor: str,
+    request_id: str,
+    cause_id: UUID,
+    reason: str,
+    idle: bool = False,
+) -> ReleasedReservation | ShortenedReservation:
+    """Record an already authorized and locked reduction, including its actual cause."""
+    cause = {"idle_notice_id" if idle else "command_id": str(cause_id)}
+    event_type = "reservation.released" if target is None else "reservation.shortened"
+    timing = (
+        {
+            "released_at": now.isoformat(),
+            "effective_end_at": min(now, old_end).isoformat(),
+        }
+        if target is None
+        else {"previous_end_at": old_end.isoformat(), "end_at": target.isoformat()}
+    )
+    view = ReservationView(
+        id=row.id,
+        gpu_uuid=row.gpu_uuid,
+        start_at=utc(row.start_at),
+        end_at=utc(row.end_at),
+        status=row.status,
+        purpose=row.purpose,
+        policy_version=row.policy_version,
+        created_at=utc(row.created_at),
+        updated_at=now,
+        version=version + 1,
+    )
+    ReservationRepository(session).append_event(
+        ReservationEvent(
+            id=str(uuid4()),
+            reservation_id=row.id,
+            version=version + 1,
+            event_type=event_type,
+            actor=actor,
+            occurred_at=now,
+            payload={
+                "previous_status": previous,
+                "reservation": view.model_dump(mode="json"),
+                "reason": reason,
+                **cause,
+                "request_id": request_id,
+                **timing,
+            },
+        )
+    )
+    event_id = str(uuid4())
+    session.add(
+        DomainEvent(
+            event_id=event_id,
+            event_type=event_type,
+            event_version=1,
+            aggregate_type="reservation",
+            aggregate_id=row.id,
+            aggregate_version=version + 1,
+            occurred_at=now,
+            recorded_at=now,
+            actor=actor,
+            correlation_id=request_id,
+            causation_id=str(cause_id),
+            payload={
+                "reservation_id": row.id,
+                "owner_id": row.owner_id,
+                "administrative": False,
+                **(cause if idle else {}),
+                "gpu_uuid": row.gpu_uuid,
+                "version": version + 1,
+                "previous_status": previous,
+                "status": row.status,
+                **timing,
+            },
+        )
+    )
+    session.flush()
+    session.add(OutboxEntry(event_id=event_id, created_at=now))
+    session.add(
+        AuditEntry(
+            id=str(uuid4()),
+            actor=actor,
+            action=event_type,
+            target=row.id,
+            request_id=request_id,
+            recorded_at=now,
+            changes={
+                **cause,
+                "version": version + 1,
+                "previous_status": previous,
+                "status": row.status,
+                "reason": reason,
+                **timing,
+            },
+        )
+    )
+    session.flush()
+    if target is not None:
+        return ShortenedReservation(reservation=view, previous_end_at=old_end)
+    return ReleasedReservation(
+        reservation=view, released_at=now, effective_end_at=min(now, old_end)
+    )

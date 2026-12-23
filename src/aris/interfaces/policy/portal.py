@@ -52,6 +52,7 @@ from aris.modules.nova.policy_publication_service import PolicyPublicationServic
 from aris.modules.nova.policy_review import policy_difference
 from aris.modules.nova.policy_schemas import (
     GpuAllocationPolicy,
+    IdleReclaim,
     LimitedQuota,
     PolicyContract,
     PolicyName,
@@ -70,6 +71,12 @@ POLICY_MEDIA_TYPE = "application/vnd.aris.policy+json"
 
 def _quota_amount(limit: QuotaLimit) -> str:
     return f"{limit.gpu_seconds / 3600:g} GPU 小时" if isinstance(limit, LimitedQuota) else "不限额"
+
+
+def _idle_label(rule: IdleReclaim) -> str:
+    if rule.mode == "disabled":
+        return "关闭"
+    return f"空闲 {rule.observation_seconds // 60} 分钟后提醒，宽限 {rule.grace_seconds // 60} 分钟"
 
 
 class PortalPolicyConfig(PolicyContract):
@@ -338,15 +345,22 @@ class PortalPolicySurface:
                     f"最远提前 {rule.max_advance_seconds / 86400:g} 天；"
                     f"最多并发 {rule.max_concurrent_gpus} 张 GPU。",
                 )
+            idle = update.values.idle_reclaim
+            previous_idle = settings_preview.before.idle_reclaim
+            if idle is not None and previous_idle is not None and idle != previous_idle:
+                lines += (f"空闲自动释放：{_idle_label(previous_idle)} → {_idle_label(idle)}",)
+                if idle.mode == "enabled":
+                    lines += (
+                        "仅适用于规则生效后开始的预约。Slack 提醒后，"
+                        "宽限期内持续空闲且未回应，才释放该卡的剩余预约。",
+                        "有 GPU 进程、监控异常或提醒发送失败时不自动释放。",
+                    )
             return PreparedPolicyChange(
                 command="policy.update_quota_settings",
                 parameters=update.model_dump(mode="json"),
                 title="保存并生效配额规则",
                 lines=lines
-                + (
-                    "确认后直接生效，后续新建和延长预约使用新规则。",
-                    "已有预约保持不变，不预扣时长，不操作 GPU 程序。",
-                ),
+                + ("确认后直接生效。新建和延长预约按新额度核对，不预扣时长，不停止 GPU 程序。",),
             )
         if action == "status":
             if data:

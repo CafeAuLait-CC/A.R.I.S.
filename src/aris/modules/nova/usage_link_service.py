@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from aris.core.contracts import DomainError
 from aris.core.time import utc
 from aris.modules.nova.availability_schemas import AvailabilityResult, MaintenanceCoverage
+from aris.modules.nova.idle_history import idle_release
 from aris.modules.nova.reservation_schemas import CreationEvidence, ReservationView
 from aris.modules.nova.usage_link_repo import ReservationUsageLinkRepository, UsageLinkHistory
 from aris.modules.nova.usage_link_schemas import (
@@ -74,13 +75,15 @@ class ReservationUsageLinkService:
                     or view.policy_version != initial.policy_version
                 ):
                     raise ValueError("reservation history metadata differs")
-                UUID(str(body["command_id"]))
+                idle = idle_release(body, row.event_type, str(row.actor), owner)
+                if idle is None:
+                    UUID(str(body["command_id"]))
                 if not isinstance(body["request_id"], str) or not body["request_id"]:
                     raise ValueError("missing request evidence")
                 administrative = body.get("administrative", False)
                 if (
                     type(administrative) is not bool
-                    or (not administrative and UUID(str(row.actor)) != owner)
+                    or (not administrative and idle is None and UUID(str(row.actor)) != owner)
                     or (administrative and UUID(str(body.get("owner_id"))) != owner)
                 ):
                     raise ValueError("reservation owner metadata differs")

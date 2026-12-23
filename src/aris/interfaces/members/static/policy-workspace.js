@@ -4,6 +4,9 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
   const text=(tag,value,css)=>{const el=document.createElement(tag);el.textContent=value;if(css)el.className=css;return el;};
   const moment=value=>window.arisClockLabel(session().session?.actor?.timezone || 'UTC').format(value);
   const amount=limit=>limit.kind==='unlimited'?'不限额':(limit.gpu_seconds/3600).toLocaleString('zh-CN',{maximumFractionDigits:6})+' GPU 小时';
+  const idleRule=()=>data.effective_idle_reclaim || data.source.spec.idle_reclaim;
+  const idleHelp='仅适用于规则生效后开始的预约。每张卡单独判断，利用率持续为 0% 且无 GPU 进程才计时。监控异常或提醒发送失败时不释放。';
+  const idleReply='收到提醒后，可选「仍在使用」重新计时、延长一次同等宽限期或立即释放。到期未回应且仍空闲，只释放剩余预约，不停止程序。';
   let data=null,loadedAt=0,generation=0,busy=false,editing=false,historyLoaded=false,nextHistory=null,inputs=[];
   const valid=(stamp,epoch)=>stamp===generation && epoch===session().epoch && Boolean(session().session);
   function message(value,error=false){$('policy-message').textContent=value;$('policy-message').hidden=!value;$('policy-message').classList.toggle('error',error);}
@@ -15,6 +18,9 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
     $('quota-policy-edit').disabled=blocked;
     for(const el of document.querySelectorAll('#quota-policy-form input,#quota-policy-form button'))el.disabled=blocked || !editing;
     for(const row of inputs)row.value.disabled=blocked || !editing || row.unlimited.checked;
+    const enabled=$('quota-idle-enabled').checked;
+    $('quota-idle-fields').hidden=!enabled;
+    for(const id of ['quota-idle-observe','quota-idle-grace'])$(id).disabled=blocked || !editing || !enabled;
     $('quota-policy-history-more').disabled=blocked;
   }
   function clear(){
@@ -30,6 +36,12 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
     const rule=data.source.spec.reservation,rows=[['周期',data.source.spec.timezone==='America/Vancouver'?'温哥华时间每周一重置':'每周一重置 · '+data.source.spec.timezone],['最长预约',rule.max_duration_seconds/3600+' 小时'],['至少提前',rule.min_notice_seconds/60+' 分钟'],['最远提前',rule.max_advance_seconds/86400+' 天'],['同时预约',rule.max_concurrent_gpus+' 张 GPU（所有节点合计）']];
     $('quota-policy-rules').replaceChildren();for(const [key,value] of rows)$('quota-policy-rules').append(text('dt',key),text('dd',value));
     $('quota-policy-updated').textContent='更新于 '+moment(data.changed_at);
+    const idle=idleRule(),enabled=idle?.mode==='enabled';
+    $('quota-idle-state').textContent=enabled
+      ? '空闲 '+idle.observation_seconds/60+' 分钟后发送 Slack 提醒，宽限 '+idle.grace_seconds/60+' 分钟'
+      : '已关闭';
+    $('quota-idle-description').hidden=!enabled;
+    $('quota-idle-description').textContent=enabled?idleHelp+idleReply:'';
     const roles=data.source.spec.role_overrides || [];$('quota-policy-extra').hidden=!roles.length;
     $('quota-policy-extra').textContent=roles.length?'部分角色另有单独限制，修改这里的基础额度会保留这些规则。':'';
     $('quota-policy-current').hidden=false;$('quota-policy-history').hidden=!data.can_edit;
@@ -62,6 +74,11 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
     });
     $('quota-policy-inputs').replaceChildren(...inputs.map(row=>row.group));
     const rule=data.source.spec.reservation;
+    const idle=idleRule();
+    $('quota-idle-enabled').checked=idle?.mode==='enabled';
+    $('quota-idle-observe').value=String((idle?.observation_seconds ?? 900)/60);
+    $('quota-idle-grace').value=String((idle?.grace_seconds ?? 600)/60);
+    $('quota-idle-help').textContent='两项均可设置 1–120 分钟的整数。'+idleHelp+idleReply;
     $('quota-policy-duration').value=String(rule.max_duration_seconds/3600);$('quota-policy-notice').value=String(rule.min_notice_seconds/60);$('quota-policy-advance').value=String(rule.max_advance_seconds/86400);$('quota-policy-concurrent').value=String(rule.max_concurrent_gpus);
     editing=true;$('quota-policy-current').hidden=true;$('quota-policy-history').hidden=true;
     $('quota-policy-editor').hidden=false;message('');controls();
@@ -79,7 +96,12 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
   function values(){
     const reservation={max_duration_seconds:number($('quota-policy-duration'),3600,1,31622400,'最长预约时长'),min_notice_seconds:number($('quota-policy-notice'),60,0,31622400,'最少提前时间'),max_advance_seconds:number($('quota-policy-advance'),86400,0,31622400,'最远提前时间'),max_concurrent_gpus:number($('quota-policy-concurrent'),1,1,128,'并发 GPU 上限')};
     if(reservation.min_notice_seconds>reservation.max_advance_seconds)throw Error('最少提前时间不能超过最远提前时间。');
-    return {reservation,limits:inputs.map(row=>({node_id:row.node,limit:row.unlimited.checked?{kind:'unlimited'}:{kind:'limited',gpu_seconds:number(row.value,3600,0,604800000,row.node+'额度')}})).sort((a,b)=>a.node_id.localeCompare(b.node_id))};
+    const idle_reclaim=$('quota-idle-enabled').checked?{
+      mode:'enabled',utilization_below_percent:1,action:'release_reservation',
+      observation_seconds:number($('quota-idle-observe'),1,1,120,'连续空闲分钟数')*60,
+      grace_seconds:number($('quota-idle-grace'),1,1,120,'宽限分钟数')*60
+    }:{mode:'disabled'};
+    return {reservation,idle_reclaim,limits:inputs.map(row=>({node_id:row.node,limit:row.unlimited.checked?{kind:'unlimited'}:{kind:'limited',gpu_seconds:number(row.value,3600,0,604800000,row.node+'额度')}})).sort((a,b)=>a.node_id.localeCompare(b.node_id))};
   }
   async function save(event){
     event.preventDefault();if(!data?.can_edit || !editing || busy || held())return;
@@ -106,6 +128,7 @@ window.ARISPortalPolicyWorkspace = ({$,request,begin,session,held}) => {
     }catch(error){if(valid(stamp,epoch))message(failure(error),true);}
     finally{if(valid(stamp,epoch)){busy=false;controls();}}
   }
+  $('quota-idle-enabled').addEventListener('change',controls);
   $('policy-refresh').addEventListener('click',()=>open());$('quota-policy-edit').addEventListener('click',edit);$('quota-policy-cancel').addEventListener('click',cancel);$('quota-policy-form').addEventListener('submit',save);
   $('quota-policy-history').addEventListener('toggle',()=>{if($('quota-policy-history').open)history();});$('quota-policy-history-more').addEventListener('click',()=>{if(nextHistory)history(true);});
   return {open,present,clear,controls,saved:async intent=>{if(intent.command==='policy.update_quota_settings')await open({afterSave:true});}};

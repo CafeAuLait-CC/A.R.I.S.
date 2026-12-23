@@ -5,7 +5,7 @@ from aris.modules.nova.policy_enforcement_schemas import (
     ENFORCEMENT_IMPLEMENTATION,
     PolicyEnforcementRuntime,
 )
-from aris.modules.nova.policy_schemas import NodeQuotaRules
+from aris.modules.nova.policy_schemas import IdleReclaim, NodeQuotaRules
 from aris.modules.nova.policy_source import CompiledPolicy, compile_policy
 
 
@@ -14,6 +14,17 @@ def validate_enforcement_runtime(runtime: PolicyEnforcementRuntime) -> PolicyEnf
     if value.implementation_ref != ENFORCEMENT_IMPLEMENTATION:
         raise ValueError("Configured formal policy implementation is unsupported")
     return value
+
+
+def supported_idle_reclaim(rule: IdleReclaim) -> bool:
+    # Keep the draft DSL broader than the supported, whole-minute policy.
+    return rule.mode == "disabled" or (
+        rule.utilization_below_percent == 1
+        and all(
+            60 <= seconds <= 7200 and seconds % 60 == 0
+            for seconds in (rule.observation_seconds, rule.grace_seconds)
+        )
+    )
 
 
 def require_enforcement_source(compiled: CompiledPolicy, runtime: PolicyEnforcementRuntime) -> None:
@@ -27,7 +38,7 @@ def require_enforcement_source(compiled: CompiledPolicy, runtime: PolicyEnforcem
         or not isinstance(quota, NodeQuotaRules)
         or quota.window.kind != "calendar_week"
         or quota.window.week_starts_on != "monday"
-        or spec.idle_reclaim.mode != "disabled"
+        or not supported_idle_reclaim(spec.idle_reclaim)
         or {limit.node_id for limit in quota.node_limits}
         != {node.node_id for node in runtime.nodes}
         or any(

@@ -721,6 +721,10 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 .quota-policy-rules dt { color:var(--aris-muted); }
 .quota-policy-rules dd { margin:0; text-align:right; overflow-wrap:anywhere; }
 .policy-counting { margin:0; line-height:1.65; }
+.policy-idle { margin-top:1rem; padding-top:1rem; border-top:1px solid var(--aris-border); font-size:.9rem; }
+.policy-idle h3 { font-size:.94rem; margin:0; }
+.policy-idle p { margin:.5rem 0 0; line-height:1.65; }
+.policy-idle .check { margin:0; }
 .quota-policy-editor { padding:1.25rem 0; border-block:1px solid var(--aris-border); }
 .quota-policy-inputs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.8rem 1.5rem; margin-top:1rem; }
 @media(max-width:980px) {

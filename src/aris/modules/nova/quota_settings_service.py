@@ -1,8 +1,9 @@
 """Current rules and one atomic administrator-confirmed settings change."""
 
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pydantic import JsonValue
 from sqlalchemy import text
@@ -26,7 +27,12 @@ from aris.modules.nova.policy_enforcement_support import (
     require_enforcement_source,
     validate_enforcement_runtime,
 )
-from aris.modules.nova.policy_schemas import GpuAllocationPolicy, NodeQuotaRules
+from aris.modules.nova.policy_schemas import (
+    GpuAllocationPolicy,
+    IdleReclaim,
+    IdleReclaimRules,
+    NodeQuotaRules,
+)
 from aris.modules.nova.policy_source import CompiledPolicy, compile_policy
 from aris.modules.nova.quota_settings_repo import (
     ActiveQuotaRepository,
@@ -43,6 +49,59 @@ from aris.modules.nova.quota_settings_schemas import (
     StoredQuotaSettings,
     UpdateQuotaSettings,
 )
+
+
+def _effective_idle(
+    selected: ActiveQuotaSelection, source: GpuAllocationPolicy, now: datetime
+) -> tuple[datetime, IdleReclaim]:
+    rule = source.spec.idle_reclaim
+    # The opt-in deployment default binds to exactly one existing selection.
+    # A confirmed edit (even just disabling it) always supersedes that ID.
+    if rule.mode == "disabled" and os.getenv("ARIS_IDLE_INITIAL_SELECTION") == str(selected.id):
+        try:
+            start = datetime.fromisoformat(os.environ["ARIS_IDLE_INITIAL_FROM"])
+            if start.tzinfo is None or not selected.published_at <= start <= now:
+                raise ValueError
+        except (KeyError, ValueError):
+            raise DomainError("QUOTA_NOT_READY", "Idle policy start is unavailable", 503) from None
+        return start.astimezone(UTC), IdleReclaimRules(
+            mode="enabled",
+            utilization_below_percent=1,
+            observation_seconds=900,
+            grace_seconds=600,
+            action="release_reservation",
+        )
+    return selected.published_at, rule
+
+
+def idle_reclaim_in_transaction(
+    db: Session, runtime: PolicyEnforcementRuntime, now: datetime
+) -> tuple[UUID, datetime, IdleReclaimRules] | None:
+    """Pin the exact current selection until the caller's transaction ends."""
+    runtime = validate_enforcement_runtime(runtime)
+    repo = ActiveQuotaRepository(db)
+    namespace = runtime.namespace.namespace
+    repo.lock_channel(namespace, runtime.name, shared=True)
+    selected = repo.current(namespace, runtime.name)
+    if selected is None or not selected.request.enabled:
+        return None
+    source = selected.request.source
+    if source is None or selected.requirements.runtime != runtime or selected.published_at > now:
+        raise DomainError("QUOTA_NOT_READY", "Active policy runtime is unavailable", 503)
+    record = PolicyCatalogRepository(db).exact(source)
+    if record is None:
+        raise DomainError("QUOTA_NOT_READY", "Active policy source is unavailable", 503)
+    stored = PolicyCatalogService._view(record)
+    if (
+        stored.id != selected.source_id
+        or stored.fingerprint != selected.request.expected_source_fingerprint
+    ):
+        raise DomainError("QUOTA_NOT_READY", "Active policy source identity differs", 503)
+    require_enforcement_source(compile_policy(stored.source), runtime)
+    start, rule = _effective_idle(selected, stored.source, now)
+    if rule.mode == "disabled":
+        return None
+    return selected.id, start, rule
 
 
 class QuotaSettingsService:
@@ -102,6 +161,7 @@ class QuotaSettingsService:
         return QuotaSettingsValues(
             limits=tuple(sorted(quota.node_limits, key=lambda row: row.node_id)),
             reservation=source.spec.reservation,
+            idle_reclaim=source.spec.idle_reclaim,
         )
 
     def _new_source(
@@ -126,6 +186,8 @@ class QuotaSettingsService:
             ],
         }
         spec["reservation"] = request.values.reservation.model_dump(mode="json")
+        if request.values.idle_reclaim is not None:
+            spec["idle_reclaim"] = request.values.idle_reclaim.model_dump(mode="json")
         changed = GpuAllocationPolicy.model_validate(
             {
                 **source.model_dump(mode="json"),
@@ -149,13 +211,15 @@ class QuotaSettingsService:
                     if error.code != "PERMISSION_DENIED":
                         raise
                     can_edit = False
+                idle_start, idle = _effective_idle(selected, compiled.source, self.clock())
                 result = QuotaSettingsSnapshot(
                     name=name,
                     current=selected.reference,
                     source=compiled.source,
+                    effective_idle_reclaim=idle,
                     runtime_fingerprint=self.runtime.fingerprint,
                     latest_catalog_version=PolicyCatalogRepository(db).latest_version(name),
-                    changed_at=selected.published_at,
+                    changed_at=idle_start,
                     can_edit=can_edit,
                     needs_runtime_update=selected.requirements.runtime != self.runtime,
                 )
@@ -178,12 +242,16 @@ class QuotaSettingsService:
             != request.expected_catalog_version
         ):
             raise DomainError("CONFLICT", "Quota rules changed; reload before saving", 409)
+        _, idle = _effective_idle(selected, compiled.source, self.clock())
+        if request.values.idle_reclaim is None and idle.mode == "enabled":
+            raise DomainError("CONFLICT", "Review the active idle rule before saving", 409)
         changed = self._new_source(compiled.source, request)
-        before = self.values(compiled.source)
+        before = self.values(compiled.source).model_copy(update={"idle_reclaim": idle})
         preview = QuotaSettingsPreview(
             request=request,
             before=before,
-            changed=before != request.values or selected.requirements.runtime != self.runtime,
+            changed=before != self.values(changed.source)
+            or selected.requirements.runtime != self.runtime,
             new_source_version=changed.source.metadata.version,
         )
         self._authorize(db, actor, write=True)

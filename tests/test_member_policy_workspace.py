@@ -279,6 +279,36 @@ def test_formal_portal_selection_uses_existing_routes_and_own_quota_prefers_acti
                 ).json()
                 assert saved["source"]["spec"]["reservation"] == changed_rules
                 assert saved["current"] != values["current"]
+                assert saved["effective_idle_reclaim"] == {"mode": "disabled"}
+                idle = {
+                    "mode": "enabled",
+                    "observation_seconds": 900,
+                    "grace_seconds": 600,
+                    "utilization_below_percent": 1,
+                    "action": "release_reservation",
+                }
+                update = {
+                    **intent["parameters"],
+                    "expected_current": saved["current"],
+                    "expected_catalog_version": saved["latest_catalog_version"],
+                    "values": {**intent["parameters"]["values"], "idle_reclaim": idle},
+                }
+                confirm_idle = read(client, paths, headers, "prepare_quota_settings", update)
+                assert confirm_idle.status_code == 200, confirm_idle.text
+                lines = " ".join(confirm_idle.json()["lines"])
+                assert "空闲 15 分钟" in lines and "宽限 10 分钟" in lines
+                assert "不自动释放" in lines
+                assert read(client, paths, headers, "quota_settings").json() == saved
+                assert (
+                    perform(client, p, paths, headers, confirm_idle.json())["state"] == "succeeded"
+                )
+                active = read(client, paths, headers, "quota_settings").json()
+                assert (
+                    active["effective_idle_reclaim"]
+                    == active["source"]["spec"]["idle_reclaim"]
+                    == idle
+                )
+                assert active["source"]["spec"]["reservation"] == changed_rules
 
 
 def read(client, paths, headers, action, query=None):

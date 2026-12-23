@@ -92,6 +92,10 @@
           <div class="policy-booking"><h3>预约限制</h3><dl id="quota-policy-rules" class="quota-policy-rules"></dl></div>
         </div>
         <p class="muted small policy-counting">按实际使用计时，包含已核实的短空档。预约时不预扣额度，本周用满仍可预约下周。</p>
+        <div class="policy-idle">
+          <div class="quota-policy-heading"><h3>空闲自动释放</h3><span id="quota-idle-state"></span></div>
+          <p class="muted small" id="quota-idle-description" hidden></p>
+        </div>
       </section>
       <section id="quota-policy-editor" class="quota-policy-editor" hidden aria-labelledby="quota-policy-editor-title">
         <h2 id="quota-policy-editor-title">修改规则</h2>
@@ -103,7 +107,17 @@
             <label>最远提前（天）<input id="quota-policy-advance" type="number" min="0" max="366" step="any" required></label>
             <label>总并发 GPU 上限<input id="quota-policy-concurrent" type="number" min="1" max="128" step="1" required></label>
           </div></details>
-          <p class="muted small">周期、计时方式和其它规则保持。保存后只影响后续新建和延长预约，已有预约与运行程序保持。</p>
+          <div class="policy-idle">
+            <label class="check"><input id="quota-idle-enabled" type="checkbox" aria-controls="quota-idle-fields"><span>自动释放空闲 GPU 的剩余预约</span></label>
+            <div id="quota-idle-fields" hidden>
+              <div class="quota-policy-inputs">
+                <label>连续空闲多久后提醒（分钟）<input id="quota-idle-observe" type="number" min="1" max="120" step="1" required></label>
+                <label>Slack 提醒后的宽限期（分钟）<input id="quota-idle-grace" type="number" min="1" max="120" step="1" required></label>
+              </div>
+              <p class="muted small" id="quota-idle-help"></p>
+            </div>
+          </div>
+          <p class="muted small">保存后按新规则核对新建和延长预约，计时方式保持不变。</p>
           <div class="dialog-actions"><button id="quota-policy-cancel" class="quiet" type="button">取消修改</button><button id="quota-policy-save" type="submit">保存并生效</button></div>
         </form>
       </section>

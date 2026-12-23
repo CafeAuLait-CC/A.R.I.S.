@@ -10,9 +10,11 @@ from aris.core.access.admin_schemas import IdentityNamespace
 from aris.modules.nova.policy_approval_schemas import approval_fingerprint
 from aris.modules.nova.policy_catalog_schemas import PolicySourceReference
 from aris.modules.nova.policy_enforcement_schemas import PolicyEnforcementRuntime
+from aris.modules.nova.policy_enforcement_support import supported_idle_reclaim
 from aris.modules.nova.policy_publication_schemas import PublicationReference
 from aris.modules.nova.policy_schemas import (
     GpuAllocationPolicy,
+    IdleReclaim,
     NodeQuotaLimit,
     PolicyContract,
     PolicyName,
@@ -25,6 +27,15 @@ MAX_QUOTA_SETTINGS_BYTES = 65536
 class QuotaSettingsValues(PolicyContract):
     limits: tuple[NodeQuotaLimit, ...] = Field(min_length=1, max_length=8)
     reservation: ReservationRules
+    # Preserve the original canonical bytes and fingerprints of older changes.
+    idle_reclaim: IdleReclaim | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("idle_reclaim")
+    @classmethod
+    def safe_idle_reclaim(cls, value: IdleReclaim | None) -> IdleReclaim:
+        if value is None or not supported_idle_reclaim(value):
+            raise ValueError("Idle release requires 0% utilization and 1–120 whole minutes")
+        return value
 
     @model_validator(mode="after")
     def unique_sorted_nodes(self) -> "QuotaSettingsValues":
@@ -55,6 +66,7 @@ class QuotaSettingsSnapshot(PolicyContract):
     name: PolicyName
     current: PublicationReference
     source: GpuAllocationPolicy
+    effective_idle_reclaim: IdleReclaim
     runtime_fingerprint: str
     latest_catalog_version: int
     changed_at: AwareDatetime

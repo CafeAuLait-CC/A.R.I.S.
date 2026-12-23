@@ -27,6 +27,12 @@ from aris.interfaces.slack.home import (
     unavailable_details_view,
 )
 from aris.interfaces.slack.home_reservations import HomeReservationSource
+from aris.interfaces.slack.idle_reclaim import (
+    SlackIdleNoticeTransport,
+    SlackIdleRuntime,
+    handles_idle,
+    idle_response,
+)
 from aris.interfaces.slack.presentation import resource_text
 from aris.interfaces.slack.repo import SlackRepository
 from aris.interfaces.slack.reservation_changes import SlackReservationChanges
@@ -77,6 +83,7 @@ class SlackService:
         home_reservations: HomeReservationSource | None = None,
         usage_queries: SlackUsageQueries | None = None,
         assistant: SlackAssistant | None = None,
+        slack_idle: SlackIdleRuntime | None = None,
     ) -> None:
         self.sessions = sessions
         self.config = config
@@ -88,6 +95,8 @@ class SlackService:
         self.home_reservations = home_reservations
         self.usage_queries = usage_queries
         self.assistant = assistant
+        self.slack_idle = slack_idle
+        self.idle_transport = SlackIdleNoticeTransport(config)
         self.assistant_relay = (
             SlackAssistantRelay(config.assistant_relay_url)
             if config.assistant_relay_url and assistant is None
@@ -260,6 +269,18 @@ class SlackService:
                 payload = json_object(form_fields(body)["payload"])
                 interaction = Interaction.model_validate(payload)
                 require_workspace(self.config, interaction.team.id)
+                if handles_idle(interaction):
+                    if self.slack_idle is not None:
+                        return idle_response(
+                            self.slack_idle, interaction, payload, self.idle_transport, self.modal
+                        )
+                    if self.assistant_relay is not None and not assistant_only:
+                        return self.assistant_relay.forward(
+                            body, timestamp, signature, "events", content_type=content_type
+                        )
+                    raise DomainError(
+                        "DEPENDENCY_UNAVAILABLE", "Idle responses are unavailable", 503
+                    )
                 if assistant_interaction(payload):
                     if self.assistant is not None:
                         if direct_interaction(payload):
