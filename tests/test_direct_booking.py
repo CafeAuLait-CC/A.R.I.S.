@@ -97,8 +97,7 @@ def group(models, settings):
     return SimpleNamespace(**locals())
 
 
-def test_signed_direct_confirmation(group):
-    g = group
+def send_turns(g, *turns):
     s = state(g.models)
     s.service.bookings = g.adapter
     calls = []
@@ -106,7 +105,9 @@ def test_signed_direct_confirmation(group):
     def infer(request):
         data = json.loads(request.content)
         calls.append(data)
-        if len(calls) > 1:
+        if len(calls) < len(turns):
+            return httpx.Response(200, json=chat("请补充细节"))
+        if len(calls) > len(turns):
             return httpx.Response(200, json=chat("Preview only"))
         body = chat()
         body["choices"] = [
@@ -139,13 +140,23 @@ def test_signed_direct_confirmation(group):
             s.runtime.executor = runner
             await runner.start()
             try:
-                assert receive(s, 1, "现在两张卡各预约两小时，训练模型")
-                await drain(s)
+                for turn in turns:
+                    stamp = int(g.clock[0].timestamp())
+                    assert receive(s, stamp, turn)
+                    await drain(s)
+                    assert not receive(s, stamp, turn)
+                    g.clock[0] += timedelta(seconds=1)
             finally:
                 await runner.close()
 
     asyncio.run(run())
-    assert len(calls) == 2
+    assert len(calls) == len(turns) + 1
+    return s, calls
+
+
+def test_signed_direct_confirmation(group):
+    g = group
+    s, calls = send_turns(g, "现在两张卡各预约两小时，训练模型")
     assert "literal" in calls[0]["messages"][0]["content"]
     assert len(s.posts) == 1 and not g.rows()
     body = s.posts[0]
@@ -326,3 +337,110 @@ def test_immediate_clock_advances_during_confirmation(group):
     assert "成功" in g.decide(preview)
     assert {utc(r.start_at) for r in g.rows()} == {NOW}
     assert {r.end_at - r.start_at for r in g.rows()} == {timedelta(hours=2)}
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        ("帮我预约 node-a 的两张 GPU，现在开始，每张 2 小时，用于训练模型。",),
+        ("帮我在两个node-a的gpu上分别预约2个小时", "现在开始", "训练模型"),
+        ("预约 node-a GPU 0 和 GPU 1，现在开始，时长 120 分钟，用途：训练模型",),
+    ],
+)
+def test_clear_order_books_without_buttons(group, turns):
+    s, _ = send_turns(group, *turns)
+    assert len(s.posts) == len(turns)
+    assert "预约成功" in s.posts[-1]["text"]
+    assert "GPU 0" in s.posts[-1]["text"] and "GPU 1" in s.posts[-1]["text"]
+    assert len(s.posts[-1]["blocks"]) == 1
+    assert len(group.rows()) == 2
+    assert len({r.start_at for r in group.rows()}) == 1
+    assert all(r.end_at - r.start_at == timedelta(hours=2) for r in group.rows())
+
+
+def test_absolute_order_one_gpu(group):
+    # The workspace fixture uses UTC.
+    start = NOW + timedelta(hours=1)
+    group.args.update(start_at=start.isoformat(), gpu_uuids=["GPU-1"], purpose="training")
+    s, _ = send_turns(
+        group, f"Book node-a GPU 1 at {start:%Y-%m-%d %H:%M} for 2 hours for training"
+    )
+    assert "预约成功" in s.posts[0]["text"] and len(s.posts[0]["blocks"]) == 1
+    (row,) = group.rows()
+    assert utc(row.start_at) == start and row.gpu_uuid == "GPU-1"
+
+
+def test_ambiguous_subset_never_chooses_a_gpu(group):
+    group.args.update(gpu_uuids=["GPU-0"])
+    s, _ = send_turns(group, "帮我预约 node-a 的一张 GPU，现在开始，2 小时，用于训练模型。")
+    assert "指定" in s.posts[-1]["text"] and not group.rows()
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "帮我预约 node-a 的两张 GPU，现在开始，每张 2 小时，用于训练模型，先预览",
+        "别预约 node-a 的两张 GPU，现在开始，每张 2 小时，用于训练模型",
+        "可以预约 node-a 的两张 GPU，现在开始，每张 2 小时，用于训练模型吗？",
+        "帮我预约 node-a GPU 0，现在开始，2小时，用于训练模型",
+        "帮我预约 node-a 的两张 GPU，现在开始，每张 1 小时，用于训练模型",
+        "帮我预约 node-a 的两张 GPU，明天 10:00，每张 2 小时，用于训练模型",
+        "帮我预约 node-b 的两张 GPU，现在开始，每张 2 小时，用于训练模型",
+        "帮我预约 node-a 的两张 GPU，现在开始，每张 2 小时",
+        "帮我预约 node-a 的两张 GPU，现在开始，每张 2 小时，用于推理",
+        "帮我预约 node-a 的两张 GPU，每张 2 小时，用于训练模型",
+        "帮我预约 node-a 的两张 GPU，现在开始，用于训练模型",
+        "帮我预约 node-a 的两张 GPU，现在开始，每张 2 小时，只查询不下单，用于训练模型",
+        "确认",
+    ],
+)
+def test_incomplete_instruction_or_different_preview(group, request_text):
+    from aris.interfaces.slack.direct_order import explicit_order
+
+    assert explicit_order(((request_text, NOW),), group.review()) is None
+
+
+def test_preview_request_remains_read_only(group):
+    s, _ = send_turns(group, "请先预览预约 node-a 的两张 GPU，现在开始，每张 2 小时，用于训练模型")
+    assert not group.rows() and s.posts[-1]["blocks"][-1]["type"] == "actions"
+
+
+def test_order_expiry_and_command_replay(group):
+    from aris.modules.nova.group_booking import DirectOrder
+
+    def execute(sent, run):
+        return group.adapter.decide(
+            group.actor,
+            group.owner,
+            run,
+            review,
+            True,
+            order=DirectOrder(sent_at=sent, selection="indices"),
+        )
+
+    review = group.review()
+    assert "过期" in execute(NOW - timedelta(minutes=6), uuid4())
+    assert not group.rows()
+    run = uuid4()
+    result = execute(NOW, run)
+    assert "预约成功" in result
+    group.clock[0] += timedelta(minutes=6)
+    assert execute(NOW, run) == result
+    assert len(group.rows()) == 2
+
+
+def test_local_window_exact_match(group):
+    from zoneinfo import ZoneInfo
+
+    from aris.interfaces.slack.direct_order import explicit_order
+
+    start = NOW + timedelta(hours=1)
+    local = start.astimezone(ZoneInfo("America/Vancouver"))
+    review = group.review(start_at=start, gpu_uuids=["GPU-1"])
+    end = local + timedelta(hours=2)
+    request = f"帮我预约 node-a GPU 1 今天 {local:%H:%M} 到 {end:%H:%M}，用于训练模型"
+    assert explicit_order(((request, NOW),), review) == "indices"
+    assert not explicit_order(((request.replace("今天", "明天"), NOW),), review)
+    assert not explicit_order(
+        ((request, NOW),), group.review(start_at=start, gpu_uuids=["GPU-1"], duration_minutes=150)
+    )

@@ -1,4 +1,4 @@
-"""Only a signed action on the delivered, immutable DM can decide this preview."""
+"""Bind explicit private orders and signed review actions to the same immutable preview."""
 
 import re
 from dataclasses import dataclass
@@ -24,6 +24,7 @@ from aris.intelligence.functional import bind_read_tool
 from aris.intelligence.model_workspace_schemas import ModelRunView
 from aris.interfaces.slack.direct_contracts import BOOKING_ACTIONS
 from aris.modules.nova.group_booking import (
+    DirectOrder,
     GroupBookingCommand,
     GroupDecision,
     GroupPreview,
@@ -186,13 +187,24 @@ class DirectBookings:
         )
 
     def decide(
-        self, actor: ExternalCommandActor, owner: UUID, run_id: UUID, review: Review, confirm: bool
+        self,
+        actor: ExternalCommandActor,
+        owner: UUID,
+        run_id: UUID,
+        review: Review,
+        confirm: bool,
+        *,
+        order: DirectOrder | None = None,
     ) -> str:
         ctx = CommandContext(
             actor_id=owner, request_id=actor.request_id, idempotency_key="dm-book-" + str(run_id)
         )
         decision = GroupDecision(
-            subject=actor.subject, run_id=run_id, preview=review.preview, confirm=confirm
+            subject=actor.subject,
+            run_id=run_id,
+            preview=review.preview,
+            confirm=confirm,
+            order=order,
         )
         req = CommandRequest(
             command="reservation.create_group",
@@ -222,8 +234,10 @@ class DirectBookings:
                 return "额度检查未通过，整组均未创建。请核对剩余额度。"
             if reason == "NOTICE_TOO_SHORT":
                 return "开始时间已过或离现在太近，整组均未创建。请重新选择时间。"
+            if reason == "GPU selection is ambiguous":
+                return "未创建预约。请指定要预约的 GPU 编号。"
             if reason == "Booking preview expired":
-                return "这份预约预览已过期，请重新生成。"
+                return "预约请求已过期，请重新发送。"
             return "时段、设备或规则检查未通过，整组均未创建。请重新查询。"
         if result.result["status"] == "dismissed":
             return "已取消本次预约申请，未创建预约。"

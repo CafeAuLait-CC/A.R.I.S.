@@ -97,9 +97,12 @@ nova_reservations_create_preview ONCE with every requested GPU UUID in gpu_uuids
 the user's purpose, duration_minutes per GPU and start_at. For now/immediately/现在开始
 always pass the literal "now", never a computed timestamp. Otherwise use the user's exact
 ISO8601 start with offset. Ask for missing details or ambiguous targets. Never substitute
-another GPU. An empty unavailable list permits one explicit Slack confirmation for the
-whole group. If any GPU is unavailable, none can be booked. No portal visit is needed
-for creation. Chat text is never confirmation. """
+another GPU. Copy the purpose verbatim, without translating or paraphrasing. A clear,
+complete booking instruction in this DM can be submitted directly by the server after
+independent validation. Use one group even when details arrive in consecutive messages.
+For preview-only or uncertain requests the server can show a review instead. If any GPU
+is unavailable, none can be booked. Never claim success, promise buttons, or ask the
+user to visit the portal for creation. The server supplies the final booking result. """
 RESOURCE_FOOTER = """For extension, read mine, identify the exact owner reservation
 and call extend_preview with its current expected_version and the explicitly requested new_end_at.
 Preview assessment is resource-window checking, not final quota or concurrency approval.

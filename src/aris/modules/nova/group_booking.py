@@ -23,7 +23,7 @@ from aris.modules.nova.availability_schemas import AvailabilityQuery
 from aris.modules.nova.repo import ReservationRepository
 from aris.modules.nova.reservation_schemas import CreateReservation
 from aris.modules.nova.reservation_service import ReservationService, atomic_reservation_write
-from aris.modules.vega.target_schemas import GpuInventoryLabel, GpuTargetQuery
+from aris.modules.vega.target_schemas import GpuInventoryLabel, GpuTargetQuery, NodeGpuLabelQuery
 from aris.modules.vega.target_service import VegaTargetService
 
 
@@ -69,7 +69,13 @@ class GroupPreview(AccessContract):
         return self
 
 
+class DirectOrder(AccessContract):
+    sent_at: AwareDatetime
+    selection: Literal["indices", "whole_node"]
+
+
 class GroupDecision(AccessContract):
+    order: DirectOrder | None = Field(default=None, exclude_if=lambda v: v is None)
     preview: GroupPreview
     subject: ExternalSubject
     run_id: UUID
@@ -78,7 +84,7 @@ class GroupDecision(AccessContract):
 
 class GroupBookingCommand(DatabaseCommand):
     # Private registration only. The Slack adapter derives every field from a
-    # delivered proposal and the authenticated interaction, never from chat text.
+    # server preview and either a verified explicit DM order or its signed button.
     definition = CommandDefinition(
         name="reservation.create_group", required_permission="reservation.create"
     )
@@ -161,7 +167,7 @@ class GroupBookingCommand(DatabaseCommand):
         if not decision.confirm:
             return {"status": "dismissed"}
         try:
-            return self._book(session, execution, preview, decision.subject)
+            return self._book(session, execution, preview, decision.subject, decision.order)
         except DomainError as error:
             # The group savepoint has rolled back. Persist the decision outcome
             # so a replay cannot book later if the conflict happens to clear.
@@ -171,7 +177,8 @@ class GroupBookingCommand(DatabaseCommand):
                 "status": "rejected",
                 "code": error.code,
                 "reason": error.message
-                if error.message in {"NOTICE_TOO_SHORT", "Booking preview expired"}
+                if error.message
+                in {"NOTICE_TOO_SHORT", "Booking preview expired", "GPU selection is ambiguous"}
                 else "",
             }
 
@@ -181,6 +188,7 @@ class GroupBookingCommand(DatabaseCommand):
         execution: CommandExecution,
         preview: GroupPreview,
         subject: ExternalSubject,
+        order: DirectOrder | None,
     ) -> dict[str, JsonValue]:
         owner = execution.actor_id
         request = preview.request
@@ -194,6 +202,17 @@ class GroupBookingCommand(DatabaseCommand):
                 or not preview.generated_at <= now < preview.generated_at + timedelta(minutes=5)
             ):
                 raise DomainError("CONFLICT", "Booking preview expired", 409)
+            if order:
+                if not order.sent_at - timedelta(
+                    seconds=5
+                ) <= preview.generated_at or now >= order.sent_at + timedelta(minutes=5):
+                    raise DomainError("CONFLICT", "Booking preview expired", 409)
+                if order.selection == "whole_node":
+                    page = self.labels.node_labels_in_transaction(
+                        session, NodeGpuLabelQuery(node_id=preview.devices[0].node_id)
+                    )
+                    if page.truncated or set(page.labels) != set(preview.devices):
+                        raise DomainError("CONFLICT", "GPU selection is ambiguous", 409)
             start, end = request.window(now)
             ids: list[JsonValue] = []
             for device in preview.devices:

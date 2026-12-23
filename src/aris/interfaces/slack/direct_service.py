@@ -24,6 +24,7 @@ from aris.intelligence.workspace_budget import daily_budget_error_text
 from aris.interfaces.slack.direct_booking import BookingClick, DirectBookings, Review
 from aris.interfaces.slack.direct_contracts import DirectControl, DirectExplanation, DirectMessage
 from aris.interfaces.slack.direct_models import DirectConversation, DirectInput, DirectOutput
+from aris.interfaces.slack.direct_order import explicit_order
 from aris.interfaces.slack.direct_repo import DirectRepository
 from aris.interfaces.slack.direct_settings import (
     ChangeDirectSettings,
@@ -33,6 +34,7 @@ from aris.interfaces.slack.direct_settings import (
     StopDirectConversation,
 )
 from aris.interfaces.slack.direct_views import reply_body
+from aris.modules.nova.group_booking import DirectOrder
 
 
 def encode(value: Any) -> str:
@@ -100,9 +102,9 @@ class DirectService:
         return actor, self.models.current_owner(actor)
 
     @contextmanager
-    def transaction(self) -> Iterator[DirectRepository]:
+    def transaction(self, *, timeout_ms: int = 6000) -> Iterator[DirectRepository]:
         with self.models.sessions.begin() as session:
-            transaction_budget(session, 100, 1500, 6000)
+            transaction_budget(session, 100, 1500, timeout_ms)
             yield DirectRepository(session, self.team)
 
     def receive(self, message: DirectMessage) -> bool:
@@ -408,6 +410,7 @@ class DirectService:
         run: ModelRunView | None = None,
         label: str = "",
         answer_only: bool = False,
+        receipt: str | None = None,
     ) -> None:
         if kind == "answer" and item.run_id is not None:
             repo.retire_progress(item.id)
@@ -420,7 +423,12 @@ class DirectService:
             model_label=label,
             answer_only=answer_only,
         )
-        if self.bookings and run and kind == "answer":
+        if receipt is not None:
+            payload["text"] = receipt
+            payload["blocks"] = [
+                {"type": "section", "text": {"type": "plain_text", "text": receipt}}
+            ]
+        elif self.bookings and run and kind == "answer":
             review = Review.capture(run)
             if review:
                 payload["blocks"] = review.blocks(item.id)
@@ -696,6 +704,86 @@ class DirectService:
                 binding.conversation_id = str(run.conversation_id)
             return True
 
+    def _direct_order(
+        self,
+        repo: DirectRepository,
+        binding: DirectConversation,
+        item: DirectInput,
+        work: DirectWork,
+        run: ModelRunView,
+        review: Review,
+    ) -> DirectOrder | None:
+        if (
+            item.state != "prepared"
+            or item.run_id != str(run.id)
+            or item.model_request != work.request.model_dump_json()
+            or work.request.client_request_id != work.identifier
+            or binding.user_id != work.actor.subject.external_id
+            or binding.owner_id != str(work.owner)
+            or not run.conversation_id
+            or binding.conversation_id != str(run.conversation_id)
+            or binding.connection_id != str(run.connection_id)
+            or binding.purpose != "resources"
+            or run.role_dialogue is not None
+        ):
+            return None
+        recent = repo.recent_inputs(item)
+        if not recent or recent[0].id != item.id:
+            return None
+        messages: tuple[tuple[str, datetime], ...] = ()
+        for offset, row in enumerate(recent):
+            if not row.external_id.startswith("e:") or not row.run_id:
+                break
+            source = run
+            if offset:
+                output = repo.input_output(row.id, "answer")
+                if (
+                    row.state != "finished"
+                    or not output
+                    or output.state != "delivered"
+                    or not run.turn_index
+                    or offset > run.context_turns
+                    or utc(item.created_at) - utc(row.created_at) > timedelta(minutes=5)
+                ):
+                    break
+                source = self.models.read_run(work.actor, UUID(row.run_id))
+                if (
+                    source.state != "completed"
+                    or source.source_access
+                    or source.conversation_id != run.conversation_id
+                    or source.turn_index != run.turn_index - offset
+                    or source.connection_id != run.connection_id
+                    or any(e.tool == "nova.reservations.create_preview" for e in source.evidence)
+                ):
+                    break
+            payload = json.loads(row.payload)
+            message = DirectMessage(
+                team_id=self.team,
+                user_id=binding.user_id,
+                channel_id=binding.channel_id,
+                thread_ts=binding.thread_ts,
+                event_id=row.external_id[2:],
+                **payload,
+            )
+            if row.fingerprint != digest(encode(message.model_dump(mode="json"))):
+                return None
+            prompt = message.text
+            try:
+                sent = datetime.fromtimestamp(float(payload["ts"]), UTC)
+            except (OverflowError, OSError, ValueError):
+                break
+            if (
+                prompt != source.prompt
+                or abs((sent - utc(row.created_at)).total_seconds()) > 300
+                or (messages and sent >= messages[0][1])
+            ):
+                break
+            messages = ((prompt, sent), *messages)
+            selection = explicit_order(messages, review)
+            if selection:
+                return DirectOrder(sent_at=sent, selection=selection)
+        return None
+
     def finish_input(self, work: DirectWork, run: ModelRunView) -> None:
         owner = self.models.current_owner(work.actor)
         if owner != work.owner:
@@ -705,13 +793,25 @@ class DirectService:
             None,
         )
         label = (connection.label + " · " + connection.model) if connection else "Previous model"
-        with self.transaction() as repo:
+        review = Review.capture(run) if self.bookings else None
+        # Serialize the decision against stop/reset and new turns. The command has
+        # its own transaction and durable per-run key, including on inbox recovery.
+        with self.transaction(timeout_ms=35000 if review else 6000) as repo:
             item = repo.input(str(work.identifier))
             assert item is not None
             binding = repo.binding(item.binding_id)
             assert binding is not None
+            item = repo.input(item.id, refresh=True)
+            assert item is not None
             if item.state == "finished":
                 return
+            receipt = None
+            if review and self.bookings:
+                order = self._direct_order(repo, binding, item, work, run, review)
+                if order:
+                    receipt = self.bookings.decide(
+                        work.actor, owner, run.id, review, True, order=order
+                    )
             text = (
                 run.answer
                 if run.state == "completed"
@@ -730,7 +830,7 @@ class DirectService:
                     ),
                 )
             )
-            self._reply(repo, item, binding, text, run=run, label=label)
+            self._reply(repo, item, binding, text, run=run, label=label, receipt=receipt)
             item.state = "finished"
 
     def fail_input(self, identifier: UUID, error: DomainError) -> None:

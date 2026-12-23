@@ -151,6 +151,20 @@ class DirectRepository:
             .limit(1)
         )
 
+    def recent_inputs(self, item: DirectInput) -> tuple[DirectInput, ...]:
+        # Include controls and failed turns as hard context boundaries.
+        return tuple(
+            self.session.scalars(
+                select(DirectInput)
+                .where(
+                    DirectInput.team_id == self.team,
+                    DirectInput.binding_id == item.binding_id,
+                )
+                .order_by(DirectInput.created_at.desc(), DirectInput.id.desc())
+                .limit(4)
+            )
+        )
+
     def earlier_waiting(self, item: DirectInput) -> bool:
         return (
             self.session.scalar(
