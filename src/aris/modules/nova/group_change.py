@@ -53,7 +53,7 @@ def _reject(code: str) -> DomainError:
     return DomainError("CONFLICT", code, 409)
 
 
-def _wall(day: date, at: time, zone: ZoneInfo) -> datetime:
+def reservation_wall_time(day: date, at: time, zone: ZoneInfo) -> datetime:
     local = datetime.combine(day, at, zone)
     result = local.astimezone(UTC)
     if local.utcoffset() != local.replace(fold=1).utcoffset() or result.astimezone(zone) != local:
@@ -167,9 +167,9 @@ class GroupChangeCommand(DatabaseCommand):
                 if day != end.astimezone(zone).date():
                     raise _reject("INVALID_TIME")
             if req.start:
-                start = _wall(day, req.start, zone)
+                start = reservation_wall_time(day, req.start, zone)
             if req.end:
-                end = _wall(day, req.end, zone)
+                end = reservation_wall_time(day, req.end, zone)
         if (
             start >= end
             or end <= now

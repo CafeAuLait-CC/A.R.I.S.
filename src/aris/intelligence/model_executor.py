@@ -94,7 +94,12 @@ Ask for missing details;
 never substitute another node or GPU. """
 DIRECT_CREATION = """For a new booking in this Slack DM, read choices first. Call
 nova_reservations_create_preview ONCE with every requested GPU UUID in gpu_uuids,
-the user's purpose, duration_minutes per GPU and start_at. For now/immediately/现在开始
+the user's purpose and start_at. Use duration_minutes ONLY when every GPU has the same
+duration. For differing lengths or explicit deadlines, omit the shared duration_minutes.
+Supply per_gpu with one object for each requested GPU: gpu_uuid and exactly one of
+duration_minutes or end_at (absolute ISO8601 with offset). Preserve fixed local deadlines
+exactly, never round to minutes from now. Different end times are supported together.
+Never replace a mixed request with one shared duration. For now/immediately/现在开始
 always pass the literal "now", never a computed timestamp. Otherwise use the user's exact
 ISO8601 start with offset. Ask for missing details or ambiguous targets. Never substitute
 another GPU. Copy the purpose verbatim, without translating or paraphrasing. A clear,
@@ -379,7 +384,7 @@ class ModelExecutor:
                             name=alias,
                             description=(
                                 "Preview ALL requested GPUs in one call. Use start_at='now' "
-                                "for immediate starts or ISO8601 with offset. Duration in minutes."
+                                "for now. Use per_gpu for separate durations or deadlines."
                             ),
                             parameters=booking.definition.input_schema,
                         )

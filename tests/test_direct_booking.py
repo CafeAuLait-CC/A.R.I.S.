@@ -310,6 +310,10 @@ def test_combined_preview_requires_every_device_and_same_intent(group):
     )
     assert Review.capture(run).preview.request.gpu_uuids == ("GPU-0", "GPU-1")
     run.evidence[-1] = evidence(1, duration_minutes=90)
+    combined = Review.capture(run)
+    assert [t.duration_minutes for t in combined.preview.request.per_gpu] == [120, 90]
+    assert "90 分钟" in combined.blocks("test")[0]["text"]["text"]
+    run.evidence[-1] = evidence(1, purpose="different")
     assert not Review.capture(run)
     run.evidence[-1] = evidence(1, start_at=NOW - timedelta(seconds=1))
     assert not Review.capture(run)
@@ -662,3 +666,133 @@ def test_dm_replay_does_not_extend_twice(group):
         "GPU-1": NOW + timedelta(hours=3, minutes=15),
     }
     asyncio.run(s.client.aclose())
+
+
+SPLIT_MESSAGE = (
+    "帮我预约 node-a gpu0 从现在开始的30分钟。gpu1 从现在开始到上午11点。用途都是 training"
+)
+
+
+def test_dm_different_deadlines_no_prompt(group):
+    from zoneinfo import ZoneInfo
+
+    from aris.core.access.models import User
+
+    g = group
+    tz = ZoneInfo("America/Vancouver")
+    sent = (NOW + timedelta(days=1)).astimezone(tz).replace(hour=3, minute=36)
+    g.clock[0] = utc(sent) + timedelta(seconds=12)
+    with g.sessions.begin() as db:
+        db.get(User, str(g.owner)).timezone = tz.key
+        node = db.get(Node, "node-a")
+        for name, value in node_values().items():
+            if value == NOW:
+                setattr(node, name, g.clock[0])
+    g.availability.rules = g.rules.model_copy(update={"max_duration_seconds": 86400})
+    s = state(g.models)
+    s.service.bookings = g.adapter
+    reply = send_edit(s, SPLIT_MESSAGE)
+    assert "预约成功" in reply and "04:06:12" in reply and "11:00:00" in reply, reply
+    assert reply.count("training") == 1 and reply.count("GPU ") == 2
+    rows = {r.gpu_uuid: r for r in g.rows()}
+    assert {utc(r.start_at) for r in rows.values()} == {
+        utc(sent) + timedelta(seconds=12, milliseconds=1)
+    }
+    assert rows["GPU-0"].end_at - rows["GPU-0"].start_at == timedelta(minutes=30)
+    assert utc(rows["GPU-1"].end_at) == utc(sent.replace(hour=11, minute=0))
+    assert {r.purpose for r in rows.values()} == {"training"}
+
+
+@pytest.mark.parametrize("second", ["到上午11点", "5小时", "到明天13:00"])
+def test_split_order_cannot_move_a_past_end_or_leave_a_partial_booking(group, second):
+    s = state(group.models)
+    s.service.bookings = group.adapter
+    before = counts((None, None, group.sessions))
+    assert "均未创建" in send_edit(s, SPLIT_MESSAGE.replace("到上午11点", second))
+    assert counts((None, None, group.sessions)) == before
+
+
+def test_split_preview_then_confirm(group):
+    g = group
+    deadline = NOW + timedelta(hours=2)
+    g.args.update(
+        duration_minutes=None,
+        per_gpu=[
+            {"gpu_uuid": "GPU-1", "end_at": deadline.isoformat()},
+            {"gpu_uuid": "GPU-0", "duration_minutes": 30},
+        ],
+    )
+    s, _ = send_turns(g, "请先预览两张卡的不同结束时间")
+    assert not g.rows()
+    assert "30 分钟" in s.posts[0]["text"] and "14:00:00" in s.posts[0]["text"]
+    review = g.review()
+    run = uuid4()
+    g.clock[0] += timedelta(seconds=20)
+    submitted = g.clock[0]
+    receipt = g.decide(review, True, run)
+    assert "预约成功" in receipt
+    g.clock[0] += timedelta(seconds=10)
+    assert g.decide(review, True, run) == receipt
+    assert {r.gpu_uuid: utc(r.end_at) for r in g.rows()} == {
+        "GPU-0": submitted + timedelta(minutes=30),
+        "GPU-1": deadline,
+    }
+
+
+def test_split_conflict_only_in_longer_tail(group):
+    g = group
+    assert "成功" in g.decide(g.review(gpu_uuids=["GPU-1"], start_at=NOW + timedelta(hours=1)))
+    s = state(g.models)
+    s.service.bookings = g.adapter
+    before = counts((None, None, g.sessions))
+    assert "均未创建" in send_edit(s, SPLIT_MESSAGE.replace("到上午11点", "2小时"))
+    assert counts((None, None, g.sessions)) == before
+
+
+def test_split_requires_exact_per_device_assignment(group):
+    g = group
+    one = {"gpu_uuid": "GPU-0", "duration_minutes": 30}
+    two = {"gpu_uuid": "GPU-1", "duration_minutes": 80}
+    for values in (
+        [one],
+        [one, one],
+        [one, {**two, "gpu_uuid": "other"}],
+        [one, {**two, "end_at": NOW}],
+    ):
+        with pytest.raises(ValidationError):
+            g.review(duration_minutes=None, per_gpu=values)
+    with pytest.raises(ValidationError):
+        g.review(per_gpu=[one, two])
+    assert not g.rows()
+
+
+def test_split_requires_a_clear_signed_instruction():
+    from aris.interfaces.slack.direct_contracts import DirectMessage
+    from aris.interfaces.slack.direct_order import split_order
+
+    def parse(text):
+        return split_order(
+            DirectMessage(
+                team_id="TDEMO",
+                event_id="Ev1",
+                user_id="UMEMBER",
+                channel_id="DFIXTURE",
+                text=text,
+                ts="100.001",
+            )
+        )
+
+    assert parse(SPLIT_MESSAGE.replace("node-a", "ubcv"))
+    assert parse("预约 ubcv GPU0 30分钟，GPU1 2小时，都从现在开始，用途训练模型")
+    for text in (
+        "不要" + SPLIT_MESSAGE,
+        "先预览" + SPLIT_MESSAGE,
+        SPLIT_MESSAGE + "？",
+        SPLIT_MESSAGE.replace("gpu1", "gpu0"),
+        SPLIT_MESSAGE.split("用途")[0],
+        SPLIT_MESSAGE.replace("从现在开始", ""),
+        SPLIT_MESSAGE.replace("上午11点", "凌晨16点"),
+        SPLIT_MESSAGE.replace("30分钟", "0分钟"),
+        SPLIT_MESSAGE.replace("gpu1", "ubco gpu1"),
+    ):
+        assert not parse(text), text

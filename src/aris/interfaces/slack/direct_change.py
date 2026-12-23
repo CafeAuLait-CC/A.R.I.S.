@@ -23,7 +23,7 @@ from aris.interfaces.slack.direct_contracts import DirectMessage
 from aris.modules.nova.group_change import EditInstruction, EditTarget, GroupChangeCommand
 
 _DAY = r"(?:今天|明天|today|tomorrow|\d{4}-\d{2}-\d{2})"
-_CLOCK = (
+CLOCK_PATTERN = (
     r"(?:(?:凌晨|早上|上午|中午|下午|晚上)?(?:[01]?\d|2[0-3])(?::[0-5]\d|点(?:半|[0-5]?\d分?)?))"
 )
 _DEV = r"(?:gpu|显卡|卡)"
@@ -78,7 +78,7 @@ def _target(raw: str) -> EditTarget | None:
     return EditTarget(node=match["node"], indices=numbers, count=count, active=active)
 
 
-def _clock(value: str) -> time:
+def local_clock(value: str) -> time:
     hour, *minutes = map(int, re.findall(r"\d+", value))
     if value.startswith(("下午", "晚上", "中午")):
         if not 1 <= hour <= 12 or (hour == 12 and value.startswith("晚上")):
@@ -148,7 +148,7 @@ def parse_edit(message: DirectMessage, actor: ExternalCommandActor) -> EditInstr
                 )
             else:
                 window = re.fullmatch(
-                    rf"(.+?)(开始时间|结束时间|开始时刻|结束时刻|start|end|时段)?({_CHANGE})({_DAY})?({_CLOCK})(?:(?:至|到|[-–—])({_CLOCK}))?",
+                    rf"(.+?)(开始时间|结束时间|开始时刻|结束时刻|start|end|时段)?({_CHANGE})({_DAY})?({CLOCK_PATTERN})(?:(?:至|到|[-–—])({CLOCK_PATTERN}))?",
                     text,
                 )
                 if not window:
@@ -172,13 +172,13 @@ def parse_edit(message: DirectMessage, actor: ExternalCommandActor) -> EditInstr
                     and boundary in (None, "时段")
                     and verb not in ("延长到", "缩短到", "提前到", "推迟到", "延后到")
                 ):
-                    change.update(action="move", start=_clock(first), end=_clock(last))
+                    change.update(action="move", start=local_clock(first), end=local_clock(last))
                 elif (
                     not last
                     and boundary in ("开始时间", "开始时刻", "start")
                     and verb not in ("延长到", "缩短到", "提前到", "推迟到", "延后到")
                 ):
-                    change.update(action="set_start", start=_clock(first))
+                    change.update(action="set_start", start=local_clock(first))
                 elif not last and (
                     boundary in ("结束时间", "结束时刻", "end") or verb in ("延长到", "缩短到")
                 ):
@@ -189,7 +189,7 @@ def parse_edit(message: DirectMessage, actor: ExternalCommandActor) -> EditInstr
                         "延后到": "extend",
                         "推迟到": "extend",
                     }.get(verb, "set_end")
-                    change.update(action=action, end=_clock(first))
+                    change.update(action=action, end=local_clock(first))
                 else:
                     return None
         if target:

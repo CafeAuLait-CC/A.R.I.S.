@@ -25,6 +25,7 @@ from aris.intelligence.model_workspace_schemas import ModelRunView
 from aris.interfaces.slack.direct_contracts import BOOKING_ACTIONS
 from aris.modules.nova.group_booking import (
     DirectOrder,
+    GpuTiming,
     GroupBookingCommand,
     GroupDecision,
     GroupPreview,
@@ -105,16 +106,32 @@ class Review:
             ZoneInfo(zone)
             groups = [GroupPreview.model_validate(m.get("slack_group")) for m in facts]
             base = groups[0].request
-            # Some providers emit parallel tool calls. Combine only matching
-            # windows and purposes, never an available subset of a failed set.
+            # Parallel calls may specify different lengths, but never merge
+            # different starts, purposes, or only a successful subset.
             if any(
-                g.unavailable or g.request.model_copy(update={"gpu_uuids": base.gpu_uuids}) != base
+                g.unavailable
+                or g.request.start_at != base.start_at
+                or g.request.purpose != base.purpose
                 for g in groups
             ):
                 return None
             devices = tuple(d for g in groups for d in g.devices)
-            request = GroupRequest.model_validate(
-                {**base.model_dump(), "gpu_uuids": [d.gpu_uuid for d in devices]}
+            common = (
+                base.duration_minutes
+                if all(g.request.duration_minutes == base.duration_minutes for g in groups)
+                else None
+            )
+            timings: tuple[GpuTiming, ...] = (
+                ()
+                if common
+                else tuple(g.request.timing(d.gpu_uuid) for g in groups for d in g.devices)
+            )
+            request = GroupRequest(
+                gpu_uuids=tuple(d.gpu_uuid for d in devices),
+                start_at=base.start_at,
+                duration_minutes=common,
+                per_gpu=timings,
+                purpose=base.purpose,
             )
             preview = GroupPreview(
                 request=request,
@@ -135,14 +152,44 @@ class Review:
         req = self.preview.request
         return f"{devices}\n{window} · 每张 {req.duration_minutes} 分钟\n用途：{req.purpose}"
 
+    def individual(self, start: datetime | None = None, ends: dict[str, Any] | None = None) -> str:
+        req = self.preview.request
+        zone = ZoneInfo(self.zone)
+
+        def local(t: datetime) -> str:
+            return t.astimezone(zone).strftime("%m/%d %H:%M:%S")
+
+        when = (
+            local(start)
+            if start
+            else ("确认时立即开始" if req.start_at == "now" else local(req.start_at))
+        )
+        lines = [f"开始：{when} · {self.zone}"]
+        for device in self.preview.devices:
+            timing = req.timing(device.gpu_uuid)
+            if ends is not None:
+                until = "至 " + local(datetime.fromisoformat(ends[device.gpu_uuid]))
+                if timing.duration_minutes:
+                    until += f"（{timing.duration_minutes} 分钟）"
+            elif timing.end_at:
+                until = "至 " + local(timing.end_at)
+            else:
+                until = f"{timing.duration_minutes} 分钟"
+            lines.append(f"{device.node_id} · GPU {device.index}　{until}")
+        lines.append(f"用途：{req.purpose}")
+        return "\n".join(lines)
+
     def blocks(self, identifier: str) -> list[dict[str, Any]]:
         req = self.preview.request
-        window = (
-            "确认时立即开始"
-            if req.start_at == "now"
-            else self.window(*req.window(self.preview.generated_at))
-        )
-        text = self.summary(window)
+        if req.per_gpu:
+            text = self.individual()
+        else:
+            window = (
+                "确认时立即开始"
+                if req.start_at == "now"
+                else self.window(*req.window(self.preview.generated_at, req.gpu_uuids[0]))
+            )
+            text = self.summary(window)
         return [
             {
                 "type": "section",
@@ -179,6 +226,7 @@ class Review:
 
 class DirectBookings:
     def __init__(self, command: GroupBookingCommand, key: SecretStr) -> None:
+        self.command = command
         self.tool = bind_read_tool(
             "nova.reservations.create_preview", GroupRequest, GroupPreview, command.preview
         )
@@ -232,6 +280,8 @@ class DirectBookings:
                 return "同时预约的 GPU 数量超过上限，整组均未创建。"
             if "QUOTA" in code:
                 return "额度检查未通过，整组均未创建。请核对剩余额度。"
+            if reason == "END_PASSED":
+                return "指定的结束时间已过，整组均未创建。请明确新的结束日期和时间。"
             if reason == "NOTICE_TOO_SHORT":
                 return "开始时间已过或离现在太近，整组均未创建。请重新选择时间。"
             if reason == "GPU selection is ambiguous":
@@ -241,6 +291,12 @@ class DirectBookings:
             return "时段、设备或规则检查未通过，整组均未创建。请重新查询。"
         if result.result["status"] == "dismissed":
             return "已取消本次预约申请，未创建预约。"
+        if review.preview.request.per_gpu:
+            ends = result.result["ends"]
+            assert isinstance(ends, dict)
+            return "预约成功\n" + review.individual(
+                datetime.fromisoformat(str(result.result["start_at"])), ends
+            )
         window = review.window(
             datetime.fromisoformat(str(result.result["start_at"])),
             datetime.fromisoformat(str(result.result["end_at"])),

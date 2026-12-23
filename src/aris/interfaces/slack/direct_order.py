@@ -1,13 +1,21 @@
 """Require the user's own words to independently specify the entire proposed order."""
 
 import re
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Literal
 from unicodedata import normalize
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from aris.interfaces.slack.direct_booking import Review
+from aris.core.commands.gateway_schemas import ExternalCommandActor
+from aris.core.contracts import DomainError
+from aris.interfaces.slack.direct_booking import DirectBookings, Review
+from aris.interfaces.slack.direct_change import CLOCK_PATTERN, local_clock
+from aris.interfaces.slack.direct_contracts import DirectMessage
+from aris.modules.nova.group_booking import DirectOrder, GpuTiming, GroupPreview, GroupRequest
+from aris.modules.nova.group_change import reservation_wall_time
 
 # Consume the whole instruction. Unknown qualifiers, negations, quoted requests,
 # questions, hypothetical use and preview-only instructions cannot authorize a write.
@@ -71,6 +79,8 @@ def explicit_order(
 ) -> Literal["indices", "whole_node"] | None:
     """Match one order, optionally completed by consecutive answers in the same DM."""
     req = review.preview.request
+    if req.per_gpu:
+        return None
     devices = review.preview.devices
     node = devices[0].node_id
     if any(d.node_id != node for d in devices) or not node.isascii():
@@ -141,7 +151,7 @@ def explicit_order(
                     return None
                 interval = re.fullmatch(rf"({_WHEN})(?:至|到|[-–—]|to)({_CLOCK})", value)
                 assert interval
-                start, end = req.window(sent)
+                start, end = req.window(sent, req.gpu_uuids[0])
                 if (
                     not _matches_time(interval[1], start, sent, zone)
                     or start.astimezone(zone).date() != end.astimezone(zone).date()
@@ -161,3 +171,136 @@ def explicit_order(
     if fields != {"node", "action", target, "start", "duration", "purpose"}:
         return None
     return selection
+
+
+# Complete per-card instructions can take the signed inbox route without an
+# inference round trip. A time with no date means today, never "next occurrence".
+_IMMEDIATE = r"(?:(?:从)?(?:现在|马上|立即)(?:开始)?(?:的)?|(?:from)?now)"
+_BREAK = r"[,。;、.]+"
+_PER_CARD = re.compile(
+    rf"(?:gpu|卡|显卡)(?P<index>\d{{1,3}})[:|]?(?P<now>{_IMMEDIATE})?"
+    rf"(?:(?:预约|用|持续|for)?(?P<duration>{_DURATION})|"
+    rf"(?:到|至|直到|until)(?P<day>今天|明天|today|tomorrow)?(?P<clock>{CLOCK_PATTERN}))",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class CardPeriod:
+    index: int
+    minutes: int | None
+    deadline: time | None
+    tomorrow: bool
+
+
+@dataclass(frozen=True)
+class SplitOrder:
+    node: str
+    sent: datetime
+    purpose: str
+    periods: tuple[CardPeriod, ...]
+
+    def submit(
+        self, bookings: DirectBookings, actor: ExternalCommandActor, owner: UUID, identifier: UUID
+    ) -> str:
+        try:
+            zone, devices = bookings.command.owner_devices(
+                actor, owner, self.node, tuple(p.index for p in self.periods)
+            )
+            tz = ZoneInfo(zone)
+            today = self.sent.astimezone(tz).date()
+            timings = []
+            for period, device in zip(self.periods, devices, strict=True):
+                end = None
+                if period.deadline:
+                    day = today + timedelta(days=int(period.tomorrow))
+                    end = reservation_wall_time(day, period.deadline, tz)
+                timings.append(
+                    GpuTiming(gpu_uuid=device.gpu_uuid, duration_minutes=period.minutes, end_at=end)
+                )
+            request = GroupRequest(
+                gpu_uuids=tuple(d.gpu_uuid for d in devices),
+                start_at="now",
+                per_gpu=tuple(timings),
+                purpose=self.purpose,
+            )
+            # Stable, event-relative input. The write path validates each
+            # window under lock, using only the service clock for "now".
+            preview = GroupPreview(
+                request=request, devices=devices, generated_at=self.sent, unavailable=()
+            )
+            return bookings.decide(
+                actor,
+                owner,
+                identifier,
+                Review(preview, zone),
+                True,
+                order=DirectOrder(sent_at=self.sent, selection="indices", timezone=zone),
+            )
+        except DomainError as error:
+            if error.message == "INVALID_TIME":
+                return "指定的本地时间不存在或有歧义，未创建预约。请换一个时间。"
+            if error.message == "GPU selection is ambiguous":
+                return "未创建预约，请核对节点和 GPU 编号。"
+            return "无法核实预约结果，请先查看我的预约。"
+
+
+def split_order(message: DirectMessage) -> SplitOrder | None:
+    raw = normalize("NFKC", message.text).strip().rstrip("。.!").strip()
+    if (
+        not raw
+        or len(raw) > 768
+        or _UNSAFE.search(raw.replace("; ", ",").replace(";", ",").replace("\n", ","))
+    ):
+        return None
+    purpose = re.search(
+        r"(?:用途(?:都|均)?(?:是|为)?|用于|purpose)\s*:?\s*([\w ./+\-]{1,256})$", raw, re.I
+    )
+    if (
+        not purpose
+        or not purpose[1].strip()
+        or re.search(
+            r"预约|预订|改成|推迟|缩短|延长|\bgpu\s*\d|\b(?:book|reserve)\b", purpose[1], re.I
+        )
+    ):
+        return None
+    text = re.sub(r"(?<=\d)\s+(?=\d)", "|", raw[: purpose.start()].casefold().replace("\n", ","))
+    text = re.sub(r"\s+", "", text).strip(",。;、.")
+    header = re.match(
+        rf"(?:(?:帮我|请|给我|为我|直接|麻烦|please))*(?:预约|预订|book|reserve)(?:在)?"
+        rf"(?P<node>[a-z][a-z0-9_-]{{0,62}}?)(?:的|上)?[:,]?(?P<now>{_IMMEDIATE})?[,、]?(?=gpu|卡|显卡)",
+        text,
+    )
+    if not header:
+        return None
+    text = text[header.end() :]
+    common = re.search(rf"{_BREAK}(?:都|均|一起)?{_IMMEDIATE}$", text)
+    if common:
+        text = text[: common.start()]
+    periods = []
+    try:
+        for clause in re.split(r"[,。;、]+|\.(?=gpu|显卡|卡)", text):
+            part = _PER_CARD.fullmatch(clause)
+            if not part or not (header["now"] or common or part["now"]):
+                return None
+            amount = _minutes(part["duration"]) if part["duration"] else None
+            if amount is not None and (not 1 <= amount <= 366 * 1440 or int(amount) != amount):
+                return None
+            periods.append(
+                CardPeriod(
+                    int(part["index"]),
+                    int(amount) if amount else None,
+                    local_clock(part["clock"]) if part["clock"] else None,
+                    part["day"] in ("明天", "tomorrow"),
+                )
+            )
+        if not 2 <= len(periods) <= 8 or len(set(p.index for p in periods)) != len(periods):
+            return None
+        return SplitOrder(
+            header["node"],
+            datetime.fromtimestamp(float(message.ts), UTC),
+            purpose[1].strip(),
+            tuple(periods),
+        )
+    except (ValueError, OverflowError, OSError):
+        return None
