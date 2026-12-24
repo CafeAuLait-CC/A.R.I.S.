@@ -1,10 +1,23 @@
 """Run independent blocking loops in one process with coordinated shutdown."""
 
+import json
 import signal
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
+
+_output_lock = Lock()
+
+
+def write_record(record: object, *, error: bool = False) -> None:
+    """A newline belongs to the same write, even when several loops finish together."""
+    line = json.dumps(record) + "\n"
+    stream = sys.stderr if error else sys.stdout
+    with _output_lock:
+        stream.write(line)
+        stream.flush()
 
 
 @dataclass(frozen=True)

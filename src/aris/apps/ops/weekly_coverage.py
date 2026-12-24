@@ -36,7 +36,7 @@ from aris.apps.composition.verified_week_retention import (
 )
 from aris.apps.composition.weekly_retention import preview_week_retention
 from aris.apps.ops.identity import read_private
-from aris.apps.ops.service_group import ServiceContext
+from aris.apps.ops.service_group import ServiceContext, write_record
 from aris.apps.ops.weekly_digest import WeeklyDigestConfig, WeeklyDigestRunner, automatic_runner
 from aris.apps.ops.weekly_retention import (
     WeeklyRetentionConfig,
@@ -928,7 +928,7 @@ def main(argv: list[str] | None = None, *, context: ServiceContext | None = None
                     config,
                     schedules,
                     context.stop.is_set if context else lambda: stop_requested,
-                    lambda result: print(json.dumps(result), flush=True),
+                    write_record,
                     digests,
                     retentions,
                     automatic_current_coverage_runner(

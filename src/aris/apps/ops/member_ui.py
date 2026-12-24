@@ -26,7 +26,7 @@ from aris.apps.composition.models import ModelRuntimeConfig, build_model_portal
 from aris.apps.composition.portal_policy import policy_command_names
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
-from aris.apps.ops.service_group import ServiceContext
+from aris.apps.ops.service_group import ServiceContext, write_record
 from aris.apps.worker.idle_reclaim import IdleRuntime
 from aris.apps.worker.read_subscriptions import ReadSubscriptionRuntime
 from aris.apps.worker.reminders import ReminderRuntime
@@ -323,15 +323,10 @@ def main(
                 try:
                     result = components.worker.run_once()
                     if result is not None:
-                        print(
-                            json.dumps({"phase": "member_command", "state": result.state}),
-                            flush=True,
-                        )
+                        write_record({"phase": "member_command", "state": result.state})
                 except DomainError as error:
-                    print(
-                        json.dumps({"phase": "member_command", "error": {"code": error.code}}),
-                        file=sys.stderr,
-                        flush=True,
+                    write_record(
+                        {"phase": "member_command", "error": {"code": error.code}}, error=True
                     )
                 if args.once:
                     return 0

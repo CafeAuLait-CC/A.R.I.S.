@@ -112,3 +112,25 @@ def test_group_wiring_keeps_command_scopes_and_separates_schedules(tmp_path, mon
     assert called[2][-1] == called[3][-1] == "--worker"
     assert called[4:7] == ["commands", "events", True]
     assert called[-1][-1] == "--run"
+
+
+def test_concurrent_worker_logs_keep_each_record_and_newline_in_one_write(monkeypatch):
+    import json
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from io import StringIO
+
+    from aris.apps.ops.service_group import write_record
+
+    pieces = []
+
+    class Output(StringIO):
+        def write(self, text):
+            pieces.append(text)
+            return super().write(text)
+
+    monkeypatch.setattr(sys, "stdout", Output())
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(write_record, [{"sequence": i} for i in range(100)]))
+    assert len(pieces) == 100 and all(p.endswith("\n") for p in pieces)
+    assert sorted(json.loads(p)["sequence"] for p in pieces) == list(range(100))

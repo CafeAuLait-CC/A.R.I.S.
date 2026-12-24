@@ -20,7 +20,7 @@ from aris.apps.composition.m2 import (
     build_m2_components,
     load_m2_config,
 )
-from aris.apps.ops.service_group import ServiceContext
+from aris.apps.ops.service_group import ServiceContext, write_record
 from aris.apps.worker.lyra import run_lyra_worker
 from aris.apps.worker.lyra_coverage import run_lyra_coverage_worker
 from aris.apps.worker.lyra_prefix import run_lyra_prefix_worker
@@ -46,7 +46,7 @@ def home_work_signal(database_url: str | None) -> Iterator[Event]:
     listener = DatabaseWorkListener(database_url, HOME_CHANNEL, frozenset({HOME_HINT}), wake.set)
     thread = Thread(
         target=listener.run,
-        args=(stop.is_set, lambda event: print(json.dumps(event), flush=True)),
+        args=(stop.is_set, write_record),
         name="slack-home-wakeup",
         daemon=True,
     )
@@ -112,15 +112,12 @@ def run_m2_worker(
                 wake.clear()
                 try:
                     report = components.run_once(mode)
-                    print(json.dumps(report), flush=True)
+                    write_record(report)
                     home = report.get("home")
                     if active and isinstance(home, dict) and home.get("outcome") == "delivered":
                         continue
                 except Exception as error:
-                    print(
-                        json.dumps({"mode": "m2-" + mode, "error_type": type(error).__name__}),
-                        flush=True,
-                    )
+                    write_record({"mode": "m2-" + mode, "error_type": type(error).__name__})
                     if once:
                         raise SystemExit(1) from None
                 if once:

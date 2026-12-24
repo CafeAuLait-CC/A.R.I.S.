@@ -15,7 +15,7 @@ from sqlalchemy import Engine
 from sqlalchemy.engine import make_url
 
 from aris.apps.composition.lyra import LyraComponents, LyraRuntimeConfig, build_lyra_components
-from aris.apps.ops.service_group import ServiceContext
+from aris.apps.ops.service_group import ServiceContext, write_record
 from aris.core.config import Settings
 from aris.core.db import build_engine, check_database, session_factory
 from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
@@ -124,7 +124,7 @@ def run_lyra_worker(
                     unsuccessful = True
                 report["tick_started_at"] = tick_started_at.isoformat()
                 report["tick_elapsed_ms"] = max(0, round((time.monotonic() - tick_started) * 1000))
-                print(json.dumps(report), flush=True)
+                write_record(report)
                 if once:
                     cycle_unsuccessful = cycle_unsuccessful or unsuccessful
                     remaining -= 1
