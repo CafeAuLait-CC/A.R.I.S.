@@ -1,12 +1,13 @@
-"""Read-only projection from the existing loopback Vega dashboard preview."""
+"""Read-only, session-scoped projection of a loopback Vega stream."""
 
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from aris.core.access.schemas import AccessContract, Identifier
@@ -35,6 +36,19 @@ def dashboard_origin(value: str) -> str:
     ):
         raise ValueError("Vega dashboard requires an explicit HTTP loopback origin")
     return value
+
+
+@dataclass(frozen=True)
+class ControlPreview:
+    """A server-owned destination and credential. Neither comes from the request."""
+
+    origin: str
+    token: SecretStr = field(repr=False)
+
+    def __post_init__(self) -> None:
+        dashboard_origin(self.origin)
+        if not self.token.get_secret_value():
+            raise ValueError("A control-plane read credential is required")
 
 
 class PreviewQuery(AccessContract):
@@ -98,7 +112,7 @@ def public_node(node: LiveNode) -> GeneralNode:
 
 async def preview_stream(
     surface: MemberPortalSurface,
-    origin: str,
+    origin: str | ControlPreview,
     token: str,
     csrf: str,
     query: PreviewQuery,
@@ -109,7 +123,13 @@ async def preview_stream(
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(8, connect=2), trust_env=False, follow_redirects=False
         ) as client:
-            async with client.stream("GET", origin + "/live") as upstream:
+            headers = {}
+            if isinstance(origin, ControlPreview):
+                url = origin.origin + "/internal/live"
+                headers["Authorization"] = "Bearer " + origin.token.get_secret_value()
+            else:
+                url = dashboard_origin(origin) + "/live"
+            async with client.stream("GET", url, headers=headers) as upstream:
                 upstream.raise_for_status()
                 if not upstream.headers.get("content-type", "").startswith("text/event-stream"):
                     raise ValueError("Expected a Vega preview stream")

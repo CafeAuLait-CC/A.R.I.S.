@@ -6,7 +6,7 @@ import signal
 import socket
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, current_thread, main_thread
@@ -15,6 +15,7 @@ from sqlalchemy import Engine
 from sqlalchemy.engine import make_url
 
 from aris.apps.composition.lyra import LyraComponents, LyraRuntimeConfig, build_lyra_components
+from aris.apps.ops.service_group import ServiceContext
 from aris.core.config import Settings
 from aris.core.db import build_engine, check_database, session_factory
 from aris.modules.lyra.residency_layout import StableResidencyLayoutMethod
@@ -77,6 +78,7 @@ def run_lyra_worker(
     *,
     settings: Settings | None = None,
     coverage_hints: bool = False,
+    context: ServiceContext | None = None,
 ) -> None:
     config = LyraRuntimeConfig.model_validate(config.model_dump(mode="json"))
     stable = isinstance(config.method, StableResidencyLayoutMethod)
@@ -97,7 +99,9 @@ def run_lyra_worker(
         failures = 0
         remaining = len(config.sources)
         cycle_unsuccessful = False
-        with _stop_after_tick(once) as stopping:
+        with nullcontext(context.stop) if context else _stop_after_tick(once) as stopping:
+            if context:
+                context.ready.set()
             while not stopping.is_set():
                 tick_started_at = datetime.now(UTC)
                 tick_started = time.monotonic()

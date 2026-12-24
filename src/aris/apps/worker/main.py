@@ -20,6 +20,7 @@ from aris.apps.composition.m2 import (
     build_m2_components,
     load_m2_config,
 )
+from aris.apps.ops.service_group import ServiceContext
 from aris.apps.worker.lyra import run_lyra_worker
 from aris.apps.worker.lyra_coverage import run_lyra_coverage_worker
 from aris.apps.worker.lyra_prefix import run_lyra_prefix_worker
@@ -96,6 +97,8 @@ def run_m2_worker(
     config: M2RuntimeConfig,
     mode: WorkerMode,
     once: bool = False,
+    *,
+    context: ServiceContext | None = None,
 ) -> None:
     engine = build_engine(settings.database_url)
     try:
@@ -103,7 +106,9 @@ def run_m2_worker(
         components = build_m2_components(session_factory(engine), settings, slack, config)
         active = not once and mode == "home"
         with home_work_signal(settings.database_url if active else None) as wake:
-            while True:
+            if context:
+                context.ready.set()
+            while context is None or not context.stop.is_set():
                 wake.clear()
                 try:
                     report = components.run_once(mode)
@@ -120,7 +125,10 @@ def run_m2_worker(
                         raise SystemExit(1) from None
                 if once:
                     return
-                wake.wait(5)
+                if context and not active:
+                    context.stop.wait(5)
+                else:
+                    wake.wait(5)
     finally:
         engine.dispose()
 

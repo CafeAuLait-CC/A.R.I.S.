@@ -1,6 +1,7 @@
 """Manual browser listener with an explicit optional model runtime."""
 
 import argparse
+import asyncio
 import json
 import sys
 import time
@@ -25,6 +26,7 @@ from aris.apps.composition.models import ModelRuntimeConfig, build_model_portal
 from aris.apps.composition.portal_policy import policy_command_names
 from aris.apps.ops.identity import read_private
 from aris.apps.ops.identity_ui import LocalSlackSettings
+from aris.apps.ops.service_group import ServiceContext
 from aris.apps.worker.idle_reclaim import IdleRuntime
 from aris.apps.worker.read_subscriptions import ReadSubscriptionRuntime
 from aris.apps.worker.reminders import ReminderRuntime
@@ -34,7 +36,7 @@ from aris.core.contracts import DomainError
 from aris.core.db import build_engine, check_database, session_factory
 from aris.core.notifications.dispatch import NotificationDispatcher
 from aris.core.notifications.schemas import NotificationLimits
-from aris.interfaces.members.live import dashboard_origin
+from aris.interfaces.members.live import ControlPreview, dashboard_origin
 from aris.interfaces.members.public import PublicPortalBoundary
 from aris.interfaces.members.reminders import ReminderPortal
 from aris.interfaces.slack.assistant import SlackAssistant
@@ -124,7 +126,25 @@ def build_reminder_runtime(
     return runtime
 
 
-def main(argv: list[str] | None = None) -> int:
+async def serve_portal(server: uvicorn.Server, context: ServiceContext) -> None:
+    """Let the shared process own signals and allow ASGI lifespan shutdown to finish."""
+    task = asyncio.create_task(server.serve())
+    try:
+        while not task.done() and not context.stop.is_set():
+            if server.started:
+                context.ready.set()
+            await asyncio.sleep(0.1)
+    finally:
+        server.should_exit = True
+        await task
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    context: ServiceContext | None = None,
+    control: ControlPreview | None = None,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--port", type=int, default=53387)
@@ -292,8 +312,14 @@ def main(argv: list[str] | None = None) -> int:
         components = build_member_components(
             session_factory(engine), settings, slack, config.members, live_preview_origin=preview
         )
+        if control is not None:
+            if preview is not None or args.worker:
+                raise ValueError("Conflicting preview configuration")
+            components.portal.live_preview_origin = control
         if args.worker:
-            while True:
+            if context:
+                context.ready.set()
+            while context is None or not context.stop.is_set():
                 try:
                     result = components.worker.run_once()
                     if result is not None:
@@ -309,7 +335,11 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 if args.once:
                     return 0
-                time.sleep(config.members.poll_seconds)
+                if context:
+                    context.stop.wait(config.members.poll_seconds)
+                else:
+                    time.sleep(config.members.poll_seconds)
+            return 0
         model_workspace = None
         slack_assistant = None
         if config.models is not None:
@@ -424,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.port,
                 slack_assistant_bridge=slack_assistant is not None or slack_idle is not None,
             )
-        uvicorn.run(
+        server_config = uvicorn.Config(
             app,
             host="127.0.0.1",
             port=args.port,
@@ -433,6 +463,11 @@ def main(argv: list[str] | None = None) -> int:
             access_log=False,
             timeout_graceful_shutdown=5,
         )
+        server = uvicorn.Server(server_config)
+        if context:
+            asyncio.run(serve_portal(server, context))
+        else:
+            server.run()
         return 0
     except (ValidationError, ValueError, OSError):
         error_info = {

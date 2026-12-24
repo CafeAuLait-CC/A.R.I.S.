@@ -1,6 +1,9 @@
 """The member portal composes public identity, usage and hardware services."""
 
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
+
+if TYPE_CHECKING:
+    from aris.interfaces.members.live import ControlPreview
 from uuid import UUID
 
 from pydantic import Field
@@ -97,7 +100,7 @@ class MemberPortalSurface:
         origin: str,
         accounts: PasswordAccountService,
         roster: IdentityAdminSurface | None = None,
-        live_preview_origin: str | None = None,
+        live_preview_origin: "str | ControlPreview | None" = None,
         retention_status: RetentionStatusReader | None = None,
         own_reservation_changes: bool = False,
         booking_rules: BasicReservationRules | None = None,

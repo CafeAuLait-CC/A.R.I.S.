@@ -78,10 +78,19 @@ def test_portal_preview_destination_is_fixed_loopback(origin):
         live.dashboard_origin(origin)
 
 
-def test_preview_checks_scope_and_session_and_only_streams_public_node_fields(portal, monkeypatch):
+@pytest.mark.parametrize("direct", [False, True])
+def test_preview_checks_scope_and_session_and_only_streams_public_node_fields(
+    portal, monkeypatch, direct
+):
+    from pydantic import SecretStr
+
     app, components, _, _ = portal
     surface = components.portal
-    surface.live_preview_origin = HOST
+    surface.live_preview_origin = (
+        live.ControlPreview("http://127.0.0.1:53383", SecretStr("test-only-key"))
+        if direct
+        else HOST
+    )
     now = datetime.now(UTC)
     resources = resource_observation(observed_at=now)
     nodes = [
@@ -120,8 +129,13 @@ def test_preview_checks_scope_and_session_and_only_streams_public_node_fields(po
     stream = RevokedStream()
 
     def upstream(request):
-        assert str(request.url) == HOST + "/live"
-        assert "cookie" not in request.headers and "authorization" not in request.headers
+        assert "cookie" not in request.headers
+        if direct:
+            assert str(request.url) == "http://127.0.0.1:53383/internal/live"
+            assert request.headers["authorization"] == "Bearer test-only-key"
+        else:
+            assert str(request.url) == HOST + "/live"
+            assert "authorization" not in request.headers
         calls.append(request)
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=stream)
 
@@ -161,6 +175,7 @@ def test_preview_checks_scope_and_session_and_only_streams_public_node_fields(po
         response = post(client, path, data, accept=live.PREVIEW_MEDIA_TYPE)
         assert response.status_code == 200
         assert response.headers["content-type"].startswith(live.PREVIEW_MEDIA_TYPE)
+        assert "test-only-key" not in response.text
         frames = response.text.splitlines()
         first = live.PreviewFrame.model_validate_json(frames[0])
         assert len(frames) == 2 and frames[1] == '{"error":"PERMISSION_DENIED"}'

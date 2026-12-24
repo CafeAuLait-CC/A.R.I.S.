@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from aris.apps.api.main import create_app
 from aris.apps.composition.m2 import load_m2_config, validate_m2_configuration
 from aris.apps.ops.identity import read_private
+from aris.apps.ops.service_group import ServiceContext
 from aris.apps.worker.main import run_m2_worker
 from aris.core.access.schemas import AccessContract
 from aris.core.config import Settings
@@ -53,7 +54,7 @@ class LocalSlackSettings(AccessContract):
         return SlackSettings(_env_file=None, **self.model_dump())
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, context: ServiceContext | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run the loopback-only development identity interface"
     )
@@ -105,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
                 "DEPENDENCY_UNAVAILABLE", "A migrated persistent database is required", 503
             )
         if args.worker:
-            run_m2_worker(settings, slack, config, "commands", args.once)
+            run_m2_worker(settings, slack, config, "commands", args.once, context=context)
         else:
             uvicorn.run(
                 create_app(settings, slack, m2_config=config),

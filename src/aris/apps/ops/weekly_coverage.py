@@ -36,6 +36,7 @@ from aris.apps.composition.verified_week_retention import (
 )
 from aris.apps.composition.weekly_retention import preview_week_retention
 from aris.apps.ops.identity import read_private
+from aris.apps.ops.service_group import ServiceContext
 from aris.apps.ops.weekly_digest import WeeklyDigestConfig, WeeklyDigestRunner, automatic_runner
 from aris.apps.ops.weekly_retention import (
     WeeklyRetentionConfig,
@@ -517,7 +518,7 @@ def run_periodic(
     return int(needs_attention)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, context: ServiceContext | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
@@ -899,8 +900,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         if args.run:
-            for value in (signal.SIGINT, signal.SIGTERM):
-                signal.signal(value, request_stop)
+            if context is None:
+                for value in (signal.SIGINT, signal.SIGTERM):
+                    signal.signal(value, request_stop)
+            elif args.from_daily_week is not None:
+                raise ValueError("Grouped reporting requires the recurring schedule")
             if args.from_daily_week is None:
                 digests = None
                 retentions = (
@@ -918,10 +922,12 @@ def main(argv: list[str] | None = None) -> int:
                     ):
                         raise ValueError("weekly delivery differs from the reporting scope")
                     digests = automatic_runner(delivery, schedules.sessions)
+                if context:
+                    context.ready.set()
                 return run_periodic(
                     config,
                     schedules,
-                    lambda: stop_requested,
+                    context.stop.is_set if context else lambda: stop_requested,
                     lambda result: print(json.dumps(result), flush=True),
                     digests,
                     retentions,
