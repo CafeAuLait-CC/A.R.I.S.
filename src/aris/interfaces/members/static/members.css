@@ -1027,15 +1027,19 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
   color:var(--aris-action);background:var(--aris-surface);font-size:.85rem;}
 
 /* Daily GPU activity. Keep weekday labels visible while scrolling through the year. */
-#gpu-activity { min-width:0; margin-block:1.5rem; --activity-width:1040px; --activity-gap:clamp(3px,.32vw,4px); }
-#activity-chart { background:var(--aris-surface); border-block:1px solid var(--aris-border); padding:1rem; }
+#gpu-activity {
+  min-width:0; margin-block:1.5rem;
+  --activity-cell:10px; --activity-gap:3px; --activity-axis:2.35rem;
+  --activity-width:calc(var(--activity-axis) + 53 * (var(--activity-cell) + var(--activity-gap)));
+}
+#activity-chart { background:var(--aris-surface); border-block:1px solid var(--aris-border); padding:12px 1rem; }
 .activity-frame { overflow-x:auto; scroll-padding-inline-start:2.75rem; overscroll-behavior-x:contain; padding:3px; scrollbar-width:thin; }
-.activity-grid { display:grid; min-width:min-content; grid-template-columns:2.35rem repeat(53,minmax(11px,1fr)); gap:var(--activity-gap); max-width:var(--activity-width); margin:auto; }
-.activity-week { display:grid; grid-template-rows:1.25rem repeat(7,1fr); gap:var(--activity-gap); color:var(--aris-muted); font-size:.75rem; line-height:1; }
+.activity-grid { display:grid; width:max-content; grid-template-columns:var(--activity-axis) repeat(53,var(--activity-cell)); gap:var(--activity-gap); margin:auto; }
+.activity-week { display:grid; grid-template-rows:1rem repeat(7,var(--activity-cell)); gap:var(--activity-gap); color:var(--aris-muted); font-size:.75rem; line-height:1; }
 .activity-axis { position:sticky; left:-3px; background:var(--aris-surface); z-index:1; text-align:left; padding-left:3px; }
 .activity-axis span { align-self:center; white-space:nowrap; }
 .activity-month { width:0; white-space:nowrap; line-height:1.4; }
-#activity-chart .activity-tile { display:block; width:100%; aspect-ratio:1; height:auto; min-width:0; min-height:0; margin:0; padding:0; border:0; border-radius:3px; box-shadow:inset 0 0 0 1px #1f232810; background:var(--tile); }
+#activity-chart .activity-tile { display:block; width:100%; aspect-ratio:1; height:auto; min-width:0; min-height:0; margin:0; padding:0; border:0; border-radius:2px; box-shadow:inset 0 0 0 1px #1f232810; background:var(--tile); }
 .activity-tile[data-level="missing"] { --tile:#eff2f5; }
 .activity-tile[data-level="0"] { --tile:#d1d9e0; }
 .activity-tile[data-level="1"] { --tile:#aceebb; }
@@ -1045,7 +1049,7 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 #activity-chart button.activity-tile:is(:hover,:focus-visible) { outline:2px solid var(--aris-text); outline-offset:1px; }
 .activity-foot,.activity-legend { display:flex; align-items:center; gap:5px; }
 .activity-foot { justify-content:space-between; flex-wrap:wrap; margin:12px auto 0; gap:6px 16px; max-width:var(--activity-width); font-variant-numeric:tabular-nums; }
-#activity-chart .activity-legend .activity-tile { width:12px; }
+#activity-chart .activity-legend .activity-tile { width:10px; }
 .activity-legend span:nth-child(2) { margin-right:.75rem; }
-@media (pointer:coarse) { .activity-grid { grid-template-columns:2.35rem repeat(53,minmax(21px,1fr)); } }
+@media (pointer:coarse) { #gpu-activity { --activity-cell:21px; } }
 @media (max-width:625px) { #activity-chart { padding:12px 8px; } .activity-foot { font-size:.75rem; } }
