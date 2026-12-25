@@ -96,6 +96,22 @@ def saved_report_directory(
     if type(limit) is not int or not 1 <= limit <= 32:
         raise DomainError("VALIDATION_ERROR", "Invalid weekly report page size", 422)
     reader.require_report_in_transaction(db, actor, query.node_id, mode)
+    result = _calendar_directory(reader, db, actor, query, mode=mode, before=before, limit=limit)
+    reader.require_report_in_transaction(db, actor, query.node_id, mode)
+    return result
+
+
+def _calendar_directory(
+    reader: "CoverageScheduleReader",
+    db: Session,
+    actor: ActorContext,
+    query: UsageHistoryQuery,
+    *,
+    mode: Literal["mine", "node"],
+    before: CoverageReportCursor | None,
+    limit: int,
+) -> SavedReportDirectory:
+    """Private sources only. Callers authorize their own projection before and after reading."""
     repo = CoverageScheduleRepository(db)
     active = tuple(
         status
@@ -107,7 +123,6 @@ def saved_report_directory(
     if len(active) > 1:
         raise DomainError("CONFLICT", "Multiple daily report schedules for this node", 409)
     if not active:
-        reader.require_report_in_transaction(db, actor, query.node_id, mode)
         return SavedReportDirectory(CoverageReportPage(items=(), next_cursor=None), (), None)
     current = active[0]
     earlier = tuple(
@@ -131,7 +146,6 @@ def saved_report_directory(
             ranges.append((status.definition.id, start, stop))
             by_id[status.definition.id] = status
     if not ranges:
-        reader.require_report_in_transaction(db, actor, query.node_id, mode)
         return SavedReportDirectory(CoverageReportPage(items=(), next_cursor=None), (), current)
     zone = ZoneInfo(current.definition.calendar.timezone)
     first, last = (
@@ -189,7 +203,6 @@ def saved_report_directory(
                 ),
             )
         )
-    reader.require_report_in_transaction(db, actor, query.node_id, mode)
     page = tuple(items[:limit])
     return SavedReportDirectory(
         CoverageReportPage(

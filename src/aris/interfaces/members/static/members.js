@@ -7,6 +7,7 @@
   let memberEditor = null;
   let overviewBusy = false, overviewVersion = 0, overviewStarted = null, archiveNodes = [];
   const usage = window.arisUsage;
+  const activity = window.arisGpuActivity({$,el,request});
   const memberViews = ['general','members','profile','policy','models','extensions','reservations','storage','shortcuts'];
   const loadingViews = new Map();
   const readyViews = new Set();
@@ -158,6 +159,7 @@
     $('workspace').hidden=true;$('login-panel').hidden=checkingSession;$('workbench-startup').hidden=!checkingSession;
     $('login-feedback').append($('notice'));workbench.session(null);
     archiveNodes=[];overviewBusy=false;overviewStarted=null;overviewVersion++;
+    activity.clear();
     $('overview-stats').replaceChildren();
     $('overview-sample').textContent='';
     $('general-data').setAttribute('aria-busy','false');
@@ -172,6 +174,7 @@
     if(name==='general'){
       if(state.view!==name)void refreshOverview();
       else refreshReturnedOverview();
+      void activity.show();
     }
     if(name==='shortcuts' && state.view!==name && state.session?.workspace_overview_available){
       void subscriptions?.present();
@@ -3383,7 +3386,7 @@
   }
   $('overview-filters').addEventListener('submit',event=>{event.preventDefault();refreshOverview();});
   $('general-node').addEventListener('change',refreshOverview);
-  $('refresh-general').addEventListener('click',refreshOverview);
+  $('refresh-general').addEventListener('click',()=>{void refreshOverview();void activity.show(true);});
   $('close-gpu').addEventListener('click',()=>$('gpu-dialog').close());
   $('gpu-dialog').addEventListener('close',()=>{openGpu=null;});
   window.addEventListener('pagehide',()=>clear({checkingSession:true}));

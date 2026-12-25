@@ -27,6 +27,10 @@ export async function page(layout,options={}) {
   const response=(data,status=200)=>({ok:status>=200 && status<300,status,json:async()=>structuredClone(data)});
   const fetch=async(path,request={})=>{
     calls.push({path,...request});
+    if(path===layout.account+'/general' && request.headers?.Accept==='application/vnd.aris.gpu-activity+json'){
+      const result=control.activity?await control.activity(request):{status:404,body:{}};
+      return response(result.body,result.status || 200);
+    }
     if(control.preview && path===layout.account+'/general' && request.headers?.Accept==='application/x-ndjson'){
       return control.preview(JSON.parse(request.body),request);
     }
@@ -106,7 +110,7 @@ export async function page(layout,options={}) {
   if(options.calendar)window.ARISReservationWeek=()=>options.calendar;
   if(options.findSlots)window.ARISReservationWeek=()=>({focusNode:options.findSlots,clear(){},configure(){}});
   if(options.watch)window.ARISPersonalGpuWatches=()=>({open:options.watch,clear(){},configure(){},controls(){}});
-  const exposed=options.overviewOnly?'state,trackUtilization,refreshGpuReadout,previewHardware,systemResources,readOverviewNode,refreshOverview,displayMember':"state,displayMember,reservationRecord,reservationActions,openCreateBooking,bookingValues,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceHardware,workspaceQuota,workspaceReminders,workspaceReservations,workspaceSavedReport,workflowFields,openUpdatedTemplate,refreshPersonalWorkspace,setWorkflowCatalog:items=>workspaceCatalog=items,workflowChange:proposal=>workspaceReminderChange({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBatch:proposals=>workspaceReminderBatch(proposals,state.epoch,workspaceVersion),workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,\"UTC\")";
+  const exposed=options.overviewOnly?'state,clear,trackUtilization,refreshGpuReadout,previewHardware,systemResources,readOverviewNode,refreshOverview,displayMember':"state,displayMember,reservationRecord,reservationActions,openCreateBooking,bookingValues,begin,operate,navigate,load,applySavedChanges,ownQuota,workspaceHardware,workspaceQuota,workspaceReminders,workspaceReservations,workspaceSavedReport,workflowFields,openUpdatedTemplate,refreshPersonalWorkspace,setWorkflowCatalog:items=>workspaceCatalog=items,workflowChange:proposal=>workspaceReminderChange({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBatch:proposals=>workspaceReminderBatch(proposals,state.epoch,workspaceVersion),workflowProposal:proposal=>workspaceReminder({facts:proposal.preview},proposal,state.epoch,workspaceVersion),workflowBooking:proposal=>workspaceBooking({facts:proposal.preview},proposal,state.epoch,workspaceVersion,\"UTC\")";
   vm.runInContext(layout.source.replace('\n})();','\n globalThis.testHooks={'+exposed+'};\n})();'),context);
   await settle();const hooks=context.testHooks,$=id=>elements.get(id);
   const begin=()=>hooks.begin('identity.edit_own_profile',{expected_revision:2,profile:{display_name:'Updated',timezone:'UTC',email:'draft@example.test'}},new Set());

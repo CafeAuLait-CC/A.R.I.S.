@@ -1,5 +1,6 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from threading import Event
 from types import SimpleNamespace
@@ -491,7 +492,8 @@ def test_failed_preparation_stop_is_confirmed_atomic_and_rejects_stale_work(
     assert fresh.result["work_id"] != str(failed.request.id)
 
 
-def test_portal_prepares_and_confirms_on_existing_public_paths(corrections, settings):
+@contextmanager
+def report_portal(corrections, settings):
     p = corrections
     with p.schedules.sessions() as db:
         identity = db.scalar(
@@ -553,6 +555,12 @@ def test_portal_prepares_and_confirms_on_existing_public_paths(corrections, sett
         session = client.get("/account/session").json()
         assert session["report_correction_nodes"] == ["node-a"]
         headers = {"Origin": config.origin, "X-CSRF-Token": session["csrf_token"]}
+        yield client, headers, graph
+
+
+def test_portal_prepares_and_confirms_on_existing_public_paths(corrections, settings):
+    p = corrections
+    with report_portal(p, settings) as (client, headers, graph):
         base = {
             "plan_id": str(p.definition.id),
             "original": {"id": str(p.original.id), "fingerprint": p.original.fingerprint},

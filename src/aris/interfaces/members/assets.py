@@ -7,6 +7,7 @@ from aris.interfaces.workbench import script
 
 
 def script_dependencies() -> str:
+    activity = (Path(__file__).with_name("static") / "gpu-activity.js").read_text()
     policy = (Path(__file__).with_name("static") / "policy-workspace.js").read_text()
     own = (Path(__file__).with_name("static") / "own-quota.js").read_text()
     reports = (Path(__file__).with_name("static") / "report-corrections.js").read_text()
@@ -25,7 +26,9 @@ def script_dependencies() -> str:
     subscriptions = (Path(__file__).with_name("static") / "read-subscriptions.js").read_text()
     extensions = (Path(__file__).with_name("static") / "workflow-registry.js").read_text()
     return (
-        own
+        activity
+        + "\n"
+        + own
         + "\n"
         + script()
         + "\n"

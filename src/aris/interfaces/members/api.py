@@ -49,6 +49,7 @@ from aris.modules.nova.reservation_calendar import ReservationWeekQuery
 
 RETENTION_MEDIA_TYPE = "application/vnd.aris.retention+json"
 HARDWARE_MEDIA_TYPE = "application/vnd.aris.hardware+json"
+ACTIVITY_MEDIA_TYPE = "application/vnd.aris.gpu-activity+json"
 RESERVATION_WEEK_MEDIA_TYPE = "application/vnd.aris.reservation-week+json"
 COOKIE = "aris_member_session"
 COOKIE_PATH = "/internal"
@@ -435,6 +436,19 @@ def build_router(
 
     @router.post(paths.account + "/general")
     async def general(request: Request) -> Response:
+        if request.headers.getlist("accept") == [ACTIVITY_MEDIA_TYPE]:
+            raw = cookie(request)
+            if raw is None:
+                raise authentication_required()
+            if request.query_params:
+                raise DomainError("VALIDATION_ERROR", "Unexpected activity parameters", 422)
+            await bounded_input(request, AccessContract)
+            activity = await run_in_threadpool(surface.activity, raw, request.state.request_id)
+            return JSONResponse(
+                activity.model_dump(mode="json"),
+                headers={**PAGE_HEADERS, "Vary": "Accept"},
+                media_type=ACTIVITY_MEDIA_TYPE,
+            )
         if request.headers.getlist("accept") == [RETENTION_MEDIA_TYPE]:
             if request.query_params:
                 raise DomainError("VALIDATION_ERROR", "Unexpected retention query parameters", 422)
