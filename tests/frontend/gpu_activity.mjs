@@ -5,7 +5,7 @@ import {page,settle} from './helpers/member_page.mjs';
 for (const layout of JSON.parse(fs.readFileSync(0,'utf8'))) {
   const days=Array.from({length:365},(_,i)=>({
     day:new Date(Date.UTC(2024,0,i+1)).toISOString().slice(0,10),
-    recorded_microseconds:i<5?i*3600000000:null,partial:i===1,
+    recorded_microseconds:i<9?[0,1,1.1,1.2,4,1,1.1,1.2,4][i]*3600000000:null,partial:i===1,
   }));
   let release,reads=0;
   const p=await page(layout,{overviewOnly:true,overview:async()=>({status:503,body:{}}),
@@ -24,7 +24,7 @@ for (const layout of JSON.parse(fs.readFileSync(0,'utf8'))) {
   const cells=chart.querySelectorAll('button');
   assert.equal(cells.length,365);
   assert.equal(chart.querySelectorAll('.activity-week').length,54);
-  assert.deepEqual(cells.slice(0,6).map(b=>b.dataset.level),['0','1','2','3','4','missing']);
+  assert.deepEqual(cells.slice(0,10).map(b=>b.dataset.level),['0','1','2','3','4','1','2','3','4','missing']);
   assert.equal(cells.filter(cell=>cell.tabIndex===0).length,1);
   assert.match(cells[59].title,/2024-02-29 周四.*暂无/);
   assert.match(p.$('activity-range').textContent,/2 个节点合计.*2024-12-30/);

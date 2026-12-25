@@ -6,8 +6,13 @@ window.arisGpuActivity = ({$,el,request}) => {
   const amount=n=>n>0 && n<hour/100 ? '不足 0.01' : (n/hour).toLocaleString('zh-CN',{maximumFractionDigits:2});
   function render({days,timezone,node_count}) {
     const last=days.at(-1).day;
-    const maximum=Math.max(...days.map(d=>d.recorded_microseconds ?? 0));
-    const active=days.filter(d=>d.recorded_microseconds>0).length;
+    const amounts=days.map(d=>d.recorded_microseconds).filter(n=>n>0).sort((a,b)=>a-b);
+    const maximum=amounts.at(-1), active=amounts.length;
+    // Use the same rank for equal days. Missing and zero days do not shift the quartiles.
+    const levels=new Map();
+    amounts.forEach((n,i)=>{
+      if(!levels.has(n))levels.set(n,n===maximum?4:1+Math.floor(4*i/active));
+    });
     const recorded=days.filter(d=>d.recorded_microseconds!==null).length;
     range.textContent=node_count+' 个节点合计 · 近一年 · 截至 '+last;
     range.title=timezone;
@@ -16,7 +21,7 @@ window.arisGpuActivity = ({$,el,request}) => {
     const labels=el('div',undefined,'activity-week activity-axis');
     labels.setAttribute('aria-hidden','true');
     const names=['周一','周二','周三','周四','周五','周六','周日'];
-    for(const label of ['',...names.map((day,i)=>i%2?'':day)])labels.append(el('span',label));
+    for(const label of ['',...names.map((day,i)=>i%2 || i===6?'':day)])labels.append(el('span',label));
     grid.append(labels);
     const summary=recorded ? active+' 天有用量'+(maximum?' · 单日最高 '+amount(maximum)+' GPU 小时':'') : '暂无每日汇总';
     const detail=el('span',summary,'activity-detail');
@@ -42,7 +47,7 @@ window.arisGpuActivity = ({$,el,request}) => {
         for(let j=0;j<weekday;j++)week.append(el('span'));
         grid.append(week);
       }
-      const level=n===null?'missing':n===0?0:Math.ceil(4*n/maximum);
+      const level=n===null?'missing':n===0?0:levels.get(n);
       const cell=el('button',undefined,'activity-tile');
       cell.type='button';
       cell.dataset.level=String(level);
@@ -73,7 +78,7 @@ window.arisGpuActivity = ({$,el,request}) => {
       tile.setAttribute('aria-hidden','true');
       return tile;
     };
-    legend.append(swatch('missing'),el('span','无数据'),el('span','少'),...[0,1,2,3,4].map(swatch),el('span','多'));
+    legend.append(swatch('missing'),el('span','无数据'),el('span','0 小时'),...[0,1,2,3,4].map(swatch),el('span','多'));
     foot.append(detail,legend);
     chart.replaceChildren(frame,foot);
     frame.scrollLeft=frame.scrollWidth;
