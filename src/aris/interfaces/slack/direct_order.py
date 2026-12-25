@@ -89,7 +89,7 @@ def explicit_order(
     fields: set[str] = set()
     selection: Literal["indices", "whole_node"] = "indices"
     purpose = normalize("NFKC", req.purpose).casefold().strip()
-    if not purpose or not re.fullmatch(r"[\w ./+\-]{1,256}", purpose):
+    if purpose and not re.fullmatch(r"[\w ./+\-]{1,256}", purpose):
         return None
     tokens = re.compile(
         rf"(?P<action>预约|预订|book|reserve)|(?P<node>{re.escape(node.casefold())})|"
@@ -105,7 +105,7 @@ def explicit_order(
             return None
         before = fields.copy()
         # Match the actual purpose verbatim. Never let it absorb another instruction.
-        if line.rstrip(".。! ").endswith(purpose):
+        if purpose and line.rstrip(".。! ").endswith(purpose):
             prefix = line.rstrip(".。! ")[: -len(purpose)]
             marker = re.search(r"(?:用途(?:是|为)?|用于|用来|做|目的|purpose|for)\s*:?\s*$", prefix)
             if marker or not prefix or re.search(r"[,、 ]$", prefix):
@@ -168,7 +168,10 @@ def explicit_order(
         if fields == before or (i == 0 and "action" not in fields):
             return None
     target = "indices" if selection == "indices" else "total"
-    if fields != {"node", "action", target, "start", "duration", "purpose"}:
+    required = {"node", "action", target, "start", "duration"}
+    if purpose:
+        required.add("purpose")
+    if fields != required:
         return None
     return selection
 
@@ -256,15 +259,15 @@ def split_order(message: DirectMessage) -> SplitOrder | None:
     purpose = re.search(
         r"(?:用途(?:都|均)?(?:是|为)?|用于|purpose)\s*:?\s*([\w ./+\-]{1,256})$", raw, re.I
     )
-    if (
-        not purpose
-        or not purpose[1].strip()
+    if purpose and (
+        not purpose[1].strip()
         or re.search(
             r"预约|预订|改成|推迟|缩短|延长|\bgpu\s*\d|\b(?:book|reserve)\b", purpose[1], re.I
         )
     ):
         return None
-    text = re.sub(r"(?<=\d)\s+(?=\d)", "|", raw[: purpose.start()].casefold().replace("\n", ","))
+    instruction = raw[: purpose.start()] if purpose else raw
+    text = re.sub(r"(?<=\d)\s+(?=\d)", "|", instruction.casefold().replace("\n", ","))
     text = re.sub(r"\s+", "", text).strip(",。;、.")
     header = re.match(
         rf"(?:(?:帮我|请|给我|为我|直接|麻烦|please))*(?:预约|预订|book|reserve)(?:在)?"
@@ -299,7 +302,7 @@ def split_order(message: DirectMessage) -> SplitOrder | None:
         return SplitOrder(
             header["node"],
             datetime.fromtimestamp(float(message.ts), UTC),
-            purpose[1].strip(),
+            purpose[1].strip() if purpose else "",
             tuple(periods),
         )
     except (ValueError, OverflowError, OSError):

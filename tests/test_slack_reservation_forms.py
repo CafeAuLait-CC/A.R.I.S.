@@ -112,6 +112,7 @@ def test_graphical_form_ack_then_canonical_review_then_explicit_confirmation(dra
     assert response.status_code == 200 and "Opening your reservation form" in response.text
     form = drafts[2].updates[-1][1]
     assert form["callback_id"] == FORM_CALLBACK and form["submit"]["text"] == "Review request"
+    assert next(b for b in form["blocks"] if b.get("block_id") == "purpose")["optional"]
     gpu = next(block for block in form["blocks"] if block.get("block_id") == "gpu")
     assert [(option["text"]["text"], option["value"]) for option in gpu["element"]["options"]] == [
         ("node-a · GPU 0 · Fixture", "GPU-target")
@@ -171,6 +172,24 @@ def test_same_form_replay_does_not_renew_or_duplicate_and_changed_choices_confli
     assert count(drafts[3][2], CommandRecord) == count(drafts[3][2], Reservation) == 1
 
 
+@pytest.mark.parametrize("value", [None, "", "  ", "omitted"])
+def test_form_accepts_no_purpose(drafts, value):
+    def edit(payload):
+        fields = payload["view"]["state"]["values"]
+        if value == "omitted":
+            fields.pop("purpose")
+        else:
+            fields["purpose"]["aris.reserve.purpose"]["value"] = value
+
+    assert form_submission(drafts, edit=edit).status_code == 200
+    view = drafts[2].updates[-1][1]
+    assert "Purpose" not in json.dumps(view)
+    click(drafts, actions(view)[CONFIRM_ACTION])
+    assert drafts[1].run_once("all")["commands"]["state"] == "succeeded"
+    with drafts[3][2]() as session:
+        assert session.scalar(select(Reservation.purpose)) == ""
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -179,7 +198,7 @@ def test_same_form_replay_does_not_renew_or_duplicate_and_changed_choices_confli
         ("start", "1234567890"),
         ("end", -1),
         ("end", 10**20),
-        ("purpose", "   "),
+        ("purpose", 123),
         ("purpose", "x" * 257),
         ("gpu", ""),
     ],
@@ -374,7 +393,7 @@ def test_unexpected_form_blocks_and_action_ids_are_rejected_before_admission(dra
         if change == "extra":
             values["owner"] = {"owner": {"value": drafts[3][3]["bob"]}}
         elif change == "missing":
-            values.pop("purpose")
+            values.pop("end")
         else:
             values["gpu"]["other.action"] = values["gpu"].pop("aris.reserve.gpu")
 

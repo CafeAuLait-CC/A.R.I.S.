@@ -178,13 +178,26 @@ def test_default_confirmation_then_one_atomic_self_owned_booking_with_full_evide
     assert service.mine(actor(booking, "bob"), MineQuery()).reservations == ()
 
 
+@pytest.mark.parametrize("purpose", [None, "", "   ", "  training  "])
+def test_booking_purpose_is_optional(booking, purpose):
+    req = request()
+    if purpose is None:
+        req.parameters.pop("purpose")
+    else:
+        req.parameters["purpose"] = purpose
+    result = confirm(booking, booking[1].execute(context(booking), req))
+    expected = (purpose or "").strip()
+    assert result.result["reservation"]["purpose"] == expected
+    assert booking[0].mine(actor(booking), MineQuery()).reservations[0].purpose == expected
+
+
 @pytest.mark.parametrize(
     "extra",
     [
         {"owner_id": str(uuid4())},
         {"status": "active"},
         {"policy_version": "invented"},
-        {"purpose": "  "},
+        {"purpose": "x" * 257},
         {"command_id": str(uuid4())},
     ],
 )

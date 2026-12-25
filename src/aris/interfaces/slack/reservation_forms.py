@@ -36,6 +36,10 @@ FORM_CALLBACK = "aris.reservation.create.form"
 FIELDS = ("gpu", "start", "end", "purpose")
 
 
+def purpose_blocks(purpose: str) -> list[dict[str, Any]]:
+    return [{"type": "section", "text": plain("Purpose\n" + purpose)}] if purpose else []
+
+
 def preparing_form(message: str) -> dict[str, Any]:
     return {
         "type": "modal",
@@ -54,7 +58,7 @@ def create_form(
     if not page.labels:
         return preparing_form(
             "No authorized GPU choices are available in this inventory page. "
-            "Use /gpu reserve GPU_UUID START_AT END_AT PURPOSE for another known target."
+            "Use /gpu reserve GPU_UUID START_AT END_AT [PURPOSE] for another known target."
         )
     if rules is None:
         start = (int(now.timestamp()) // 60 + 15) * 60
@@ -110,6 +114,7 @@ def create_form(
         {
             "type": "input",
             "block_id": "purpose",
+            "optional": True,
             "label": plain("Purpose"),
             "element": {
                 "type": "plain_text_input",
@@ -165,22 +170,27 @@ class TimeInput(SlackPayload):
 
 class PurposeInput(SlackPayload):
     type: Literal["plain_text_input"]
+    value: str | None = Field(default=None, max_length=256, repr=False)
+
+
+class ReasonInput(SlackPayload):
+    type: Literal["plain_text_input"]
     value: str = Field(min_length=1, max_length=256, repr=False)
 
     @field_validator("value")
     @classmethod
     def nonblank(cls, value: str) -> str:
         if not value.strip():
-            raise ValueError("purpose must not be blank")
+            raise ValueError("reason must not be blank")
         return value.strip()
 
 
 def submitted_request(source: FormSource) -> tuple[CreateReservation | None, dict[str, str]]:
     values = source.state.get("values") if source.state else None
-    if not isinstance(values, dict) or set(values) != set(FIELDS):
+    if not isinstance(values, dict) or set(values) | {"purpose"} != set(FIELDS):
         raise DomainError("VALIDATION_ERROR", "Reservation form fields differ", 422)
     inputs = {}
-    for field in FIELDS:
+    for field in values:
         entry = values[field]
         action = "aris.reserve." + field
         if not isinstance(entry, dict) or set(entry) != {action}:
@@ -188,12 +198,12 @@ def submitted_request(source: FormSource) -> tuple[CreateReservation | None, dic
         inputs[field] = entry[action]
     parsed: dict[str, Any] = {}
     errors = {}
-    for field in FIELDS:
+    for field in inputs:
         try:
             if field == "gpu":
                 parsed["gpu_uuid"] = GpuInput.model_validate(inputs[field]).selected_option.value
             elif field == "purpose":
-                parsed["purpose"] = PurposeInput.model_validate(inputs[field]).value
+                parsed["purpose"] = PurposeInput.model_validate(inputs[field]).value or ""
             else:
                 stamp = TimeInput.model_validate(inputs[field]).selected_date_time
                 parsed["start_at" if field == "start" else "end_at"] = datetime.fromtimestamp(
@@ -202,7 +212,7 @@ def submitted_request(source: FormSource) -> tuple[CreateReservation | None, dic
         except (ValidationError, ValueError, OverflowError):
             errors[field] = {
                 "gpu": "Select a GPU.",
-                "purpose": "Enter a purpose (1–256 characters).",
+                "purpose": "Use up to 256 characters or leave the purpose blank.",
             }.get(field, "Select a valid date and time.")
     if errors:
         return None, errors

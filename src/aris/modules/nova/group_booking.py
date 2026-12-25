@@ -21,7 +21,7 @@ from aris.core.commands.service import DatabaseCommand
 from aris.core.contracts import DomainError
 from aris.modules.nova.availability_schemas import AvailabilityQuery
 from aris.modules.nova.repo import ReservationRepository
-from aris.modules.nova.reservation_schemas import CreateReservation
+from aris.modules.nova.reservation_schemas import CreateReservation, ReservationPurpose
 from aris.modules.nova.reservation_service import ReservationService, atomic_reservation_write
 from aris.modules.vega.target_schemas import GpuInventoryLabel, GpuTargetQuery, NodeGpuLabelQuery
 from aris.modules.vega.target_service import VegaTargetService
@@ -54,17 +54,16 @@ class GroupRequest(AccessContract):
         default=None, strict=True, ge=1, le=366 * 1440, exclude_if=lambda v: v is None
     )
     per_gpu: tuple[GpuTiming, ...] = Field(default=(), max_length=8, exclude_if=lambda v: not v)
-    purpose: str = Field(min_length=1, max_length=256)
+    purpose: ReservationPurpose = ""
 
     @model_validator(mode="after")
     def valid(self) -> "GroupRequest":
         if (
             len(set(self.gpu_uuids)) != len(self.gpu_uuids)
             or any(not key.strip() or len(key) > 128 for key in self.gpu_uuids)
-            or not self.purpose.strip()
             or not self.purpose.isprintable()
         ):
-            raise ValueError("Provide distinct GPUs and a readable purpose")
+            raise ValueError("Provide distinct GPUs and use printable text for any purpose")
         if self.per_gpu:
             if self.duration_minutes is not None or sorted(
                 t.gpu_uuid for t in self.per_gpu

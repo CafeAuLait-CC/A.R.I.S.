@@ -27,7 +27,7 @@ from aris.interfaces.slack.client import ModalPublisher
 from aris.interfaces.slack.config import SlackSettings
 from aris.interfaces.slack.presentation import markdown, plain, slack_time
 from aris.interfaces.slack.reservation_changes import SlackReservationChanges
-from aris.interfaces.slack.reservation_forms import SlackReservationForms
+from aris.interfaces.slack.reservation_forms import SlackReservationForms, purpose_blocks
 from aris.interfaces.slack.schemas import ModalHandle, SlackPayload, SlackReply, SlashCommand
 from aris.interfaces.slack.user_commands import (
     CONFIRM_ACTION,
@@ -47,7 +47,7 @@ from aris.modules.vega.target_service import VegaTargetService
 logger = logging.getLogger(__name__)
 PREPARING_CALLBACK = "aris.reservation.preparing"
 USAGE = (
-    "Use /gpu reserve GPU_UUID START_AT END_AT PURPOSE. "
+    "Use /gpu reserve GPU_UUID START_AT END_AT [PURPOSE]. "
     "Both times must include a timezone, for example 2026-12-01T10:00:00-08:00."
 )
 OWN_COMMANDS = frozenset(
@@ -155,7 +155,7 @@ class ReservationReviewPresenter:
                         f"*Scheduled end*\n{slack_time(request.end_at)}"
                     ),
                 },
-                {"type": "section", "text": plain("Purpose\n" + request.purpose)},
+                *purpose_blocks(request.purpose),
                 {
                     "type": "context",
                     "elements": [
@@ -263,7 +263,7 @@ class ReservationReviewPresenter:
                     f"*Scheduled end*\n{slack_time(row.end_at)}"
                 ),
             },
-            {"type": "section", "text": plain("Purpose\n" + row.purpose)},
+            *purpose_blocks(row.purpose),
             {"type": "section", "text": plain("Reason\n" + change.reason)},
         ]
         if isinstance(change, ExtendReservation):
@@ -417,10 +417,10 @@ class SlackReservationDrafts:
     def _parse(text: str, operation: str) -> CreateReservation | ReservationChangeDraft:
         if operation == "reserve":
             pieces = text.strip().split(maxsplit=4)
-            if len(pieces) != 5:
+            if len(pieces) not in (4, 5):
                 raise ValueError("invalid reserve arguments")
             return CreateReservation.model_validate(
-                dict(zip(("gpu_uuid", "start_at", "end_at", "purpose"), pieces[1:], strict=True))
+                dict(zip(("gpu_uuid", "start_at", "end_at", "purpose"), pieces[1:], strict=False))
             )
         pieces = text.strip().split(maxsplit=3 if operation == "extend" else 2)
         if operation not in {"cancel", "release", "extend"} or len(pieces) != (

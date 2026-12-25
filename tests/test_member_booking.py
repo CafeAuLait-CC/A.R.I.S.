@@ -171,7 +171,10 @@ def command(client, components, name, parameters, key, *, worker=None):
 
 
 @pytest.mark.parametrize("portal", [BOOKING], indirect=True)
-def test_portal_booking_uses_existing_scope_confirmation_creation_and_extension(portal, settings):
+@pytest.mark.parametrize("purpose", ["Portal booking test", ""])
+def test_portal_booking_uses_existing_scope_confirmation_creation_and_extension(
+    portal, settings, purpose
+):
     app, components, manager, admin = portal
     user = register(manager, admin)
     issue(manager, admin, user)
@@ -200,7 +203,7 @@ def test_portal_booking_uses_existing_scope_confirmation_creation_and_extension(
             "gpu_uuid": "GPU-bookable-a",
             "start_at": start.isoformat(),
             "end_at": end.isoformat(),
-            "purpose": "Portal booking test",
+            "purpose": purpose,
         }
         available = read(
             client,
@@ -242,6 +245,7 @@ def test_portal_booking_uses_existing_scope_confirmation_creation_and_extension(
             "portal-reschedule",
         )["reservation"]
         assert moved["id"] == created["id"] and moved["version"] == 3
+        assert moved["purpose"] == purpose
         with manager.sessions() as db:
             row = db.get(Reservation, created["id"])
             assert row.owner_id == str(user) and row.status == "confirmed"

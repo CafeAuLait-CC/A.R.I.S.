@@ -94,7 +94,9 @@ try {
     assert(p.$('booking-duration-120').hidden);
     await p.$('check-booking').listeners.click[0]();
     assert.match(p.$('booking-message').textContent,/维护日历/);
-    assert.throws(()=>p.hooks.bookingValues(),/请填写预约用途/);
+    assert.equal(p.hooks.bookingValues().parameters.purpose,'');
+    p.$('booking-purpose').value='   ';
+    assert.equal(p.hooks.bookingValues().parameters.purpose,'');
     p.$('booking-duration-60').listeners.click[0]();
     assert.equal(p.$('booking-message').textContent,'');
     assert.equal(p.$('booking-duration').textContent,'共 1 小时');

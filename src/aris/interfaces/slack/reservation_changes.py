@@ -23,7 +23,12 @@ from aris.interfaces.reservations.schemas import OwnedReservationDetail
 from aris.interfaces.reservations.service import PersonalReservationQueries
 from aris.interfaces.slack.client import ModalPublisher
 from aris.interfaces.slack.presentation import markdown, plain, slack_time
-from aris.interfaces.slack.reservation_forms import PurposeInput, TimeInput, preparing_form
+from aris.interfaces.slack.reservation_forms import (
+    ReasonInput,
+    TimeInput,
+    preparing_form,
+    purpose_blocks,
+)
 from aris.interfaces.slack.schemas import Interaction, ModalHandle, SlackPayload, SlackReply
 from aris.interfaces.slack.user_commands import CommandReviewPresenter
 from aris.modules.nova.reservation_schemas import (
@@ -61,7 +66,7 @@ def change_form(selection: ChangeSelection, detail: OwnedReservationDetail) -> d
     )
     blocks: list[dict[str, Any]] = [
         {"type": "section", "text": plain(resource)},
-        {"type": "section", "text": plain("Purpose\n" + reservation.purpose)},
+        *purpose_blocks(reservation.purpose),
         {
             "type": "context",
             "elements": [
@@ -134,7 +139,7 @@ def submitted_change(
             raise DomainError("VALIDATION_ERROR", "Reservation change actions differ", 422)
         try:
             if field == "reason":
-                parsed["reason"] = PurposeInput.model_validate(entry["aris.change.reason"]).value
+                parsed["reason"] = ReasonInput.model_validate(entry["aris.change.reason"]).value
             else:
                 stamp = TimeInput.model_validate(entry["aris.change.end"]).selected_date_time
                 parsed["new_end_at"] = TypeAdapter(AwareDatetime).dump_python(

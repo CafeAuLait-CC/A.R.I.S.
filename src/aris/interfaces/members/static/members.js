@@ -1177,7 +1177,7 @@
     if(isReminder(intent.command)){content.append(el('h3',intent.policy?.title || '本人的提醒'));for(const line of intent.policy?.lines || [])content.append(el('p',line));return;}
     if(intent.command.startsWith('reservation.') && !isAdminReservation(intent.command)) {
       content.append(el('h3',bookingLabels[intent.command]),el('p',intent.reservation?.label || '本人的预约'),el('p',intent.reservation?.window || '请核对原预约时段。'));
-      if(intent.command==='reservation.create')content.append(el('p','用途：'+parameters.purpose));
+      if(intent.command==='reservation.create' && parameters.purpose)content.append(el('p','用途：'+parameters.purpose));
       else if(intent.command==='reservation.reschedule')content.append(el('p','原时段 '+intent.reservation.previousWindow),el('p','确认后将重新核对新时段和额度。未通过时保留原预约。'));
       else if(intent.command==='reservation.shorten')content.append(el('p','原结束时间 '+intent.reservation.previousEnd),el('p','确认后将腾出新结束时间之后的时段。GPU 上的程序不会停止。'));
       else if(intent.command==='reservation.extend'){
@@ -1866,7 +1866,7 @@
       $('booking-title').textContent='再次预约';
       $('booking-purpose').value=repeat.purpose;
       $('booking-resource').hidden=false;
-      $('booking-resource').textContent='已沿用上次的用途和时长，请核对新的开始时间。';
+      $('booking-resource').textContent=repeat.purpose?'已沿用上次的用途和时长，请核对新的开始时间。':'已沿用上次的时长，请核对新的开始时间。';
     }
     setBookingTime('start',start.getTime());setBookingTime('end',end.getTime());
     let check=false;
@@ -1938,9 +1938,7 @@
   function bookingValues() {
     const values=bookingRange();
     if(values.command==='reservation.create'){
-      const purpose=$('booking-purpose').value.trim();
-      if(!purpose)throw new Error('请填写预约用途。');
-      values.parameters.purpose=purpose;
+      values.parameters.purpose=$('booking-purpose').value.trim();
     }
     return values;
   }
@@ -2466,7 +2464,9 @@
     if(!booking){card.append(el('p','当前无法核对这项预约，请检查权限或稍后重试。','muted small'));return card;}
     try{new Intl.DateTimeFormat('zh-CN',{timeZone:zone});}catch{zone='UTC';}
     const start=new Date(booking.parameters.start_at).toLocaleString('zh-CN',{timeZone:zone}),end=new Date(booking.parameters.end_at).toLocaleString('zh-CN',{timeZone:zone});
-    card.append(el('p',label?label.node_id+' · GPU '+label.index+' · '+label.model:'设备尚未确认'),el('p',start+' – '+end+' · '+zone),el('p','用途：'+booking.parameters.purpose));
+    const purpose=booking.parameters.purpose?'用途：'+booking.parameters.purpose:'';
+    card.append(el('p',label?label.node_id+' · GPU '+label.index+' · '+label.model:'设备尚未确认'),el('p',start+' – '+end+' · '+zone));
+    if(purpose)card.append(el('p',purpose));
     const messages={AVAILABLE:'时段预检通过；保存时仍会检查权限、额度、并发和维护。',CONFLICT:'所选时段存在预约或维护冲突。',STALE_DATA:'设备状态尚未确认，请稍后重试。',NOT_EVALUATED:'当前无法核对这个时段。',NOT_FOUND:'当前设备已不可用。'};
     card.append(el('p',messages[booking.assessment.code] || '当前无法核对这个时段。','muted small'));
     if(!proposal || !label)return card;
@@ -2478,7 +2478,7 @@
       if(Date.now()>=new Date(proposal.expires_at).getTime()){$('workspace-status').textContent='预约建议已过期，请重新生成。';button.disabled=true;return;}
       begin(proposal.command,{token:proposal.token},[],null,{
         title:'确认创建预约',scope:{type:'node',id:label.node_id},
-        lines:[label.node_id+' · GPU '+label.index+' · '+label.model,start+' – '+end+' · '+zone,'用途：'+booking.parameters.purpose,'不会启动或停止 GPU 上的程序。'],
+        lines:[label.node_id+' · GPU '+label.index+' · '+label.model,start+' – '+end+' · '+zone,purpose,'不会启动或停止 GPU 上的程序。'].filter(Boolean),
         onSaved:()=>{saved=true;button.hidden=true;reservationCursor=null;reservationNext=null;reservationBack=[];if(current())card.append(el('p','预约已创建，可在我的预约查看。','muted small'));},
       });
     });

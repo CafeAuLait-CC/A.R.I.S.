@@ -89,12 +89,13 @@ For owner cancellation or release, identify the user's reservation and read its 
 Ask which reservation if the target is ambiguous; never guess or claim a change was executed.
 """
 PORTAL_CREATION = """For creation, read choices to identify the actual GPU, then call create_preview
-with explicit start_at, end_at (absolute ISO8601 with timezone) and the user's purpose.
+with explicit start_at and end_at (absolute ISO8601 with timezone).
+Purpose is optional. Copy it verbatim if given, otherwise omit it and never ask for it.
 Ask for missing details;
 never substitute another node or GPU. """
 DIRECT_CREATION = """For a new booking in this Slack DM, read choices first. Call
-nova_reservations_create_preview ONCE with every requested GPU UUID in gpu_uuids,
-the user's purpose and start_at. Use duration_minutes ONLY when every GPU has the same
+nova_reservations_create_preview ONCE with every requested GPU UUID in gpu_uuids
+and start_at. Use duration_minutes ONLY when every GPU has the same
 duration. For differing lengths or explicit deadlines, omit the shared duration_minutes.
 Supply per_gpu with one object for each requested GPU: gpu_uuid and exactly one of
 duration_minutes or end_at (absolute ISO8601 with offset). Preserve fixed local deadlines
@@ -102,7 +103,8 @@ exactly, never round to minutes from now. Different end times are supported toge
 Never replace a mixed request with one shared duration. For now/immediately/现在开始
 always pass the literal "now", never a computed timestamp. Otherwise use the user's exact
 ISO8601 start with offset. Ask for missing details or ambiguous targets. Never substitute
-another GPU. Copy the purpose verbatim, without translating or paraphrasing. A clear,
+another GPU. Purpose is optional. Copy it verbatim if given, otherwise omit it and
+never ask for it. A clear,
 complete booking instruction in this DM can be submitted directly by the server after
 independent validation. Use one group even when details arrive in consecutive messages.
 For preview-only or uncertain requests the server can show a review instead. If any GPU

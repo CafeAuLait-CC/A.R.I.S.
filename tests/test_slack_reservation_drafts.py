@@ -166,6 +166,17 @@ def count(sessions, model):
         return session.scalar(select(func.count()).select_from(model))
 
 
+def test_slash_reserve_without_purpose(drafts):
+    now = drafts[3][4]["now"]
+    start, end = now + timedelta(hours=1), now + timedelta(hours=2)
+    reserve(drafts, f"reserve GPU-target {start.isoformat()} {end.isoformat()}")
+    view = drafts[2].updates[-1][1]
+    assert "Purpose" not in json.dumps(view)
+    click(drafts, actions(view)[CONFIRM_ACTION])
+    assert drafts[1].run_once("all")["commands"]["state"] == "succeeded"
+    assert count(drafts[3][2], Reservation) == 1
+
+
 def test_slash_review_confirm_worker_notice_and_mine_form_a_real_database_workflow(drafts):
     client, graph, modal, state = drafts
     response = reserve(drafts)

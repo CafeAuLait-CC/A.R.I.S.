@@ -150,7 +150,8 @@ class Review:
     def summary(self, window: str) -> str:
         devices = "、".join(f"{d.node_id} · GPU {d.index}" for d in self.preview.devices)
         req = self.preview.request
-        return f"{devices}\n{window} · 每张 {req.duration_minutes} 分钟\n用途：{req.purpose}"
+        text = f"{devices}\n{window} · 每张 {req.duration_minutes} 分钟"
+        return text + (f"\n用途：{req.purpose}" if req.purpose else "")
 
     def individual(self, start: datetime | None = None, ends: dict[str, Any] | None = None) -> str:
         req = self.preview.request
@@ -176,7 +177,8 @@ class Review:
             else:
                 until = f"{timing.duration_minutes} 分钟"
             lines.append(f"{device.node_id} · GPU {device.index}　{until}")
-        lines.append(f"用途：{req.purpose}")
+        if req.purpose:
+            lines.append(f"用途：{req.purpose}")
         return "\n".join(lines)
 
     def blocks(self, identifier: str) -> list[dict[str, Any]]:

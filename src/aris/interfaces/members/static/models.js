@@ -1383,7 +1383,7 @@ window.ARISModels = ({ $, request, session, reviewReservation, reviewReminder, o
     } else if (['nova.reservations.create_preview','nova.reservations.extend_preview'].includes(source.tool)) {
       const proposal=facts.proposal, query=proposal.assessment.query, label=facts.resource_label;
       node.append(element('p',(label ? label.node_id+' · GPU '+label.index : '预约设备')+' · '+sourceTime(proposal.reservation?.start_at || query.start_at)+' – '+sourceTime(query.end_at)));
-      if (proposal.operation === 'create') node.append(element('p','用途：'+proposal.parameters.purpose));
+      if (proposal.operation === 'create' && proposal.parameters.purpose) node.append(element('p','用途：'+proposal.parameters.purpose));
       node.append(element('p',proposal.assessment.code === 'AVAILABLE' ? '时段预检通过；确认保存时仍会核对额度、并发和维护。' : '时段预检未通过：'+proposal.assessment.reason,'muted small'));
       node.append(element('p','只读取了预览，没有创建或延长预约。','muted small'));
     } else if (source.tool === 'nova.reservations.change_preview') {

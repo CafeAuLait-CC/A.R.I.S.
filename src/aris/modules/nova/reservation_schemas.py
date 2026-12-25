@@ -1,8 +1,9 @@
 from datetime import datetime
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     Field,
     SerializerFunctionWrapHandler,
@@ -22,16 +23,11 @@ from aris.modules.nova.owner_concurrency import OwnerConcurrencyEvidence
 from aris.modules.nova.quota_admission_schemas import FormalQuotaAdmissionEvidence
 from aris.modules.nova.schemas import ReservationStatus
 
+ReservationPurpose = Annotated[str, Field(max_length=256), AfterValidator(str.strip)]
+
 
 class CreateReservation(AvailabilityQuery):
-    purpose: str = Field(min_length=1, max_length=256)
-
-    @field_validator("purpose")
-    @classmethod
-    def nonblank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("reservation purpose must not be blank")
-        return value.strip()
+    purpose: ReservationPurpose = ""
 
 
 class ReservationView(AvailabilityContract):

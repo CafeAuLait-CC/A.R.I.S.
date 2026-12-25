@@ -362,6 +362,24 @@ def test_clear_order_books_without_buttons(group, turns):
     assert all(r.end_at - r.start_at == timedelta(hours=2) for r in group.rows())
 
 
+def test_order_without_purpose_books_without_buttons(group):
+    group.args.pop("purpose")
+    s, _ = send_turns(group, "帮我预约 node-a 的两张 GPU，现在开始，每张 2 小时")
+    reply = s.posts[-1]
+    assert "预约成功" in reply["text"] and "用途" not in reply["text"]
+    assert len(reply["blocks"]) == 1 and len(group.rows()) == 2
+    assert all(row.purpose == "" for row in group.rows())
+
+
+def test_no_purpose_does_not_ignore_other_instructions(group):
+    from aris.interfaces.slack.direct_order import explicit_order
+
+    review = group.review(purpose="")
+    text = "帮我预约 node-a 的两张 GPU，现在开始，每张 2 小时"
+    for line in ("先预览" + text, text + "，用于训练模型", text + "吗？", text + "，另外再订一张"):
+        assert explicit_order(((line, NOW),), review) is None
+
+
 def test_absolute_order_one_gpu(group):
     # The workspace fixture uses UTC.
     start = NOW + timedelta(hours=1)
@@ -673,7 +691,8 @@ SPLIT_MESSAGE = (
 )
 
 
-def test_dm_different_deadlines_no_prompt(group):
+@pytest.mark.parametrize("purpose", ["training", ""])
+def test_dm_different_deadlines_no_prompt(group, purpose):
     from zoneinfo import ZoneInfo
 
     from aris.core.access.models import User
@@ -691,16 +710,16 @@ def test_dm_different_deadlines_no_prompt(group):
     g.availability.rules = g.rules.model_copy(update={"max_duration_seconds": 86400})
     s = state(g.models)
     s.service.bookings = g.adapter
-    reply = send_edit(s, SPLIT_MESSAGE)
+    reply = send_edit(s, SPLIT_MESSAGE if purpose else SPLIT_MESSAGE.split("用途")[0])
     assert "预约成功" in reply and "04:06:12" in reply and "11:00:00" in reply, reply
-    assert reply.count("training") == 1 and reply.count("GPU ") == 2
+    assert reply.count("用途：") == int(bool(purpose)) and reply.count("GPU ") == 2
     rows = {r.gpu_uuid: r for r in g.rows()}
     assert {utc(r.start_at) for r in rows.values()} == {
         utc(sent) + timedelta(seconds=12, milliseconds=1)
     }
     assert rows["GPU-0"].end_at - rows["GPU-0"].start_at == timedelta(minutes=30)
     assert utc(rows["GPU-1"].end_at) == utc(sent.replace(hour=11, minute=0))
-    assert {r.purpose for r in rows.values()} == {"training"}
+    assert {r.purpose for r in rows.values()} == {purpose}
 
 
 @pytest.mark.parametrize("second", ["到上午11点", "5小时", "到明天13:00"])
@@ -789,7 +808,7 @@ def test_split_requires_a_clear_signed_instruction():
         "先预览" + SPLIT_MESSAGE,
         SPLIT_MESSAGE + "？",
         SPLIT_MESSAGE.replace("gpu1", "gpu0"),
-        SPLIT_MESSAGE.split("用途")[0],
+        SPLIT_MESSAGE.split("用途")[0] + "只预览",
         SPLIT_MESSAGE.replace("从现在开始", ""),
         SPLIT_MESSAGE.replace("上午11点", "凌晨16点"),
         SPLIT_MESSAGE.replace("30分钟", "0分钟"),

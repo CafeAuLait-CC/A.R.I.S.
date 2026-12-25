@@ -42,7 +42,8 @@ def personal_reservations(
                 {
                     "type": "section",
                     "text": plain(
-                        f"{resource} · {reservation.status.capitalize()}\n" + reservation.purpose
+                        f"{resource} · {reservation.status.capitalize()}"
+                        + (f"\n{reservation.purpose}" if reservation.purpose else "")
                     ),
                 },
                 {
