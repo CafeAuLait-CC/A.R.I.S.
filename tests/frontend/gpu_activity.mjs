@@ -10,10 +10,15 @@ for (const layout of JSON.parse(fs.readFileSync(0,'utf8'))) {
   let release,reads=0;
   const p=await page(layout,{overviewOnly:true,overview:async()=>({status:503,body:{}}),
     activity:async req=>{
-      assert.equal(req.body,'{}');
+      const {year}=JSON.parse(req.body);
+      assert([undefined,2023,2000].includes(year));
       ++reads;
       await new Promise(resolve=>{release=resolve;});
-      return {body:{days,node_count:2,timezone:'America/Vancouver'}};
+      const rows=year?Array.from({length:year===2000?366:365},(_,i)=>({
+        day:new Date(Date.UTC(year,0,i+1)).toISOString().slice(0,10),
+        recorded_microseconds:null,partial:false,
+      })):days;
+      return {body:{days:rows,years:[2024,2023,2000],node_count:2,timezone:'America/Vancouver'}};
     }});
   p.hooks.displayMember('general');
   await settle();
@@ -45,10 +50,32 @@ for (const layout of JSON.parse(fs.readFileSync(0,'utf8'))) {
   assert.match(detail.textContent,/单日最高 4 GPU 小时/);
   await p.hooks.refreshOverview();
   assert.equal(reads,1);
-  p.$('refresh-general').listeners.click[0]();
+  const yearButtons=p.$('activity-years').querySelectorAll('button');
+  assert.deepEqual(yearButtons.map(b=>b.textContent),['最近一年','2024','2023','2000']);
+  const choose=i=>yearButtons[i].listeners.click[0]();
+  await choose(1);
+  assert.equal(reads,1);
+  assert.match(chart.querySelector('button').title,/2024-01-01/);
+  assert.equal(chart.querySelectorAll('button').length,358);
+  assert.equal(chart.querySelectorAll(".activity-future").length,8);
+  await choose(0);
+  assert.match(chart.querySelector('button').title,/2023-12-25/);
+  const stale=choose(2);
   assert.equal(reads,2);
+  await choose(0);
+  release();await stale;
+  assert.match(p.$('activity-range').textContent,/最近一年/);
+  const leap=choose(3);
+  release();await leap;
+  assert.equal(chart.dataset.weeks,'54');
+  assert.equal(chart.querySelectorAll('button').length,366);
+  assert.match(chart.querySelectorAll('button').at(-1).title,/2000-12-31 周日/);
+  assert.match(p.$('activity-range').textContent,/2000 年/);
+  p.$('refresh-general').listeners.click[0]();
+  assert.equal(reads,4);
   p.hooks.clear();release();await settle();
   assert(p.$('gpu-activity').hidden);
+  assert.equal(p.$('activity-years').children.length,0);
   assert.equal(chart.children.length,0);
 }
 console.log('GPU activity: both URL layouts, calendar, combined scale, missing days and session cleanup passed');

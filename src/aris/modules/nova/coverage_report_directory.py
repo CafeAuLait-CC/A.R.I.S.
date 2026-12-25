@@ -96,34 +96,28 @@ def saved_report_directory(
     if type(limit) is not int or not 1 <= limit <= 32:
         raise DomainError("VALIDATION_ERROR", "Invalid weekly report page size", 422)
     reader.require_report_in_transaction(db, actor, query.node_id, mode)
-    result = _calendar_directory(reader, db, actor, query, mode=mode, before=before, limit=limit)
+    statuses = _calendar_plans(reader, CoverageScheduleRepository(db), query.node_id)
+    result = _calendar_directory(
+        reader, db, actor, query, statuses, mode=mode, before=before, limit=limit
+    )
     reader.require_report_in_transaction(db, actor, query.node_id, mode)
     return result
 
 
-def _calendar_directory(
-    reader: "CoverageScheduleReader",
-    db: Session,
-    actor: ActorContext,
-    query: UsageHistoryQuery,
-    *,
-    mode: Literal["mine", "node"],
-    before: CoverageReportCursor | None,
-    limit: int,
-) -> SavedReportDirectory:
-    """Private sources only. Callers authorize their own projection before and after reading."""
-    repo = CoverageScheduleRepository(db)
+def _calendar_plans(
+    reader: "CoverageScheduleReader", repo: CoverageScheduleRepository, node_id: str
+) -> tuple[CoverageScheduleStatus, ...]:
     active = tuple(
         status
         for id in reader.plan_ids
         if (status := repo.get(id)) is not None
         and status.definition.daily_rollups
-        and status.definition.calendar.scope.id == query.node_id
+        and status.definition.calendar.scope.id == node_id
     )
     if len(active) > 1:
         raise DomainError("CONFLICT", "Multiple daily report schedules for this node", 409)
     if not active:
-        return SavedReportDirectory(CoverageReportPage(items=(), next_cursor=None), (), None)
+        return ()
     current = active[0]
     earlier = tuple(
         sorted(
@@ -133,6 +127,25 @@ def _calendar_directory(
     statuses = (*earlier, current)
     if len({s.definition.calendar.first_week for s in statuses}) != len(statuses):
         raise DomainError("CONFLICT", "Historical weekly report calendars overlap", 409)
+    return statuses
+
+
+def _calendar_directory(
+    reader: "CoverageScheduleReader",
+    db: Session,
+    actor: ActorContext,
+    query: UsageHistoryQuery,
+    statuses: tuple[CoverageScheduleStatus, ...],
+    *,
+    mode: Literal["mine", "node"],
+    before: CoverageReportCursor | None,
+    limit: int,
+) -> SavedReportDirectory:
+    """Private sources only. Callers authorize their own projection before and after reading."""
+    repo = CoverageScheduleRepository(db)
+    if not statuses:
+        return SavedReportDirectory(CoverageReportPage(items=(), next_cursor=None), (), None)
+    current = statuses[-1]
     ranges = []
     by_id: dict[UUID, CoverageScheduleStatus] = {}
     for index, status in enumerate(statuses):

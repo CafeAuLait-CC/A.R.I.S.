@@ -1,6 +1,6 @@
 """Anonymous physical GPU time, one year of completed local calendar days."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from time import monotonic
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -16,12 +16,17 @@ from aris.core.commands.schemas import ActorContext
 from aris.core.contracts import DomainError
 from aris.modules.lyra.general_usage import GeneralUsageService
 from aris.modules.lyra.usage_history import UsageHistoryQuery
-from aris.modules.nova.coverage_report_directory import _calendar_directory
+from aris.modules.nova.coverage_report_directory import _calendar_directory, _calendar_plans
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
+from aris.modules.nova.coverage_schedule_repo import CoverageScheduleRepository
 from aris.modules.nova.daily_coverage_calendar import daily_coverage_targets
 from aris.modules.nova.published_shared_day import PublishedSharedDay
 
 DAYS = 365
+
+
+class ActivityQuery(AccessContract):
+    year: int | None = Field(default=None, strict=True, ge=1, le=9998)
 
 
 class ActivityDay(AccessContract):
@@ -33,7 +38,8 @@ class ActivityDay(AccessContract):
 class GpuActivity(AccessContract):
     timezone: str
     node_count: int = Field(ge=1, le=8)
-    days: tuple[ActivityDay, ...] = Field(min_length=DAYS, max_length=DAYS)
+    years: tuple[int, ...]
+    days: tuple[ActivityDay, ...] = Field(min_length=1, max_length=366)
 
 
 def _visible(
@@ -76,6 +82,7 @@ def gpu_activity(
     usage: GeneralUsageService,
     actor: ActorContext,
     nodes: tuple[str, ...],
+    selection: ActivityQuery,
 ) -> GpuActivity:
     if (
         not 1 <= len(nodes) <= 8
@@ -86,16 +93,38 @@ def gpu_activity(
     now = reader.clock()
     deadline = monotonic() + 9
     totals: list[dict[date, tuple[int, bool]]] = []
-    zone: str | None = None
     try:
         with reader.sessions() as db, db.no_autoflush:
             if db.get_bind().dialect.name == "postgresql":
                 db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
             transaction_budget(db, 100, 1500, 8000)
             visible = _visible(reader, db, actor, nodes)
-            for node in visible:
+            repo = CoverageScheduleRepository(db)
+            calendars = {node: _calendar_plans(reader, repo, node) for node in visible}
+            if not all(calendars.values()):
+                raise DomainError("NOT_FOUND", "No active daily calendar", 404)
+            zones = {plans[-1].definition.calendar.timezone for plans in calendars.values()}
+            if len(zones) != 1:
+                raise DomainError("CONFLICT", "Activity calendars differ", 409)
+            zone = zones.pop()
+            tz = ZoneInfo(zone)
+            today = now.astimezone(tz).date()
+            # Only offer years in the shared calendar span. Never read old reports to list years.
+            oldest = max(plans[0].definition.calendar.first_week for plans in calendars.values())
+            years = tuple(range((today - timedelta(days=1)).year, oldest.year - 1, -1))
+            first, stop = today - timedelta(days=DAYS), today
+            if selection.year is not None:
+                if selection.year not in years:
+                    raise DomainError("VALIDATION_ERROR", "Unavailable activity year", 422)
+                first = date(selection.year, 1, 1)
+                stop = min(today, date(selection.year + 1, 1, 1))
+            for node, plans in calendars.items():
+                active = plans[-1]
                 query = UsageHistoryQuery(
-                    node_id=node, start_at=now - timedelta(days=DAYS + 1), end_at=now
+                    node_id=node,
+                    start_at=datetime.combine(first, time.min, tz),
+                    end_at=datetime.combine(stop, time.min, tz),
+                    timezone=zone,
                 )
                 refs: dict[date, tuple[UUID, str | None, str | None]] = {}
                 shared: dict[date, PublishedSharedDay] = {}
@@ -103,20 +132,11 @@ def gpu_activity(
                 # Two directory pages cover even a year spanning 54 report weeks.
                 for _ in range(2):
                     directory = _calendar_directory(
-                        reader, db, actor, query, mode="node", before=cursor, limit=32
+                        reader, db, actor, query, plans, mode="node", before=cursor, limit=32
                     )
-                    active = directory.active
-                    if not active:
-                        raise DomainError("NOT_FOUND", "No active daily calendar", 404)
-                    current = active.definition.calendar.timezone
-                    if zone is not None and zone != current:
-                        raise DomainError("CONFLICT", "Activity calendars differ", 409)
-                    zone = current
-                    today = now.astimezone(ZoneInfo(zone)).date()
-                    first = today - timedelta(days=DAYS)
                     for _, selected in directory.selected:
                         for entry in selected.report.days:
-                            if first <= entry.day < today:
+                            if first <= entry.day < stop:
                                 if entry.day in refs:
                                     raise DomainError("CONFLICT", "Duplicate activity day", 409)
                                 refs[entry.day] = (
@@ -130,9 +150,8 @@ def gpu_activity(
                         break
                 if cursor:
                     raise DomainError("CONFLICT", "Too many activity weeks", 409)
-                assert active is not None and zone is not None
                 for target in daily_coverage_targets(active.definition, active.next_week):
-                    if first <= target.day < today and target.day not in refs:
+                    if first <= target.day < stop and target.day not in refs:
                         refs[target.day] = (target.snapshot_id, None, None)
                 values = usage.saved_activity_in_transaction(db, actor, node, zone, refs)
                 for day, correction in shared.items():
@@ -158,11 +177,13 @@ def gpu_activity(
             transaction_budget(db, 100, 1000, 1000)
             if visible != _visible(reader, db, actor, nodes):
                 raise DomainError("PERMISSION_DENIED", "Activity scope changed", 403)
-        assert zone is not None
         return GpuActivity(
             timezone=zone,
             node_count=len(visible),
-            days=tuple(_combine(first + timedelta(days=i), totals) for i in range(DAYS)),
+            years=years,
+            days=tuple(
+                _combine(first + timedelta(days=i), totals) for i in range((stop - first).days)
+            ),
         )
     except (DBAPIError, ValueError, TypeError, RecursionError):
         raise DomainError("DEPENDENCY_UNAVAILABLE", "GPU activity is unavailable", 503) from None

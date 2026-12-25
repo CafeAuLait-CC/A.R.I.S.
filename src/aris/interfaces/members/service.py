@@ -39,7 +39,7 @@ from aris.modules.lyra.general_usage import GeneralUsageService, GeneralUsageTot
 from aris.modules.lyra.usage_history import UsageHistoryQuery, calendar_boundaries
 from aris.modules.nova.availability import ReservationRulesReader
 from aris.modules.nova.availability_schemas import BasicReservationRules
-from aris.modules.nova.gpu_activity import GpuActivity, gpu_activity
+from aris.modules.nova.gpu_activity import ActivityQuery, GpuActivity, gpu_activity
 from aris.modules.nova.reservation_calendar import (
     ReservationWeek,
     ReservationWeekQuery,
@@ -298,13 +298,13 @@ class MemberPortalSurface:
             raise DomainError("PERMISSION_DENIED", "Current identity differs", 403)
         return MemberRoster(roster=page, access=summary)
 
-    def activity(self, token: str, request_id: str) -> GpuActivity:
+    def activity(self, token: str, request_id: str, selection: ActivityQuery) -> GpuActivity:
         current = self.login.current(token)
         reader = self.usage.coverage_plans
         if reader is None:
             raise DomainError("NOT_FOUND", "Daily GPU activity unavailable", 404)
         actor = ActorContext(actor_id=current.principal.user_id, request_id=request_id)
-        result = gpu_activity(reader, self.general_usage, actor, self.node_ids)
+        result = gpu_activity(reader, self.general_usage, actor, self.node_ids, selection)
         after = self.login.current(token)
         if after.subject != current.subject or after.principal.user_id != actor.actor_id:
             raise DomainError("PERMISSION_DENIED", "Session changed", 403)

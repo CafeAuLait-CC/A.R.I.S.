@@ -48,7 +48,7 @@ class GeneralUsageService(IndexedUsageHistoryService):
             scope=AccessScope(type="node", id=node_id),
         )
         self.access.require_in_transaction(db, authority)
-        if len(refs) > 365 or len({ref[0] for ref in refs.values()}) != len(refs):
+        if len(refs) > 366 or len({ref[0] for ref in refs.values()}) != len(refs):
             raise DomainError("CONFLICT", "Invalid daily activity sources", 409)
         result = {}
         repo = DailyUsageRollupRepository(db)

@@ -1030,16 +1030,26 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 #gpu-activity {
   min-width:0; margin-block:1.5rem;
   --activity-cell:10px; --activity-gap:3px; --activity-axis:2.35rem;
-  --activity-width:calc(var(--activity-axis) + 53 * (var(--activity-cell) + var(--activity-gap)));
 }
-#activity-chart { background:var(--aris-surface); border-block:1px solid var(--aris-border); padding:12px 1rem; }
+#activity-chart[data-weeks="54"] { --activity-weeks:54; }
+#activity-chart {
+  --activity-width:calc(var(--activity-axis) + var(--activity-weeks,53) * (var(--activity-cell) + var(--activity-gap)));
+}
+.activity-layout { display:flex; align-items:flex-start; justify-content:center; gap:1.5rem; background:var(--aris-surface); border-block:1px solid var(--aris-border); padding:12px 1rem; }
+#activity-chart { min-width:0; flex:0 1 calc(var(--activity-width) + 6px); }
+#activity-years:not([hidden]) { display:flex; flex:none; flex-direction:column; gap:3px; max-height:162px; overflow:auto; }
+#activity-years button { min-height:30px; min-width:6rem; border:none; border-radius:5px; padding:6px 12px; text-align:left; background:transparent; color:var(--aris-muted); font-size:.8125rem; font-weight:500; }
+#activity-years button:hover { background:var(--aris-selected); color:var(--aris-action); }
+#activity-years button[aria-pressed=true] { background:var(--aris-action); color:var(--aris-on-action); font-weight:650; }
+#activity-years button:focus-visible { outline:2px solid var(--aris-text); outline-offset:-2px; }
 .activity-frame { overflow-x:auto; scroll-padding-inline-start:2.75rem; overscroll-behavior-x:contain; padding:3px; scrollbar-width:thin; }
-.activity-grid { display:grid; width:max-content; grid-template-columns:var(--activity-axis) repeat(53,var(--activity-cell)); gap:var(--activity-gap); margin:auto; }
+.activity-grid { position:relative; display:grid; width:max-content; grid-template-columns:var(--activity-axis) repeat(var(--activity-weeks,53),var(--activity-cell)); gap:var(--activity-gap); margin:auto; }
 .activity-week { display:grid; grid-template-rows:1rem repeat(7,var(--activity-cell)); gap:var(--activity-gap); color:var(--aris-muted); font-size:.75rem; line-height:1; }
 .activity-axis { position:sticky; left:-3px; background:var(--aris-surface); z-index:1; text-align:left; padding-left:3px; }
 .activity-axis span { align-self:center; white-space:nowrap; }
 .activity-month { width:0; white-space:nowrap; line-height:1.4; }
 #activity-chart .activity-tile { display:block; width:100%; aspect-ratio:1; height:auto; min-width:0; min-height:0; margin:0; padding:0; border:0; border-radius:2px; box-shadow:inset 0 0 0 1px #1f232810; background:var(--tile); }
+.activity-future { border:1px solid #eff2f5; border-radius:2px; }
 .activity-tile[data-level="missing"] { --tile:#eff2f5; }
 .activity-tile[data-level="0"] { --tile:#d1d9e0; }
 .activity-tile[data-level="1"] { --tile:#aceebb; }
@@ -1052,4 +1062,10 @@ button.calendar-event:hover,button.calendar-event[aria-pressed=true],button.cale
 #activity-chart .activity-legend .activity-tile { width:10px; }
 .activity-legend span:nth-child(2) { margin-right:.75rem; }
 @media (pointer:coarse) { #gpu-activity { --activity-cell:21px; } }
-@media (max-width:625px) { #activity-chart { padding:12px 8px; } .activity-foot { font-size:.75rem; } }
+@media (max-width:900px) {
+  .activity-layout { flex-direction:column-reverse; align-items:stretch; gap:8px; padding:12px 8px; }
+  #activity-years:not([hidden]) { flex-direction:row; }
+  #activity-years button { min-width:auto; white-space:nowrap; }
+  #activity-chart { flex:none; }
+  .activity-foot { font-size:.75rem; }
+}

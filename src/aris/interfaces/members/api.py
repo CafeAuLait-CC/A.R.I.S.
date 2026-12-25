@@ -45,6 +45,7 @@ from aris.interfaces.usage.assets import usage_module
 from aris.interfaces.usage.service import UsageSession
 from aris.interfaces.web_paths import INTERNAL_PATHS, BrowserPaths
 from aris.interfaces.workbench import page_shell, stylesheet
+from aris.modules.nova.gpu_activity import ActivityQuery
 from aris.modules.nova.reservation_calendar import ReservationWeekQuery
 
 RETENTION_MEDIA_TYPE = "application/vnd.aris.retention+json"
@@ -442,8 +443,10 @@ def build_router(
                 raise authentication_required()
             if request.query_params:
                 raise DomainError("VALIDATION_ERROR", "Unexpected activity parameters", 422)
-            await bounded_input(request, AccessContract)
-            activity = await run_in_threadpool(surface.activity, raw, request.state.request_id)
+            selection = await bounded_input(request, ActivityQuery)
+            activity = await run_in_threadpool(
+                surface.activity, raw, request.state.request_id, selection
+            )
             return JSONResponse(
                 activity.model_dump(mode="json"),
                 headers={**PAGE_HEADERS, "Vary": "Accept"},

@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from uuid import uuid4
 
 import pytest
@@ -8,7 +8,7 @@ from aris.core.access.models import Permission, RoleBinding, RolePermission
 from aris.core.contracts import DomainError
 from aris.modules.lyra.general_usage import GeneralUsageService
 from aris.modules.nova.coverage_schedule_reader import CoverageScheduleReader
-from aris.modules.nova.gpu_activity import _combine, gpu_activity
+from aris.modules.nova.gpu_activity import ActivityQuery, _combine, gpu_activity
 from tests.test_model_saved_days import no_detail_reads
 from tests.test_report_corrections import (
     add_usage,
@@ -65,9 +65,18 @@ def test_activity_portal_only_returns_anonymous_totals(corrections, settings):
         assert response.status_code == 200, response.text
         assert response.headers["content-type"] == media
         data = response.json()
-        assert set(data) == {"timezone", "node_count", "days"}
+        assert set(data) == {"timezone", "node_count", "days", "years"}
         assert len(data["days"]) == 365 and data["node_count"] == 1
         assert all(set(row) == {"day", "recorded_microseconds", "partial"} for row in data["days"])
+        year = corrections.original.week.year
+        assert year in data["years"]
+        year_result = client.post(path, json={"year": year}, headers=headers)
+        assert year_result.status_code == 200
+        selected = year_result.json()["days"]
+        assert selected[0]["day"] == f"{year}-01-01"
+        assert selected[-1]["day"] == min(data["days"][-1]["day"], f"{year}-12-31")
+        for invalid in (True, str(year), year - 1, data["years"][0] + 1):
+            assert client.post(path, json={"year": invalid}, headers=headers).status_code == 422
         assert client.post(path, json={"node_id": "node-a"}, headers=headers).status_code == 422
         assert client.post(path + "?gpu=1", json={}, headers=headers).status_code == 422
         client.cookies.clear()
@@ -81,7 +90,7 @@ def test_anonymous_activity_tracks_adopted_days_and_permissions(corrections):
     usage = GeneralUsageService(sessions, clock=p.schedules.clock)
 
     def read():
-        return gpu_activity(reader, usage, p.actor, ("node-a",))
+        return gpu_activity(reader, usage, p.actor, ("node-a",), ActivityQuery())
 
     perm = allow_activity(p)
     before = read()
@@ -123,3 +132,31 @@ def test_combined_activity_does_not_replace_unknown_dates_with_zero():
     assert _combine(day, [zero, {day: (0, True)}]).recorded_microseconds is None
     result = _combine(day, [recorded, partial])
     assert result.partial and result.recorded_microseconds == 6000000
+
+
+def test_calendar_years_include_old_reports_and_leap_days(corrections):
+    p = corrections
+    allow_activity(p)
+    sessions = p.schedules.sessions
+    original = p.original.week
+    leap = (original.year // 4 + 1) * 4
+
+    def clock():
+        return datetime(leap + 1, 1, 1, 12, tzinfo=UTC)
+
+    reader = CoverageScheduleReader(sessions, (p.definition.id,), clock=clock)
+    usage = GeneralUsageService(sessions, clock=clock)
+
+    def read(year):
+        return gpu_activity(reader, usage, p.actor, ("node-a",), ActivityQuery(year=year))
+
+    rolling = read(None)
+    assert len(rolling.days) == 365
+    assert rolling.years == tuple(range(leap, original.year - 1, -1))
+    old = read(original.year)
+    assert any(d.recorded_microseconds for d in old.days)
+    assert old.days[-1].day == date(original.year, 12, 31)
+    full = read(leap)
+    assert len(full.days) == 366
+    assert full.days[59].day == date(leap, 2, 29)
+    assert full.days[-1].day == date(leap, 12, 31)
