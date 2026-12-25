@@ -20,8 +20,8 @@ window.arisGpuActivity = ({$,el,request}) => {
     const grid=el('div',undefined,'activity-grid');
     const labels=el('div',undefined,'activity-week activity-axis');
     labels.setAttribute('aria-hidden','true');
-    const names=['周一','周二','周三','周四','周五','周六','周日'];
-    for(const label of ['',...names.map((day,i)=>i%2 || i===6?'':day)])labels.append(el('span',label));
+    const names=['周日','周一','周二','周三','周四','周五','周六'];
+    for(const label of ['',...names.map((day,i)=>i%2?day:'')])labels.append(el('span',label));
     grid.append(labels);
     const summary=recorded ? active+' 天有用量'+(maximum?' · 单日最高 '+amount(maximum)+' GPU 小时':'') : '暂无每日汇总';
     const detail=el('span',summary,'activity-detail');
@@ -35,7 +35,7 @@ window.arisGpuActivity = ({$,el,request}) => {
     }
     days.forEach(({day,recorded_microseconds:n,partial},i)=>{
       // These are already report-local calendar dates. Do not shift them to browser time.
-      const date=new Date(day+'T00:00:00Z'), weekday=(date.getUTCDay()+6)%7;
+      const date=new Date(day+'T00:00:00Z'), weekday=date.getUTCDay();
       if(!i || !weekday){
         week=el('div',undefined,'activity-week');
         const month=el('span','','activity-month');
